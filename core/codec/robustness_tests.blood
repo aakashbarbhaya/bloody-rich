@@ -1,0 +1,257 @@
+namespace bloodyrich
+
+priv fn is_syntax_error(kind: DecodeError.Kind) -> bool { kind is .MalformedJson | .LoneSurrogate | .TrailingContent }
+
+// Independent oracle. std.json.Doc builds an index of the whole input with its own
+// parser. The document decoder never uses it.
+priv fn is_json(bytes: [u8], surrogates: std.json.Surrogates) -> bool {
+    let options = std.json.ParseOptions { max_depth: std.json.MAX_DEPTH, surrogates }
+    (try std.json.Doc.parse_bytes_with(bytes, options)).is_ok()
+}
+
+priv fn check_input(bytes: [u8]) needs { std.r#test.Asserts } fails { DecodeError } {
+    let well_formed = is_json(bytes, .Reject)
+    match try decode(bytes) {
+        .Err(error) => {
+            assert error.offset <= bytes.len()
+            assert is_syntax_error(error.kind) == !well_formed
+            if !well_formed && is_json(bytes, .Replace) { assert error.kind == .LoneSurrogate }
+            if error.kind is .TrailingContent { assert is_json(bytes[..error.offset], .Reject) }
+        }
+        .Ok(doc) => {
+            assert well_formed
+            assert_normalized(doc)
+            assert decode(encode(doc))? == doc
+        }
+    }
+}
+
+// Overwrite, remove, insert or truncate, with whole tokens as well as bytes.
+priv fn mutate(mut t: std.Tape, bytes: [u8]) -> Vec<u8> {
+    let at = t.pick(bytes.len())
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes[..at])
+    match t.pick(5) {
+        0 => { out.push_byte(t.pick(256).to_u8()); out.push_bytes(bytes[at + 1..]) }
+        1 => out.push_bytes(bytes[at + 1..])
+        2 => { out.push_byte(t.pick(256).to_u8()); out.push_bytes(bytes[at..]) }
+        3 => {}
+        _ => {
+            let tokens: Vec<str> = [
+                "{", "}", "[", "]", ",", ":", "\"", " ", "\\", "\\ud800", "\\u0062",
+                "\"\\udc00\"", "null", "tru", "01", "0", "\"\"", "\"x\":1,",
+            ]
+            out.push_str(tokens[t.pick(tokens.len())])
+            out.push_bytes(bytes[at..])
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "arbitrary bytes and mutated documents decode safely" (seed: u64, mut t: std.Tape) {
+    check_input(t.bytes(128))?
+    let doc = paragraph("é☕😀")?
+    doc.add_mark(0, 2, 5, .Italic)?
+    check_input(mutate(mut t, encode(doc)))?
+}
+
+// Well-formed JSON near the document shape, with the first schema error recorded
+// as it is written. Writing order is reading order.
+priv struct Draft {
+    text: str = ""
+    error: Option<DecodeError> = .None
+}
+
+priv fn note_error(mut d: Draft, kind: DecodeError.Kind, offset: u64) {
+    if d.error.is_none() { d.error = .Some(DecodeError { kind, offset }) }
+}
+
+priv fn rarely(mut t: std.Tape) -> bool { t.pick(40) == 39 }
+
+priv fn put_token(mut t: std.Tape, mut d: Draft, token: str) {
+    d.text.push(token)
+    if t.pick(12) == 11 { d.text.push([" ", "\n", "\t", "\r\n "][t.pick(4)]) }
+}
+
+priv fn put_name(mut t: std.Tape, mut d: Draft, name: str) {
+    if t.pick(6) != 5 || name.is_empty() {
+        put_token(mut t, mut d, "\"$name\"")
+        return
+    }
+    let at = t.pick(name.len())
+    put_token(mut t, mut d, "\"${name[..at]}${escaped(name[at..at + 1])}${name[at + 1..]}\"")
+}
+
+// Any value of the given kind. 0 to 3 are scalars, 4 is an array, 5 an object.
+priv fn put_junk(mut t: std.Tape, mut d: Draft, kind: u64, depth: u64) {
+    match kind {
+        0 => put_token(mut t, mut d, "null")
+        1 => put_token(mut t, mut d, if t.bool() { "true" } else { "false" })
+        2 => put_token(mut t, mut d, ["0", "-1.5e3", "42"][t.pick(3)])
+        3 => put_token(mut t, mut d, ["\"\"", "\"bold\"", "\"\\ud83d\\ude00\"", "\"☕\""][t.pick(4)])
+        _ => {
+            put_token(mut t, mut d, if kind == 4 { "[" } else { "{" })
+            for i in 0..t.pick(3) {
+                if i > 0 { put_token(mut t, mut d, ",") }
+                if kind != 4 {
+                    put_name(mut t, mut d, "text")
+                    put_token(mut t, mut d, ":")
+                }
+                put_junk(mut t, mut d, t.pick(if depth == 0 { 4 } else { 6 }), depth - std.num.min(depth, 1))
+            }
+            put_token(mut t, mut d, if kind == 4 { "]" } else { "}" })
+        }
+    }
+}
+
+// Rarely write a value of another kind and report true.
+priv fn put_wrong_type(mut t: std.Tape, mut d: Draft, expected: u64) -> bool {
+    if !rarely(mut t) { return false }
+    note_error(mut d, .WrongType, d.text.len())
+    put_junk(mut t, mut d, (expected + 1 + t.pick(5)) % 6, 2)
+    true
+}
+
+// The members to write: the required names in either order, rarely with one
+// missing, repeated or unknown.
+priv fn draw_members(mut t: std.Tape, required: Vec<str>) -> Vec<str> {
+    let names = required.clone()
+    if t.bool() { names.reverse() }
+    if rarely(mut t) { names.truncate(names.len() - 1) }
+    if rarely(mut t) { names.push(required[t.pick(required.len())].clone()) }
+    if rarely(mut t) {
+        let extra = ["extra", "", "block", "Text"][t.pick(4)]
+        if t.bool() { names.push(extra.clone()) } else { names = [extra.clone()]; names.append_cloned(required) }
+    }
+    names
+}
+
+// Write the key and record a member that must be refused. A refused member gets an
+// arbitrary value here, and false is returned.
+priv fn put_key(mut t: std.Tape, mut d: Draft, names: Vec<str>, i: u64, required: Vec<str>) -> bool {
+    if i > 0 { put_token(mut t, mut d, ",") }
+    put_name(mut t, mut d, names[i])
+    put_token(mut t, mut d, ":")
+    let known = required.contains(names[i])
+    if known && !names.slice(0, i).contains(names[i]) { return true }
+    note_error(mut d, if known { .DuplicateKey } else { .UnknownMember }, d.text.len())
+    put_junk(mut t, mut d, t.pick(6), 2)
+    false
+}
+
+priv fn put_object_end(mut t: std.Tape, mut d: Draft, names: Vec<str>, required: Vec<str>) {
+    for name in required {
+        if !names.contains(name) { note_error(mut d, .MissingMember, d.text.len()) }
+    }
+    put_token(mut t, mut d, "}")
+}
+
+priv fn put_marks(mut t: std.Tape, mut d: Draft, marks: u64) {
+    if put_wrong_type(mut t, mut d, 4) { return }
+    let names: Vec<str> = []
+    if marks % 2 == 1 { names.push("bold") }
+    if marks >= 2 { names.push("italic") }
+    if t.pick(12) == 11 {
+        // Add only names that must be refused, so marks stays the set this run has.
+        let extra: Vec<str> = ["code", "", "Bold"]
+        if marks > 0 { extra.push("bold") }
+        if marks >= 2 { extra.push("italic") }
+        names.push(extra[t.pick(extra.len())].clone())
+    }
+    put_token(mut t, mut d, "[")
+    for i in 0..names.len() {
+        if i > 0 { put_token(mut t, mut d, ",") }
+        if put_wrong_type(mut t, mut d, 3) { continue }
+        let name = names[i]
+        if name != "bold" && name != "italic" {
+            note_error(mut d, .UnknownMark, d.text.len())
+        } else if names.slice(0, i).contains(name) {
+            note_error(mut d, .DuplicateMark, d.text.len())
+        } else if name == "bold" && i > 0 {
+            note_error(mut d, .MarkOrder, d.text.len())
+        }
+        put_name(mut t, mut d, name)
+    }
+    put_token(mut t, mut d, "]")
+}
+
+priv fn put_run(mut t: std.Tape, mut d: Draft, marks: u64) {
+    if put_wrong_type(mut t, mut d, 5) { return }
+    let required: Vec<str> = ["text", "marks"]
+    let names = draw_members(mut t, required)
+    put_token(mut t, mut d, "{")
+    for i in 0..names.len() {
+        if !put_key(mut t, mut d, names, i, required) { continue }
+        if names[i] == "marks" {
+            put_marks(mut t, mut d, marks)
+        } else if !put_wrong_type(mut t, mut d, 3) {
+            if rarely(mut t) {
+                note_error(mut d, .EmptyRun, d.text.len())
+                put_token(mut t, mut d, "\"\"")
+            } else {
+                put_token(mut t, mut d, ["\"a\"", "\"é☕\"", "\"\\ud83d\\ude00\\n\""][t.pick(3)])
+            }
+        }
+    }
+    put_object_end(mut t, mut d, names, required)
+}
+
+priv fn put_block(mut t: std.Tape, mut d: Draft) {
+    if put_wrong_type(mut t, mut d, 5) { return }
+    let required: Vec<str> = ["kind", "runs"]
+    let names = draw_members(mut t, required)
+    put_token(mut t, mut d, "{")
+    for i in 0..names.len() {
+        if !put_key(mut t, mut d, names, i, required) { continue }
+        if names[i] == "kind" {
+            if put_wrong_type(mut t, mut d, 3) { continue }
+            let kind = if rarely(mut t) { "heading" } else { "paragraph" }
+            if kind == "heading" { note_error(mut d, .UnknownBlock, d.text.len()) }
+            put_name(mut t, mut d, kind)
+        } else if !put_wrong_type(mut t, mut d, 4) {
+            put_token(mut t, mut d, "[")
+            let last: u64 = 4
+            for j in 0..t.pick(4) {
+                if j > 0 { put_token(mut t, mut d, ",") }
+                let marks = if last == 4 { t.pick(4) } else if rarely(mut t) { last } else { (last + 1 + t.pick(3)) % 4 }
+                let at = d.text.len()
+                put_run(mut t, mut d, marks)
+                if marks == last { note_error(mut d, .AdjacentEqualMarks, at) }
+                last = marks
+            }
+            put_token(mut t, mut d, "]")
+        }
+    }
+    put_object_end(mut t, mut d, names, required)
+}
+
+priv fn draw_document(mut t: std.Tape) -> Draft {
+    let d = Draft {}
+    if t.pick(8) == 7 { d.text.push(" \n") }
+    if put_wrong_type(mut t, mut d, 5) { return d }
+    let required: Vec<str> = ["blocks"]
+    let names = draw_members(mut t, required)
+    put_token(mut t, mut d, "{")
+    for i in 0..names.len() {
+        if !put_key(mut t, mut d, names, i, required) || put_wrong_type(mut t, mut d, 4) { continue }
+        put_token(mut t, mut d, "[")
+        for j in 0..t.pick(4) {
+            if j > 0 { put_token(mut t, mut d, ",") }
+            put_block(mut t, mut d)
+        }
+        put_token(mut t, mut d, "]")
+    }
+    put_object_end(mut t, mut d, names, required)
+    d
+}
+
+test "schema errors are reported exactly and only for well-formed JSON" (seed: u64, mut t: std.Tape) {
+    let draft = draw_document(mut t)
+    assert is_json(draft.text, .Reject)
+    assert (try decode(draft.text)).err() == draft.error
+    check_input(draft.text)?
+    // Break or bend the same input, so syntax errors land before and after schema errors.
+    let bytes = mutate(mut t, draft.text)
+    check_input(bytes)?
+    if !bytes.is_empty() { check_input(mutate(mut t, bytes))? }
+}

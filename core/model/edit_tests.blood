@@ -1,0 +1,225 @@
+namespace bloodyrich
+
+priv fn paragraph(text: str) -> Document fails { EditError } {
+    let doc = Document.new()
+    doc.insert_paragraph(0)?
+    doc.insert_text(0, 0, text)?
+    doc
+}
+
+priv fn assert_run(run: Run, text: str, bold: bool, italic: bool) needs { std.r#test.Asserts } {
+    assert run.text() == text
+    assert run.marks().contains(.Bold) == bold
+    assert run.marks().contains(.Italic) == italic
+}
+
+test "overlapping marks split and merge runs independently" {
+    let doc = paragraph("abcdef")?
+    doc.add_mark(0, 1, 4, .Bold)?
+    assert doc.blocks()[0].runs().len() == 3
+    assert_run(doc.blocks()[0].runs()[1], "bcd", true, false)
+    doc.add_mark(0, 3, 6, .Italic)?
+    let runs = doc.blocks()[0].runs()
+    assert runs.len() == 4
+    assert_run(runs[0], "a", false, false)
+    assert_run(runs[1], "bc", true, false)
+    assert_run(runs[2], "d", true, true)
+    assert_run(runs[3], "ef", false, true)
+    let both = doc.clone()
+    doc.add_mark(0, 1, 4, .Bold)?
+    doc.remove_mark(0, 0, 3, .Italic)?
+    assert doc == both
+    doc.remove_mark(0, 1, 6, .Bold)?
+    assert doc.blocks()[0].runs().len() == 2
+    assert_run(doc.blocks()[0].runs()[0], "abc", false, false)
+    assert_run(doc.blocks()[0].runs()[1], "def", false, true)
+    doc.remove_mark(0, 0, 6, .Italic)?
+    assert doc == paragraph("abcdef")?
+}
+
+test "insertion inherits the left run or the first run at zero" {
+    let doc = paragraph("ab")?
+    assert_run(doc.blocks()[0].runs()[0], "ab", false, false)
+    doc.add_mark(0, 0, 1, .Bold)?
+    doc.add_mark(0, 1, 2, .Italic)?
+    doc.insert_text(0, 1, "☕")?
+    doc.insert_text(0, 0, "é")?
+    doc.insert_text(0, 7, "😀")?
+    doc.insert_text(0, 3, "!")?
+    let runs = doc.blocks()[0].runs()
+    assert runs.len() == 2
+    assert_run(runs[0], "éa!☕", true, false)
+    assert_run(runs[1], "b😀", false, true)
+}
+
+test "deleting the middle run merges equal neighbors" {
+    let doc = paragraph("ab☕cd")?
+    doc.add_mark(0, 0, 7, .Bold)?
+    doc.add_mark(0, 2, 5, .Italic)?
+    doc.delete_text(0, 2, 5)?
+    assert doc.blocks()[0].runs().len() == 1
+    assert_run(doc.blocks()[0].runs()[0], "abcd", true, false)
+    doc.delete_text(0, 1, 3)?
+    assert_run(doc.blocks()[0].runs()[0], "ad", true, false)
+    doc.delete_text(0, 0, 2)?
+    assert doc.blocks()[0].runs().is_empty()
+    doc.insert_text(0, 0, "x")?
+    assert_run(doc.blocks()[0].runs()[0], "x", false, false)
+}
+
+test "deletion across runs retains both partial endpoints" {
+    let doc = paragraph("aé☕😀b")?
+    doc.add_mark(0, 0, 3, .Bold)?
+    doc.add_mark(0, 6, 11, .Italic)?
+    doc.delete_text(0, 1, 10)?
+    let runs = doc.blocks()[0].runs()
+    assert runs.len() == 2
+    assert_run(runs[0], "a", true, false)
+    assert_run(runs[1], "b", false, true)
+}
+
+test "empty edits are no-ops at every valid boundary" {
+    let doc = paragraph("é☕😀")?
+    doc.add_mark(0, 2, 5, .Bold)?
+    doc.insert_paragraph(1)?
+    let before = doc.clone()
+    let offsets: Vec<u64> = [0, 2, 5, 9]
+    for at in offsets {
+        doc.insert_text(0, at, "")?
+        doc.delete_text(0, at, at)?
+        doc.add_mark(0, at, at, .Italic)?
+        doc.remove_mark(0, at, at, .Bold)?
+        assert doc == before
+    }
+    doc.insert_text(1, 0, "")?
+    doc.delete_text(1, 0, 0)?
+    doc.add_mark(1, 0, 0, .Bold)?
+    doc.remove_mark(1, 0, 0, .Italic)?
+    assert doc == before
+}
+
+priv fn assert_range_error(doc: Document, index: u64, start: u64, end: u64, error: EditError) needs { std.r#test.Asserts } {
+    let copy = doc.clone()
+    assert (try copy.delete_text(index, start, end)).err() == .Some(error)
+    assert copy == doc
+    assert (try copy.add_mark(index, start, end, .Italic)).err() == .Some(error)
+    assert copy == doc
+    assert (try copy.remove_mark(index, start, end, .Bold)).err() == .Some(error)
+    assert copy == doc
+}
+
+test "invalid indices and inverted or oversized ranges fail atomically" {
+    let doc = paragraph("abc")?
+    doc.add_mark(0, 0, 3, .Bold)?
+    let before = doc.clone()
+    assert (try doc.insert_paragraph(2)).err() == .Some(.BlockOutOfRange)
+    assert doc == before
+    assert (try doc.remove_block(1)).err() == .Some(.BlockOutOfRange)
+    assert doc == before
+    assert (try doc.insert_text(1, 0, "")).err() == .Some(.BlockOutOfRange)
+    assert doc == before
+    assert_range_error(doc, std.u64.MAX, 0, 0, .BlockOutOfRange)
+    assert_range_error(doc, 0, 3, 2, .InvertedRange)
+    let invalid: Vec<u64> = [4, std.u64.MAX]
+    for at in invalid {
+        assert (try doc.insert_text(0, at, "x")).err() == .Some(.OffsetOutOfRange)
+        assert doc == before
+        assert_range_error(doc, 0, 0, at, .OffsetOutOfRange)
+        assert_range_error(doc, 0, at, at, .OffsetOutOfRange)
+    }
+}
+
+test "all interior bytes of multibyte scalars fail atomically" {
+    let doc = paragraph("é☕😀")?
+    doc.add_mark(0, 2, 5, .Bold)?
+    let before = doc.clone()
+    let invalid: Vec<u64> = [1, 3, 4, 6, 7, 8]
+    for at in invalid {
+        assert (try doc.insert_text(0, at, "")).err() == .Some(.NotScalarBoundary)
+        assert doc == before
+        assert (try doc.insert_text(0, at, "x")).err() == .Some(.NotScalarBoundary)
+        assert doc == before
+        assert_range_error(doc, 0, at, 9, .NotScalarBoundary)
+        assert_range_error(doc, 0, 0, at, .NotScalarBoundary)
+        assert_range_error(doc, 0, at, at, .NotScalarBoundary)
+    }
+}
+
+test "edits that break several rules report the first in the documented order" {
+    let doc = paragraph("é☕😀")?
+    doc.add_mark(0, 2, 5, .Bold)?
+    // The block index comes before any range or offset rule.
+    assert_range_error(doc, 1, 3, 2, .BlockOutOfRange)
+    assert_range_error(doc, 1, 10, 11, .BlockOutOfRange)
+    assert_range_error(Document.new(), 0, 1, 0, .BlockOutOfRange)
+    assert (try doc.insert_text(1, 10, "x")).err() == .Some(.BlockOutOfRange)
+    // Inversion comes before start: past the end, then inside a scalar.
+    assert_range_error(doc, 0, 10, 0, .InvertedRange)
+    assert_range_error(doc, 0, std.u64.MAX, 10, .InvertedRange)
+    assert_range_error(doc, 0, 3, 2, .InvertedRange)
+    assert_range_error(doc, 0, 4, 3, .InvertedRange)
+    // Inversion comes before end inside a scalar.
+    assert_range_error(doc, 0, 9, 1, .InvertedRange)
+    // Start comes before end, across runs and within one.
+    assert_range_error(doc, 0, 1, 10, .NotScalarBoundary)
+    assert_range_error(doc, 0, 8, std.u64.MAX, .NotScalarBoundary)
+    assert_range_error(doc, 0, 10, std.u64.MAX, .OffsetOutOfRange)
+}
+
+priv fn assert_block(block: Block, runs: Vec<(str, bool, bool)>) needs { std.r#test.Asserts } {
+    assert block.runs().len() == runs.len()
+    for i in 0..runs.len() { assert_run(block.runs()[i], runs[i].0, runs[i].1, runs[i].2) }
+}
+
+test "edits in a middle block change that block alone" {
+    let doc = Document.new()
+    for i in 0..3 {
+        doc.insert_paragraph(i)?
+        doc.insert_text(i, 0, "aé☕b")?
+        doc.add_mark(i, 1, 3, .Bold)?
+    }
+    let same: Vec<(str, bool, bool)> = [("a", false, false), ("é", true, false), ("☕b", false, false)]
+    for block in doc.blocks() { assert_block(block, same) }
+
+    doc.add_mark(1, 3, 7, .Italic)?
+    assert_block(doc.blocks()[1], [("a", false, false), ("é", true, false), ("☕b", false, true)])
+    doc.add_mark(1, 0, 6, .Bold)?
+    assert_block(doc.blocks()[1], [("aé", true, false), ("☕", true, true), ("b", false, true)])
+    doc.remove_mark(1, 1, 7, .Italic)?
+    assert_block(doc.blocks()[1], [("aé☕", true, false), ("b", false, false)])
+    doc.insert_text(1, 3, "😀")?
+    assert_block(doc.blocks()[1], [("aé😀☕", true, false), ("b", false, false)])
+    doc.remove_mark(1, 3, 7, .Bold)?
+    assert_block(doc.blocks()[1], [("aé", true, false), ("😀", false, false), ("☕", true, false), ("b", false, false)])
+    doc.delete_text(1, 1, 10)?
+    assert_block(doc.blocks()[1], [("a", true, false), ("b", false, false)])
+
+    assert_block(doc.blocks()[0], same)
+    assert_block(doc.blocks()[2], same)
+    // The last block is editable too, and moves with its marks.
+    doc.add_mark(2, 0, 7, .Italic)?
+    doc.remove_block(1)?
+    assert doc.block_count() == 2
+    assert_block(doc.blocks()[0], same)
+    assert_block(doc.blocks()[1], [("a", false, true), ("é", true, true), ("☕b", false, true)])
+}
+
+test "partial removal preserves the other mark and reapplying joins both sides" {
+    let doc = paragraph("a☕b")?
+    doc.add_mark(0, 0, 5, .Italic)?
+    doc.add_mark(0, 0, 5, .Bold)?
+    let original = doc.clone()
+    doc.remove_mark(0, 1, 4, .Italic)?
+    let runs = doc.blocks()[0].runs()
+    assert runs.len() == 3
+    assert_run(runs[0], "a", true, true)
+    assert_run(runs[1], "☕", true, false)
+    assert_run(runs[2], "b", true, true)
+    doc.add_mark(0, 0, 5, .Italic)?
+    assert doc == original
+    let reversed = paragraph("a☕b")?
+    reversed.add_mark(0, 0, 5, .Bold)?
+    reversed.add_mark(0, 0, 5, .Italic)?
+    assert doc == reversed
+    assert encode(doc) == encode(reversed)
+}

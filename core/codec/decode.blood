@@ -1,0 +1,187 @@
+namespace bloodyrich
+
+/// Why decode refused its input. Input text is never retained. offset is a
+/// zero-based byte offset into the input.
+///
+/// | Kind | offset |
+/// | --- | --- |
+/// | MalformedJson | the byte or token where JSON syntax breaks: the opening quote of a bad string or key, the bracket one level too deep, or the input length when the input ends between tokens |
+/// | LoneSurrogate | the opening quote of the string or key |
+/// | TrailingContent | the first non-whitespace byte after the root value |
+/// | WrongType | the first byte of the value |
+/// | MissingMember | the closing brace of the object that lacks the member |
+/// | UnknownMember | the first byte of the member's value |
+/// | DuplicateKey | the first byte of the repeated member's value |
+/// | UnknownBlock | the opening quote of the kind value |
+/// | UnknownMark, DuplicateMark, MarkOrder | the opening quote of the offending mark |
+/// | EmptyRun | the opening quote of the empty text |
+/// | AdjacentEqualMarks | the opening brace of the second run |
+@derive(Copy, Eq, Show)
+pub struct DecodeError {
+    pub kind: DecodeError.Kind
+    pub offset: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum DecodeError.Kind {
+    MalformedJson
+    LoneSurrogate
+    TrailingContent
+    WrongType
+    MissingMember
+    UnknownMember
+    DuplicateKey
+    UnknownBlock
+    UnknownMark
+    DuplicateMark
+    MarkOrder
+    EmptyRun
+    AdjacentEqualMarks
+}
+
+/// Read one UTF-8 JSON document. Reject unsupported and non-normalized data
+/// rather than implicitly rewriting it. Member order and JSON whitespace are free.
+///
+/// Syntax is checked before the document shape. MalformedJson, LoneSurrogate and
+/// TrailingContent are reported exactly when the input is not one RFC 8259 value
+/// in UTF-8 with paired surrogate escapes and at most std.json.MAX_DEPTH nested
+/// containers. Every other kind therefore implies well-formed JSON.
+///
+/// The first error in reading order is reported. A missing member is found at its
+/// object's closing brace, and a run is compared with its neighbor once it has
+/// been read, so an error inside that run comes first.
+pub fn decode(bytes: [u8]) -> Document fails { DecodeError } {
+    check_syntax(bytes)?
+    let reader = std.json.Pull.with_surrogates(bytes, .Reject)
+    read_document(mut reader) catch {
+        // check_syntax already accepted every token with the same parser. Should
+        // the two ever disagree, refuse the input.
+        std.json.Bad { at, .. } => fail DecodeError { kind: .MalformedJson, offset: at }
+        _ => ?
+    }
+}
+
+// Allocation-free. The parser tracks nesting without recursion.
+priv fn check_syntax(bytes: [u8]) fails { DecodeError } {
+    let reader = std.json.Pull.with_surrogates(bytes, .Reject)
+    reader.skip_value() catch {
+        std.json.Bad { at, .. } => {
+            // Bad points to the opening quote for malformed strings and keys.
+            // Classify only: no replacement text ever enters the document.
+            if std.json.scan_string_span(bytes, at, .Reject).is_none()
+                && std.json.scan_string_span(bytes, at, .Replace).is_some() {
+                fail DecodeError { kind: .LoneSurrogate, offset: at }
+            }
+            fail DecodeError { kind: .MalformedJson, offset: at }
+        }
+    }
+    if !reader.at_end() {
+        fail DecodeError { kind: .TrailingContent, offset: std.json.skip_ws(bytes, reader.offset()) }
+    }
+}
+
+priv fn expect_kind(p: std.json.Pull, kind: std.json.Kind) fails { DecodeError, std.json.Bad } {
+    if p.peek_kind()? != kind { fail DecodeError { kind: .WrongType, offset: p.offset() } }
+}
+
+priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std.json.Bad } {
+    let _ = p.next_doc()?
+    expect_kind(p, .Object)?
+    p.enter_object()?
+    let blocks: Vec<Block> = []
+    let seen = false
+    while p.next_field_key()? is .Some(key) {
+        if !std.json.key_eq(key, "blocks") { fail DecodeError { kind: .UnknownMember, offset: p.offset() } }
+        if seen { fail DecodeError { kind: .DuplicateKey, offset: p.offset() } }
+        seen = true
+        expect_kind(p, .Array)?
+        p.enter_array()?
+        while p.next_elem_kind()?.is_some() {
+            blocks.push(read_block(mut p)?)
+        }
+    }
+    if !seen { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
+    Document { blocks }
+}
+
+priv fn read_block(mut p: std.json.Pull) -> Block fails { DecodeError, std.json.Bad } {
+    expect_kind(p, .Object)?
+    p.enter_object()?
+    let runs: Vec<Run> = []
+    let have_kind = false
+    let have_runs = false
+    while p.next_field_key()? is .Some(key) {
+        let offset = p.offset()
+        if std.json.key_eq(key, "kind") {
+            if have_kind { fail DecodeError { kind: .DuplicateKey, offset } }
+            have_kind = true
+            expect_kind(p, .Str)?
+            if !std.json.key_eq(p.read_str_raw()?, "paragraph") { fail DecodeError { kind: .UnknownBlock, offset } }
+        } else if std.json.key_eq(key, "runs") {
+            if have_runs { fail DecodeError { kind: .DuplicateKey, offset } }
+            have_runs = true
+            expect_kind(p, .Array)?
+            p.enter_array()?
+            while p.next_elem_kind()?.is_some() {
+                let at = p.offset()
+                let run = read_run(mut p)?
+                if !runs.is_empty() && runs[runs.len() - 1].marks() == run.marks() {
+                    fail DecodeError { kind: .AdjacentEqualMarks, offset: at }
+                }
+                runs.push(move run)
+            }
+        } else {
+            fail DecodeError { kind: .UnknownMember, offset }
+        }
+    }
+    if !have_kind || !have_runs { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
+    Block { runs }
+}
+
+priv fn read_run(mut p: std.json.Pull) -> Run fails { DecodeError, std.json.Bad } {
+    expect_kind(p, .Object)?
+    p.enter_object()?
+    let text: Option<str> = .None
+    let marks: Option<Marks> = .None
+    while p.next_field_key()? is .Some(key) {
+        let offset = p.offset()
+        if std.json.key_eq(key, "text") {
+            if text.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            expect_kind(p, .Str)?
+            let value = p.read_str()?
+            if value.is_empty() { fail DecodeError { kind: .EmptyRun, offset } }
+            text = .Some(value)
+        } else if std.json.key_eq(key, "marks") {
+            if marks.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            marks = .Some(read_marks(mut p)?)
+        } else {
+            fail DecodeError { kind: .UnknownMember, offset }
+        }
+    }
+    let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
+    let .Some(content) = move text else { fail missing }
+    let .Some(styles) = marks else { fail missing }
+    Run { text: content, marks: styles }
+}
+
+priv fn read_marks(mut p: std.json.Pull) -> Marks fails { DecodeError, std.json.Bad } {
+    expect_kind(p, .Array)?
+    p.enter_array()?
+    let marks = Marks {}
+    while p.next_elem_kind()?.is_some() {
+        let offset = p.offset()
+        expect_kind(p, .Str)?
+        let name = p.read_str_raw()?
+        let mark: Mark = if std.json.key_eq(name, "bold") {
+            .Bold
+        } else if std.json.key_eq(name, "italic") {
+            .Italic
+        } else {
+            fail DecodeError { kind: .UnknownMark, offset }
+        }
+        if marks.contains(mark) { fail DecodeError { kind: .DuplicateMark, offset } }
+        if mark is .Bold && marks.contains(.Italic) { fail DecodeError { kind: .MarkOrder, offset } }
+        set_mark(mut marks, mark, true)
+    }
+    marks
+}

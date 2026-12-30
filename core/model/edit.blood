@@ -1,0 +1,148 @@
+namespace bloodyrich
+
+/// Why an edit was refused. A refused edit leaves the document unchanged.
+///
+/// When several rules are broken, every edit reports the first in this order:
+///
+/// 1. BlockOutOfRange for the block index
+/// 2. InvertedRange when start is past end, wherever the two offsets point
+/// 3. OffsetOutOfRange or NotScalarBoundary for start, or for the sole offset
+/// 4. OffsetOutOfRange or NotScalarBoundary for end
+///
+/// An offset past the end of the block is OffsetOutOfRange. NotScalarBoundary is
+/// only reported for an offset inside the block.
+@derive(Copy, Eq, Show)
+pub enum EditError {
+    BlockOutOfRange
+    OffsetOutOfRange
+    NotScalarBoundary
+    InvertedRange
+}
+
+/// Insert before index, or append at block_count().
+pub fn Document.insert_paragraph(mut doc: Document, index: u64) fails { EditError } {
+    insert_block(mut doc.blocks, index)?
+}
+
+priv fn insert_block(mut blocks: Vec<Block>, index: u64) fails { EditError } {
+    blocks.insert(index, Block { runs: [] }) catch {
+        NotFound { .. } => fail .BlockOutOfRange
+    }
+}
+
+pub fn Document.remove_block(mut doc: Document, index: u64) fails { EditError } {
+    let _ = doc.blocks.remove(index) catch {
+        NotFound { .. } => fail .BlockOutOfRange
+    }
+}
+
+// Resolve a block byte offset to a run and local byte offset. At a shared
+// boundary the left run wins. (0, 0) also denotes the empty block's sole gap.
+priv fn locate(block: Block, offset: u64) -> (u64, u64) fails { EditError } {
+    let remaining = offset
+    for i in 0..block.runs.len() {
+        let text = block.runs[i].text
+        if remaining <= text.len() {
+            if !text.is_char_boundary(remaining) { fail .NotScalarBoundary }
+            return (i, remaining)
+        }
+        remaining -= text.len()
+    }
+    if offset == 0 { return (0, 0) }
+    fail .OffsetOutOfRange
+}
+
+/// Offsets are UTF-8 bytes. Inherit the preceding run's marks at a boundary,
+/// the first run's at offset zero, and none in an empty block. Validate even
+/// an empty insertion, which leaves the document unchanged.
+pub fn Document.insert_text(mut doc: Document, index: u64, offset: u64, text: str) fails { EditError } {
+    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    insert_text(mut doc.blocks[index], offset, text)?
+}
+
+priv fn insert_text(mut block: Block, offset: u64, text: str) fails { EditError } {
+    let (i, at) = locate(block, offset)?
+    if text.is_empty() { return }
+    if block.runs.is_empty() {
+        block.runs.push(Run { text: text.clone(), marks: Marks {} })
+        return
+    }
+    let old = block.runs[i].text
+    if at == old.len() {
+        block.runs[i].text.push(text)
+    } else {
+        let next = old[..at].clone()
+        next.push(text)
+        next.push(old[at..])
+        block.runs[i].text = next
+    }
+}
+
+/// Delete [start, end) in UTF-8 bytes. Valid empty ranges are no-ops for all range edits.
+pub fn Document.delete_text(mut doc: Document, index: u64, start: u64, end: u64) fails { EditError } {
+    edit_range(mut doc, index, start, end, .Delete)?
+}
+
+/// Add a mark to [start, end) in UTF-8 bytes, retaining other marks.
+pub fn Document.add_mark(mut doc: Document, index: u64, start: u64, end: u64, mark: Mark) fails { EditError } {
+    edit_range(mut doc, index, start, end, .Set(mark, true))?
+}
+
+/// Remove a mark from [start, end) in UTF-8 bytes, retaining other marks.
+pub fn Document.remove_mark(mut doc: Document, index: u64, start: u64, end: u64, mark: Mark) fails { EditError } {
+    edit_range(mut doc, index, start, end, .Set(mark, false))?
+}
+
+@derive(Copy)
+priv enum Change { Delete, Set(Mark, bool) }
+
+priv fn edit_range(mut doc: Document, index: u64, start: u64, end: u64, change: Change) fails { EditError } {
+    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    if start > end { fail .InvertedRange }
+    let _ = locate(doc.blocks[index], start)?
+    if start == end { return }
+    let _ = locate(doc.blocks[index], end)?
+
+    // No fallible work after taking ownership. Move whole runs, splitting only
+    // at the two validated endpoints. All fragments pass through the same join.
+    let runs = std.mem.take(mut doc.blocks[index].runs)
+    let out: Vec<Run> = []
+    let base: u64 = 0
+    for run in move runs {
+        let limit = base + run.text.len()
+        if limit <= start || base >= end {
+            append_run(mut out, move run)
+        } else if start <= base && limit <= end {
+            if change is .Set(mark, present) {
+                set_mark(mut run.marks, mark, present)
+                append_run(mut out, move run)
+            }
+        } else {
+            let left = std.num.max(start, base) - base
+            let right = std.num.min(end, limit) - base
+            if left > 0 {
+                append_run(mut out, Run { text: run.text[..left].clone(), marks: run.marks })
+            }
+            if change is .Set(mark, present) {
+                let marks = run.marks
+                set_mark(mut marks, mark, present)
+                append_run(mut out, Run { text: run.text[left..right].clone(), marks })
+            }
+            if right < run.text.len() {
+                append_run(mut out, Run { text: run.text[right..].clone(), marks: run.marks })
+            }
+        }
+        base = limit
+    }
+    doc.blocks[index].runs = out
+}
+
+// Only nonempty fragments reach this point.
+priv fn append_run(mut runs: Vec<Run>, move run: Run) {
+    let n = runs.len()
+    if n > 0 && runs[n - 1].marks == run.marks {
+        runs[n - 1].text.push(run.text)
+    } else {
+        runs.push(move run)
+    }
+}

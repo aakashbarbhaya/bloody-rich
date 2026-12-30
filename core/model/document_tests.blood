@@ -1,0 +1,31 @@
+namespace bloodyrich
+
+test "empty document has no blocks or text" {
+    let doc = Document.new()
+    assert doc.block_count() == 0
+    assert doc.blocks().is_empty()
+    assert doc.to_plain_text() == ""
+}
+
+test "paragraphs retain order and empty lines through insertion and removal" {
+    let doc = Document.new()
+    doc.insert_paragraph(0)?
+    doc.insert_text(0, 0, "one")?
+    doc.insert_paragraph(1)?
+    doc.insert_text(1, 0, "two")?
+    doc.insert_paragraph(1)?
+    doc.insert_paragraph(0)?
+    doc.insert_paragraph(4)?
+    assert doc.block_count() == 5
+    assert doc.to_plain_text() == "\none\n\ntwo\n"
+    assert doc.blocks()[2].kind() == PARAGRAPH
+    assert doc.blocks()[2].runs().is_empty()
+    assert doc.blocks()[3].to_text() == "two"
+    doc.remove_block(4)?
+    doc.remove_block(0)?
+    doc.remove_block(1)?
+    assert doc.to_plain_text() == "one\ntwo"
+    doc.remove_block(0)?
+    doc.remove_block(0)?
+    assert doc == Document.new()
+}

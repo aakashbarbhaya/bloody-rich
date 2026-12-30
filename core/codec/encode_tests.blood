@@ -1,0 +1,46 @@
+namespace bloodyrich
+
+test "a JSON round trip preserves Unicode and formatting boundaries" {
+    let doc = Document.new()
+    doc.insert_paragraph(0)?
+    doc.insert_text(0, 0, "Café ☕ at 10")?
+    doc.add_mark(0, 0, 9, .Bold)?
+    doc.add_mark(0, 0, 5, .Italic)?
+    let saved = encode(doc)
+    assert saved == r#"{"blocks":[{"kind":"paragraph","runs":[{"text":"Café","marks":["bold","italic"]},{"text":" ☕","marks":["bold"]},{"text":" at 10","marks":[]}]}]}"#
+    let restored = decode(saved)?
+    assert restored == doc
+    assert encode(restored) == saved
+}
+
+test "empty document encodes without placeholders" {
+    let doc = Document.new()
+    assert encode(doc) == r#"{"blocks":[]}"#
+    assert decode(encode(doc))? == doc
+    assert decode(" \n{\"blocks\": [ ]}\t ")? == doc
+    doc.insert_paragraph(0)?
+    assert encode(doc) == r#"{"blocks":[{"kind":"paragraph","runs":[]}]}"#
+    assert decode(encode(doc))? == doc
+}
+
+test "escaping and scalar sequences survive editing and reopening" {
+    let text = "é👩‍💻\"\\\n\t\r"
+    text.push_scalar(0)
+    text.push_scalar(31)
+    text.push_scalar(0x2028)
+    text.push("😀")
+    let doc = paragraph(text)?
+    // Place boundaries inside a combining sequence and a ZWJ sequence.
+    doc.add_mark(0, 1, 7, .Italic)?
+    doc.add_mark(0, 1, 7, .Bold)?
+    doc.insert_paragraph(1)?
+    doc.insert_text(1, 0, "end")?
+    let reopened = decode(encode(doc))?
+    assert reopened == doc
+    assert reopened.blocks()[0].to_text() == text
+    assert_run(reopened.blocks()[0].runs()[1], "́👩", true, true)
+    reopened.insert_text(1, 3, "!")?
+    let again = decode(encode(reopened))?
+    assert again.to_plain_text() == "$text\nend!"
+    assert again.blocks()[0] == doc.blocks()[0]
+}

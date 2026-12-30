@@ -1,0 +1,149 @@
+namespace bloodyrich
+
+priv fn assert_normalized(doc: Document) needs { std.r#test.Asserts } {
+    for block in doc.blocks() {
+        assert block.kind() == PARAGRAPH
+        let runs = block.runs()
+        for i in 0..runs.len() {
+            assert !runs[i].text().is_empty()
+            if i > 0 { assert runs[i - 1].marks() != runs[i].marks() }
+        }
+    }
+}
+
+// Reference paragraph: one flag per mark for every byte, and no notion of runs.
+priv struct ModelBlock {
+    text: str = ""
+    bold: Vec<bool> = []
+    italic: Vec<bool> = []
+}
+
+// The documented inheritance rule: the byte before, else the first byte, else none.
+priv fn inherited(flags: Vec<bool>, at: u64) -> bool {
+    if flags.is_empty() { false } else if at == 0 { flags[0] } else { flags[at - 1] }
+}
+
+priv fn model_insert(mut block: ModelBlock, at: u64, value: str) fails { NotFound } {
+    let bold = inherited(block.bold, at)
+    let italic = inherited(block.italic, at)
+    block.text = "${block.text[..at]}$value${block.text[at..]}"
+    for _ in 0..value.len() {
+        block.bold.insert(at, bold)?
+        block.italic.insert(at, italic)?
+    }
+}
+
+priv fn model_delete(mut block: ModelBlock, start: u64, end: u64) fails { NotFound } {
+    block.text = "${block.text[..start]}${block.text[end..]}"
+    for _ in start..end {
+        let _ = block.bold.remove(start)?
+        let _ = block.italic.remove(start)?
+    }
+}
+
+priv fn model_mark(mut block: ModelBlock, start: u64, end: u64, mark: Mark, present: bool) {
+    for i in start..end {
+        match mark {
+            .Bold => block.bold[i] = present
+            .Italic => block.italic[i] = present
+        }
+    }
+}
+
+priv fn assert_matches_model(doc: Document, model: Vec<ModelBlock>) needs { std.r#test.Asserts } {
+    assert doc.block_count() == model.len()
+    for i in 0..model.len() {
+        let block = doc.blocks()[i]
+        assert block.to_text() == model[i].text
+        let bold: Vec<bool> = []
+        let italic: Vec<bool> = []
+        for run in block.runs() {
+            for _ in 0..run.text().len() {
+                bold.push(run.marks().contains(.Bold))
+                italic.push(run.marks().contains(.Italic))
+            }
+        }
+        assert bold == model[i].bold
+        assert italic == model[i].italic
+    }
+}
+
+// Most choices reach a real scalar boundary. Keep unrestricted byte positions
+// too, including interior bytes and one past the end.
+priv fn draw_offset(mut t: std.Tape, text: str) -> u64 {
+    if t.pick(8) == 0 { return t.pick(text.len() + 2) }
+    text.floor_char_boundary(t.pick(text.len() + 1))
+}
+
+priv fn step(mut t: std.Tape, mut doc: Document, mut model: Vec<ModelBlock>) -> bool needs { std.r#test.Asserts } fails { NotFound } {
+    let n = model.len()
+    let action: u64 = if n == 0 { 0 } else { t.pick(16) }
+    let index = if action == 0 { t.pick(n + 2) } else if t.pick(16) == 0 { n } else { t.pick(n) }
+    if action == 0 {
+        let result = try doc.insert_paragraph(index)
+        assert result.is_ok() == (index <= n)
+        if result.is_ok() { model.insert(index, ModelBlock {})? }
+        return result.is_ok()
+    }
+    if action == 1 {
+        let result = try doc.remove_block(index)
+        assert result.is_ok() == (index < n)
+        if result.is_ok() { let _ = model.remove(index)? }
+        return result.is_ok()
+    }
+
+    let text = if index < n { model[index].text.clone() } else { "" }
+    let start = draw_offset(mut t, text)
+    let valid_start = index < n && start <= text.len() && text.is_char_boundary(start)
+    if action <= 5 {
+        let value = if t.bool() { "abé" } else { t.utf8(5) }
+        let result = try doc.insert_text(index, start, value)
+        assert result.is_ok() == valid_start
+        if result.is_ok() { model_insert(mut model[index], start, value)? }
+        return result.is_ok()
+    }
+
+    let end = draw_offset(mut t, text)
+    // Order most ranges, and keep some inverted ones.
+    if end < start && t.pick(8) != 0 { std.mem.swap(mut start, mut end) }
+    let valid = index < n && start <= end && text.is_char_boundary(start) && end <= text.len() && text.is_char_boundary(end)
+    let mark: Mark = if t.bool() { .Bold } else { .Italic }
+    let result = if action == 6 {
+        try doc.delete_text(index, start, end)
+    } else if action <= 10 {
+        try doc.add_mark(index, start, end, mark)
+    } else {
+        try doc.remove_mark(index, start, end, mark)
+    }
+    assert result.is_ok() == valid
+    if result.is_ok() {
+        if action == 6 {
+            model_delete(mut model[index], start, end)?
+        } else {
+            model_mark(mut model[index], start, end, mark, action <= 10)
+        }
+    }
+    result.is_ok()
+}
+
+test "edit sequences agree with a byte model of text and marks and round trip after each step" (seed: u64, mut t: std.Tape) {
+    let doc = Document.new()
+    let model: Vec<ModelBlock> = []
+    for i in 0..t.pick(4) {
+        doc.insert_paragraph(i)?
+        doc.insert_text(i, 0, "aé☕b😀")?
+        model.push(ModelBlock {})
+        model_insert(mut model[i], 0, "aé☕b😀")?
+    }
+    for _ in 0..24 {
+        let before = doc.clone()
+        if !step(mut t, mut doc, mut model)? { assert doc == before }
+        assert_normalized(doc)
+        assert_matches_model(doc, model)
+        assert doc.to_plain_text() == std.text.join([block.text.clone() for block in model], "\n")
+        let saved = encode(doc)
+        let loaded = decode(saved)?
+        assert loaded == doc
+        assert encode(loaded) == saved
+    }
+}

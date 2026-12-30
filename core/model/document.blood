@@ -1,0 +1,87 @@
+namespace bloodyrich
+
+/// Ordered paragraphs. An empty document has zero blocks.
+@derive(Eq)
+pub struct Document {
+    priv blocks: Vec<Block>
+}
+
+@derive(Eq)
+pub struct Block {
+    priv runs: Vec<Run>
+}
+
+/// Opaque so callers can compare kinds without exhaustively matching future kinds.
+@derive(Copy, Eq)
+pub struct Block.Kind {
+    priv tag: BlockTag
+}
+
+@derive(Copy, Eq)
+priv enum BlockTag { Paragraph }
+
+pub const PARAGRAPH: Block.Kind = Block.Kind { tag: .Paragraph }
+
+@derive(Eq)
+pub struct Run {
+    priv text: str
+    priv marks: Marks
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mark { Bold, Italic }
+
+/// Each mark is independently present or absent, regardless of application order.
+@derive(Copy, Eq, Show)
+pub struct Marks {
+    priv bold: bool = false
+    priv italic: bool = false
+}
+
+pub fn Marks.contains(marks: Marks, mark: Mark) -> bool {
+    match mark {
+        .Bold => marks.bold
+        .Italic => marks.italic
+    }
+}
+
+priv fn set_mark(mut marks: Marks, mark: Mark, present: bool) {
+    match mark {
+        .Bold => marks.bold = present
+        .Italic => marks.italic = present
+    }
+}
+
+pub fn Document.new() -> Document { Document { blocks: [] } }
+
+pub fn Document.block_count(doc: Document) -> u64 { doc.blocks.len() }
+
+pub fn Document.blocks(doc: Document) -> [Block] { doc.blocks.view_of() }
+
+pub fn Block.kind(block: Block) -> Block.Kind { PARAGRAPH }
+
+pub fn Block.runs(block: Block) -> [Run] { block.runs.view_of() }
+
+pub fn Run.text(run: Run) -> view str { run.text }
+
+pub fn Run.marks(run: Run) -> Marks { run.marks }
+
+priv fn append_text(mut out: str, block: Block) {
+    for run in block.runs { out.push(run.text) }
+}
+
+pub fn Block.to_text(block: Block) -> str {
+    let out = ""
+    append_text(mut out, block)
+    out
+}
+
+/// Joins block texts with a single LF, retaining empty blocks and embedded newlines.
+pub fn Document.to_plain_text(doc: Document) -> str {
+    let out = ""
+    for i in 0..doc.blocks.len() {
+        if i > 0 { out.push("\n") }
+        append_text(mut out, doc.blocks[i])
+    }
+    out
+}
