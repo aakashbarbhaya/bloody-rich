@@ -1,6 +1,6 @@
 # Architecture
 
-Decisions cited as ADR-001 onward are recorded in the [decision log](../IMPLEMENTATION_PROGRESS.md#architectural-decision-log).
+Decisions cited as ADR-001 onward are recorded in the [decision log](decisions.md).
 
 The [workspace](../workspace.blood) pins Blood 0.0.26. It has three members (ADR-001). Both [bloodyrich_bridge](../bridge/package.blood) and [bloodyrich_desktop](../proof/desktop/package.blood) depend directly on [bloodyrich](../core/package.blood). The core and its tests declare empty capability lists. The core has no dependencies, FFI, or host service requirements (ADR-002).
 
