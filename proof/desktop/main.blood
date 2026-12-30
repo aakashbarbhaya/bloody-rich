@@ -1,0 +1,32 @@
+namespace bloodyrich_desktop
+
+priv fn edit(mut doc: bloodyrich.Document) fails { bloodyrich.EditError } {
+    doc.insert_text(0, 5, "中")?
+    doc.add_mark(0, 3, 12, .Italic)?
+    doc.remove_mark(0, 8, 12, .Bold)?
+}
+
+priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
+// Write the output last so every failure leaves an existing file alone.
+priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 2 { return error("Usage: desktop INPUT OUTPUT") }
+    let bytes = std.sys.Fs.read(args[0]) catch {
+        e => return error("Cannot read input: $e")
+    }
+    let doc = bloodyrich.decode(bytes) catch {
+        e => return error("Cannot decode input at byte ${e.offset}: ${e.kind}")
+    }
+    edit(mut doc) catch { e => return error("Cannot apply fixture edits: $e") }
+    std.sys.write_text(args[1], bloodyrich.encode(doc)) catch {
+        e => return error("Cannot write output: $e")
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    run(std.os.args())
+}

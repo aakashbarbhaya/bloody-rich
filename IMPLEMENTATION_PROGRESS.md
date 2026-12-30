@@ -95,6 +95,8 @@ Decisions are mirrored in [docs/architecture.md](docs/architecture.md). Toolchai
 | ADR-014 | Extension values are null, booleans, integers from -(2^53 - 1) to 2^53 - 1, strings, lists and maps with unique keys, nested at most 32 containers deep. Fractions and exponents are refused. Map keys are written in ascending byte order. | A JavaScript host reads every JSON number as a double, so only this integer range survives every device exactly, and only an integer has a single spelling. Sorted keys keep equal documents byte-identical. The depth bound keeps every document the model can build readable by its own decoder. | P1-02b |
 | ADR-015 | Text direction is a block attribute `dir` with the values `ltr` and `rtl`. An absent `dir` means the direction follows the block's text. The document has no direction attribute. | One level means one representation: a document default plus a block override would need a third value to say "automatic" and would give two spellings of the same state. A default for new blocks is editor configuration, not content. | P1-02b |
 | ADR-016 | Language is `lang` on the document and on blocks, holding a BCP 47 tag in lowercase whose shape is checked (subtags of 1 to 8 letters or digits joined by hyphens, starting with a letter subtag, at most 64 bytes). A block without `lang` inherits the document's. The registry is not consulted. | Tags are case-insensitive, so lowercase is a valid tag and gives one spelling. Checking the registry would tie stored documents to a table that changes. | P1-02b |
+| ADR-017 | The C ABI lives in its own workspace member, `bridge/` (package `bloodyrich_bridge`), the only package that declares `ffi`. Every exported symbol starts with `bloodyrich_`. A document is an opaque `u64` handle. Text and JSON cross the boundary as UTF-8 bytes with a length, in buffers the caller owns; saving is two calls (ask the length, then copy). Every call returns an `i32` status from a fixed numbered table in which success is non-zero and `0` is never returned: a native Blood library returns `0` when its entry wrapper refuses a call, so `0` can only mean the call did not complete. No Blood memory, pointer or enum layout is visible to the host. | The core stays pure (ADR-002). Caller-owned buffers work the same on native targets and in Wasm linear memory, and leave no question about who frees what. Numbered statuses survive the core adding or reordering error kinds. | P1-03a |
+| ADR-018 | The P1-03 ABI is a proof surface: load, a text insertion, a mark edit, save, free and a version query. It reports `bloodyrich_abi_version()` and is not stable until Phase 4 designs the full bridge. Every target runs the same fixture (one input document, one fixed edit script, one expected output) and must produce identical bytes. | P1-03 has to show that one document survives every target, not design the final API. One fixture turns "works on each platform" into "byte-identical on all platforms", which is the product's core promise. | P1-03a, P1-03b |
 
 Open question for P1-03: how a React Native app hosts the core on iOS and Android. Candidates are a native library reached through the React Native native-module interface, or the web build inside a web view. Whether the React Native JavaScript engine can run WebAssembly directly must be checked, not assumed.
 
@@ -111,8 +113,10 @@ Acceptance criteria for pending items are the requirement text. They are refined
 | P1-01 | Headless Blood core | — | Completed | `b10d7e8` |
 | P1-02 | Versioned document schema (parent of P1-02a and P1-02b) | P1-01 | Completed | See P1-02a and P1-02b |
 | P1-02a | Versioned envelope, stable block IDs and format specification | P1-01 | Completed | `1f51ac0` |
-| P1-02b | Attributes, direction, language and extension data | P1-02a | Completed | Recorded with the next commit |
-| P1-03 | Platform bridge proof | P1-02 | Pending | |
+| P1-02b | Attributes, direction, language and extension data | P1-02a | Completed | `7a44706` |
+| P1-03 | Platform bridge proof (parent of P1-03a and P1-03b) | P1-02 | In Progress | |
+| P1-03a | Bridge ABI, shared fixture, Blood desktop proof on macOS and Wasm proof in Node | P1-02 | Completed | recorded with the next commit |
+| P1-03b | Remaining targets (Linux, Windows, browser, iOS, Android), platform matrix and React Native hosting decision | P1-03a | Pending | |
 | P1-04 | Safe load validation | P1-02 | Pending | |
 | P1-05 | Schema bounds and load fuzzing | P1-04 | Pending | |
 | P1-06 | Unknown content preservation | P1-04 | Pending | |
@@ -410,3 +414,94 @@ Round 2 (fresh Neon): `APPROVED`. All nine acceptance criteria pass, all round 1
 Fable applied F-09 after approval as a documentation-only change.
 
 **Outstanding issues.** Carried forward to P1-05: once blocks can nest, `4 + 2 × block depth + 32` JSON containers must stay within the 128-container syntax limit, or a document the model can build would be refused on load.
+
+### P1-03a — Bridge ABI, shared fixture, Blood desktop proof on macOS and Wasm proof in Node
+
+**Requirement (parent P1-03).** Prove loading, editing, and saving one document on every target: inside a Blood desktop application on macOS, Linux, and Windows, and through a minimal Blood bridge on web (Wasm), iOS, and Android; record supported architectures and build types.
+
+**Split.** P1-03a designs the minimal C ABI, the shared fixture and the two host-side proofs that run on this machine without emulators: a Blood desktop program on macOS and the Wasm bridge in Node. P1-03b carries the same fixture to Linux, a browser, the iOS simulator, an Android emulator and Windows, records the platform matrix and settles how React Native hosts the core. The parent checkbox is ticked when both are complete; any target that cannot be executed is recorded as `Blocked` with the commands attempted, and the checkbox then stays open.
+
+**Host tooling probed on 2026-12-31.** `blood build` supports `--emit exe|cdylib|staticlib`, `--emit-header` and `--target`. State between exported calls is held through `std.hot` boxes behind `u64` handles. Wasm scratch memory is `blood_alloc` and `blood_free`. Node v26.13.0 and Bun are installed. One iOS simulator device (iPhone 17 Pro Max), three Android virtual devices and Docker (linux/aarch64) are available for P1-03b.
+
+**Acceptance criteria.**
+
+1. A workspace member `bridge/` exports the proof ABI of ADR-017 and ADR-018, with a generated C header checked in or reproducibly generated, and the core package unchanged in purity (`caps: []`, no `ffi`).
+2. Every exported function is total over argument values: unknown, stale or freed handles, zero-length and short buffers, invalid UTF-8, out-of-range indices and offsets all return a documented status and leave the document unchanged. Breaking the pointer contract (a null output pointer, a null pointer with a non-zero length, overlapping writable ranges, a length that wraps the address space) is refused by Blood's entry wrapper before the function runs; `docs/bridge.md` documents how each host detects that, and the host proofs exercise it. No status the bridge returns can be mistaken for a refused call.
+3. Decode and edit failures map to a fixed, documented, numbered status table, with the decode error offset available to the host. A test fails if a core error kind is added without a number.
+4. A shared fixture (input document, edit script, expected output) exercises text with multi-byte characters, marks, a block language and direction, and an extension attribute.
+5. A Blood program that depends on the core package loads the fixture input from a file, applies the edit script, saves, and the saved bytes equal the expected output. It is built and run on macOS arm64.
+6. The bridge built for `wasm32` loads, edits and saves the fixture from a Node script, and the saved bytes equal the same expected output. The same script checks the failure statuses a host is most likely to hit.
+7. The bridge built as a native shared library on macOS arm64 passes the same fixture from a C program, including the trap-record check after every call.
+8. One command per target reproduces each proof from a clean checkout and exits non-zero on any mismatch. Build artifacts are not committed.
+9. Bridge unit tests cover every export and every status. `blood test`, `blood test --release`, `blood check` and `blood lint` pass for the whole workspace, and `docs/` describes the ABI.
+
+**Implementation summary.** Astra implemented the item with no change to the core. `bridge/` (package `bloodyrich_bridge`, `caps: []`) exports eight functions: version query, load, insert text, add mark, remove mark, save length, save and free. Documents live in shared `std.hot` boxes behind `u64` handles. `bridge/status.blood` is the one source of the status table (1 for success and 2 to 6 for the bridge, with 0 reserved, 100 to 124 for decode kinds, 200 to 204 for edit errors), mapped through exhaustive matches. `proof/desktop/` is a Blood program that loads, edits and saves a file through the core. `proof/fixture/` holds the shared input, expected output and edit script. `proof/wasm.mjs` and `proof/native.c` are the host harnesses, and `proof/run.sh <target>` builds into the ignored `dist/` and runs each proof.
+
+**Testing and verification.** Fable's final run on 2026-12-31 (macOS arm64, Blood 0.0.26, Xcode clang, Homebrew LLD 23.1.8, Node 26.13.0, Bun 1.4.4), every command with exit code 0:
+
+| Check | Result |
+| --- | --- |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test` from the root, from `bridge/` and from `proof/desktop/` | 91 of 91 passed each time |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test --release` | 91 of 91 passed |
+| `blood test --fuzz 45s` | all five properties passed (11,080, 3,766, 1,917, 1,105 and 203 cases) |
+| `blood check`, `blood lint` | ok, 0 findings |
+| `git diff --check`, `git diff --exit-code -- core/` | clean; the core is unchanged |
+| `proof/run.sh desktop` | `PASS desktop macOS/arm64 release` |
+| `proof/run.sh node`, and again with `BLOOD_WASM_LD` unset | `PASS node wasm32-unknown-unknown on macOS/arm64 release` |
+| `proof/run.sh bun` | `PASS bun wasm32-unknown-unknown on macOS/arm64 release` |
+| `proof/run.sh native` | `PASS native macOS/arm64 release` |
+| `proof/run.sh native-asan` | `PASS native-asan macOS/arm64 release+asan` |
+| `proof/run.sh header-check` | `PASS header-check macOS/arm64 awk` |
+| Fable's injected bugs (scratch copy) | 8 of 8 caught by the default run, and an unchanged copy passes: save length off by one; invalid UTF-8 accepted; the bold number mapped to italic; two statuses sharing a number; the decode offset not written; the result of free inverted; the desktop mark range one byte short; mark edit errors swallowed |
+
+What these proofs show and do not show: the desktop program and the native library ran on macOS arm64 only, and the Wasm module ran in Node and Bun on the same machine. No Linux, Windows, browser, iOS or Android run exists yet; those belong to P1-03b.
+
+Behavior to test mapping:
+
+| Behavior | Tests and proofs |
+| --- | --- |
+| Status numbers are fixed, and success is never zero | `proof ABI 1 pins every status and mark number`, `no status shares the number reserved for a call that did not complete`; `proof/native.c` checks that a refused call returns the reserved zero with a trap code |
+| Decode failures report a status and offset and publish nothing | `load returns every decode status and byte offset without publishing a handle`, `exported load preserves a live handle on decode failure`, `refused publication leaves the handle untouched` |
+| Edits through handles match the core, and refused edits change nothing | `exports apply the fixture edits`, `exports validate even empty edits and reject errors atomically`, `each mark can be added and removed on a later block`, `bridge operations match the core after each step` (fuzzed), `bridge handles match the core after each step` |
+| Handles: unknown, stale, freed, reused | `exports reject unknown and stale handles on every operation`, `many live handles retain independent edits across slot reuse` |
+| Saving writes complete bytes or nothing | `save writes only complete canonical bytes and leaves spare capacity alone`, both step properties |
+| The desktop program saves the exact fixture, exits 1 on every failure and never touches the output then | `the core derives the exact expected fixture from the input`, `the program saves exactly the expected fixture`, `every failure exits 1 and leaves the output alone`, `proof/run.sh desktop` |
+| One fixture, identical bytes on every target | `proof/run.sh desktop`, `node`, `bun`, `native`, `native-asan` |
+| Pointer-contract violations are detected by the host | `proof/native.c` (null output, null text with a length, a wrapping length, overlapping outputs), `proof/wasm.mjs` (the same as exceptions, plus a `Number` for a 64-bit argument) |
+| The C header carries every constant | `proof/run.sh header-check` |
+
+Across the item, the seats injected 15 (Astra), 20 and 20 (Neon, two rounds), 8 (Opus) and 8 (Fable) bugs. All bridge and desktop bugs are caught in the final tree. Two of Neon's round 2 script bugs were not: constants emitted after the header guard, now caught by `header-check`, and the runner overriding a caller's `BLOOD_WASM_LD`, which no target checks.
+
+**Review outcome.**
+
+Round 1 (Neon): `CHANGES REQUIRED`. Neon re-ran every check with exit code 0 (88 tests in dev and release, `blood check`, `blood lint`, a 30 second fuzz run, and all five proof targets), confirmed that corrupting the expected output fails all five targets, and found no memory-safety defect in a hostile C and JavaScript audit of the boundary under release and AddressSanitizer builds. 19 of Neon's 20 injected bugs were caught. Scores were 8 for requirements completeness, maintainability and test completeness, and 9 or 10 elsewhere.
+
+| ID | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| F-01 | Low | `proof/run.sh` always defaults `BLOOD_WASM_LD` to an Apple Silicon Homebrew path, which breaks hosts where `wasm-ld` is only on `PATH`. | Accepted. Remediation. |
+| F-02 | Low | `proof/header.awk` silently drops a constant declared `pub const` or bare `const`. | Accepted. Remediation. |
+| F-03 | Low | Criterion 2 said no input reaches a trap, which is false for pointer-contract violations; the Wasm trap behaviour is thinly documented and untested. | Accepted. Fable reworded criterion 2 above; documentation and harness go to remediation. |
+| F-04 | Low | Fixture tests use paths relative to the working directory and fail when `blood test` runs from a member directory. | Accepted. Remediation. |
+| F-05 | Low | The desktop program's error exits and its promise not to overwrite output on failure are untested (the surviving injected bug). | Accepted. Remediation. |
+| F-06 | Suggestion | Let the property test also draw invalid UTF-8, invalid marks and short save buffers. | Accepted. Remediation. |
+| F-07 | Suggestion | Success is `0`, and a native Blood library also returns `0` when it refuses a call. Neon suggested deciding in Phase 4. | Accepted now, not deferred. This was Fable's own instruction to the implementer and it is cheaper to correct before any host is written against it. Success becomes non-zero and `0` is reserved (ADR-017 amended). |
+
+Round 1 remediation (Opus): all seven findings resolved; the suite grew from 88 to 91 tests. Success is now status 1 and `0` is reserved as `CALL_NOT_COMPLETED`, with the bridge's own errors at 2 to 6. The runner no longer forces a linker path. `header.awk` accepts `priv`, `pub` or bare constants and refuses any other shape, with a `header-check` target. Fixture tests find the workspace root from any member directory. The desktop logic moved into `run(args)`, tested in memory across ten failure cases with and without an existing output file. The property tests also draw invalid UTF-8, invalid mark numbers and short buffers against literal statuses. Both hosts provoke pointer-contract violations.
+
+Opus also measured two Wasm limits: every trap leaks stack space in the instance (one instance failed every later call after about 7,260 traps), and a trap while a document is borrowed (reachable with a text pointer past the end of memory) leaves that handle refusing every call, including free.
+
+Fable change after remediation: `docs/bridge.md` first said the instance still works after a trap and then listed those limits. It now gives one rule: treat a Wasm trap as a host bug, replace the instance and reload from the last saved bytes.
+
+Round 2 (fresh Neon): `APPROVED`. All nine criteria pass and F-01 to F-07 are closed. Scores: 10 in eight dimensions; 9 in architecture and design, maintainability, test completeness, performance and regression risk. Neon reproduced both Wasm limits (failure at trap 7,265 in Node and Bun), found no leak across 50,000 native traps under AddressSanitizer, and showed that a native trap inside a borrow would also leave the handle stuck, though no valid input reaches one today. Neon agreed that replacing the instance is the right rule and that hardening belongs to P4-01. 18 of 20 new mutants were caught, including every bridge and desktop one.
+
+| ID | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| F-08 | Suggestion | `header-check` did not verify that constants land inside the include guard, or that a missing or repeated guard is refused. | Accepted. Fable fixed it after approval; the surviving mutant now fails `header-check`. |
+| F-09 | Suggestion | A trap inside a `std.hot` borrow leaves the handle unusable on Wasm and native. | Accepted for P4-01, no code now. The host rule above covers it for the proof ABI. |
+
+Neon's second surviving mutant (the runner overriding a caller's `BLOOD_WASM_LD`) has no automated check. Fable left it: Neon confirmed the behaviour by hand, and a test would need a fake linker for a three-line convenience.
+
+**Outstanding issues.** None for this item. Carried forward:
+
+- P1-03b: the Wasm build holds at most 1,023 live handles before `HANDLE_UNAVAILABLE`, where the native build held more than 20,000. `proof/wasm.mjs` uses Node-only APIs, so the browser proof needs its own loader around shared logic. `proof/run.sh` and `proof/native.c` assume macOS library naming and `pthread`. Native hosts that call from several threads must pair `blood_thread_enter()` with `blood_thread_leave()` on each.
+- P4-01: decide whether the bridge reads and validates host bytes before borrowing a document, so a bad pointer cannot strand a handle; state what a native host does after an internal trap; decide whether the Wasm handle limit and the per-trap stack leak need a runtime change or a documented host rule; saving encodes the document twice (length, then copy).

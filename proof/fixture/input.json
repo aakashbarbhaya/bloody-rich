@@ -1,0 +1,13 @@
+{
+  "format": "bloodyrich",
+  "version": 1,
+  "attrs": {"lang":"fr","app.meta":{"tags":["été",{"z":true,"a":null}],"level":2}},
+  "blocks": [
+    {"id":"title","kind":"paragraph","content":[
+      {"text":"Café🌍é","marks":["bold"]},
+      {"text":" fin","marks":["italic"]}
+    ]},
+    {"id":"gap","kind":"paragraph"},
+    {"id":"greeting","kind":"paragraph","attrs":{"lang":"ar","dir":"rtl"},"content":[{"text":"مرحبا"}]}
+  ]
+}

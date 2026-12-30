@@ -1,0 +1,147 @@
+namespace bloodyrich_bridge
+
+priv struct Step {
+    action: u64
+    block: u64
+    start: u64
+    end: u64
+    text: str
+    mark: u32
+}
+
+// Bias towards valid edits, keeping interior bytes, inverted ranges and bad indices.
+priv fn draw_step(mut t: std.Tape, doc: bloodyrich.Document) -> Step {
+    let block = if t.pick(8) == 0 { doc.block_count() } else { t.pick(doc.block_count()) }
+    let text = if block < doc.block_count() { doc.blocks()[block].to_text() } else { "" }
+    let start = t.pick(text.len() + 2)
+    let end = t.pick(text.len() + 2)
+    if t.pick(3) != 0 {
+        start = text.floor_char_boundary(std.num.min(start, text.len()))
+        end = text.floor_char_boundary(std.num.min(end, text.len()))
+        if start > end { std.mem.swap(mut start, mut end) }
+    }
+    Step {
+        action: t.pick(4), block, start, end, text: t.utf8(8),
+        mark: if t.pick(2) == 0 { 1 } else { 2 }
+    }
+}
+
+priv fn direct(mut doc: bloodyrich.Document, s: Step) -> i32 {
+    let mark: bloodyrich.Mark = if s.mark == 1 { .Bold } else { .Italic }
+    let result = match s.action {
+        0 | 1 => try doc.insert_text(s.block, s.start, s.text)
+        2 => try doc.add_mark(s.block, s.start, s.end, mark)
+        _ => try doc.remove_mark(s.block, s.start, s.end, mark)
+    }
+    match result {
+        .Ok(_) => OK
+        .Err(e) => edit_status(e)
+    }
+}
+
+// Requests the bridge refuses before the core sees them. The tests expect
+// literal statuses so the oracle does not depend on the table under test.
+priv enum Refusal {
+    Text(Vec<u8>)
+    Mark(u32)
+    Capacity(u64)
+}
+
+priv fn draw_refusal(mut t: std.Tape, json_len: u64) -> Refusal {
+    match t.pick(3) {
+        0 => {
+            let bytes = std.bytes.of_str(t.utf8(4))
+            // A stray byte, an overlong slash, a surrogate and a cut-off scalar.
+            let bad: Vec<u8> = match t.pick(4) {
+                0 => [0xff]
+                1 => [0xc0, 0xaf]
+                2 => [0xed, 0xa0, 0x80]
+                _ => [0xe4, 0xb8]
+            }
+            for b in bad { bytes.push(b) }
+            for b in std.bytes.of_str(t.utf8(4)) { bytes.push(b) }
+            .Text(bytes)
+        }
+        1 => .Mark(match t.pick(3) { 0 => 0, 1 => 3, _ => std.u32.MAX })
+        _ => .Capacity(t.pick(json_len))
+    }
+}
+
+// std.hot needs native execution. Exercise the same edit and copy functions in
+// the VM for --fuzz and exercise the exported handle path on native seeds below.
+test "bridge operations match the core after each step" (seed: u64, mut t: std.Tape) {
+    let expected = bloodyrich.decode(SAMPLE)?
+    let doc = bloodyrich.decode(SAMPLE)?
+    for _ in 0..24 {
+        let s = draw_step(mut t, expected)
+        if t.pick(4) == 0 {
+            match draw_refusal(mut t, bloodyrich.encode(expected).len()) {
+                .Text(bytes) => assert insert(mut doc, s.block, s.start, bytes) == 3
+                .Mark(code) => assert change_mark(mut doc, s.block, s.start, s.end, code, s.action == 2) == 4
+                .Capacity(size) => {
+                    let out = Vec.filled<u8>(size, 171)
+                    let written: u64 = 97
+                    assert save(bloodyrich.encode(doc), mut out.view_of_mut(), mut written) == 5
+                    assert written == 97
+                    assert out == Vec.filled<u8>(size, 171)
+                }
+            }
+        } else {
+            let status = if s.action < 2 {
+                insert(mut doc, s.block, s.start, s.text)
+            } else {
+                change_mark(mut doc, s.block, s.start, s.end, s.mark, s.action == 2)
+            }
+            assert status == direct(mut expected, s)
+        }
+        // A refused step leaves `expected` alone, so this also proves it changed nothing.
+        let bytes = std.bytes.of_str(bloodyrich.encode(expected))
+        let out = Vec.filled<u8>(bytes.len(), 0)
+        let written: u64 = 0
+        assert save(bloodyrich.encode(doc), mut out.view_of_mut(), mut written) == OK
+        assert written == bytes.len()
+        assert out == bytes
+    }
+}
+
+// Keep this test unparameterized so a workspace-wide --fuzz run selects
+// only VM-compatible properties. Each native run still uses 32 fresh tapes.
+test "bridge handles match the core after each step" {
+    for seed in 0..32 {
+        let t = std.tape.fresh(seed)
+        let expected = bloodyrich.decode(SAMPLE)?
+        let h = open_sample()
+        for _ in 0..64 {
+            let s = draw_step(mut t, expected)
+            if t.pick(4) == 0 {
+                match draw_refusal(mut t, bloodyrich.encode(expected).len()) {
+                    .Text(bytes) => assert insert_text(h, s.block, s.start, bytes) == 3
+                    .Mark(code) => {
+                        let status = if s.action == 2 {
+                            add_mark(h, s.block, s.start, s.end, code)
+                        } else {
+                            remove_mark(h, s.block, s.start, s.end, code)
+                        }
+                        assert status == 4
+                    }
+                    .Capacity(size) => {
+                        let out = Vec.filled<u8>(size, 171)
+                        let written: u64 = 97
+                        assert save_json(h, mut out.view_of_mut(), mut written) == 5
+                        assert written == 97
+                        assert out == Vec.filled<u8>(size, 171)
+                    }
+                }
+            } else {
+                let status = match s.action {
+                    0 | 1 => insert_text(h, s.block, s.start, s.text)
+                    2 => add_mark(h, s.block, s.start, s.end, s.mark)
+                    _ => remove_mark(h, s.block, s.start, s.end, s.mark)
+                }
+                assert status == direct(mut expected, s)
+            }
+            assert_saved(h, bloodyrich.encode(expected))
+        }
+        assert free_document(h) == OK
+    }
+}

@@ -2,7 +2,9 @@
 
 Decisions cited as ADR-001 onward are recorded in the [decision log](../IMPLEMENTATION_PROGRESS.md#architectural-decision-log).
 
-The [workspace](../workspace.blood) pins Blood 0.0.26. Its only member is [bloodyrich](../core/package.blood). Platform bridges will live in separate members (ADR-001). The core and its tests declare empty capability lists. The core has no dependencies, FFI, or host service requirements (ADR-002).
+The [workspace](../workspace.blood) pins Blood 0.0.26. It has three members (ADR-001). Both [bloodyrich_bridge](../bridge/package.blood) and [bloodyrich_desktop](../proof/desktop/package.blood) depend directly on [bloodyrich](../core/package.blood). The core and its tests declare empty capability lists. The core has no dependencies, FFI, or host service requirements (ADR-002).
+
+Only the [proof bridge](bridge.md) declares FFI. It holds documents in shared boxes and exports the same byte and handle interface to C and Wasm (ADR-017). The Blood desktop proof calls the core without crossing that interface (ADR-007). All three hosts run one [fixture](../proof/fixture/README.md) and compare the saved bytes (ADR-018).
 
 ## Document boundary
 

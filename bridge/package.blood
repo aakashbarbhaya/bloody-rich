@@ -1,0 +1,7 @@
+Package {
+    name: "bloodyrich_bridge"
+    deps: [Dep { name: "bloodyrich", source: .Path { path: "../core" } }]
+    caps: []
+    test_caps: [.Fs]
+    ffi: Ffi { symbols: ["bloodyrich_*"] }
+}

@@ -1,0 +1,175 @@
+namespace bloodyrich_bridge
+
+// Tests run in the directory `blood test` was called from.
+priv fn fixture(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = ""
+    for _ in 0..8 {
+        if std.sys.Fs.exists("${root}workspace.blood")? { break }
+        root.push("../")
+    }
+    std.sys.Fs.read("${root}proof/fixture/$name.json")?
+}
+
+test "exports apply the fixture edits" {
+    provide { std.sys.SystemFs } {
+        let input = fixture("input")?
+        let expected = fixture("expected")?
+        let version: u32 = 0
+        assert abi_version(mut version) == 1
+        assert version == 1
+        let h: u64 = 0
+        let offset: u64 = 99
+        assert load_json(input, mut h, mut offset) == 1
+        assert h != 0
+        assert offset == 99
+        assert insert_text(h, 0, 5, "中") == 1
+        assert add_mark(h, 0, 3, 12, 2) == 1
+        assert remove_mark(h, 0, 8, 12, 1) == 1
+        let n: u64 = 0
+        assert save_length(h, mut n) == 1
+        assert n == expected.len()
+        let out = Vec.filled<u8>(n, 0)
+        let written: u64 = 0
+        assert save_json(h, mut out.view_of_mut(), mut written) == 1
+        assert written == n
+        assert out == expected
+        assert free_document(h) == 1
+    }
+}
+
+priv const SAMPLE: str = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"é🌍"}]},{"id":"b","kind":"paragraph"}]}"#
+
+priv fn open_sample() -> u64 needs { std.r#test.Asserts } {
+    let h: u64 = 0
+    let offset: u64 = 123
+    assert load(SAMPLE, mut h, mut offset) == OK
+    assert offset == 123
+    assert h != 0
+    h
+}
+
+priv fn assert_saved(h: u64, expected: str) needs { std.r#test.Asserts } {
+    let n: u64 = 0
+    assert encoded_len(h, mut n) == OK
+    assert n == expected.len()
+    let out = Vec.filled<u8>(n, 0)
+    let written: u64 = 0
+    assert save_into(h, mut out.view_of_mut(), mut written) == OK
+    assert written == n
+    assert out == std.bytes.of_str(expected)
+}
+
+test "exports validate even empty edits and reject errors atomically" {
+    let h = open_sample()
+    assert insert_text(h, 0, 2, "") == OK
+    assert insert_text(h, 1, 0, "") == OK
+    assert insert_text(h, 0, 1, "") == EDIT_NOT_SCALAR_BOUNDARY
+    assert insert_text(h, 1, 1, "") == EDIT_OFFSET_OUT_OF_RANGE
+    assert insert_text(h, std.u64.MAX, 0, "") == EDIT_BLOCK_OUT_OF_RANGE
+    assert insert_text(h, 0, 0, b"ok\xc0\xaf") == INVALID_UTF8
+    assert insert_text(h, 0, std.u64.MAX, b"\xff") == INVALID_UTF8
+    assert add_mark(h, 0, 0, 2, 0) == INVALID_MARK
+    assert remove_mark(h, 2, 0, 2, std.u32.MAX) == INVALID_MARK
+    assert add_mark(h, 0, 0, 2, 3) == INVALID_MARK
+    assert add_mark(h, 0, 2, 2, 1) == OK
+    assert remove_mark(h, 0, 4, 4, 2) == EDIT_NOT_SCALAR_BOUNDARY
+    assert add_mark(h, 0, 0, 5, 1) == EDIT_NOT_SCALAR_BOUNDARY
+    assert add_mark(h, 0, 7, 2, 1) == EDIT_INVERTED_RANGE
+    assert remove_mark(h, 0, 0, std.u64.MAX, 1) == EDIT_OFFSET_OUT_OF_RANGE
+    assert remove_mark(h, 2, 0, 0, 2) == EDIT_BLOCK_OUT_OF_RANGE
+    assert_saved(h, SAMPLE)
+    assert free_document(h) == OK
+}
+
+test "save writes only complete canonical bytes and leaves spare capacity alone" {
+    let h = open_sample()
+    let n = SAMPLE.len()
+    let written: u64 = 97
+    for size in [n - 1, 1, 0] {
+        let out = Vec.filled<u8>(size, 171)
+        assert save_json(h, mut out.view_of_mut(), mut written) == BUFFER_TOO_SMALL
+        assert written == 97
+        assert out == Vec.filled<u8>(size, 171)
+    }
+    for size in [n, n + 31] {
+        let out = Vec.filled<u8>(size, 171)
+        written = 97
+        assert save_json(h, mut out.view_of_mut(), mut written) == OK
+        assert written == n
+        assert out.view_of()[..n].eq(std.bytes.of_str(SAMPLE))
+        for i in n..size { assert out[i] == 171 }
+    }
+    assert free_document(h) == OK
+}
+
+test "exports reject unknown and stale handles on every operation" {
+    let stale = open_sample()
+    assert free_document(stale) == OK
+    let live = open_sample()
+    assert live != stale
+    for bad in [stale, 0, std.u64.MAX, stale] {
+        let n: u64 = 43
+        let out: [u8; 2] = [19, 42]
+        assert insert_text(bad, 0, 0, "x") == INVALID_HANDLE
+        assert insert_text(bad, 0, 0, b"\xff") == INVALID_HANDLE
+        assert add_mark(bad, 0, 0, 2, 1) == INVALID_HANDLE
+        assert remove_mark(bad, 0, 0, 2, 2) == INVALID_HANDLE
+        assert add_mark(bad, 0, 0, 2, 0) == INVALID_HANDLE
+        assert save_length(bad, mut n) == INVALID_HANDLE
+        assert n == 43
+        assert save_json(bad, mut out, mut n) == INVALID_HANDLE
+        assert n == 43
+        assert out[0] == 19 && out[1] == 42
+        assert free_document(bad) == INVALID_HANDLE
+    }
+    assert_saved(live, SAMPLE)
+    assert free_document(live) == OK
+}
+
+test "many live handles retain independent edits across slot reuse" {
+    let handles: Vec<u64> = []
+    for i in 0..128 {
+        let h = open_sample()
+        assert insert_text(h, 0, 2, "$i") == OK
+        handles.push(h)
+    }
+    for i in 0..handles.len() {
+        if i % 2 == 0 { assert free_document(handles[i]) == OK }
+    }
+    for i in 0..handles.len() {
+        if i % 2 == 0 {
+            let h = open_sample()
+            assert insert_text(h, 0, 2, "$i") == OK
+            assert free_document(handles[i]) == INVALID_HANDLE
+            handles[i] = h
+        }
+    }
+    for i in 0..handles.len() {
+        assert_saved(handles[i], SAMPLE.replace("é", "é$i"))
+        assert free_document(handles[i]) == OK
+    }
+}
+
+test "exported load preserves a live handle on decode failure" {
+    let h = open_sample()
+    let original = h
+    let offset: u64 = 45
+    assert load_json(b"{\"a\":", mut h, mut offset) == DECODE_MALFORMED_JSON
+    assert h == original
+    assert offset == 5
+    assert_saved(h, SAMPLE)
+    assert free_document(h) == OK
+}
+
+test "each mark can be added and removed on a later block" {
+    let h = open_sample()
+    assert insert_text(h, 1, 0, "a\u{0}b") == OK
+    assert add_mark(h, 1, 0, 3, 1) == OK
+    assert add_mark(h, 1, 0, 3, 2) == OK
+    let gap = r#"{"id":"b","kind":"paragraph"}"#
+    let both = r#"{"id":"b","kind":"paragraph","content":[{"text":"a\u0000b","marks":["bold","italic"]}]}"#
+    assert_saved(h, SAMPLE.replace(gap, both))
+    assert remove_mark(h, 1, 0, 3, 2) == OK
+    assert_saved(h, SAMPLE.replace(gap, both.replace(r#","italic""#, "")))
+    assert free_document(h) == OK
+}

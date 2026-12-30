@@ -1,0 +1,86 @@
+namespace bloodyrich_bridge
+
+// The native build also reads these constants into the C header.
+// Never return this one. A native entry wrapper returns zero when it traps.
+priv const CALL_NOT_COMPLETED: i32 = 0
+priv const OK: i32 = 1
+priv const INVALID_HANDLE: i32 = 2
+priv const INVALID_UTF8: i32 = 3
+priv const INVALID_MARK: i32 = 4
+priv const BUFFER_TOO_SMALL: i32 = 5
+priv const HANDLE_UNAVAILABLE: i32 = 6
+
+priv const DECODE_MALFORMED_JSON: i32 = 100
+priv const DECODE_LONE_SURROGATE: i32 = 101
+priv const DECODE_TRAILING_CONTENT: i32 = 102
+priv const DECODE_WRONG_TYPE: i32 = 103
+priv const DECODE_MISSING_MEMBER: i32 = 104
+priv const DECODE_UNKNOWN_MEMBER: i32 = 105
+priv const DECODE_DUPLICATE_KEY: i32 = 106
+priv const DECODE_WRONG_FORMAT: i32 = 107
+priv const DECODE_INVALID_VERSION: i32 = 108
+priv const DECODE_UNSUPPORTED_VERSION: i32 = 109
+priv const DECODE_INVALID_ID: i32 = 110
+priv const DECODE_DUPLICATE_ID: i32 = 111
+priv const DECODE_EMPTY_OPTIONAL: i32 = 112
+priv const DECODE_UNKNOWN_ATTR: i32 = 113
+priv const DECODE_INVALID_NAME: i32 = 114
+priv const DECODE_INVALID_DIR: i32 = 115
+priv const DECODE_INVALID_LANG: i32 = 116
+priv const DECODE_INVALID_NUMBER: i32 = 117
+priv const DECODE_VALUE_TOO_DEEP: i32 = 118
+priv const DECODE_UNKNOWN_BLOCK: i32 = 119
+priv const DECODE_UNKNOWN_MARK: i32 = 120
+priv const DECODE_DUPLICATE_MARK: i32 = 121
+priv const DECODE_MARK_ORDER: i32 = 122
+priv const DECODE_EMPTY_RUN: i32 = 123
+priv const DECODE_ADJACENT_EQUAL_MARKS: i32 = 124
+
+priv const EDIT_BLOCK_OUT_OF_RANGE: i32 = 200
+priv const EDIT_DUPLICATE_ID: i32 = 201
+priv const EDIT_OFFSET_OUT_OF_RANGE: i32 = 202
+priv const EDIT_NOT_SCALAR_BOUNDARY: i32 = 203
+priv const EDIT_INVERTED_RANGE: i32 = 204
+
+priv const MARK_BOLD: u32 = 1
+priv const MARK_ITALIC: u32 = 2
+
+priv fn decode_status(kind: bloodyrich.DecodeError.Kind) -> i32 {
+    match kind {
+        .MalformedJson => DECODE_MALFORMED_JSON
+        .LoneSurrogate => DECODE_LONE_SURROGATE
+        .TrailingContent => DECODE_TRAILING_CONTENT
+        .WrongType => DECODE_WRONG_TYPE
+        .MissingMember => DECODE_MISSING_MEMBER
+        .UnknownMember => DECODE_UNKNOWN_MEMBER
+        .DuplicateKey => DECODE_DUPLICATE_KEY
+        .WrongFormat => DECODE_WRONG_FORMAT
+        .InvalidVersion => DECODE_INVALID_VERSION
+        .UnsupportedVersion(_) => DECODE_UNSUPPORTED_VERSION
+        .InvalidId => DECODE_INVALID_ID
+        .DuplicateId => DECODE_DUPLICATE_ID
+        .EmptyOptional => DECODE_EMPTY_OPTIONAL
+        .UnknownAttr => DECODE_UNKNOWN_ATTR
+        .InvalidName => DECODE_INVALID_NAME
+        .InvalidDir => DECODE_INVALID_DIR
+        .InvalidLang => DECODE_INVALID_LANG
+        .InvalidNumber => DECODE_INVALID_NUMBER
+        .ValueTooDeep => DECODE_VALUE_TOO_DEEP
+        .UnknownBlock => DECODE_UNKNOWN_BLOCK
+        .UnknownMark => DECODE_UNKNOWN_MARK
+        .DuplicateMark => DECODE_DUPLICATE_MARK
+        .MarkOrder => DECODE_MARK_ORDER
+        .EmptyRun => DECODE_EMPTY_RUN
+        .AdjacentEqualMarks => DECODE_ADJACENT_EQUAL_MARKS
+    }
+}
+
+priv fn edit_status(error: bloodyrich.EditError) -> i32 {
+    match error {
+        .BlockOutOfRange => EDIT_BLOCK_OUT_OF_RANGE
+        .DuplicateId => EDIT_DUPLICATE_ID
+        .OffsetOutOfRange => EDIT_OFFSET_OUT_OF_RANGE
+        .NotScalarBoundary => EDIT_NOT_SCALAR_BOUNDARY
+        .InvertedRange => EDIT_INVERTED_RANGE
+    }
+}

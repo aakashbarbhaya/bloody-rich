@@ -1,0 +1,25 @@
+namespace bloodyrich_bridge
+
+priv fn insert(mut doc: bloodyrich.Document, block: u64, offset: u64, bytes: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return INVALID_UTF8 }
+    doc.insert_text(block, offset, text) catch { e => return edit_status(e) }
+    OK
+}
+
+priv fn change_mark(mut doc: bloodyrich.Document, block: u64, start: u64, end: u64, code: u32, add: bool) -> i32 {
+    let mark: bloodyrich.Mark = if code == MARK_BOLD { .Bold }
+        else if code == MARK_ITALIC { .Italic }
+        else { return INVALID_MARK }
+    if add {
+        doc.add_mark(block, start, end, mark) catch { e => return edit_status(e) }
+    } else {
+        doc.remove_mark(block, start, end, mark) catch { e => return edit_status(e) }
+    }
+    OK
+}
+
+priv fn save(json: str, mut out: [u8], mut written: u64) -> i32 {
+    if out.len() < json.len() { return BUFFER_TOO_SMALL }
+    written = std.slice.copy_bytes(mut out, json)
+    OK
+}
