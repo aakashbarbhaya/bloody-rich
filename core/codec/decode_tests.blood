@@ -207,6 +207,7 @@ test "format precedes version and both precede schema errors" {
 
 test "every envelope error wins over schema errors on either side" {
     let schema: Vec<str> = [
+        r#""attrs":{"dir":"rtl","a.b":1e2}"#, r#""blocks":[{"attrs":{"lang":"EN"}}]"#,
         r#""extra":1"#, r#""blocks":false"#, r#""blocks":[],"blocks":[]"#,
         r#""blocks":[{"id":"bad id","kind":"heading","extra":0,"content":[]},{"id":1,"id":2},0]"#,
         r#""blocks":[{"id":"a","kind":"paragraph"},{"id":"a","content":[{"text":""},{"marks":["code"]},{}]}]"#,
@@ -286,10 +287,10 @@ test "unknown members and names fail without echoing text" {
 }
 
 test "reserved forms and the old runs member are refused" {
-    assert_schema_error(r#"{"format":"bloodyrich","version":1,"blocks":[],"attrs":^{}}"#, .UnknownMember)?
+    assert_schema_error(r#"{"format":"bloodyrich","version":1,"blocks":[],"attrs":^{}}"#, .EmptyOptional)?
     assert_schema_error(r#"{"format":"bloodyrich","version":1,"blocks":[],"ext":^{}}"#, .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","children":^[]}"#), .UnknownMember)?
-    assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","attrs":^{}}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","attrs":^{}}"#), .EmptyOptional)?
     assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","runs":^[]}"#), .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"id":"x","kind":^"app.card"}"#), .UnknownBlock)?
     assert_schema_error(with_runs(r#"{"text":"x","marks":[^"app.link"]}"#), .UnknownMark)?
@@ -401,7 +402,7 @@ test "the first schema error in reading order is reported" {
     assert_schema_error(with_blocks(r#"{"kind":^"heading","extra":1}, 2"#), .UnknownBlock)?
     assert_schema_error(with_runs(r#"{"marks":[^"code","code"],"text":""}"#), .UnknownMark)?
     // Members are checked as they come. The kind is not resolved ahead of them.
-    assert_schema_error(with_blocks(r#"{"attrs":^{},"kind":"app.card"}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"attrs":^{},"kind":"app.card"}"#), .EmptyOptional)?
     assert_schema_error(with_blocks(r#"{"kind":^"app.card","attrs":{}}"#), .UnknownBlock)?
     // An unknown member is refused before its value is looked at.
     assert_schema_error(with_blocks(r#"{"extra":^{"id":"bad id","id":1}}"#), .UnknownMember)?

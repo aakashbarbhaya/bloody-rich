@@ -3,6 +3,7 @@ namespace bloodyrich
 /// Ordered paragraphs. An empty document has zero blocks.
 @derive(Eq)
 pub struct Document {
+    priv attrs: Attributes = Attributes {}
     priv blocks: Vec<Block>
 }
 
@@ -32,6 +33,8 @@ pub fn BlockId.as_str(id: BlockId) -> view str { id.value }
 @derive(Eq)
 pub struct Block {
     priv id: BlockId
+    priv attrs: Attributes = Attributes {}
+    priv dir: Option<Direction> = .None
     priv runs: Vec<Run>
 }
 

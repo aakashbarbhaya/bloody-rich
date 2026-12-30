@@ -55,6 +55,10 @@ test "arbitrary bytes and mutated documents decode safely" (seed: u64, mut t: st
     check_input(t.bytes(128))?
     let doc = paragraph("é☕😀")?
     doc.add_mark(0, 2, 5, .Italic)?
+    if t.bool() {
+        doc.set_language(.Some(Language.from_str("ar")?))
+        doc.set_block_extension(0, ExtensionName.from_str("a.b")?, .Some(Value.map([("v", Value.null())])?))?
+    }
     check_input(mutate(mut t, encode(doc)))?
 }
 
@@ -133,8 +137,9 @@ priv fn put_junk(mut t: std.Tape, mut d: Draft, kind: u64, depth: u64) {
 }
 
 // Rarely write a value of another kind and report true.
+// Nearly every value passes through here, and an early fault hides later ones.
 priv fn put_wrong_type(mut t: std.Tape, mut d: Draft, expected: u64) -> bool {
-    if !rarely(mut t) { return false }
+    if t.pick(80) != 79 { return false }
     note_error(mut d, .WrongType, d.text.len())
     put_junk(mut t, mut d, (expected + 1 + t.pick(5)) % 6, 2)
     true
@@ -191,12 +196,17 @@ priv fn put_marks(mut t: std.Tape, mut d: Draft, marks: u64) {
     let names: Vec<str> = []
     if marks % 2 == 1 { names.push("bold") }
     if marks >= 2 { names.push("italic") }
-    if t.pick(12) == 11 {
-        // Add only names that must be refused, so marks stays the set this run has.
-        let extra: Vec<str> = ["code", "", "Bold"]
-        if marks > 0 { extra.push("bold") }
-        if marks >= 2 { extra.push("italic") }
-        names.push(extra[t.pick(extra.len())].clone())
+    if t.pick(8) == 7 {
+        // Pick the kind of fault first, so each is equally likely where it fits.
+        // All are refused, so marks stays the set this run has.
+        let fault = t.pick(3)
+        if fault == 0 || marks == 0 {
+            names.push(["code", "", "Bold"][t.pick(3)].clone())
+        } else if fault == 1 || marks == 1 {
+            names.push(names[t.pick(names.len())].clone())
+        } else {
+            names = ["italic", "bold"]
+        }
     }
     if names.is_empty() { note_error(mut d, .EmptyOptional, d.text.len()) }
     put_token(mut t, mut d, "[")
@@ -238,14 +248,96 @@ priv fn put_run(mut t: std.Tape, mut d: Draft, marks: u64) {
     put_object_end(mut t, mut d, .Nested, names, required)
 }
 
+// These faults always belong to the schema, including on root attributes
+// named "format" or "version" and inside extension maps with those keys.
+priv fn put_extension(mut t: std.Tape, mut d: Draft) {
+    match t.pick(12) {
+        0 => {
+            put_token(mut t, mut d, "[".repeat(32))
+            note_error(mut d, .ValueTooDeep, d.text.len())
+            put_token(mut t, mut d, if t.bool() { "{}" } else { "[]" })
+            put_token(mut t, mut d, "]".repeat(32))
+        }
+        1 => {
+            put_token(mut t, mut d, r#"[{"version":0,"format":null,"version":"#)
+            note_error(mut d, .DuplicateKey, d.text.len())
+            put_token(mut t, mut d, "-0}]")
+        }
+        2 | 3 => {
+            put_token(mut t, mut d, r#"{"a":["#)
+            note_error(mut d, .InvalidNumber, d.text.len())
+            put_token(mut t, mut d, ["1.0", "-0", "1e2", "-9007199254740992", "9007199254740992"][t.pick(5)])
+            put_token(mut t, mut d, "]}")
+        }
+        _ => {
+            let values: Vec<str> = [
+                "null", "true", "false", "-9007199254740991", "0", "[]", "{}", r#""☕""#,
+                r#"{"version":2,"format":"other","":[false,true,{},null]}"#,
+            ]
+            put_token(mut t, mut d, values[t.pick(values.len())])
+        }
+    }
+}
+
+priv fn put_attrs(mut t: std.Tape, mut d: Draft, block: bool) {
+    if put_wrong_type(mut t, mut d, 5) { return }
+    let names: Vec<str> = []
+    if t.bool() { names.push("lang") }
+    if block && t.bool() { names.push("dir") }
+    if names.is_empty() || t.bool() { names.push("app.value") }
+    if t.pick(8) == 7 { names.push(names[t.pick(names.len())].clone()) }
+    if t.pick(6) == 5 {
+        let bad: Vec<str> = ["", "format", "version", "A.b", "a..b", ".bad"]
+        if !block { bad.push("dir") }
+        names.push(bad[t.pick(bad.len())].clone())
+    }
+    if t.bool() { names.reverse() }
+    if rarely(mut t) {
+        names.clear()
+        note_error(mut d, .EmptyOptional, d.text.len())
+    }
+    put_token(mut t, mut d, "{")
+    for i in 0..names.len() {
+        if i > 0 { put_token(mut t, mut d, ",") }
+        let name = names[i]
+        put_name(mut t, mut d, name)
+        put_token(mut t, mut d, ":")
+        if names.slice(0, i).contains(name) {
+            note_error(mut d, .DuplicateKey, d.text.len())
+            put_junk(mut t, mut d, t.pick(6), 2)
+        } else if name == "app.value" {
+            put_extension(mut t, mut d)
+        } else if name == "lang" || (block && name == "dir") {
+            if put_wrong_type(mut t, mut d, 3) { continue }
+            if t.pick(6) == 5 {
+                note_error(mut d, if name == "lang" { .InvalidLang } else { .InvalidDir }, d.text.len())
+                put_name(mut t, mut d, ["", "EN", "a--b"][t.pick(3)])
+            } else if name == "lang" {
+                put_name(mut t, mut d, ["en", "x-1", "zh-hans"][t.pick(3)])
+            } else {
+                put_name(mut t, mut d, if t.bool() { "rtl" } else { "ltr" })
+            }
+        } else {
+            note_error(mut d, if name.contains(".") { .InvalidName } else { .UnknownAttr }, d.text.len())
+            put_junk(mut t, mut d, t.pick(6), 2)
+        }
+    }
+    put_token(mut t, mut d, "}")
+}
+
 priv fn put_block(mut t: std.Tape, mut d: Draft, index: u64) {
     if put_wrong_type(mut t, mut d, 5) { return }
     let required: Vec<str> = ["kind", "id"]
     let names = draw_members(mut t, .Nested, required)
+    if t.bool() { add_optional(mut t, mut names, "attrs") }
     if t.pick(4) != 0 { add_optional(mut t, mut names, "content") }
     put_token(mut t, mut d, "{")
     for i in 0..names.len() {
-        if !put_key(mut t, mut d, .Nested, names, i, ["kind", "id", "content"]) { continue }
+        if !put_key(mut t, mut d, .Nested, names, i, ["kind", "id", "content", "attrs"]) { continue }
+        if names[i] == "attrs" {
+            put_attrs(mut t, mut d, true)
+            continue
+        }
         if names[i] == "id" {
             if put_wrong_type(mut t, mut d, 3) { continue }
             // A valid prefix always has IDs b0 through b(index - 1).
@@ -260,7 +352,7 @@ priv fn put_block(mut t: std.Tape, mut d: Draft, index: u64) {
             }
         } else if names[i] == "kind" {
             if put_wrong_type(mut t, mut d, 3) { continue }
-            let kind = if rarely(mut t) { "heading" } else { "paragraph" }
+            let kind = if t.pick(20) == 19 { "heading" } else { "paragraph" }
             if kind == "heading" { note_error(mut d, .UnknownBlock, d.text.len()) }
             put_name(mut t, mut d, kind)
         } else if !put_wrong_type(mut t, mut d, 4) {
@@ -270,7 +362,7 @@ priv fn put_block(mut t: std.Tape, mut d: Draft, index: u64) {
             let last: u64 = 4
             for j in 0..count {
                 if j > 0 { put_token(mut t, mut d, ",") }
-                let marks = if last == 4 { t.pick(4) } else if rarely(mut t) { last } else { (last + 1 + t.pick(3)) % 4 }
+                let marks = if last == 4 { t.pick(4) } else if t.pick(16) == 15 { last } else { (last + 1 + t.pick(3)) % 4 }
                 let at = d.text.len()
                 put_run(mut t, mut d, marks)
                 if marks == last { note_error(mut d, .AdjacentEqualMarks, at) }
@@ -283,7 +375,7 @@ priv fn put_block(mut t: std.Tape, mut d: Draft, index: u64) {
 }
 
 priv fn put_version(mut t: std.Tape, mut d: Draft) {
-    match t.pick(12) {
+    match t.pick(24) {
         0 => {
             note_root_error(mut d, "version", .WrongType)
             put_token(mut t, mut d, ["null", "\"1\"", "[]"][t.pick(3)])
@@ -307,14 +399,19 @@ priv fn draw_document(mut t: std.Tape) -> Draft {
     if put_wrong_type(mut t, mut d, 5) { return d }
     let required: Vec<str> = ["blocks", "format", "version"]
     let names = draw_members(mut t, .Root, required)
+    if t.bool() { add_optional(mut t, mut names, "attrs") }
     put_token(mut t, mut d, "{")
     for i in 0..names.len() {
-        if !put_key(mut t, mut d, .Root, names, i, required) { continue }
+        if !put_key(mut t, mut d, .Root, names, i, ["blocks", "format", "version", "attrs"]) { continue }
+        if names[i] == "attrs" {
+            put_attrs(mut t, mut d, false)
+            continue
+        }
         if names[i] == "format" {
             if rarely(mut t) {
                 note_root_error(mut d, "format", .WrongType)
                 put_token(mut t, mut d, "false")
-            } else if t.pick(8) == 0 {
+            } else if t.pick(16) == 0 {
                 note_root_error(mut d, "format", .WrongFormat)
                 put_name(mut t, mut d, "other")
             } else {

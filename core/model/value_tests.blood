@@ -1,0 +1,120 @@
+namespace bloodyrich
+
+test "values expose every payload and compare by ordered contents" {
+    let items = Value.list([Value.null(), Value.boolean(true), Value.integer(-4)?, Value.string("")])?
+    let map = Value.map([("z", items.clone()), ("", Value.boolean(false))])?
+    assert map == Value.map([("", Value.boolean(false)), ("z", items.clone())])?
+    assert map != Value.map([("", Value.boolean(true)), ("z", items.clone())])?
+    let .Map(entries) = map.view() else { fail NotFound {} }
+    assert entries.len() == 2
+    assert entries[0].0 == "" && entries[0].1.view() is .Bool(false)
+    assert entries[1].0 == "z" && entries[1].1 == items
+    let .List(values) = entries[1].1.view() else { fail NotFound {} }
+    assert values.len() == 4
+    assert values[0].view() is .Null
+    assert values[1].view() is .Bool(true)
+    assert values[2].view() is .Integer(-4)
+    assert values[3].view() is .String("")
+    assert (try Value.map([("z", items.clone()), ("", Value.null()), ("z", Value.null())])).err() == .Some(.DuplicateKey)
+}
+
+test "map lookup finds every key and none of its neighbors" {
+    let entries: Vec<(str, Value)> = []
+    for key in ["m", "", "é", "b", "bb"] { entries.push((key.clone(), Value.string("<$key>"))) }
+    let map = Value.map(move entries)?
+    for key in ["", "b", "bb", "m", "é"] {
+        assert map.get_view(key) is .Some(v) && v == Value.string("<$key>")
+    }
+    // Before, between and after the entries, and prefixes and extensions of keys.
+    for key in ["\0", "a", "ba", "bbb", "c", "M", "mm", "z", "\u{e8}", "ê", "😀"] { assert map.get_view(key).is_none() }
+    assert Value.map([])?.get_view("").is_none()
+    let others = [Value.null(), Value.boolean(true), Value.integer(0)?, Value.string("b"), Value.list([map.clone()])?]
+    for value in others { assert value.get_view("b").is_none() && value.get_view("").is_none() }
+    let nested = Value.map([("outer", move map)])?
+    assert nested.get_view("outer") is .Some(inner) && inner.get_view("m") is .Some(v) && v == Value.string("<m>")
+    assert nested.get_view("m").is_none()
+}
+
+test "integer constructors include both safe endpoints only" {
+    let accepted: Vec<i64> = [-9007199254740991, -1, 0, 1, 9007199254740991]
+    for n in accepted {
+        let value = Value.integer(n)?
+        assert value.depth() == 0
+        assert value.view() is .Integer(actual) && actual == n
+    }
+    let refused: Vec<i64> = [std.i64.MIN, -9007199254740992, 9007199254740992, std.i64.MAX]
+    for n in refused { assert (try Value.integer(n)).err() == .Some(.InvalidNumber) }
+}
+
+test "depth counts containers on the longest path including empty leaves" {
+    assert MAX_VALUE_DEPTH == 32
+    assert Value.list([])?.depth() == 1
+    assert Value.map([])?.depth() == 1
+    let v = Value.null()
+    for i in 1..=32 {
+        v = if i % 2 == 1 { Value.list([Value.null(), move v, Value.null()])? }
+            else { Value.map([("b", move v), ("a", Value.null()), ("c", Value.null())])? }
+        assert v.depth() == i
+    }
+    assert (try Value.list([v.clone()])).err() == .Some(.ValueTooDeep)
+    assert (try Value.map([("a", v.clone())])).err() == .Some(.ValueTooDeep)
+    assert (try Value.map([("a", v.clone()), ("a", Value.null())])).err() == .Some(.DuplicateKey)
+}
+
+// Bound fan-out separately from depth. Duplicate keys and unsafe integers
+// exercise rejection even in trials that end with a successful round trip.
+priv fn draw_value(mut t: std.Tape, levels: u64) -> Value needs { std.r#test.Asserts } fails { ValueError } {
+    match t.pick(if levels == 0 { 4 } else { 6 }) {
+        0 => Value.null()
+        1 => Value.boolean(t.bool())
+        2 => {
+            let n = t.pick_any().to_i64()
+            if n < -9007199254740991 || n > 9007199254740991 {
+                assert (try Value.integer(n)).err() == .Some(.InvalidNumber)
+            }
+            Value.integer(t.int_span(-9007199254740991, 9007199254740991))?
+        }
+        3 => Value.string(t.utf8(48))
+        4 => {
+            let items: Vec<Value> = []
+            for _ in 0..t.pick(4) { items.push(draw_value(mut t, levels - 1)?) }
+            Value.list(move items)?
+        }
+        _ => {
+            let entries: Vec<(str, Value)> = []
+            let keys: Vec<str> = []
+            for _ in 0..t.pick(4) {
+                let key = t.utf8(32)
+                if keys.contains(key) { continue }
+                keys.push(key.clone())
+                entries.push((key, draw_value(mut t, levels - 1)?))
+            }
+            if !keys.is_empty() && t.bool() {
+                let copy = entries.clone()
+                copy.push((keys[t.pick(keys.len())].clone(), Value.null()))
+                assert (try Value.map(move copy)).err() == .Some(.DuplicateKey)
+            }
+            Value.map(move entries)?
+        }
+    }
+}
+
+test "constructed extension values round trip with fixed canonical bytes" (seed: u64, mut t: std.Tape) {
+    let value = draw_value(mut t, 4)?
+    if t.pick(4) == 3 {
+        for _ in value.depth()..32 {
+            value = if t.bool() { Value.list([move value])? } else { Value.map([(t.utf8(8), move value)])? }
+        }
+        assert (try Value.list([value.clone()])).err() == .Some(.ValueTooDeep)
+        assert (try Value.map([(t.utf8(8), value.clone())])).err() == .Some(.ValueTooDeep)
+    }
+    let name = ExtensionName.from_str("app.value")?
+    let doc = paragraph("x")?
+    doc.set_extension(name, .Some(value.clone()))
+    doc.set_block_extension(0, name, .Some(move value))?
+    let saved = encode(doc)
+    assert_wire_shape(saved, doc)?
+    let restored = decode(saved)?
+    assert restored == doc
+    assert encode(restored) == saved
+}

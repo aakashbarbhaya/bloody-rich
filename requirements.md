@@ -7,7 +7,7 @@ Phases 1–4: MVP (`P0`) · Phase 5: Rich authoring (`P1`) · Phase 6: Publishin
 ## Phase 1: Blood Core, Schema & Bridge Proof (P0)
 
 - [x] **Headless Blood core** — Create, inspect, edit, and serialize documents in pure Blood `0.0.26` with no UI, browser, JS runtime, network, or DB, passing `blood test`, `blood check`, and `blood lint`.
-- [ ] **Versioned document schema** — Define a versioned format for blocks, text, marks, attributes, text direction, language, stable IDs, and extension data; exclude UI state (focus, selection, toolbar config).
+- [x] **Versioned document schema** — Define a versioned format for blocks, text, marks, attributes, text direction, language, stable IDs, and extension data; exclude UI state (focus, selection, toolbar config).
 - [ ] **Platform bridge proof** — Prove loading, editing, and saving one document on every target: inside a Blood desktop application on macOS, Linux, and Windows, and through a minimal Blood bridge on web (Wasm), iOS, and Android; record supported architectures and build types.
 - [ ] **Safe load validation** — Validate before editing or rendering; reading or selecting must trigger zero writes, and failed loads must never overwrite data with an empty document.
 - [ ] **Schema bounds and load fuzzing** — Enforce limits on document size, nesting depth, duplicate IDs, invalid spans, and cycles with typed errors; fuzz load, validation, and serialization with zero crashes.

@@ -91,6 +91,10 @@ Decisions are mirrored in [docs/architecture.md](docs/architecture.md). Toolchai
 | ADR-010 | The envelope carries `format` and an integer `version`. The reader resolves both before reading the shape, whatever the member order, and reports an unsupported version as its own error class. Version 1 is unreleased and may gain vocabulary until the MVP release. | P1-07 must tell an unsupported version from unknown nodes in a known version. A newer document must never be reported as an unknown member. | P1-02a |
 | ADR-011 | Block IDs are opaque validated tokens (1 to 64 characters of `A-Z`, `a-z`, `0-9`, `_`, `-`), unique within a document and supplied by the caller of a model edit. Generating them belongs to the editor layer in Phase 2, seeded by the host. The stored format holds no document ID or revision. | The core is pure and has no entropy. Document identity and revisions are owned by the host database (P3-01, P3-02), and an embedded ID would go stale when a host copies a row. | P1-02a |
 | ADR-012 | Blocks form a tree: a block may hold inline `content` and child blocks in `children`, and each kind says which it allows. Per-kind data lives in `attrs`. Names defined by the core have no dot; names owned by extensions contain one. `children` and attributed marks are reserved in the specification until a kind or mark needs them. An inline node with `text` is a text run; a future non-text inline node carries `kind` (and optional `attrs`) and no `text`. | Nested lists, quotes, tables and callouts all need nesting. The naming rule keeps future core vocabulary from colliding with extensions and lets a reader classify an unknown name. | P1-02a, P1-02b |
+| ADR-013 | Attributes live in one optional `attrs` object on the document and on each block. A name without a dot is core vocabulary and is validated by the core; a name with a dot is an extension attribute and holds a generic value that the core keeps intact. The separate `ext` member reserved in P1-02a is dropped. | One mechanism serves typed attributes and extension data. The dot already tells a reader which kind a name is, so a second container would only add a second way to store the same thing. | P1-02b |
+| ADR-014 | Extension values are null, booleans, integers from -(2^53 - 1) to 2^53 - 1, strings, lists and maps with unique keys, nested at most 32 containers deep. Fractions and exponents are refused. Map keys are written in ascending byte order. | A JavaScript host reads every JSON number as a double, so only this integer range survives every device exactly, and only an integer has a single spelling. Sorted keys keep equal documents byte-identical. The depth bound keeps every document the model can build readable by its own decoder. | P1-02b |
+| ADR-015 | Text direction is a block attribute `dir` with the values `ltr` and `rtl`. An absent `dir` means the direction follows the block's text. The document has no direction attribute. | One level means one representation: a document default plus a block override would need a third value to say "automatic" and would give two spellings of the same state. A default for new blocks is editor configuration, not content. | P1-02b |
+| ADR-016 | Language is `lang` on the document and on blocks, holding a BCP 47 tag in lowercase whose shape is checked (subtags of 1 to 8 letters or digits joined by hyphens, starting with a letter subtag, at most 64 bytes). A block without `lang` inherits the document's. The registry is not consulted. | Tags are case-insensitive, so lowercase is a valid tag and gives one spelling. Checking the registry would tie stored documents to a table that changes. | P1-02b |
 
 Open question for P1-03: how a React Native app hosts the core on iOS and Android. Candidates are a native library reached through the React Native native-module interface, or the web build inside a web view. Whether the React Native JavaScript engine can run WebAssembly directly must be checked, not assumed.
 
@@ -105,9 +109,9 @@ Acceptance criteria for pending items are the requirement text. They are refined
 | ID | Title | Depends on | Status | Commit |
 | --- | --- | --- | --- | --- |
 | P1-01 | Headless Blood core | — | Completed | `b10d7e8` |
-| P1-02 | Versioned document schema (parent of P1-02a and P1-02b) | P1-01 | In Progress | |
-| P1-02a | Versioned envelope, stable block IDs and format specification | P1-01 | Completed | Recorded with the next commit |
-| P1-02b | Attributes, direction, language and extension data | P1-02a | Pending | |
+| P1-02 | Versioned document schema (parent of P1-02a and P1-02b) | P1-01 | Completed | See P1-02a and P1-02b |
+| P1-02a | Versioned envelope, stable block IDs and format specification | P1-01 | Completed | `1f51ac0` |
+| P1-02b | Attributes, direction, language and extension data | P1-02a | Completed | Recorded with the next commit |
 | P1-03 | Platform bridge proof | P1-02 | Pending | |
 | P1-04 | Safe load validation | P1-02 | Pending | |
 | P1-05 | Schema bounds and load fuzzing | P1-04 | Pending | |
@@ -331,3 +335,78 @@ Round 2 (fresh Neon): `APPROVED`. All nine acceptance criteria pass and all six 
 Fable applied F-07 and F-08 after approval as test-only and documentation-only changes. Neon did not re-review them; Fable confirmed the new test fails when its expectation is wrong.
 
 **Outstanding issues.** None for this item. Carried forward: the boundary between a malformed token and trailing content follows the standard library's JSON parser and is pinned by a test, so a toolchain upgrade that moves it needs review. `BlockId` derives only `Eq`; ordering or hashing can be added without a breaking change if a later item needs IDs as map keys.
+
+### P1-02b — Attributes, direction, language and extension data
+
+**Requirement (parent P1-02).** Define a versioned format for blocks, text, marks, attributes, text direction, language, stable IDs, and extension data; exclude UI state (focus, selection, toolbar config).
+
+**Scope.** The second half of P1-02. Adds the `attrs` object to the document and to blocks, the core attributes `dir` and `lang`, extension attributes, and the generic value model they hold (ADR-013 to ADR-016). Attributed marks, inline language spans, child blocks, new kinds and marks, preserving unknown core vocabulary (P1-06), registering and validating extensions (P1-08) and size limits (P1-05) stay out.
+
+**Acceptance criteria.**
+
+1. `encode` writes an optional `attrs` object after `version` on the document and after `kind` on a block, with names in ascending byte order, and omits it when empty. `decode` refuses an empty `attrs`.
+2. A block's `dir` is `ltr` or `rtl`; absent means automatic. Any other value, and `dir` on the document, is a typed error.
+3. `lang` is accepted on the document and on blocks when it matches the documented tag shape in lowercase. Anything else is a typed error.
+4. A name with a dot is an extension attribute when it matches the documented grammar. Its value is kept intact through decode, encode and every edit. An unknown name without a dot is refused.
+5. Values follow ADR-014. Every violation (fraction, exponent, out-of-range integer, duplicate key, too deep) is a typed error with an exact offset. No document the public API can build encodes to bytes that `decode` refuses.
+6. The public API reads and changes every attribute through validated, sealed types. Another package cannot construct an invalid language, extension name or value. Failed edits leave the document unchanged, with a documented error order.
+7. `docs/format.md` specifies all of the above with byte-exact examples, and every rule in it is exercised by a test.
+8. The wire-shape test, the edit-sequence property and the decoder contract property cover attributes and values. Mutation checks are reported.
+9. `blood test`, `blood test --release`, fuzzing, `blood check`, `blood lint` and `git diff --check` pass. `docs/` matches the code.
+
+**Implementation summary.** Astra implemented the item; Opus reshaped part of the public API in remediation. Sealed types `Direction`, `Language`, `ExtensionName` and `Value` live in `core/model/attributes.blood` and `core/model/value.blood`. The document and blocks expose their language (`Option<view Language>`), direction (blocks only) and extension attributes, with setters where `.None` clears and `.Some(Value.null())` stores an explicit null. A value is inspected through `Value.view`, which lends a `Value.View` of borrowed strings and slices, and `Value.get_view` looks up a map key. Extension entries and map entries are kept as sorted vectors and each value caches its depth. `core/codec/attributes.blood` reads `attrs` with the name checked before uniqueness and the value last, and bounds recursion by the depth limit. The encoder merges the core names into the sorted extension names as it writes.
+
+**Testing and verification.** Final verification by Fable on 2026-12-31, after the last change:
+
+| Check | Result |
+| --- | --- |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test` | exit 0, 75 of 75 passed |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test --release` | exit 0, 75 of 75 passed |
+| `blood test --fuzz 45s` | exit 0; 13,420, 1,734, 195 and 4,517 guided cases across the four properties |
+| `blood check` | `ok: check` |
+| `blood lint` | 0 findings |
+| `git diff --check` | clean |
+| Fable's injected bugs (scratch copy) | 8 of 8 caught by the default run: a valid 64-byte language tag refused; the 3-byte name `a.b` refused; a duplicate `lang` accepted; decoded booleans inverted; `set_language` ignored; document attributes never written; the depth bound at 31; the depth bound at 33 |
+
+Behavior to test mapping:
+
+| Behavior | Tests |
+| --- | --- |
+| `attrs` position, order and omission | `format examples preserve a right-to-left paragraph and nested extension data`, `attribute and map order uses unescaped UTF-8 bytes across all names`, `long attribute names and map keys retain order across tree splits`, wire-shape check inside the edit-sequence property |
+| Direction | `only a block accepts direction and only the two lowercase strings`, `attribute names and strings may be spelled with escapes` |
+| Language | `language checks every ASCII byte and both subtag and whole tag lengths`, `effective language is the block's override, else the document's, else none`, `a block language equal to the document's stays explicit` |
+| Extension names and lookup | `extension names check every ASCII byte and require nonempty segments`, `extension lookup replacement and removal follow canonical order` |
+| Value model | `integer constructors include both safe endpoints only`, `extension numbers require plain safe integers and reject negative zero`, `depth counts containers on the longest path including empty leaves`, `both owners accept 32 containers and refuse the opening of the 33rd`, `values expose every payload and compare by ordered contents`, `map lookup finds every key and none of its neighbors`, `constructed extension values round trip with fixed canonical bytes` |
+| Decode errors and precedence | `attribute errors point to values after unescaping at both levels`, `attribute members follow schema order including repeated attrs and unsupported kinds`, `schema errors are reported exactly and only for well-formed JSON` |
+| Edits keep attributes and fail atomically | `attribute edits distinguish absent overrides and explicit null`, `attribute edits in a middle or last block change that block alone`, `nested extensions and overrides stay with their paragraph through every edit`, `bad block attribute indices leave all data unchanged`, `each stored override participates in equality even when it matches the default`, `edit sequences match IDs, text, marks and canonical JSON after each step` |
+
+Across the item, the seats injected 22 (Astra), 28 and 26 (Neon, two rounds), 8 kinds re-created by Opus and 8 (Fable) bugs. Every one is caught by the default run in the final tree.
+
+**Review outcome.**
+
+Round 1 (Neon): `CHANGES REQUIRED`. No functional defect found. Eight of nine acceptance criteria passed; criterion 7 failed on two specification rules without a deterministic test. Scores were 8 to 10, with 8 in idiomatic Blood, ownership, unit test quality and test completeness. Neon's own checks passed: 71 tests in dev and release, a 60-second fuzz run, 2,000 release seeds for each of four properties, `blood check`, `blood lint`, cross-package sealing probes, and release timings of 7 to 8 ms to decode 10,000 adversarial attributes or map keys. Of 28 new mutants, 27 were caught (3 only by seeded properties) and 1 survived. Neon agreed with ADR-013 to ADR-016 and judged that P1-02a and P1-02b together satisfy the parent requirement.
+
+| Finding | Severity | Summary | Disposition |
+| --- | --- | --- | --- |
+| F-01 | Medium | `Document.language` and `Block.language` return `view Option<Language>`, so a caller cannot forward the tag as a borrowed string (`view_escapes`). | Accepted. Opus. |
+| F-02 | Low | An escaped `ltr` is untested; a mutant comparing it by raw bytes survives. | Accepted. Opus. |
+| F-03 | Low | No deterministic test that a block language equal to the document's is kept, or that block attribute edits reach a block other than the first. | Accepted. Opus. |
+| F-04 | Suggestion | `Value.Data` exposes `Vec` in a public enum, tying the API to the storage. | Accepted. Opus. |
+| F-05 | Suggestion | The decoder contract generator no longer reaches `MarkOrder`; document attribute edits never run on an empty document in the edit-sequence property. | Accepted. Opus. |
+| F-06 | Suggestion | When child blocks arrive, block nesting plus the 32-container value bound must fit the 128-container syntax limit. | Accepted. No code now; carried forward to P1-05. |
+| F-07 | Low | Raised by Fable: the error structs `InvalidLang` and `InvalidName` do not follow the `InvalidBlockId` pattern. | Accepted. Opus renames them to `InvalidLanguage` and `InvalidExtensionName`. |
+| F-08 | Low | Raised by Fable: the specification does not say that future core attribute values come from the same value model, which P1-06 needs to preserve unknown ones. | Accepted. Opus. |
+
+Round 1 remediation (Opus): all findings resolved. The suite grew from 71 to 75 tests. The language accessors now return `Option<view Language>`, so a caller in another package can forward the tag without copying. The value's storage is private; `Value.view` lends a `Value.View` of borrowed strings and slices in place of `Value.Data`. The error structs are `InvalidLanguage` and `InvalidExtensionName`. New deterministic tests cover an escaped `ltr`, a block language equal to the document's, attribute edits on the middle and last of three blocks, the lone names `.` and `..`, and a duplicate key at the depth limit. The decoder contract generator reaches every non-syntax error kind at least 23 times in 2,000 seeds. The specification states that future core attribute values use the same value model.
+
+Fable change after remediation: Opus added a borrowing map lookup named `Value.get`. Blood's naming guide reserves `get` for a lookup that fails and clones and `get_view` for one that borrows and returns an option, so it is `Value.get_view`.
+
+Round 2 (fresh Neon): `APPROVED`. All nine acceptance criteria pass, all round 1 findings are resolved, and Neon judged that P1-02a and P1-02b together satisfy the parent requirement. Scores: 10 in eleven dimensions, 9 in architecture and design and in performance. 26 of 26 mutants caught by deterministic tests, including the round 1 survivor. Neon re-measured the generator (every non-syntax error kind at least 23 times in 2,000 seeds), confirmed sealing with 19 negative cross-package probes, and agreed with the `Value.get_view` rename.
+
+| Finding | Severity | Summary | Disposition |
+| --- | --- | --- | --- |
+| F-09 | Suggestion | `docs/architecture.md` said the value's storage can change without breaking callers, but `Value.View` commits lists and maps to contiguous slices. | Accepted. Fable narrowed the sentence. |
+
+Fable applied F-09 after approval as a documentation-only change.
+
+**Outstanding issues.** Carried forward to P1-05: once blocks can nest, `4 + 2 × block depth + 32` JSON containers must stay within the 128-container syntax limit, or a document the model can build would be refused on load.

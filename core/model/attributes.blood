@@ -1,0 +1,157 @@
+namespace bloodyrich
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Ltr, Rtl }
+
+@derive(Eq)
+pub struct Language {
+    priv value: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct InvalidLanguage {}
+
+/// Lowercase tag shape only. The first subtag contains letters only.
+pub fn Language.from_str(value: str) -> Language fails { InvalidLanguage } {
+    if value.len() > 64 { fail InvalidLanguage {} }
+    let first = true
+    let length: u64 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '-' {
+            if length == 0 { fail InvalidLanguage {} }
+            first = false
+            length = 0
+            continue
+        }
+        if !std.text.is_ascii_lower(c) && (first || !std.text.is_ascii_digit(c)) { fail InvalidLanguage {} }
+        length += 1
+        if length > 8 { fail InvalidLanguage {} }
+    }
+    if length == 0 { fail InvalidLanguage {} }
+    Language { value: value.clone() }
+}
+
+pub fn Language.as_str(lang: Language) -> view str { lang.value }
+
+@derive(Eq, Ord)
+pub struct ExtensionName {
+    priv value: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct InvalidExtensionName {}
+
+/// At least two nonempty dot-separated segments, at most 64 bytes in all.
+pub fn ExtensionName.from_str(value: str) -> ExtensionName fails { InvalidExtensionName } {
+    if value.len() < 3 || value.len() > 64 || !value.contains(".") { fail InvalidExtensionName {} }
+    let after_dot = true
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '.' {
+            if after_dot { fail InvalidExtensionName {} }
+            after_dot = true
+        } else {
+            if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '_' && c != '-' { fail InvalidExtensionName {} }
+            after_dot = false
+        }
+    }
+    if after_dot { fail InvalidExtensionName {} }
+    ExtensionName { value: value.clone() }
+}
+
+pub fn ExtensionName.as_str(name: ExtensionName) -> view str { name.value }
+
+@derive(Eq)
+priv struct Attributes {
+    lang: Option<Language> = .None
+    extensions: Vec<(ExtensionName, Value)> = []
+}
+
+pub fn Document.language(doc: Document) -> Option<view Language> from { doc } { language_of(doc.attrs) }
+
+/// The explicit override. None inherits the document language.
+pub fn Block.language(block: Block) -> Option<view Language> from { block } { language_of(block.attrs) }
+
+// Lend the tag, not the option that stores it, so callers can pass it on.
+priv fn language_of(attrs: Attributes) -> Option<view Language> from { attrs } {
+    match attrs.lang {
+        .Some(lang) => .Some(lang)
+        .None => .None
+    }
+}
+
+/// None follows the block's text.
+pub fn Block.direction(block: Block) -> Option<Direction> { block.dir }
+
+/// Extension attributes in ascending name order.
+pub fn Document.extensions(doc: Document) -> [(ExtensionName, Value)] { doc.attrs.extensions.view_of() }
+
+/// Extension attributes in ascending name order.
+pub fn Block.extensions(block: Block) -> [(ExtensionName, Value)] { block.attrs.extensions.view_of() }
+
+priv fn extension_index(attrs: Attributes, name: ExtensionName) -> u64 {
+    attrs.extensions.view_of().partition_point { entry => entry.0 < name }
+}
+
+priv fn lookup_extension(attrs: Attributes, name: ExtensionName) -> Option<view Value> from { attrs } {
+    let i = extension_index(attrs, name)
+    if i < attrs.extensions.len() && attrs.extensions[i].0 == name { return .Some(attrs.extensions[i].1) }
+    .None
+}
+
+pub fn Document.extension(doc: Document, name: ExtensionName) -> Option<view Value> from { doc } {
+    lookup_extension(doc.attrs, name)
+}
+
+pub fn Block.extension(block: Block, name: ExtensionName) -> Option<view Value> from { block } {
+    lookup_extension(block.attrs, name)
+}
+
+pub fn Document.set_language(mut doc: Document, move lang: Option<Language>) {
+    doc.attrs.lang = move lang
+}
+
+/// None removes the entry. Some(Value.null()) stores an explicit null.
+pub fn Document.set_extension(mut doc: Document, name: ExtensionName, move value: Option<Value>) {
+    set_extension(mut doc.attrs, name, move value)
+}
+
+pub fn Document.set_block_direction(mut doc: Document, index: u64, dir: Option<Direction>) fails { EditError } {
+    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    set_direction(mut doc.blocks[index], dir)
+}
+
+priv fn set_direction(mut block: Block, dir: Option<Direction>) { block.dir = dir }
+
+pub fn Document.set_block_language(mut doc: Document, index: u64, move lang: Option<Language>) fails { EditError } {
+    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    set_language(mut doc.blocks[index], move lang)
+}
+
+priv fn set_language(mut block: Block, move lang: Option<Language>) { block.attrs.lang = move lang }
+
+pub fn Document.set_block_extension(mut doc: Document, index: u64, name: ExtensionName, move value: Option<Value>) fails { EditError } {
+    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    set_block_extension(mut doc.blocks[index], name, move value)
+}
+
+priv fn set_block_extension(mut block: Block, name: ExtensionName, move value: Option<Value>) {
+    set_extension(mut block.attrs, name, move value)
+}
+
+priv fn set_extension(mut attrs: Attributes, name: ExtensionName, move value: Option<Value>) {
+    let i = extension_index(attrs, name)
+    let found = i < attrs.extensions.len() && attrs.extensions[i].0 == name
+    let .Some(item) = move value else {
+        if found { let _ = attrs.extensions.try_remove(i) }
+        return
+    }
+    if found {
+        attrs.extensions[i].1 = move item
+    } else {
+        // partition_point always returns a valid insertion index.
+        let inserted = try attrs.extensions.insert(i, (name.clone(), move item))
+        assert inserted.is_ok()
+    }
+}

@@ -14,6 +14,7 @@ priv fn assert_normalized(doc: Document) needs { std.r#test.Asserts } {
 // Reference paragraph: one flag per mark for every byte, and no notion of runs.
 priv struct ModelBlock {
     id: str
+    attrs: ModelAttrs = ModelAttrs {}
     text: str = ""
     bold: Vec<bool> = []
     italic: Vec<bool> = []
@@ -57,6 +58,8 @@ priv fn assert_matches_model(doc: Document, model: Vec<ModelBlock>) needs { std.
         let block = doc.blocks()[i]
         assert block.id().as_str() == model[i].id
         assert doc.block_index(block.id()) == .Some(i)
+        assert block.direction() == model[i].attrs.dir
+        assert_model_attrs(model[i].attrs, block.language(), block.extensions())
         assert block.to_text() == model[i].text
         let bold: Vec<bool> = []
         let italic: Vec<bool> = []
@@ -78,10 +81,12 @@ priv fn draw_offset(mut t: std.Tape, text: str) -> u64 {
     text.floor_char_boundary(t.pick(text.len() + 1))
 }
 
-priv fn step(mut t: std.Tape, mut doc: Document, mut model: Vec<ModelBlock>, turn: u64) -> bool needs { std.r#test.Asserts } fails { NotFound, InvalidBlockId } {
+priv fn step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs, mut model: Vec<ModelBlock>, turn: u64) -> bool needs { std.r#test.Asserts } fails { NotFound, InvalidBlockId, InvalidLanguage, InvalidExtensionName, ValueError } {
     let n = model.len()
-    let action: u64 = if n == 0 { 0 } else { t.pick(16) }
-    let index = if action == 0 { t.pick(n + 2) } else if t.pick(16) == 0 { n } else { t.pick(n) }
+    // Without blocks, insert one or edit the document's own attributes.
+    let action: u64 = if n == 0 { [0u64, 0, 17, 19][t.pick(4)] } else { t.pick(22) }
+    let index = if action == 0 { t.pick(n + 2) } else if n == 0 || t.pick(16) == 0 { n } else { t.pick(n) }
+    if action >= 16 { return attribute_step(mut t, mut doc, mut root, mut model, index, action)? }
     if action == 0 {
         // The turn suffix guarantees a fresh ID unless we deliberately reuse one.
         let duplicate = n > 0 && t.pick(4) == 0
@@ -145,6 +150,7 @@ priv fn step(mut t: std.Tape, mut doc: Document, mut model: Vec<ModelBlock>, tur
 test "edit sequences match IDs, text, marks and canonical JSON after each step" (seed: u64, mut t: std.Tape) {
     let doc = Document.new()
     let model: Vec<ModelBlock> = []
+    let root = ModelAttrs {}
     for i in 0..t.pick(4) {
         let id = "start-${t.pick(10000)}-$i"
         doc.insert_paragraph(i, BlockId.from_str(id)?)?
@@ -154,9 +160,10 @@ test "edit sequences match IDs, text, marks and canonical JSON after each step" 
     }
     for turn in 0..24 {
         let before = doc.clone()
-        if !step(mut t, mut doc, mut model, turn)? { assert doc == before }
+        if !step(mut t, mut doc, mut root, mut model, turn)? { assert doc == before }
         assert_normalized(doc)
         assert_matches_model(doc, model)
+        assert_model_attrs(root, doc.language(), doc.extensions())
         assert doc.to_plain_text() == std.text.join([block.text.clone() for block in model], "\n")
         let saved = encode(doc)
         assert_wire_shape(saved, doc)?
@@ -164,4 +171,74 @@ test "edit sequences match IDs, text, marks and canonical JSON after each step" 
         assert loaded == doc
         assert encode(loaded) == saved
     }
+}
+
+// Independent reference state. Empty language is absent. Each opaque value is
+// represented here only by its string, without the list that wraps it on wire.
+priv struct ModelAttrs {
+    lang: str = ""
+    dir: Option<Direction> = .None
+    data: Map<str, str> = []
+}
+
+priv fn assert_model_attrs(expected: ModelAttrs, lang: Option<view Language>, extensions: [(ExtensionName, Value)]) needs { std.r#test.Asserts } {
+    if lang is .Some(tag) {
+        assert tag.as_str() == expected.lang
+    } else {
+        assert expected.lang.is_empty()
+    }
+    assert extensions.len() == expected.data.len()
+    for i in 0..extensions.len() {
+        let name = extensions[i].0.as_str()
+        if i > 0 { assert extensions[i - 1].0.as_str() < name }
+        let text = expected.data.get_view(name)
+        assert text.is_some()
+        let value = extensions[i].1
+        assert value.view() is .List(items) && items.len() == 1
+        if text is .Some(s) && value.view() is .List(items) {
+            assert items[0].view() is .String(actual) && actual == s
+        }
+    }
+}
+
+priv fn attribute_step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs, mut model: Vec<ModelBlock>, index: u64, action: u64) -> bool needs { std.r#test.Asserts } fails { InvalidLanguage, InvalidExtensionName, ValueError } {
+    let valid = index < model.len()
+    if action == 16 {
+        let choices: [Option<Direction>; 3] = [.None, .Some(.Ltr), .Some(.Rtl)]
+        let dir = choices[t.pick(3)]
+        let result = try doc.set_block_direction(index, dir)
+        assert result.is_ok() == valid
+        if valid { model[index].attrs.dir = dir }
+        return valid
+    }
+    if action <= 18 {
+        let tag = ["", "en", "ar", "zh-hant", "es-419"][t.pick(5)]
+        let lang: Option<Language> = if tag.is_empty() { .None } else { .Some(Language.from_str(tag)?) }
+        if action == 17 {
+            doc.set_language(move lang)
+            root.lang = tag.clone()
+            return true
+        }
+        let result = try doc.set_block_language(index, move lang)
+        assert result.is_ok() == valid
+        if valid { model[index].attrs.lang = tag.clone() }
+        return valid
+    }
+    let key = ["a.x", "k.x", "z.x"][t.pick(3)]
+    let name = ExtensionName.from_str(key)?
+    let remove = t.pick(3) == 0
+    let text = t.utf8(8)
+    let value: Option<Value> = if remove { .None } else { .Some(Value.list([Value.string(text.clone())])?) }
+    if action == 19 {
+        doc.set_extension(name, move value)
+        if remove { let _ = root.data.remove(key) } else { root.data.insert(key.clone(), move text) }
+        return true
+    }
+    let result = try doc.set_block_extension(index, name, move value)
+    assert result.is_ok() == valid
+    if valid {
+        if remove { let _ = model[index].attrs.data.remove(key) }
+        else { model[index].attrs.data.insert(key.clone(), move text) }
+    }
+    valid
 }

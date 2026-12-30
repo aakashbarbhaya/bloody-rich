@@ -102,7 +102,10 @@ priv fn keys(node: std.json.DocNode) -> Vec<str> {
 priv fn assert_wire_shape(saved: str, doc: Document) needs { std.r#test.Asserts } fails { std.json.Bad, NotFound } {
     let parsed = std.json.Doc.parse(saved)?
     let root = parsed.root()
-    assert keys(root) == ["format", "version", "blocks"]
+    let members: Vec<str> = ["format", "version"]
+    assert_wire_attrs(root, mut members, .None, doc.language(), doc.extensions())?
+    members.push("blocks")
+    assert keys(root) == members
     let .Some(format) = root.get("format") else { fail NotFound {} }
     assert format.as_str() == .Some("bloodyrich")
     let .Some(version) = root.get("version") else { fail NotFound {} }
@@ -116,11 +119,14 @@ priv fn assert_wire_shape(saved: str, doc: Document) needs { std.r#test.Asserts 
         assert id.as_str_bytes() is .Some(value) && value.eq(expected.id().as_str())
         let .Some(kind) = block.get("kind") else { fail NotFound {} }
         assert kind.as_str() == .Some("paragraph")
+        let fields: Vec<str> = ["id", "kind"]
+        assert_wire_attrs(block, mut fields, expected.direction(), expected.language(), expected.extensions())?
         if expected.runs().is_empty() {
-            assert keys(block) == ["id", "kind"]
+            assert keys(block) == fields
             continue
         }
-        assert keys(block) == ["id", "kind", "content"]
+        fields.push("content")
+        assert keys(block) == fields
         let .Some(content) = block.get("content") else { fail NotFound {} }
         assert content.is_array() && content.len() == expected.runs().len()
         for j in 0..expected.runs().len() {
@@ -141,6 +147,132 @@ priv fn assert_wire_shape(saved: str, doc: Document) needs { std.r#test.Asserts 
                     let .Some(mark) = array.at(k) else { fail NotFound {} }
                     assert mark.as_str() == .Some(names[k].clone())
                 }
+            }
+        }
+    }
+}
+
+test "format examples preserve a right-to-left paragraph and nested extension data" {
+    let doc = paragraph("مرحبا")?
+    doc.set_language(.Some(Language.from_str("ar")?))
+    doc.set_block_direction(0, .Some(.Rtl))?
+    let rtl = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"ar"},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"dir":"rtl"},"content":[{"text":"مرحبا"}]}]}"#
+    assert encode(doc) == rtl
+    assert decode(rtl)? == doc
+    assert decode(rtl)?.blocks()[0].language().is_none()
+    let nested = Document.new()
+    let flags = Value.list([Value.boolean(true), Value.null(), Value.map([("z", Value.integer(-2)?), ("a", Value.string(""))])?])?
+    nested.set_extension(ExtensionName.from_str("app.meta")?, .Some(Value.map([("title", Value.string("é")), ("flags", move flags)])?))
+    let example = r#"{"format":"bloodyrich","version":1,"attrs":{"app.meta":{"flags":[true,null,{"a":"","z":-2}],"title":"é"}},"blocks":[]}"#
+    assert encode(nested) == example
+    assert decode(example)? == nested
+    assert_wire_shape(example, nested)?
+}
+
+test "attribute and map order uses unescaped UTF-8 bytes across all names" {
+    let input = r#"{"blocks":[{"attrs":{"lang.z":false,"lang":"en-us","dir.a":null,"dir":"ltr","a.a":[],"k.a":{}},"kind":"paragraph","id":"b1"}],"attrs":{"z.b":0,"lang":"ar","a.b":{"😀":1,"é":2,"a":[{"z":"\u0000\u000a\/","\u0061":false}],"A":3,"\"":4,"":5,"\u0000":6,"":7}},"version":1,"format":"bloodyrich"}"#
+    let expected = r#"{"format":"bloodyrich","version":1,"attrs":{"a.b":{"":5,"\u0000":6,"\"":4,"A":3,"a":[{"a":false,"z":"\u0000\n/"}],"é":2,"":7,"😀":1},"lang":"ar","z.b":0},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"a.a":[],"dir":"ltr","dir.a":null,"k.a":{},"lang":"en-us","lang.z":false}}]}"#
+    let doc = decode(input)?
+    assert encode(doc) == expected
+    assert decode(expected)? == doc
+    assert encode(decode(expected)?) == expected
+    assert_wire_shape(expected, doc)?
+}
+
+test "attribute names and strings may be spelled with escapes" {
+    let plain = r#"{"format":"bloodyrich","version":1,"attrs":{"a.b":{"key":"value"},"lang":"de"},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"a.b":0,"dir":"rtl","lang":"ar"}},{"id":"b2","kind":"paragraph","attrs":{"dir":"ltr"}}]}"#
+    let names: Vec<str> = ["attrs", "a.b", "lang", "de", "dir", "rtl", "ltr", "ar", "key", "value"]
+    let all = plain.clone()
+    for name in names {
+        let one = plain.replace("\"$name\"", "\"${escaped(name)}\"")
+        assert one != plain
+        assert encode(decode(one)?) == plain
+        all = all.replace("\"$name\"", "\"${escaped(name)}\"")
+    }
+    assert encode(decode(all)?) == plain
+}
+
+test "a block language equal to the document's stays explicit" {
+    let doc = paragraph("")?
+    doc.insert_paragraph(1, BlockId.from_str("b2")?)?
+    doc.set_language(.Some(Language.from_str("en")?))
+    doc.set_block_language(0, .Some(Language.from_str("en")?))?
+    let saved = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en"},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"lang":"en"}},{"id":"b2","kind":"paragraph"}]}"#
+    assert encode(doc) == saved
+    let restored = decode(saved)?
+    assert restored == doc
+    assert encode(restored) == saved
+    // Only the block without its own tag follows a change of the document's.
+    restored.set_language(.Some(Language.from_str("de")?))
+    assert restored.blocks()[0].language() is .Some(lang) && lang.as_str() == "en"
+    assert restored.blocks()[1].language().is_none()
+}
+
+test "long attribute names and map keys retain order across tree splits" {
+    let fields: Vec<str> = []
+    for i in 0..128 { fields.push("\"app.long-extension-name-$i\":{\"version\":$i,\"format\":null}") }
+    fields.reverse()
+    let members = std.text.join(fields, ",")
+    let input = with_attrs("{$members}", false)
+    let doc = decode(input)?
+    assert doc.extensions().len() == 128
+    let saved = encode(doc)
+    assert_wire_shape(saved, doc)?
+    assert decode(saved)? == doc
+    let nested = decode(with_value("{$members}", true))?
+    assert_wire_shape(encode(nested), nested)?
+    let duplicate = "{$members,\"app.long-extension-name-0\": ^-0}"
+    assert_schema_error(with_attrs(duplicate, false), .DuplicateKey)?
+    assert_schema_error(with_value(duplicate, true), .DuplicateKey)?
+}
+
+priv fn assert_wire_attrs(node: std.json.DocNode, mut members: Vec<str>, dir: Option<Direction>, lang: Option<view Language>, extensions: [(ExtensionName, Value)]) needs { std.r#test.Asserts } fails { NotFound } {
+    let names = [name.as_str().to_owned() for (name, _) in extensions]
+    if dir.is_some() { names.push("dir") }
+    if lang.is_some() { names.push("lang") }
+    if names.is_empty() {
+        assert node.get("attrs").is_none()
+        return
+    }
+    members.push("attrs")
+    let .Some(attrs) = node.get("attrs") else { fail NotFound {} }
+    names.sort()
+    assert attrs.is_object() && keys(attrs) == names
+    if dir is .Some(direction) {
+        let .Some(value) = attrs.get("dir") else { fail NotFound {} }
+        assert value.as_str() == .Some(if direction is .Ltr { "ltr" } else { "rtl" })
+    }
+    if lang is .Some(tag) {
+        let .Some(value) = attrs.get("lang") else { fail NotFound {} }
+        assert value.as_str_bytes() is .Some(bytes) && bytes.eq(tag.as_str())
+    }
+    for (name, value) in extensions {
+        let .Some(field) = attrs.get(name.as_str()) else { fail NotFound {} }
+        assert_wire_value(field, value)?
+    }
+}
+
+priv fn assert_wire_value(node: std.json.DocNode, value: Value) needs { std.r#test.Asserts } fails { NotFound } {
+    match value.view() {
+        .Null => assert node.is_null()
+        .Bool(flag) => assert node.as_bool() == .Some(flag)
+        .Integer(n) => assert node.raw_bytes().eq("$n")
+        .String(text) => assert node.as_str_bytes() is .Some(bytes) && bytes.eq(text)
+        .List(items) => {
+            assert node.is_array() && node.len() == items.len()
+            for i in 0..items.len() {
+                let .Some(item) = node.at(i) else { fail NotFound {} }
+                assert_wire_value(item, items[i])?
+            }
+        }
+        .Map(entries) => {
+            assert node.is_object() && node.len() == entries.len()
+            let fields = node.fields()
+            for i in 0..entries.len() {
+                let .Some(field) = fields.next(node) else { fail NotFound {} }
+                assert field.key_str() == entries[i].0
+                if i > 0 { assert entries[i - 1].0 < entries[i].0 }
+                assert_wire_value(field.value, entries[i].1)?
             }
         }
     }

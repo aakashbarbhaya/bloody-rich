@@ -15,7 +15,11 @@ namespace bloodyrich
 /// | WrongFormat | the opening quote of the format value |
 /// | InvalidVersion, UnsupportedVersion | the first byte of the number |
 /// | InvalidId, DuplicateId | the opening quote of the invalid or repeated ID |
-/// | EmptyOptional | the opening bracket of the empty content or marks array |
+/// | EmptyOptional | the opening brace of attrs or bracket of content or marks |
+/// | UnknownAttr, InvalidName | the first byte of the attribute's value |
+/// | InvalidDir, InvalidLang | the opening quote of the attribute's value |
+/// | InvalidNumber | the first byte of the extension number |
+/// | ValueTooDeep | the opening bracket or brace of the first excess container |
 /// | UnknownBlock | the opening quote of the kind value |
 /// | UnknownMark, DuplicateMark, MarkOrder | the opening quote of the offending mark |
 /// | EmptyRun | the opening quote of the empty text |
@@ -41,6 +45,12 @@ pub enum DecodeError.Kind {
     InvalidId
     DuplicateId
     EmptyOptional
+    UnknownAttr
+    InvalidName
+    InvalidDir
+    InvalidLang
+    InvalidNumber
+    ValueTooDeep
     UnknownBlock
     UnknownMark
     DuplicateMark
@@ -147,29 +157,40 @@ priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std
     // One O(log n) insertion per bounded ID. Report a repeat immediately,
     // before any later member, without hashing untrusted keys.
     let ids = std.BTreeSet.new<str>()
-    let seen = false
+    let attrs = Attributes {}
+    let have_attrs = false
+    let have_blocks = false
     while p.next_field_key()? is .Some(key) {
         if std.json.key_eq(key, "format") || std.json.key_eq(key, "version") {
             p.skip_value()?
             continue
         }
+        if std.json.key_eq(key, "attrs") {
+            if have_attrs { fail DecodeError { kind: .DuplicateKey, offset: p.offset() } }
+            have_attrs = true
+            let _ = read_attrs(mut p, .Document, mut attrs)?
+            continue
+        }
         if !std.json.key_eq(key, "blocks") { fail DecodeError { kind: .UnknownMember, offset: p.offset() } }
-        if seen { fail DecodeError { kind: .DuplicateKey, offset: p.offset() } }
-        seen = true
+        if have_blocks { fail DecodeError { kind: .DuplicateKey, offset: p.offset() } }
+        have_blocks = true
         expect_kind(p, .Array)?
         p.enter_array()?
         while p.next_elem_kind()?.is_some() {
             blocks.push(read_block(mut p, mut ids)?)
         }
     }
-    if !seen { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
-    Document { blocks }
+    if !have_blocks { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
+    Document { blocks, attrs }
 }
 
 priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>) -> Block fails { DecodeError, std.json.Bad } {
     expect_kind(p, .Object)?
     p.enter_object()?
     let runs: Vec<Run> = []
+    let attrs = Attributes {}
+    let have_attrs = false
+    let dir: Option<Direction> = .None
     let have_kind = false
     let id: Option<BlockId> = .None
     while p.next_field_key()? is .Some(key) {
@@ -188,6 +209,10 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>) -> Block fa
             have_kind = true
             expect_kind(p, .Str)?
             if !std.json.key_eq(p.read_str_raw()?, "paragraph") { fail DecodeError { kind: .UnknownBlock, offset } }
+        } else if std.json.key_eq(key, "attrs") {
+            if have_attrs { fail DecodeError { kind: .DuplicateKey, offset } }
+            have_attrs = true
+            dir = read_attrs(mut p, .Block, mut attrs)?
         } else if std.json.key_eq(key, "content") {
             if !runs.is_empty() { fail DecodeError { kind: .DuplicateKey, offset } }
             expect_kind(p, .Array)?
@@ -208,7 +233,7 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>) -> Block fa
     let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
     if !have_kind { fail missing }
     let .Some(block_id) = move id else { fail missing }
-    Block { id: block_id, runs }
+    Block { id: block_id, runs, attrs, dir }
 }
 
 priv fn read_run(mut p: std.json.Pull) -> Run fails { DecodeError, std.json.Bad } {

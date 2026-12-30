@@ -1,0 +1,103 @@
+namespace bloodyrich
+
+@derive(Copy)
+priv enum AttrOwner { Document, Block }
+
+priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes) -> Option<Direction> fails { DecodeError, std.json.Bad } {
+    let start = p.offset()
+    expect_kind(p, .Object)?
+    p.enter_object()?
+    let dir: Option<Direction> = .None
+    let names = std.BTreeSet.new<ExtensionName>()
+    while p.next_field_key()? is .Some(raw) {
+        let offset = p.offset()
+        let key = std.json.key_str(raw)?
+        if key == "lang" {
+            if attrs.lang.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            expect_kind(p, .Str)?
+            let text = p.read_str()?
+            let lang = Language.from_str(text) catch {
+                InvalidLanguage {} => fail DecodeError { kind: .InvalidLang, offset }
+            }
+            attrs.lang = .Some(lang)
+        } else if key == "dir" && owner is .Block {
+            if dir.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            expect_kind(p, .Str)?
+            let text = p.read_str_raw()?
+            if std.json.key_eq(text, "ltr") {
+                dir = .Some(.Ltr)
+            } else if std.json.key_eq(text, "rtl") {
+                dir = .Some(.Rtl)
+            } else {
+                fail DecodeError { kind: .InvalidDir, offset }
+            }
+        } else {
+            if !key.contains(".") { fail DecodeError { kind: .UnknownAttr, offset } }
+            let name = ExtensionName.from_str(key) catch {
+                InvalidExtensionName {} => fail DecodeError { kind: .InvalidName, offset }
+            }
+            if !names.insert(name.clone()) { fail DecodeError { kind: .DuplicateKey, offset } }
+            attrs.extensions.push((name, read_value(mut p, 0)?))
+        }
+    }
+    if dir.is_none() && attrs.lang.is_none() && attrs.extensions.is_empty() {
+        fail DecodeError { kind: .EmptyOptional, offset: start }
+    }
+    attrs.extensions.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    dir
+}
+
+priv fn read_number(mut p: std.json.Pull) -> Value fails { DecodeError, std.json.Bad } {
+    let invalid = DecodeError { kind: .InvalidNumber, offset: p.offset() }
+    // read_i64 accepts -0 and loses the sign.
+    let token = p.read_raw()?
+    if token.eq(b"-0") { fail invalid }
+    let number = std.json.Pull.new(token)
+    let n = number.read_i64() catch { std.json.Bad { .. } => fail invalid }
+    Value.integer(n) catch { e => fail value_error(e, invalid.offset) }
+}
+
+priv fn read_value(mut p: std.json.Pull, depth: u64) -> Value fails { DecodeError, std.json.Bad } {
+    let offset = p.offset()
+    let kind = p.peek_kind()?
+    // Bound recursion before descending. Scalars are legal at the limit.
+    if depth >= MAX_VALUE_DEPTH && (kind is .Array | .Object) {
+        fail DecodeError { kind: .ValueTooDeep, offset }
+    }
+    match kind {
+        .Null => {
+            p.read_null()?
+            Value.null()
+        }
+        .Bool => Value.boolean(p.read_bool()?)
+        .Number => read_number(mut p)?
+        .Str => Value.string(p.read_str()?)
+        .Array => {
+            p.enter_array()?
+            let items: Vec<Value> = []
+            while p.next_elem_kind()?.is_some() { items.push(read_value(mut p, depth + 1)?) }
+            Value.list(move items) catch { e => fail value_error(e, offset) }
+        }
+        .Object => {
+            p.enter_object()?
+            let entries: Vec<(str, Value)> = []
+            // Waiting for the constructor to sort would let a later error win.
+            let keys = std.BTreeSet.new<str>()
+            while p.next_field_key()? is .Some(raw) {
+                let key = std.json.key_str(raw)?
+                if !keys.insert(key.clone()) { fail DecodeError { kind: .DuplicateKey, offset: p.offset() } }
+                entries.push((key, read_value(mut p, depth + 1)?))
+            }
+            Value.map(move entries) catch { e => fail value_error(e, offset) }
+        }
+    }
+}
+
+priv fn value_error(error: ValueError, offset: u64) -> DecodeError {
+    let kind: DecodeError.Kind = match error {
+        .InvalidNumber => .InvalidNumber
+        .DuplicateKey => .DuplicateKey
+        .ValueTooDeep => .ValueTooDeep
+    }
+    DecodeError { kind, offset }
+}

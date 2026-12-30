@@ -1,0 +1,114 @@
+namespace bloodyrich
+
+priv fn with_attrs(attrs: str, block: bool) -> str {
+    if block { return with_blocks("{\"id\":\"b1\",\"kind\":\"paragraph\",\"attrs\":$attrs}") }
+    "{\"format\":\"bloodyrich\",\"version\":1,\"attrs\":$attrs,\"blocks\":[]}"
+}
+
+priv fn with_value(value: str, block: bool) -> str {
+    with_attrs("{\"app.data\":$value}", block)
+}
+
+test "attribute errors point to values after unescaping at both levels" {
+    let cases: Vec<(str, DecodeError.Kind)> = [
+        ("^{  }", .EmptyOptional), ("^[]", .WrongType), ("^null", .WrongType),
+        (r#"{"":^null}"#, .UnknownAttr), (r#"{"Lang":^false}"#, .UnknownAttr),
+        (r#"{"version":^1}"#, .UnknownAttr), (r#"{"format":^"other"}"#, .UnknownAttr),
+        (r#"{"a.b":true,"lang": ^false}"#, .WrongType),
+        (r#"{"lang":^""}"#, .InvalidLang), (r#"{"lang":^"en_US"}"#, .InvalidLang),
+        (r#"{"lang":^"en--us"}"#, .InvalidLang), (r#"{"lang":^"A"}"#, .InvalidLang),
+        (r#"{"l\u0061ng": ^"\u0045n"}"#, .InvalidLang), (r#"{"lang":^"e2"}"#, .InvalidLang),
+        (r#"{"lang":^"en-123456789"}"#, .InvalidLang),
+        (r#"{".":^null}"#, .InvalidName), (r#"{"..":^null}"#, .InvalidName),
+        (r#"{"\u002e":^1.5,".":0}"#, .InvalidName),
+        (r#"{"\u002ea": ^1e2}"#, .InvalidName), (r#"{"a.b.":^1}"#, .InvalidName),
+        (r#"{"a..b":^null}"#, .InvalidName), (r#"{"A.b":^[]}"#, .InvalidName),
+        (r#"{"app.é": ^false}"#, .InvalidName), (r#"{"app.\u0000": ^0}"#, .InvalidName),
+        (r#"{"lang":"en","l\u0061ng":^1}"#, .DuplicateKey),
+        (r#"{"a.b":null,"a\u002eb": ^-0}"#, .DuplicateKey),
+        (r#"{"a.b":[{"😀":true,"\ud83d\ude00": ^1.0}]}"#, .DuplicateKey),
+        (r#"{"a.b":{"":0,"x":true,"":^{}}}"#, .DuplicateKey),
+        (r#"{"a.b":{"x":1,"\u0078":^2,"x":3}}"#, .DuplicateKey),
+        (r#"{"a.b":{"x":^1e0,"x":2},"bad":0}"#, .InvalidNumber),
+        (r#"{"a.b":[false,{"z":^-0,"a":1e2}]}"#, .InvalidNumber),
+        (r#"{"bad":^1.5,"bad":2,"lang":"EN"}"#, .UnknownAttr),
+        (r#"{"A.b":^1.5,"A.b":2}"#, .InvalidName),
+        (r#"{"lang":^"-a","bad":0}"#, .InvalidLang),
+    ]
+    for (marked, kind) in cases {
+        assert_schema_error(with_attrs(marked, false), kind)?
+        assert_schema_error(with_attrs(marked, true), kind)?
+    }
+    let long = "a.${"x".repeat(63)}"
+    assert_schema_error(with_attrs("{\"$long\":^null}", false), .InvalidName)?
+    let tag = "aa${"-abcdefgh".repeat(7)}"
+    assert_schema_error(with_attrs("{\"lang\":^\"$tag\"}", true), .InvalidLang)?
+}
+
+test "only a block accepts direction and only the two lowercase strings" {
+    let cases: Vec<(str, DecodeError.Kind)> = [
+        (r#"{"dir":^"auto"}"#, .InvalidDir), (r#"{"dir":^"LTR"}"#, .InvalidDir),
+        (r#"{"dir":^""}"#, .InvalidDir), (r#"{"dir":^"rtl "}"#, .InvalidDir),
+        (r#"{"d\u0069r": ^null}"#, .WrongType), (r#"{"dir":^false}"#, .WrongType),
+        (r#"{"dir":^[1]}"#, .WrongType),
+    ]
+    for (marked, kind) in cases {
+        assert_schema_error(with_attrs(marked, true), kind)?
+        assert_schema_error(with_attrs(marked, false), .UnknownAttr)?
+    }
+    assert_schema_error(with_attrs(r#"{"dir":^"rtl"}"#, false), .UnknownAttr)?
+    assert_schema_error(with_attrs(r#"{"dir":"ltr","\u0064ir":^null}"#, true), .DuplicateKey)?
+    assert decode(with_attrs(r#"{"dir":"ltr"}"#, true))?.blocks()[0].direction() == .Some(.Ltr)
+    assert decode(with_attrs(r#"{"dir":"rtl"}"#, true))?.blocks()[0].direction() == .Some(.Rtl)
+}
+
+test "attribute members follow schema order including repeated attrs and unsupported kinds" {
+    assert_schema_error(r#"{"attrs":{"lang":"en"},"format":"bloodyrich","version":1,"\u0061ttrs": ^null,"blocks":[]}"#, .DuplicateKey)?
+    assert_schema_error(with_blocks(r#"{"attrs":{"dir":"ltr"},"attrs":^{},"kind":"paragraph","id":"b"}"#), .DuplicateKey)?
+    assert_schema_error(with_blocks(r#"{"attrs":{"lang":^"EN"},"kind":"app.card"}"#), .InvalidLang)?
+    assert_schema_error(with_blocks(r#"{"kind":^"app.card","attrs":{"lang":"EN"}}"#), .UnknownBlock)?
+    assert_schema_error(with_blocks(r#"{"id":"b","kind":"paragraph","ext":^{}}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"id":"b","kind":"paragraph","app.data":^false}"#), .UnknownMember)?
+    assert_rejected(with_attrs(r#"{"bad":1,"app.data":{^"\ud800":false}}"#, true), .LoneSurrogate)?
+    assert_rejected(with_attrs(r#"{"app.data":^"\udfff"}"#, false), .LoneSurrogate)?
+}
+
+test "extension numbers require plain safe integers and reject negative zero" {
+    let refused: Vec<str> = [
+        "-0", "1.0", "-0.0", "1e2", "0E0", "1E+0", "9e-1", "-9007199254740992",
+        "9007199254740992", "-9223372036854775808", "9223372036854775808", "9".repeat(100),
+    ]
+    let accepted: Vec<str> = ["-9007199254740991", "-1", "0", "1", "9007199254740991"]
+    let scopes = [true, false]
+    for block in scopes {
+        for token in refused { assert_schema_error(with_value(" ^$token  ", block), .InvalidNumber)? }
+        for token in accepted {
+            let expected = with_value(token, block)
+            assert encode(decode(with_value(" $token \n", block))?) == expected
+        }
+    }
+}
+
+test "both owners accept 32 containers and refuse the opening of the 33rd" {
+    let scopes = [false, true]
+    let wrappers = [("[", "]"), ("{\"v\":", "}")]
+    for block in scopes {
+        for (open, close) in wrappers {
+            let prefix = open.repeat(32)
+            let suffix = close.repeat(32)
+            let saved = with_value("${prefix}null$suffix", block)
+            let doc = decode(saved)?
+            assert encode(doc) == saved
+            assert decode(encode(doc))? == doc
+            assert_schema_error(with_value("$prefix ^[]$suffix", block), .ValueTooDeep)?
+            assert_schema_error(with_value("$prefix ^{\"x\":1e2}$suffix", block), .ValueTooDeep)?
+            // In a map that is the 32nd container, a repeated key comes before
+            // the depth of its value.
+            let outer = open.repeat(31)
+            let rest = close.repeat(31)
+            assert_schema_error(with_value("$outer{\"x\":0,\"x\":^[]}$rest", block), .DuplicateKey)?
+            assert_schema_error(with_value("$outer{\"x\":0,\"\\u0078\":^{}}$rest", block), .DuplicateKey)?
+            assert_schema_error(with_value("$outer{\"x\":0,\"y\":^[]}$rest", block), .ValueTooDeep)?
+        }
+    }
+}
