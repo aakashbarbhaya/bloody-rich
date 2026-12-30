@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bridge proof</title>
+<script type="module">
+  async function bytes(path) {
+    const response = await fetch(path);
+    if (!response.ok) throw new Error(`${path} returned ${response.status}`);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
+  let result;
+  try {
+    const { checkBridge } = await import('./wasm.mjs');
+    await checkBridge(await bytes('bloodyrich.wasm'), await bytes('input.json'), await bytes('expected.json'));
+    result = 'PASS';
+  } catch (error) {
+    result = `FAIL ${error}\n${error?.stack ?? ''}`;
+  }
+  await fetch('result', { method: 'POST', body: result });
+</script>

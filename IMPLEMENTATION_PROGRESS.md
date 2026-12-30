@@ -97,8 +97,9 @@ Decisions are mirrored in [docs/architecture.md](docs/architecture.md). Toolchai
 | ADR-016 | Language is `lang` on the document and on blocks, holding a BCP 47 tag in lowercase whose shape is checked (subtags of 1 to 8 letters or digits joined by hyphens, starting with a letter subtag, at most 64 bytes). A block without `lang` inherits the document's. The registry is not consulted. | Tags are case-insensitive, so lowercase is a valid tag and gives one spelling. Checking the registry would tie stored documents to a table that changes. | P1-02b |
 | ADR-017 | The C ABI lives in its own workspace member, `bridge/` (package `bloodyrich_bridge`), the only package that declares `ffi`. Every exported symbol starts with `bloodyrich_`. A document is an opaque `u64` handle. Text and JSON cross the boundary as UTF-8 bytes with a length, in buffers the caller owns; saving is two calls (ask the length, then copy). Every call returns an `i32` status from a fixed numbered table in which success is non-zero and `0` is never returned: a native Blood library returns `0` when its entry wrapper refuses a call, so `0` can only mean the call did not complete. No Blood memory, pointer or enum layout is visible to the host. | The core stays pure (ADR-002). Caller-owned buffers work the same on native targets and in Wasm linear memory, and leave no question about who frees what. Numbered statuses survive the core adding or reordering error kinds. | P1-03a |
 | ADR-018 | The P1-03 ABI is a proof surface: load, a text insertion, a mark edit, save, free and a version query. It reports `bloodyrich_abi_version()` and is not stable until Phase 4 designs the full bridge. Every target runs the same fixture (one input document, one fixed edit script, one expected output) and must produce identical bytes. | P1-03 has to show that one document survives every target, not design the final API. One fixture turns "works on each platform" into "byte-identical on all platforms", which is the product's core promise. | P1-03a, P1-03b |
+| ADR-019 | A React Native app hosts the core as a native library behind a native module: a static library on iOS and a shared library on Android, both exporting the bridge ABI. The npm package uses WebAssembly on the web and in JavaScript desktop apps, and the native library on React Native. Running the Wasm build inside React Native's JavaScript engine is not relied on. | React Native's engine (Hermes) has long had no `WebAssembly` global. Reports from 2026 say newer versions are gaining it, but nothing here has measured it on a device, and an app cannot choose its users' engine version. The native route works on every version and is the one P1-03b proves on the iOS simulator and the Android emulator. Phase 4 may measure Wasm in the engine as an alternative. | P1-03b, Phase 4 |
 
-Open question for P1-03: how a React Native app hosts the core on iOS and Android. Candidates are a native library reached through the React Native native-module interface, or the web build inside a web view. Whether the React Native JavaScript engine can run WebAssembly directly must be checked, not assumed.
+The open question from ADR-007 (how a React Native app hosts the core) is settled by ADR-019. Whether the React Native JavaScript engine can run WebAssembly directly remains unmeasured and is not assumed.
 
 ## Work items
 
@@ -114,9 +115,9 @@ Acceptance criteria for pending items are the requirement text. They are refined
 | P1-02 | Versioned document schema (parent of P1-02a and P1-02b) | P1-01 | Completed | See P1-02a and P1-02b |
 | P1-02a | Versioned envelope, stable block IDs and format specification | P1-01 | Completed | `1f51ac0` |
 | P1-02b | Attributes, direction, language and extension data | P1-02a | Completed | `7a44706` |
-| P1-03 | Platform bridge proof (parent of P1-03a and P1-03b) | P1-02 | In Progress | |
-| P1-03a | Bridge ABI, shared fixture, Blood desktop proof on macOS and Wasm proof in Node | P1-02 | Completed | recorded with the next commit |
-| P1-03b | Remaining targets (Linux, Windows, browser, iOS, Android), platform matrix and React Native hosting decision | P1-03a | Pending | |
+| P1-03 | Platform bridge proof (parent of P1-03a and P1-03b) | P1-02 | Blocked (Windows) | |
+| P1-03a | Bridge ABI, shared fixture, Blood desktop proof on macOS and Wasm proof in Node | P1-02 | Completed | `3170280` |
+| P1-03b | Remaining targets (Linux, Windows, browser, iOS, Android), platform matrix and React Native hosting decision | P1-03a | Completed | recorded with the next commit |
 | P1-04 | Safe load validation | P1-02 | Pending | |
 | P1-05 | Schema bounds and load fuzzing | P1-04 | Pending | |
 | P1-06 | Unknown content preservation | P1-04 | Pending | |
@@ -505,3 +506,93 @@ Neon's second surviving mutant (the runner overriding a caller's `BLOOD_WASM_LD`
 
 - P1-03b: the Wasm build holds at most 1,023 live handles before `HANDLE_UNAVAILABLE`, where the native build held more than 20,000. `proof/wasm.mjs` uses Node-only APIs, so the browser proof needs its own loader around shared logic. `proof/run.sh` and `proof/native.c` assume macOS library naming and `pthread`. Native hosts that call from several threads must pair `blood_thread_enter()` with `blood_thread_leave()` on each.
 - P4-01: decide whether the bridge reads and validates host bytes before borrowing a document, so a bad pointer cannot strand a handle; state what a native host does after an internal trap; decide whether the Wasm handle limit and the per-trap stack leak need a runtime change or a documented host rule; saving encodes the document twice (length, then copy).
+
+### P1-03b — Remaining targets, platform matrix and React Native hosting decision
+
+**Requirement (parent P1-03).** Prove loading, editing, and saving one document on every target: inside a Blood desktop application on macOS, Linux, and Windows, and through a minimal Blood bridge on web (Wasm), iOS, and Android; record supported architectures and build types.
+
+**Scope.** Carry the P1-03a fixture, unchanged, to every remaining target this machine can execute, and record honestly what could not be executed. A target counts as proven only when the fixture ran on it and the saved bytes matched. A build that was never run is recorded as built only.
+
+**Host tooling probed on 2026-12-31.** Docker 29.10.2 runs `linux/arm64` natively and `linux/amd64` under emulation. Blood publishes Linux arm64 and x86-64 toolchains (glibc 2.27+, Clang 16+). Chrome and Firefox are installed. Rosetta 2 is installed. One iOS simulator device (iPhone 17 Pro Max, iOS 26.5) and three arm64 Android virtual devices exist. There is no Windows machine, no Wine, and no physical iOS or Android device.
+
+**Acceptance criteria.**
+
+1. Linux arm64: inside a container with Blood 0.0.26 installed from the official release, the workspace tests pass and the desktop program saves the exact expected bytes. The native library proof also runs there.
+2. Linux x86-64: the same is attempted under emulation. If the toolchain cannot run there, the row is `Blocked` with the exact command and output.
+3. Browser: the Wasm bridge passes the fixture, including the failure statuses and trap checks, in headless Chrome and Firefox. The checks are the same code the Node and Bun proofs run.
+4. iOS simulator arm64: the bridge built as a static library passes the fixture from the C host on a booted simulator.
+5. Android arm64: the bridge built as a shared library passes the fixture from the C host on a running emulator.
+6. macOS x86-64: the desktop program is built for `macos-x64` and run under Rosetta 2, or the row is `Blocked` with the output.
+7. Windows: the build is attempted from this machine and the exact result recorded. With no Windows host the row is `Blocked`, and the parent checkbox stays open.
+8. One command per target reproduces each proof and exits non-zero on any mismatch. The runner works on macOS and Linux. No build output is committed.
+9. `docs/platforms.md` holds the platform matrix: target, architecture, build type, where it ran, the command, the result (`Passed`, `Built only`, `Blocked` or `Unsupported by toolchain`) and tool versions. Nothing is marked `Passed` that was not executed.
+10. The React Native hosting decision is recorded (ADR-019) and reflected in `docs/architecture.md`.
+11. The P1-03a proofs and all workspace checks still pass, and the core is unchanged.
+
+**Implementation summary.** Astra implemented the item without changing the core, the bridge or the fixture. `proof/run.sh` gained the targets `desktop-x64`, `native-x64`, `chrome`, `firefox`, `ios-sim`, `android`, `linux-arm64` and `linux-x64`; native build logic moved to `proof/native.sh` and the header check to `proof/header-check.sh`. The Wasm checks in `proof/wasm.mjs` now use only Web-standard APIs and are shared by a command-line loader (`proof/cli.mjs`) and a browser page (`proof/browser.html`) driven by a dependency-free runner (`proof/browser.mjs`). `proof/linux/Dockerfile` pins the base image by digest and installs Blood 0.0.26 from the official release archive with a pinned SHA-256; `proof/linux/run.sh` sends only the proof sources into a container with no network and runs the tests, the check and the desktop, native and Node proofs there. `docs/platforms.md` holds the matrix.
+
+**Testing and verification.** Fable's final run on 2026-12-31, every command with exit code 0. Tool versions are listed in `docs/platforms.md`.
+
+| Check | Result |
+| --- | --- |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test`, and with `--release` | 91 of 91 passed each |
+| `blood check`, `blood lint`, `git diff --check` | ok, 0 findings, clean |
+| `git diff --exit-code -- core/ bridge/ proof/fixture/input.json proof/fixture/expected.json` | clean; core, bridge and fixture unchanged |
+| `/bin/bash -n` (bash 3.2) on the four shell scripts, `node --check` on the three modules | clean |
+| `proof/run.sh desktop`, `native`, `native-asan` | `PASS` on macOS arm64 |
+| `proof/run.sh desktop-x64`, `native-x64` | `PASS` on macOS x86-64 under Rosetta 2 |
+| `proof/run.sh node`, `bun`, `chrome`, `firefox` | `PASS` for the Wasm module in each |
+| `proof/run.sh header-check` | `PASS` |
+| `proof/run.sh linux-arm64` | `PASS`: machine `aarch64`, Blood 0.0.26, 91 tests, check, desktop, native, native with AddressSanitizer, Node |
+| `proof/run.sh linux-x64` | `PASS`: machine `x86_64` (emulated), the same steps |
+| `proof/run.sh ios-sim` | `PASS` on the iPhone 17 Pro Max simulator, iOS 26.5 |
+| `proof/run.sh android` | `PASS` on an arm64-v8a emulator, API 35 |
+| One byte of the expected output changed (scratch copy) | `FAIL` and exit 1 for `desktop`, `desktop-x64`, `native`, `native-x64`, `native-asan`, `node`, `bun`, `chrome`, `firefox` and `android` |
+| AddressSanitizer flag removed from the library build (scratch copy) | `native-asan` fails: the library is not linked with the sanitizer |
+| `SIGINT` and `SIGTERM` to the browser runner with a hanging stand-in browser | exit 130 and 143, no process and no profile left |
+
+Fable did not repeat the corrupted-output check for `ios-sim` and the two Linux targets; Neon ran it for all of them in both rounds.
+
+Not proven by this item: Windows (no host), Safari (no headless mode), a physical iOS or Android device, Android x86-64 (no toolchain target), the browser and Android proofs started from a Linux host, and any React Native app.
+
+Target to proof mapping:
+
+| Requirement target | Evidence |
+| --- | --- |
+| Blood desktop application on macOS | `desktop` (arm64), `desktop-x64` (x86-64 under Rosetta 2) |
+| Blood desktop application on Linux | `linux-arm64`, `linux-x64` (emulated): workspace tests and the desktop program inside a container |
+| Blood desktop application on Windows | `Blocked`: no Windows host; the cross-link fails for lack of the Windows SDK libraries |
+| Bridge on web (Wasm) | `chrome`, `firefox`, `node`, `bun`, and Node inside both Linux containers |
+| Bridge on iOS | `ios-sim` (static library on the simulator); device library built only |
+| Bridge on Android | `android` (shared library on the emulator) |
+| Supported architectures and build types | `docs/platforms.md` |
+
+**Review outcome.**
+
+Round 1 (Neon): `CHANGES REQUIRED`. Neon re-ran every target from a clean build, booted both devices, and confirmed that every `Passed` row is real: each binary has the claimed architecture and platform, each browser ran the same check module as Node and Bun, the Linux archive hashes match the official release checksums, and every target fails when one byte of the expected output changes. Every non-passing row reproduced as recorded. Ten of eleven criteria passed; criterion 8 failed on F-02 and F-03. Scores were 8 in requirements completeness, error handling, edge case coverage and resource management, and 9 or 10 elsewhere.
+
+| ID | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| F-01 | Low | Interrupting `proof/browser.mjs` leaves the headless browser running and its temporary profile on disk. | Accepted. Remediation. |
+| F-02 | Low | `proof/native.sh` hardcodes the macOS directory of the Android NDK, so the `android` target cannot run from a Linux host. | Accepted. Remediation. |
+| F-03 | Low | The Linux AddressSanitizer row is `Passed` but no command from the workspace root runs it. | Accepted. Remediation adds it to both Linux targets. |
+| F-04 | Suggestion | Linux defaults for the browser binaries; a clearer message when `adb` is missing. | Accepted. Remediation. |
+| F-05 | Low | Raised by Fable from Neon's surviving mutant: `desktop-x64` still printed `PASS … macOS/x86_64` after both the target flag and `arch -x86_64` were removed. A target must verify the architecture it names. | Accepted. Remediation adds an architecture or platform assertion to each cross target. |
+
+Round 1 remediation (Opus): all five findings resolved, and all 14 targets passed again from a clean build. The browser runner now handles `SIGHUP`, `SIGINT` and `SIGTERM`: the browser runs in its own process group, the whole group is stopped, and the runner waits until no process in the group or naming the temporary profile remains before it removes the profile. `proof/run.sh` forwards a signal sent to it alone to the browser runner. The Android compiler path and SDK default follow the host. `native-asan` runs inside both Linux containers. Each cross target checks what it names before running: a thin x86-64 Mach-O for the Rosetta targets, the machine and Blood version inside the container, the simulator platform for iOS, and an AArch64 ELF for Android. Opus also found and fixed a defect the review missed: `proof/run.sh` printed `PASS` when a signal killed it during a build, because the exit trap saw status 0. It now prints `PASS` only after its last line.
+
+Not exercised: the Linux branches for the browser defaults and the Android compiler path were checked with a stubbed `uname`, not on a Linux host. `docs/platforms.md` says so.
+
+Round 2 (fresh Neon): `APPROVED`. All eleven criteria pass and F-01 to F-05 are closed. Scores: 10 in five dimensions and 9 in seven; type safety and ownership not applicable, since no Blood code changed. Neon re-ran all 14 targets, booted both devices, failed every fixture target with one changed byte, re-ran every non-passing row and matched its quoted output, and stressed the signal handling with real Chrome and Firefox, a stand-in that ignores `SIGTERM`, signals in quick succession and a process that cannot be killed (the runner gives up after 7 seconds and still removes the profile). 21 of 22 new mutants were caught.
+
+| ID | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| F-06 | Suggestion | `native-asan` still printed `PASS … release+asan` with the sanitizer flags removed (the surviving mutant). | Accepted. Fable added a check that both the host and the library load the sanitizer runtime; the mutant now fails. |
+| F-07 | Suggestion | A signal arriving before the browser is launched still launched it and then stopped it; a `SIGINT` sent to `proof/run.sh` alone during the first milliseconds of Node's startup is ignored, so the run ends at the timeout (still `FAIL`, nothing leaked). | Accepted in part. Fable added the check before launch. The startup window is left as it is: the outcome is already correct, and closing it means remapping signals in the shell. |
+| F-08 | Suggestion | A browser helper that left the process group waits two seconds for `SIGKILL`; `ios-sim` does not check the architecture as well as the platform. | Accepted in part. Fable sends the first `SIGTERM` to every matching process. The architecture check is declined: the toolchain has only one simulator target, and the linker already rejects a mismatch. |
+
+Fable applied F-06 to F-08 after approval and re-ran every target; these three edits were not re-reviewed.
+
+Neon's opinion on the parent requirement: P1-03 cannot be ticked while Windows is `Blocked`. The cheapest honest way to close it is a GitHub Actions job on a Windows runner that installs the official Blood 0.0.26 Windows release, runs the tests and the desktop proof, and compares the bytes. That needs a push and a workflow, so it waits for the project owner's decision.
+
+**Outstanding issues.** The parent requirement P1-03 stays open because Windows is `Blocked`. Closing it needs a Windows host: either the project owner approves a GitHub Actions job on a Windows runner (a push and a workflow file), or someone runs the tests and the desktop proof on a Windows machine. Carried forward to Phase 4: the browser and Android proofs have not been started from a Linux host, and Safari has not run the Wasm build.

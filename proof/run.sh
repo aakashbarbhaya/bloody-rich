@@ -10,14 +10,21 @@ build=release
 case "$target" in
     desktop|native) ;;
     native-asan) build=release+asan ;;
-    node|bun) platform="wasm32-unknown-unknown on $platform" ;;
+    node|bun|chrome|firefox) platform="wasm32-unknown-unknown on $platform" ;;
+    desktop-x64|native-x64) platform=macOS/x86_64 ;;
+    ios-sim) platform=iOS-simulator/arm64 ;;
+    android) platform=Android/arm64 ;;
+    linux-arm64) platform=Linux/aarch64 ;;
+    linux-x64) platform=Linux/x86_64 ;;
     header-check) build=awk ;;
-    *) echo "Usage: $0 desktop|native|native-asan|node|bun|header-check" >&2; exit 2 ;;
+    *) echo "Usage: $0 desktop|desktop-x64|native|native-x64|native-asan|node|bun|chrome|firefox|ios-sim|android|linux-arm64|linux-x64|header-check" >&2; exit 2 ;;
 esac
 
+finished=
 report() {
     local rc=$?
-    if ((rc == 0)); then
+    # A shell killed by a signal can get here with status 0.
+    if ((rc == 0)) && [[ -n "$finished" ]]; then
         echo "PASS $target $platform $build"
     else
         echo "FAIL $target $platform $build" >&2
@@ -25,40 +32,34 @@ report() {
 }
 trap report EXIT
 
-guard_open='#ifndef BLOODYRICH_H'
-guard_close='#endif /* BLOODYRICH_H */'
-
-# Feed status.blood lines and a generated header (one line per further argument) to header.awk.
-header() {
-    local constants=$1
-    shift
-    printf '%s\n' "$@" > "$out/generated.h"
-    printf '%s\n' "$constants" | awk -f proof/header.awk - "$out/generated.h"
+# Bash does not pass on a signal sent to it alone. Forward it and wait for the child's cleanup.
+forward_signals() {
+    local child= received= rc=0
+    trap 'received=HUP; [[ -z "$child" ]] || kill -HUP "$child" 2>/dev/null || true' HUP
+    trap 'received=INT; [[ -z "$child" ]] || kill -INT "$child" 2>/dev/null || true' INT
+    trap 'received=TERM; [[ -z "$child" ]] || kill -TERM "$child" 2>/dev/null || true' TERM
+    "$@" &
+    child=$!
+    if [[ -n "$received" ]]; then kill -"$received" "$child" 2>/dev/null || true; fi
+    # A trapped signal ends wait early, so wait until the child is gone.
+    wait "$child" || rc=$?
+    while kill -0 "$child" 2>/dev/null; do
+        rc=0
+        wait "$child" || rc=$?
+    done
+    trap - HUP INT TERM
+    if [[ -n "$received" ]] && ((rc == 0)); then rc=$((128 + $(kill -l "$received"))); fi
+    return "$rc"
 }
 
-# The define must sit inside the include guard, not just somewhere in the file.
-accept_constant() {
-    header "$1" "$guard_open" "$guard_close" > "$out/combined.h"
-    if ! awk -v want="$2" -v guard="$guard_close" \
-        '$0 == want { seen = 1 } $0 == guard { inside = seen } END { exit !inside }' "$out/combined.h"; then
-        echo "header.awk did not emit '$2' inside the guard for: $1" >&2
+# A cross-built binary must have the architecture that the PASS line names.
+require_x86_64() {
+    local archs
+    archs=$(lipo -archs "$1")
+    if [[ "$archs" != x86_64 ]]; then
+        echo "$1 is $archs, expected x86_64" >&2
         return 1
     fi
-}
-
-refuse() {
-    if header "$@" > /dev/null 2> "$out/error.txt"; then
-        echo "header.awk accepted: $*" >&2
-        return 1
-    fi
-    if ! [[ -s "$out/error.txt" ]]; then
-        echo "header.awk refused without a message: $*" >&2
-        return 1
-    fi
-}
-
-refuse_constant() {
-    refuse "$1" "$guard_open" "$guard_close"
 }
 
 out="dist/proof/$target"
@@ -66,22 +67,29 @@ mkdir -p "$out"
 input=proof/fixture/input.json
 expected=proof/fixture/expected.json
 case "$target" in
-    desktop)
-        blood build bloodyrich_desktop.main --offline --release -o "$out/desktop"
+    desktop|desktop-x64)
+        flags=(--offline --release)
+        run=("$out/desktop")
+        if [[ "$target" == desktop-x64 ]]; then
+            flags+=(--target macos-x64)
+            run=(arch -x86_64 "$out/desktop")
+        fi
+        blood build bloodyrich_desktop.main "${flags[@]}" -o "$out/desktop"
+        if [[ "$target" == desktop-x64 ]]; then require_x86_64 "$out/desktop"; fi
         rm -f "$out/saved.json"
-        "$out/desktop" "$input" "$out/saved.json"
+        "${run[@]}" "$input" "$out/saved.json"
         cmp "$expected" "$out/saved.json"
         # A refused input must exit 1 and create nothing.
         printf '{"format":' > "$out/bad.json"
         rm -f "$out/refused.json"
         rc=0
-        "$out/desktop" "$out/bad.json" "$out/refused.json" 2> "$out/refused.txt" || rc=$?
+        "${run[@]}" "$out/bad.json" "$out/refused.json" 2> "$out/refused.txt" || rc=$?
         if ((rc != 1)) || [[ -e "$out/refused.json" ]]; then
             echo "Bad input exited $rc or left an output file" >&2
             exit 1
         fi
         ;;
-    node|bun)
+    node|bun|chrome|firefox)
         # Otherwise blood looks for wasm-ld on PATH.
         homebrew_ld=/opt/homebrew/opt/lld/bin/wasm-ld
         if [[ -z "${BLOOD_WASM_LD:-}" && -x "$homebrew_ld" ]]; then
@@ -89,36 +97,20 @@ case "$target" in
         fi
         blood build bloodyrich_bridge --offline --release --target wasm32-unknown-unknown \
             --emit cdylib -o "$out/bloodyrich.wasm"
-        "$target" proof/wasm.mjs "$out/bloodyrich.wasm"
-        ;;
-    native|native-asan)
-        blood_flags=(--offline --release)
-        c_flags=(-std=c11 -O2 -Wall -Wextra -Werror)
-        if [[ "$target" == native-asan ]]; then
-            blood_flags+=(--asan)
-            c_flags+=(-fsanitize=address -fno-omit-frame-pointer)
+        if [[ "$target" == chrome || "$target" == firefox ]]; then
+            forward_signals node proof/browser.mjs "$target" "$out/bloodyrich.wasm"
+        else
+            "$target" proof/cli.mjs "$out/bloodyrich.wasm"
         fi
-        blood build bloodyrich_bridge "${blood_flags[@]}" --emit cdylib \
-            --emit-header "$out/bloodyrich.h" -o "$out/libbloodyrich.dylib"
-        awk -f proof/header.awk bridge/status.blood "$out/bloodyrich.h" > "$out/combined.h"
-        mv "$out/combined.h" "$out/bloodyrich.h"
-        clang "${c_flags[@]}" proof/native.c -I"$out" -L"$out" -lbloodyrich \
-            -Wl,-rpath,@loader_path -o "$out/native"
-        "$out/native" "$input" "$expected"
+        ;;
+    native|native-asan|native-x64|ios-sim|android)
+        bash proof/native.sh "$target" "$out" "$input" "$expected"
+        ;;
+    linux-arm64|linux-x64)
+        bash proof/linux/run.sh "$target" "$out"
         ;;
     header-check)
-        accept_constant 'priv const OK: i32 = 1' '#define BLOODYRICH_OK 1'
-        accept_constant 'pub const OK: i32 = 1' '#define BLOODYRICH_OK 1'
-        accept_constant 'const MARK_BOLD: u32 = 0' '#define BLOODYRICH_MARK_BOLD 0'
-        accept_constant $'// const OLD: str = "x"\npriv const OK: i32 = 1' '#define BLOODYRICH_OK 1'
-        refuse_constant 'priv const OK: i32 = ERROR'
-        refuse_constant 'priv const OK: i32 = 010'
-        refuse_constant 'priv const OK: u64 = 1'
-        refuse_constant 'const OK = 1'
-        refuse_constant 'pub const OK: i32 = 1 + 1'
-        refuse_constant $'priv const OK: i32 = 1\nconst\tBAD'
-        refuse_constant '// no constants at all'
-        refuse 'priv const OK: i32 = 1' "$guard_open"
-        refuse 'priv const OK: i32 = 1' "$guard_open" "$guard_close" "$guard_close"
+        bash proof/header-check.sh "$out"
         ;;
 esac
+finished=1
