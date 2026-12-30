@@ -1,0 +1,18 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+
+.DS_Store
+node_modules/
+dist/
+
+# Local agent tooling
+/.abstack/
+/.agent/
+/.agents/
+/.claude/
