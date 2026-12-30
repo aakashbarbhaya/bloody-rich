@@ -6,8 +6,32 @@ pub struct Document {
     priv blocks: Vec<Block>
 }
 
+/// An opaque, case-sensitive identifier unique within one document.
+@derive(Eq)
+pub struct BlockId {
+    priv value: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct InvalidBlockId {}
+
+/// Accept 1 to 64 ASCII letters, digits, underscores or hyphens.
+pub fn BlockId.from_str(value: str) -> BlockId fails { InvalidBlockId } {
+    if value.is_empty() || value.len() > 64 { fail InvalidBlockId {} }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' {
+            fail InvalidBlockId {}
+        }
+    }
+    BlockId { value: value.clone() }
+}
+
+pub fn BlockId.as_str(id: BlockId) -> view str { id.value }
+
 @derive(Eq)
 pub struct Block {
+    priv id: BlockId
     priv runs: Vec<Run>
 }
 
@@ -57,6 +81,13 @@ pub fn Document.new() -> Document { Document { blocks: [] } }
 pub fn Document.block_count(doc: Document) -> u64 { doc.blocks.len() }
 
 pub fn Document.blocks(doc: Document) -> [Block] { doc.blocks.view_of() }
+
+/// A linear scan avoids maintaining a second index as blocks shift.
+pub fn Document.block_index(doc: Document, id: BlockId) -> Option<u64> {
+    doc.blocks.find_index { block => block.id == id }
+}
+
+pub fn Block.id(block: Block) -> view BlockId { block.id }
 
 pub fn Block.kind(block: Block) -> Block.Kind { PARAGRAPH }
 

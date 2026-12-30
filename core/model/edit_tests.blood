@@ -1,8 +1,8 @@
 namespace bloodyrich
 
-priv fn paragraph(text: str) -> Document fails { EditError } {
+priv fn paragraph(text: str) -> Document fails { EditError, InvalidBlockId } {
     let doc = Document.new()
-    doc.insert_paragraph(0)?
+    doc.insert_paragraph(0, BlockId.from_str("b1")?)?
     doc.insert_text(0, 0, text)?
     doc
 }
@@ -81,7 +81,7 @@ test "deletion across runs retains both partial endpoints" {
 test "empty edits are no-ops at every valid boundary" {
     let doc = paragraph("é☕😀")?
     doc.add_mark(0, 2, 5, .Bold)?
-    doc.insert_paragraph(1)?
+    doc.insert_paragraph(1, BlockId.from_str("b2")?)?
     let before = doc.clone()
     let offsets: Vec<u64> = [0, 2, 5, 9]
     for at in offsets {
@@ -112,7 +112,8 @@ test "invalid indices and inverted or oversized ranges fail atomically" {
     let doc = paragraph("abc")?
     doc.add_mark(0, 0, 3, .Bold)?
     let before = doc.clone()
-    assert (try doc.insert_paragraph(2)).err() == .Some(.BlockOutOfRange)
+    let id = BlockId.from_str("new")?
+    assert (try doc.insert_paragraph(2, id)).err() == .Some(.BlockOutOfRange)
     assert doc == before
     assert (try doc.remove_block(1)).err() == .Some(.BlockOutOfRange)
     assert doc == before
@@ -174,7 +175,7 @@ priv fn assert_block(block: Block, runs: Vec<(str, bool, bool)>) needs { std.r#t
 test "edits in a middle block change that block alone" {
     let doc = Document.new()
     for i in 0..3 {
-        doc.insert_paragraph(i)?
+        doc.insert_paragraph(i, BlockId.from_str("b$i")?)?
         doc.insert_text(i, 0, "aé☕b")?
         doc.add_mark(i, 1, 3, .Bold)?
     }
@@ -222,4 +223,17 @@ test "partial removal preserves the other mark and reapplying joins both sides" 
     reversed.add_mark(0, 0, 5, .Italic)?
     assert doc == reversed
     assert encode(doc) == encode(reversed)
+}
+
+test "duplicate IDs fail atomically after checking the insertion index" {
+    let doc = paragraph("abc")?
+    let id = BlockId.from_str("b1")?
+    doc.insert_paragraph(0, BlockId.from_str("b2")?)?
+    let before = doc.clone()
+    for at in 0..=2 {
+        assert (try doc.insert_paragraph(at, id)).err() == .Some(.DuplicateId)
+        assert doc == before
+    }
+    assert (try doc.insert_paragraph(3, id)).err() == .Some(.BlockOutOfRange)
+    assert doc == before
 }

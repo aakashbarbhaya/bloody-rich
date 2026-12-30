@@ -25,8 +25,12 @@ priv fn assert_schema_error(marked: str, kind: DecodeError.Kind) needs { std.r#t
     assert_error("$input \n x", .TrailingContent, input.len() + 3)
 }
 
+priv fn with_blocks(blocks: str) -> str {
+    "{\"format\":\"bloodyrich\",\"version\":1,\"blocks\":[$blocks]}"
+}
+
 priv fn with_runs(runs: str) -> str {
-    "{\"blocks\":[{\"kind\":\"paragraph\",\"runs\":[$runs]}]}"
+    with_blocks("{\"id\":\"b1\",\"kind\":\"paragraph\",\"content\":[$runs]}")
 }
 
 // Spell every byte of an ASCII string as a JSON escape.
@@ -37,15 +41,15 @@ priv fn escaped(text: str) -> str {
 }
 
 test "field order and escaped keys or paired surrogates are valid" {
-    let doc = decode(r#"{"bl\u006fcks":[{"runs":[{"marks":["b\u006fld"],"te\u0078t":"\ud83d\ude00"}],"kind":"paragraph"}]}"#)?
+    let doc = decode(r#"{"bl\u006fcks":[{"content":[{"marks":["b\u006fld"],"te\u0078t":"\ud83d\ude00"}],"kind":"paragraph","id":"b1"}],"version":1,"format":"bloodyrich"}"#)?
     assert doc.block_count() == 1
     assert_run(doc.blocks()[0].runs()[0], "😀", true, false)
-    assert encode(doc) == r#"{"blocks":[{"kind":"paragraph","runs":[{"text":"😀","marks":["bold"]}]}]}"#
+    assert encode(doc) == r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"😀","marks":["bold"]}]}]}"#
 }
 
 test "every key and name may be spelled with escapes" {
     let plain = with_runs(r#"{"text":"a","marks":["bold","italic"]}"#)
-    let names: Vec<str> = ["blocks", "kind", "paragraph", "runs", "text", "marks", "bold", "italic"]
+    let names: Vec<str> = ["format", "bloodyrich", "version", "blocks", "id", "b1", "kind", "paragraph", "content", "text", "marks", "bold", "italic"]
     let all = plain.clone()
     for name in names {
         let one = plain.replace("\"$name\"", "\"${escaped(name)}\"")
@@ -59,7 +63,7 @@ test "every key and name may be spelled with escapes" {
 test "malformed JSON and invalid UTF-8 are rejected" {
     let bad: Vec<str> = [
         "^", "  ^", "^not json", "^nul", "{^", r#"{"blocks":^}"#, r#"{"blocks":[],^"#,
-        r#"{"blocks":[^,]}"#, r#"{"blocks":[],^}"#, r#"{"blocks":[{"kind":"paragraph","runs":[]},^]}"#,
+        r#"{"blocks":[^,]}"#, r#"{"blocks":[],^}"#, r#"{"blocks":[{"kind":"paragraph","content":[]},^]}"#,
         r#"{"blocks"^}"#, r#"{"blocks":[^}"#, "^\u{feff}{\"blocks\":[]}",
         with_runs(r#"{"text":^"\q","marks":[]}"#), with_runs("{\"text\":^\"\n\",\"marks\":[]}"),
         with_runs(r#"{"text":^"\ud800\q","marks":[]}"#),
@@ -67,7 +71,11 @@ test "malformed JSON and invalid UTF-8 are rejected" {
     for input in bad { assert_rejected(input, .MalformedJson)? }
     assert_error(b"\xff", .MalformedJson, 0)
     assert_error(b"{\"blo\x80cks\":[]}", .MalformedJson, 1)
-    assert_error(b"{\"blocks\":[{\"kind\":\"paragraph\",\"runs\":[{\"text\":\"\xc0\xaf\",\"marks\":[]}]}]}", .MalformedJson, 47)
+    let (valid, at) = unmark(with_runs(r#"{"text":^"ab"}"#))?
+    let bytes = std.bytes.of_str(valid)
+    bytes[at + 1] = 0xc0
+    bytes[at + 2] = 0xaf
+    assert_error(bytes, .MalformedJson, at)
 }
 
 test "malformed values under unknown or repeated keys are syntax errors" {
@@ -75,7 +83,7 @@ test "malformed values under unknown or repeated keys are syntax errors" {
         r#"{"extra":^"#, r#"{"extra":^}"#, r#"{"extra":^tru}"#, r#"{"extra":[1^"#,
         r#"{"blocks":[],"blocks":^"#, r#"{"blocks":[],"blocks":^}"#, r#"{"blocks":[],"blocks":[^"#,
         r#"{"blocks":[{"extra":^}]}"#, r#"{"blocks":[{"kind":"paragraph","kind":^}]}"#,
-        r#"{"blocks":[{"runs":[],"runs":^}]}"#,
+        r#"{"blocks":[{"content":[],"content":^}]}"#,
         with_runs(r#"{"extra":^}"#), with_runs(r#"{"text":"a","text":^}"#), with_runs(r#"{"marks":[],"marks":^}"#),
     ]
     for input in bad { assert_rejected(input, .MalformedJson)? }
@@ -89,7 +97,35 @@ test "later syntax errors win over earlier schema errors" {
     assert_rejected(r#"[1,^"\ud800"]"#, .LoneSurrogate)?
     assert_rejected("null ^null", .TrailingContent)?
     assert_rejected(r#"{"extra":1}^,"#, .TrailingContent)?
-    assert_rejected(r#"{"blocks":[{"kind":"heading","runs":[{"text":^"\q"}]}]}"#, .MalformedJson)?
+    assert_rejected(r#"{"blocks":[{"kind":"heading","content":[{"text":^"\q"}]}]}"#, .MalformedJson)?
+}
+
+test "the first syntax error in reading order is reported" {
+    assert_rejected(r#"[^"\ud800",tru]"#, .LoneSurrogate)?
+    assert_rejected(r#"[^tru,"\ud800"]"#, .MalformedJson)?
+    // Any other fault in the same string makes it malformed.
+    assert_rejected(r#"[^"\ud800\q"]"#, .MalformedJson)?
+    assert_rejected(r#"[^"\q\ud800"]"#, .MalformedJson)?
+    assert_rejected(r#"^"\ud800"#, .MalformedJson)?
+    // Nothing after the root value is parsed.
+    assert_rejected(r#"null ^"\ud800""#, .TrailingContent)?
+    assert_rejected("[]^]", .TrailingContent)?
+}
+
+// Pins the 0.0.26 parser. docs/format.md leaves the boundary between a
+// malformed token and trailing content to the parser, so a toolchain upgrade
+// that moves it should fail here and be reviewed.
+test "a number or literal must end where its token can end" {
+    let malformed: Vec<str> = [
+        "^01", "^1x", "^1.", "^nullx", "^nullnull", "^1]", "^null,", "^1:", "^null\0", "^1\u{feff}",
+        r#"{"a":^01}"#, r#"{"a":^nullx}"#, r#"[^1"a"]"#, "[^null[]]", "[^1:2]",
+    ]
+    for input in malformed { assert_rejected(input, .MalformedJson)? }
+    let trailing: Vec<str> = [r#"1^"a""#, "null^[]", "1^{}", "1 ^x", "null\n^]", r#""a"^b"#]
+    for input in trailing { assert_rejected(input, .TrailingContent)? }
+    // A glued invalid byte belongs to the token too. After whitespace it trails.
+    assert_error(b"1\xff", .MalformedJson, 0)
+    assert_error(b"1 \xff", .TrailingContent, 2)
 }
 
 test "trailing JSON or junk points to the first extra byte" {
@@ -101,8 +137,8 @@ test "trailing JSON or junk points to the first extra byte" {
 
 test "wrong types and deep junk never become documents" {
     let bad: Vec<str> = [
-        " ^[]", r#"{"blocks": ^{}}"#, r#"{"blocks":[^1]}"#,
-        r#"{"blocks":[{"kind":^false,"runs":[]}]}"#, r#"{"blocks":[{"kind":"paragraph","runs": ^null}]}"#,
+        " ^[]", r#"{"format":"bloodyrich","version":1,"blocks": ^{}}"#, with_blocks("^1"),
+        with_blocks(r#"{"id":^false}"#), with_blocks(r#"{"kind":^false}"#), with_blocks(r#"{"kind":"paragraph","content": ^null}"#),
         with_runs("^false"), with_runs(r#"{"text":^2,"marks":[]}"#),
         with_runs(r#"{"text":"a","marks":^{}}"#), with_runs(r#"{"text":"a","marks":["bold", ^[]]}"#),
     ]
@@ -118,56 +154,208 @@ test "wrong types and deep junk never become documents" {
 
 test "the nesting limit separates syntax errors from schema errors" {
     let limit = std.json.MAX_DEPTH
+    assert limit == 128
     assert_error("${"[".repeat(limit)}${"]".repeat(limit)}", .WrongType, 0)
     assert_error("${"[".repeat(limit + 1)}${"]".repeat(limit + 1)}", .MalformedJson, limit)
-    assert_error("{\"x\":${"[".repeat(limit - 1)}${"]".repeat(limit - 1)}}", .UnknownMember, 5)
-    assert_error("{\"x\":${"[".repeat(limit)}${"]".repeat(limit)}}", .MalformedJson, 5 + limit - 1)
+    let prefix = r#"{"format":"bloodyrich","version":1,"x":"#
+    assert_error("$prefix${"[".repeat(limit - 1)}${"]".repeat(limit - 1)}}", .UnknownMember, prefix.len())
+    assert_error("$prefix${"[".repeat(limit)}${"]".repeat(limit)}}", .MalformedJson, prefix.len() + limit - 1)
 }
 
 test "required members cannot be omitted" {
     let bad: Vec<str> = [
-        "{^}", "{ \n\t^}", r#"{"blocks":[{^}]}"#, r#"{"blocks":[{"kind":"paragraph"^}]}"#,
-        r#"{"blocks":[{"kind":"paragraph"  ^}]}"#, r#"{"blocks":[{"runs":[]^}]}"#,
-        with_runs("{^}"), with_runs(r#"{"text":"a"^}"#), with_runs("{\"text\":\"a\"\r\n^}"),
-        with_runs(r#"{"marks":[]^}"#),
+        "{^}", "{ \n\t^}", r#"{"version":1,"blocks":[]^}"#, r#"{"format":"bloodyrich","blocks":[]^}"#,
+        r#"{"format":"bloodyrich","version":1 ^}"#, with_blocks("{^}"),
+        with_blocks(r#"{"kind":"paragraph"^}"#), with_blocks(r#"{"kind":"paragraph"  ^}"#),
+        with_blocks(r#"{"kind":"paragraph","content":[{"text":"a"}]^}"#),
+        with_blocks(r#"{"id":"b1","content":[{"text":"a"}]^}"#),
+        with_blocks(r#"{"id":"b1"^}"#), with_blocks(r#"{"content":[{"text":"a"}]^}"#),
+        with_runs("{^}"), with_runs(r#"{"marks":["bold"]^}"#), with_runs("{\"marks\":[\"italic\"]\r\n^}"),
         // Whitespace after the brace does not move the offset.
-        "{\"blocks\":[{^} \n ]}", with_runs("{^}\t "), with_runs("{\"text\":\"a\"^} , {\"text\":\"b\",\"marks\":[]}"),
+        with_blocks("{^} \n "), with_runs("{^}\t "), with_runs("{\"marks\":[\"bold\"]^} , {\"text\":\"b\"}"),
     ]
     for input in bad { assert_schema_error(input, .MissingMember)? }
     assert_rejected("{^} \n ", .MissingMember)?
+    assert_rejected(r#"{"version":1,"format":"bloodyrich"^}   "#, .MissingMember)?
+}
+
+test "format precedes version and both precede schema errors" {
+    assert_schema_error(r#"{"blocks":[false],"version":2,"format":^"other"}"#, .WrongFormat)?
+    assert_schema_error(r#"{"version":null,"extra":1,"format":^"BloodyRich"}"#, .WrongFormat)?
+    assert_schema_error(r#"{"version":1,"blocks":[],"format":^"bloodyRich"}"#, .WrongFormat)?
+    assert_schema_error(r#"{"version":2,"format":^false,"blocks":[]}"#, .WrongType)?
+    assert_schema_error(r#"{"version":2,"extra":1 ^}"#, .MissingMember)?
+    assert_schema_error(r#"{"blocks":false,"format":"bloodyrich"^}"#, .MissingMember)?
+    assert_schema_error(r#"{"format":"bloodyrich","blocks":[{"new":true},0],"extra":1,"version": ^2}"#, .UnsupportedVersion(2))?
+    assert_schema_error(r#"{"blocks":false,"format":"bloodyrich","version": ^"1"}"#, .WrongType)?
+    assert_schema_error(r#"{"version":1,"version":0,"format":"bloodyrich","format":^1}"#, .DuplicateKey)?
+    assert_schema_error(r#"{"format":^"bad","format":"bloodyrich","version":1}"#, .WrongFormat)?
+    assert_schema_error(r#"{"version":^2,"version":1,"format":"bloodyrich"}"#, .UnsupportedVersion(2))?
+    assert_schema_error(r#"{"format":"bloodyrich","version":1,"version":^1,"version":2}"#, .DuplicateKey)?
+    assert_schema_error(r#"{"format":"bloodyrich","format":^"bloodyrich","format":"other","version":1}"#, .DuplicateKey)?
+    assert_schema_error(r#"{"format":"bloodyrich","extra":1,"version":1,"version":^2,"blocks":[]}"#, .DuplicateKey)?
+    assert_schema_error(r#"{"format":"bloodyrich","blocks":false,"version":1,"version":^1}"#, .DuplicateKey)?
+    assert_schema_error(r#"{"extra":1,"format":"bloodyrich","format":^"bloodyrich","version":1}"#, .DuplicateKey)?
+    // Every format error wins over every version error.
+    assert_schema_error(r#"{"version":1,"version":1^}"#, .MissingMember)?
+    assert_schema_error(r#"{"version":1,"version":1,"format":^"other"}"#, .WrongFormat)?
+    assert_schema_error(r#"{"version":-1,"format":"bloodyrich","format":^"bloodyrich"}"#, .DuplicateKey)?
+    assert_schema_error(r#"{"format":"bloodyrich","format":^"bloodyrich"}"#, .DuplicateKey)?
+    assert_rejected(r#"{"format":"bad","version":2,"blocks":^"\ud800"}"#, .LoneSurrogate)?
+    assert_rejected(r#"{"format":"bloodyrich","version":2,"version":^tru}"#, .MalformedJson)?
+}
+
+test "every envelope error wins over schema errors on either side" {
+    let schema: Vec<str> = [
+        r#""extra":1"#, r#""blocks":false"#, r#""blocks":[],"blocks":[]"#,
+        r#""blocks":[{"id":"bad id","kind":"heading","extra":0,"content":[]},{"id":1,"id":2},0]"#,
+        r#""blocks":[{"id":"a","kind":"paragraph"},{"id":"a","content":[{"text":""},{"marks":["code"]},{}]}]"#,
+    ]
+    let envelope: Vec<(str, DecodeError.Kind)> = [
+        (r#""version":1,"format":^null"#, .WrongType),
+        (r#""version":1,"format":^"other""#, .WrongFormat),
+        (r#""version":1,"format":"bloodyrich","format":^"bloodyrich""#, .DuplicateKey),
+        (r#""format":"bloodyrich","version":^"1""#, .WrongType),
+        (r#""format":"bloodyrich","version":^1.0"#, .InvalidVersion),
+        (r#""format":"bloodyrich","version":^2"#, .UnsupportedVersion(2)),
+        (r#""format":"bloodyrich","version":1,"version":^1"#, .DuplicateKey),
+    ]
+    let incomplete: Vec<str> = [r#""version":1"#, r#""format":"bloodyrich""#]
+    for error in schema {
+        for (fields, kind) in envelope {
+            assert_schema_error("{$error,$fields}", kind)?
+            assert_schema_error("{$fields,$error}", kind)?
+        }
+        assert_schema_error("{$error^}", .MissingMember)?
+        for fields in incomplete {
+            assert_schema_error("{$error,$fields^}", .MissingMember)?
+            assert_schema_error("{$fields,$error^}", .MissingMember)?
+        }
+    }
+}
+
+test "only root members count as the envelope" {
+    // Nested members cannot stand in for missing ones.
+    let missing: Vec<str> = [
+        r#"{"extra":{"format":"bloodyrich","version":1},"blocks":[]^}"#,
+        r#"{"extra":{"format":"bloodyrich"},"version":1,"blocks":[]^}"#,
+        r#"{"format":"bloodyrich","extra":[{"version":1}],"blocks":[]^}"#,
+        r#"{"format":"bloodyrich","blocks":[{"version":1,"id":"b1","kind":"paragraph"}]^}"#,
+        r#"{"version":1,"blocks":[{"format":"bloodyrich","id":"b1","kind":"paragraph"}]^}"#,
+        r#"{"format":"bloodyrich","blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"a","version":1}]}]^}"#,
+        r#"{"version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"a","format":"bloodyrich"}]}]^}"#,
+    ]
+    for input in missing { assert_schema_error(input, .MissingMember)? }
+    // Beside a complete envelope they are unknown members, whatever their value.
+    let unknown: Vec<str> = [
+        with_blocks(r#"{"id":"b1","kind":"paragraph","version":^2}"#),
+        with_blocks(r#"{"id":"b1","kind":"paragraph","version":^1}"#),
+        with_blocks(r#"{"format":^"other","id":"b1","kind":"paragraph"}"#),
+        with_runs(r#"{"text":"a","format":^"other"}"#),
+        with_runs(r#"{"text":"a","format":^"bloodyrich"}"#),
+        with_runs(r#"{"version":^2,"text":"a"}"#),
+        r#"{"blocks":[{"version":^2,"format":"other"}],"version":1,"format":"bloodyrich"}"#,
+        r#"{"extra":^{"format":"other","version":2},"format":"bloodyrich","version":1,"blocks":[]}"#,
+        r#"{"format":"bloodyrich","version":1,"extra":^[{"version":1,"version":2}],"blocks":[]}"#,
+    ]
+    for input in unknown { assert_schema_error(input, .UnknownMember)? }
+}
+
+test "version accepts only unsigned integer tokens and preserves unsupported values" {
+    let invalid: Vec<str> = ["-1", "-0", "1.0", "1e0", "1E+0", "18446744073709551616", "9".repeat(128)]
+    for token in invalid {
+        assert_schema_error("{\"format\":\"bloodyrich\",\"version\":^$token,\"blocks\":[]}", .InvalidVersion)?
+    }
+    assert_schema_error(r#"{"format":"bloodyrich","version":^"1","blocks":[]}"#, .WrongType)?
+    assert_schema_error(r#"{"format":"bloodyrich","version":^0,"blocks":[]}"#, .UnsupportedVersion(0))?
+    assert_schema_error(r#"{"format":"bloodyrich","version":^18446744073709551615,"blocks":[]}"#, .UnsupportedVersion(std.u64.MAX))?
+    assert_schema_error(r#"{"format":"bloodyrich","version":^null,"blocks":[]}"#, .WrongType)?
 }
 
 test "unknown members and names fail without echoing text" {
-    assert_schema_error(r#"{"blocks":[],"extra":^0}"#, .UnknownMember)?
-    assert_schema_error(r#"{"Blocks" : ^[]}"#, .UnknownMember)?
-    assert_schema_error(r#"{"":^[]}"#, .UnknownMember)?
-    assert_schema_error(r#"{"blocks":[{"kind":"paragraph","runs":[],"extra":^0}]}"#, .UnknownMember)?
-    assert_schema_error(with_runs(r#"{"text":"a","marks":[],"extra":^0}"#), .UnknownMember)?
-    assert_schema_error(r#"{"blocks":[{"kind":^"heading","runs":[]}]}"#, .UnknownBlock)?
-    assert_schema_error(r#"{"blocks":[{"kind": ^"","runs":[]}]}"#, .UnknownBlock)?
+    assert_schema_error(r#"{"version":1,"format":"bloodyrich","blocks":[],"extra":^0}"#, .UnknownMember)?
+    assert_schema_error(r#"{"version":1,"format":"bloodyrich","Blocks" : ^[]}"#, .UnknownMember)?
+    assert_schema_error(r#"{"version":1,"format":"bloodyrich","":^[]}"#, .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","extra":^0}"#), .UnknownMember)?
+    assert_schema_error(with_runs(r#"{"text":"a","extra":^0}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"kind":^"heading"}"#), .UnknownBlock)?
+    assert_schema_error(with_blocks(r#"{"kind": ^""}"#), .UnknownBlock)?
     assert_schema_error(with_runs(r#"{"text":"a","marks":[^"underline"]}"#), .UnknownMark)?
     assert_schema_error(with_runs(r#"{"text":"a","marks":["bold", ^"Italic"]}"#), .UnknownMark)?
-    assert_schema_error(r#"{"private user content":^42}"#, .UnknownMember)?
+    assert_schema_error(r#"{"version":1,"format":"bloodyrich","private user content":^42}"#, .UnknownMember)?
+}
+
+test "reserved forms and the old runs member are refused" {
+    assert_schema_error(r#"{"format":"bloodyrich","version":1,"blocks":[],"attrs":^{}}"#, .UnknownMember)?
+    assert_schema_error(r#"{"format":"bloodyrich","version":1,"blocks":[],"ext":^{}}"#, .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","children":^[]}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","attrs":^{}}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","runs":^[]}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"id":"x","kind":^"app.card"}"#), .UnknownBlock)?
+    assert_schema_error(with_runs(r#"{"text":"x","marks":[^"app.link"]}"#), .UnknownMark)?
+    assert_schema_error(with_runs(r#"{"text":"x","marks":[^{"kind":"bold","attrs":{}}]}"#), .WrongType)?
+    // The unknown member comes before the closing brace, where text would be missing.
+    assert_schema_error(with_runs(r#"{"kind":^"app.mention"}"#), .UnknownMember)?
+    assert_schema_error(with_runs(r#"{"kind":^"app.mention","attrs":{}}"#), .UnknownMember)?
+    assert_schema_error(with_runs(r#"{"attrs":^{},"kind":"app.mention"}"#), .UnknownMember)?
+    assert_schema_error(with_runs(r#"{"text":"x","kind":^"text"}"#), .UnknownMember)?
+    assert_schema_error(with_runs(r#"{"text":"x","attrs":^{}}"#), .UnknownMember)?
 }
 
 test "duplicate keys including escaped spellings are rejected" {
     let bad: Vec<str> = [
-        r#"{"blocks":[],"blocks":^[]}"#, r#"{"blocks":[],"bloc\u006bs" : ^[]}"#,
-        r#"{"blocks":[{"kind":"paragraph","kind":^"paragraph","runs":[]}]}"#,
-        r#"{"blocks":[{"ki\u006ed":"paragraph","kind":^"paragraph","runs":[]}]}"#,
-        r#"{"blocks":[{"kind":"paragraph","runs":[],"runs":^[]}]}"#,
-        r#"{"blocks":[{"runs":[],"\u0072uns":^[],"kind":"paragraph"}]}"#,
-        with_runs(r#"{"text":"a","text":^"b","marks":[]}"#),
-        with_runs(r#"{"text":"a","te\u0078t":^"b","marks":[]}"#),
-        with_runs(r#"{"text":"a","marks":[],"marks":^[]}"#),
-        with_runs(r#"{"mark\u0073":[],"marks":^[],"text":"a"}"#),
+        r#"{"format":"bloodyrich","format":^"bloodyrich","version":1}"#,
+        r#"{"format":"bloodyrich","for\u006dat":^null,"version":1}"#,
+        r#"{"format":"bloodyrich","version":1,"version":^1}"#,
+        r#"{"format":"bloodyrich","version":1,"versio\u006e":^false}"#,
+        r#"{"format":"bloodyrich","version":1,"blocks":[],"blocks":^[]}"#,
+        r#"{"format":"bloodyrich","version":1,"blocks":[],"bloc\u006bs" : ^[]}"#,
+        with_blocks(r#"{"id":"x","id":^"x","kind":"paragraph"}"#),
+        with_blocks(r#"{"id":"x","\u0069d":^"y","kind":"paragraph"}"#),
+        with_blocks(r#"{"kind":"paragraph","kind":^"paragraph","id":"x"}"#),
+        with_blocks(r#"{"ki\u006ed":"paragraph","kind":^"paragraph","id":"x"}"#),
+        with_blocks(r#"{"kind":"paragraph","content":[{"text":"a"}],"content":^[]}"#),
+        with_blocks(r#"{"content":[{"text":"a"}],"\u0063ontent":^[],"kind":"paragraph"}"#),
+        with_runs(r#"{"text":"a","text":^"b"}"#),
+        with_runs(r#"{"text":"a","te\u0078t":^"b"}"#),
+        with_runs(r#"{"text":"a","marks":["bold"],"marks":^[]}"#),
+        with_runs(r#"{"mark\u0073":["bold"],"marks":^[],"text":"a"}"#),
     ]
     for input in bad { assert_schema_error(input, .DuplicateKey)? }
 }
 
+test "IDs are validated after unescaping and compared byte for byte" {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+    let invalid: Vec<str> = ["", "${alphabet}x", "a b", ".", "é", r#"b\u002e"#, r#"\u0000"#]
+    for value in invalid {
+        assert_schema_error(with_blocks("{\"id\":^\"$value\",\"kind\":\"paragraph\"}"), .InvalidId)?
+    }
+    let blocks = "{\"id\":\"${escaped(alphabet)}\",\"kind\":\"paragraph\"},{\"id\":\"A\",\"kind\":\"paragraph\"},{\"id\":\"a\",\"kind\":\"paragraph\"}"
+    let doc = decode(with_blocks(blocks))?
+    assert doc.blocks()[0].id().as_str() == alphabet
+    assert doc.blocks()[1].id().as_str() == "A"
+    assert doc.blocks()[2].id().as_str() == "a"
+    assert decode(encode(doc))? == doc
+}
+
+test "a duplicate ID fails at the second value even before a later error" {
+    assert_schema_error(with_blocks(r#"{"id":"a","kind":"paragraph"},{"id":^"a","kind":"paragraph"}"#), .DuplicateId)?
+    assert_schema_error(with_blocks(r#"{"id":"a","kind":"paragraph"},{"id":^"\u0061","extra":0}"#), .DuplicateId)?
+    assert_schema_error(with_blocks(r#"{"id":"a","kind":"paragraph"},{"extra":^0,"id":"a"}"#), .UnknownMember)?
+    let blocks = ""
+    for i in 0..128 { blocks.push("{\"id\":\"long-identifier-for-block-$i\",\"kind\":\"paragraph\"},") }
+    blocks.push(r#"{"kind":"paragraph","id": ^"long-identifier-for-block-0"}"#)
+    assert_schema_error(with_blocks(blocks), .DuplicateId)?
+}
+
+test "empty optional arrays must be omitted" {
+    assert_schema_error(with_blocks(r#"{"kind":"paragraph","id":"x","content": ^[ ]}"#), .EmptyOptional)?
+    assert_schema_error(with_runs(r#"{"text":"a","marks": ^[ ]}"#), .EmptyOptional)?
+}
+
 test "lone surrogate escapes in keys and values are refused" {
     let bad: Vec<str> = [
-        r#"{^"\uD800":[]}"#, r#"{"blocks":[{"kind":^"\ud800","runs":[]}]}"#,
+        r#"{^"\uD800":[]}"#, r#"{"blocks":[{"kind":^"\ud800","content":[]}]}"#,
         with_runs(r#"{"text":^"\ud800","marks":[]}"#), with_runs(r#"{"text":^"a\udfff","marks":[]}"#),
         with_runs(r#"{"text":^"\ud800\u0041","marks":[]}"#), with_runs(r#"{"text":^"\ude00\ud83d","marks":[]}"#),
         with_runs(r#"{"text":"a","marks":[^"bold\ud800"]}"#), with_runs(r#"{^"text\udc00":"a","marks":[]}"#),
@@ -182,41 +370,52 @@ test "noncanonical marks and empty runs are rejected on load" {
     assert_schema_error(with_runs(r#"{"text":"a","marks":["it\u0061lic",^"italic"]}"#), .DuplicateMark)?
     assert_schema_error(with_runs(r#"{"text":"a","marks":["bold","italic",^"bold"]}"#), .DuplicateMark)?
     assert_schema_error(with_runs(r#"{"text":"a","marks":["italic",^"bold"]}"#), .MarkOrder)?
-    assert_schema_error(with_runs(r#"{"text": ^"","marks":[]}"#), .EmptyRun)?
+    // Each mark is checked in turn, so a later duplicate or unknown name cannot win.
+    assert_schema_error(with_runs(r#"{"text":"a","marks":["italic",^"bold","italic"]}"#), .MarkOrder)?
+    assert_schema_error(with_runs(r#"{"text":"a","marks":["italic",^"bold","code"]}"#), .MarkOrder)?
+    assert_schema_error(with_runs(r#"{"text": ^""}"#), .EmptyRun)?
 }
 
 test "adjacent runs must differ in marks" {
     let sets: Vec<str> = ["", r#""bold""#, r#""italic""#, r#""bold","italic""#]
     for i in 0..sets.len() {
         for j in 0..sets.len() {
-            let first = "{\"text\":\"a\",\"marks\":[${sets[i]}]}"
-            let second = "{\"marks\":[${sets[j]}],\"text\":\"b\"}"
+            let first = if i == 0 { r#"{"text":"a"}"# } else { "{\"text\":\"a\",\"marks\":[${sets[i]}]}" }
+            let second = if j == 0 { r#"{"text":"b"}"# } else { "{\"marks\":[${sets[j]}],\"text\":\"b\"}" }
             if i == j {
                 assert_schema_error(with_runs("$first, ^$second"), .AdjacentEqualMarks)?
-                assert_schema_error(with_runs("{\"text\":\"x\",\"marks\":[${sets[(i + 1) % 4]}]},$first,^$second"), .AdjacentEqualMarks)?
+                let prior = if i == 0 { r#"{"text":"x","marks":["bold"]}"# } else { r#"{"text":"x"}"# }
+                assert_schema_error(with_runs("$prior,$first,^$second"), .AdjacentEqualMarks)?
             } else {
                 assert decode(with_runs("$first,$second,$first"))?.blocks()[0].runs().len() == 3
             }
         }
     }
     // Only neighbors within one block are compared.
-    let block = r#"{"kind":"paragraph","runs":[{"text":"a","marks":["bold"]}]}"#
-    assert decode("{\"blocks\":[$block,$block]}")?.block_count() == 2
+    let fields = r#""kind":"paragraph","content":[{"text":"a","marks":["bold"]}]"#
+    assert decode(with_blocks("{\"id\":\"a\",$fields},{\"id\":\"b\",$fields}"))?.block_count() == 2
 }
 
 test "the first schema error in reading order is reported" {
-    assert_schema_error(r#"{"extra":^1,"blocks":{}}"#, .UnknownMember)?
-    assert_schema_error(r#"{"blocks":[{"kind":^"heading","extra":1}, 2]}"#, .UnknownBlock)?
+    assert_schema_error(r#"{"extra":^1,"blocks":{},"version":1,"format":"bloodyrich"}"#, .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"kind":^"heading","extra":1}, 2"#), .UnknownBlock)?
     assert_schema_error(with_runs(r#"{"marks":[^"code","code"],"text":""}"#), .UnknownMark)?
+    // Members are checked as they come. The kind is not resolved ahead of them.
+    assert_schema_error(with_blocks(r#"{"attrs":^{},"kind":"app.card"}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"kind":^"app.card","attrs":{}}"#), .UnknownBlock)?
+    // An unknown member is refused before its value is looked at.
+    assert_schema_error(with_blocks(r#"{"extra":^{"id":"bad id","id":1}}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"extra":^1,"extra":2}"#), .UnknownMember)?
     // A repeated key is refused before its value is looked at.
-    assert_schema_error(r#"{"blocks":[],"blocks":^1}"#, .DuplicateKey)?
-    assert_schema_error(r#"{"blocks":[{"kind":"paragraph","kind":^1,"runs":[]}]}"#, .DuplicateKey)?
-    assert_schema_error(r#"{"blocks":[{"runs":[],"runs":^1,"kind":"paragraph"}]}"#, .DuplicateKey)?
-    assert_schema_error(with_runs(r#"{"text":"a","text":^1,"marks":[]}"#), .DuplicateKey)?
-    assert_schema_error(with_runs(r#"{"marks":[],"marks":^1,"text":"a"}"#), .DuplicateKey)?
+    assert_schema_error(r#"{"format":"bloodyrich","version":1,"blocks":[],"blocks":^1}"#, .DuplicateKey)?
+    assert_schema_error(with_blocks(r#"{"id":"x","id":^1}"#), .DuplicateKey)?
+    assert_schema_error(with_blocks(r#"{"kind":"paragraph","kind":^1}"#), .DuplicateKey)?
+    assert_schema_error(with_blocks(r#"{"content":[{"text":"a"}],"content":^1,"kind":"paragraph"}"#), .DuplicateKey)?
+    assert_schema_error(with_runs(r#"{"text":"a","text":^1}"#), .DuplicateKey)?
+    assert_schema_error(with_runs(r#"{"marks":["bold"],"marks":^1,"text":"a"}"#), .DuplicateKey)?
     // The second run must be valid on its own before it is compared.
-    assert_schema_error(with_runs(r#"{"text":"a","marks":[]},{"marks":[],"text":^""}"#), .EmptyRun)?
-    assert_schema_error(with_runs(r#"{"text":"a","marks":[]},^{"text":"b","marks":[]},1"#), .AdjacentEqualMarks)?
+    assert_schema_error(with_runs(r#"{"text":"a"},{"text":^""}"#), .EmptyRun)?
+    assert_schema_error(with_runs(r#"{"text":"a"},^{"text":"b"},1"#), .AdjacentEqualMarks)?
 }
 
 test "invalid bytes anywhere in a saved document are never repaired" {

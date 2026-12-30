@@ -21,7 +21,10 @@ priv fn check_input(bytes: [u8]) needs { std.r#test.Asserts } fails { DecodeErro
         .Ok(doc) => {
             assert well_formed
             assert_normalized(doc)
-            assert decode(encode(doc))? == doc
+            let canonical = encode(doc)
+            let reopened = decode(canonical)?
+            assert reopened == doc
+            assert encode(reopened) == canonical
         }
     }
 }
@@ -55,15 +58,40 @@ test "arbitrary bytes and mutated documents decode safely" (seed: u64, mut t: st
     check_input(mutate(mut t, encode(doc)))?
 }
 
-// Well-formed JSON near the document shape, with the first schema error recorded
-// as it is written. Writing order is reading order.
+// The generator knows which faults it writes and their exact output positions.
+// Keep the first fault in each class independently. Rank them only after the
+// closing brace, without parsing the draft or calling the decoder.
 priv struct Draft {
     text: str = ""
+    format_error: Option<DecodeError> = .None
+    version_error: Option<DecodeError> = .None
     error: Option<DecodeError> = .None
 }
 
 priv fn note_error(mut d: Draft, kind: DecodeError.Kind, offset: u64) {
     if d.error.is_none() { d.error = .Some(DecodeError { kind, offset }) }
+}
+
+// Which object a member belongs to. Only root members can be envelope faults.
+@derive(Copy)
+priv enum Scope { Root, Nested }
+
+priv fn note_root_error(mut d: Draft, name: str, kind: DecodeError.Kind) {
+    let offset = d.text.len()
+    if name == "format" {
+        if d.format_error.is_none() { d.format_error = .Some(DecodeError { kind, offset }) }
+    } else if name == "version" {
+        if d.version_error.is_none() { d.version_error = .Some(DecodeError { kind, offset }) }
+    } else {
+        note_error(mut d, kind, offset)
+    }
+}
+
+priv fn note_member_error(mut d: Draft, scope: Scope, name: str, kind: DecodeError.Kind) {
+    match scope {
+        .Root => note_root_error(mut d, name, kind)
+        .Nested => note_error(mut d, kind, d.text.len())
+    }
 }
 
 priv fn rarely(mut t: std.Tape) -> bool { t.pick(40) == 39 }
@@ -94,7 +122,7 @@ priv fn put_junk(mut t: std.Tape, mut d: Draft, kind: u64, depth: u64) {
             for i in 0..t.pick(3) {
                 if i > 0 { put_token(mut t, mut d, ",") }
                 if kind != 4 {
-                    put_name(mut t, mut d, "text")
+                    put_name(mut t, mut d, ["text", "format", "version"][t.pick(3)])
                     put_token(mut t, mut d, ":")
                 }
                 put_junk(mut t, mut d, t.pick(if depth == 0 { 4 } else { 6 }), depth - std.num.min(depth, 1))
@@ -112,15 +140,21 @@ priv fn put_wrong_type(mut t: std.Tape, mut d: Draft, expected: u64) -> bool {
     true
 }
 
-// The members to write: the required names in either order, rarely with one
-// missing, repeated or unknown.
-priv fn draw_members(mut t: std.Tape, required: Vec<str>) -> Vec<str> {
+// Vary order and occasionally omit, repeat or add a member. Nested objects may
+// also add envelope names, which are unknown there.
+priv fn draw_members(mut t: std.Tape, scope: Scope, required: Vec<str>) -> Vec<str> {
     let names = required.clone()
+    if names.len() == 3 && t.bool() { names = [names[1].clone(), names[2].clone(), names[0].clone()] }
     if t.bool() { names.reverse() }
     if rarely(mut t) { names.truncate(names.len() - 1) }
     if rarely(mut t) { names.push(required[t.pick(required.len())].clone()) }
     if rarely(mut t) {
-        let extra = ["extra", "", "block", "Text"][t.pick(4)]
+        let extras: Vec<str> = ["extra", "", "block", "Text"]
+        if scope is .Nested {
+            extras.push("format")
+            extras.push("version")
+        }
+        let extra = extras[t.pick(extras.len())]
         if t.bool() { names.push(extra.clone()) } else { names = [extra.clone()]; names.append_cloned(required) }
     }
     names
@@ -128,22 +162,28 @@ priv fn draw_members(mut t: std.Tape, required: Vec<str>) -> Vec<str> {
 
 // Write the key and record a member that must be refused. A refused member gets an
 // arbitrary value here, and false is returned.
-priv fn put_key(mut t: std.Tape, mut d: Draft, names: Vec<str>, i: u64, required: Vec<str>) -> bool {
+priv fn put_key(mut t: std.Tape, mut d: Draft, scope: Scope, names: Vec<str>, i: u64, allowed: Vec<str>) -> bool {
     if i > 0 { put_token(mut t, mut d, ",") }
     put_name(mut t, mut d, names[i])
     put_token(mut t, mut d, ":")
-    let known = required.contains(names[i])
+    let known = allowed.contains(names[i])
     if known && !names.slice(0, i).contains(names[i]) { return true }
-    note_error(mut d, if known { .DuplicateKey } else { .UnknownMember }, d.text.len())
+    note_member_error(mut d, scope, names[i], if known { .DuplicateKey } else { .UnknownMember })
     put_junk(mut t, mut d, t.pick(6), 2)
     false
 }
 
-priv fn put_object_end(mut t: std.Tape, mut d: Draft, names: Vec<str>, required: Vec<str>) {
+priv fn put_object_end(mut t: std.Tape, mut d: Draft, scope: Scope, names: Vec<str>, required: Vec<str>) {
     for name in required {
-        if !names.contains(name) { note_error(mut d, .MissingMember, d.text.len()) }
+        if !names.contains(name) { note_member_error(mut d, scope, name, .MissingMember) }
     }
     put_token(mut t, mut d, "}")
+}
+
+priv fn add_optional(mut t: std.Tape, mut names: Vec<str>, key: str) {
+    names.push(key.clone())
+    if rarely(mut t) { names.push(key.clone()) }
+    if t.bool() { names.reverse() }
 }
 
 priv fn put_marks(mut t: std.Tape, mut d: Draft, marks: u64) {
@@ -158,6 +198,7 @@ priv fn put_marks(mut t: std.Tape, mut d: Draft, marks: u64) {
         if marks >= 2 { extra.push("italic") }
         names.push(extra[t.pick(extra.len())].clone())
     }
+    if names.is_empty() { note_error(mut d, .EmptyOptional, d.text.len()) }
     put_token(mut t, mut d, "[")
     for i in 0..names.len() {
         if i > 0 { put_token(mut t, mut d, ",") }
@@ -177,11 +218,12 @@ priv fn put_marks(mut t: std.Tape, mut d: Draft, marks: u64) {
 
 priv fn put_run(mut t: std.Tape, mut d: Draft, marks: u64) {
     if put_wrong_type(mut t, mut d, 5) { return }
-    let required: Vec<str> = ["text", "marks"]
-    let names = draw_members(mut t, required)
+    let required: Vec<str> = ["text"]
+    let names = draw_members(mut t, .Nested, required)
+    if marks != 0 || rarely(mut t) { add_optional(mut t, mut names, "marks") }
     put_token(mut t, mut d, "{")
     for i in 0..names.len() {
-        if !put_key(mut t, mut d, names, i, required) { continue }
+        if !put_key(mut t, mut d, .Nested, names, i, ["text", "marks"]) { continue }
         if names[i] == "marks" {
             put_marks(mut t, mut d, marks)
         } else if !put_wrong_type(mut t, mut d, 3) {
@@ -193,25 +235,40 @@ priv fn put_run(mut t: std.Tape, mut d: Draft, marks: u64) {
             }
         }
     }
-    put_object_end(mut t, mut d, names, required)
+    put_object_end(mut t, mut d, .Nested, names, required)
 }
 
-priv fn put_block(mut t: std.Tape, mut d: Draft) {
+priv fn put_block(mut t: std.Tape, mut d: Draft, index: u64) {
     if put_wrong_type(mut t, mut d, 5) { return }
-    let required: Vec<str> = ["kind", "runs"]
-    let names = draw_members(mut t, required)
+    let required: Vec<str> = ["kind", "id"]
+    let names = draw_members(mut t, .Nested, required)
+    if t.pick(4) != 0 { add_optional(mut t, mut names, "content") }
     put_token(mut t, mut d, "{")
     for i in 0..names.len() {
-        if !put_key(mut t, mut d, names, i, required) { continue }
-        if names[i] == "kind" {
+        if !put_key(mut t, mut d, .Nested, names, i, ["kind", "id", "content"]) { continue }
+        if names[i] == "id" {
+            if put_wrong_type(mut t, mut d, 3) { continue }
+            // A valid prefix always has IDs b0 through b(index - 1).
+            if t.pick(12) == 0 {
+                note_error(mut d, .InvalidId, d.text.len())
+                put_name(mut t, mut d, ["", "bad.id", " ", "x".repeat(65)][t.pick(4)])
+            } else if index > 0 && t.pick(6) == 0 {
+                note_error(mut d, .DuplicateId, d.text.len())
+                put_name(mut t, mut d, "b${t.pick(index)}")
+            } else {
+                put_name(mut t, mut d, "b$index")
+            }
+        } else if names[i] == "kind" {
             if put_wrong_type(mut t, mut d, 3) { continue }
             let kind = if rarely(mut t) { "heading" } else { "paragraph" }
             if kind == "heading" { note_error(mut d, .UnknownBlock, d.text.len()) }
             put_name(mut t, mut d, kind)
         } else if !put_wrong_type(mut t, mut d, 4) {
+            let count = if rarely(mut t) { 0 } else { 1 + t.pick(3) }
+            if count == 0 { note_error(mut d, .EmptyOptional, d.text.len()) }
             put_token(mut t, mut d, "[")
             let last: u64 = 4
-            for j in 0..t.pick(4) {
+            for j in 0..count {
                 if j > 0 { put_token(mut t, mut d, ",") }
                 let marks = if last == 4 { t.pick(4) } else if rarely(mut t) { last } else { (last + 1 + t.pick(3)) % 4 }
                 let at = d.text.len()
@@ -222,33 +279,72 @@ priv fn put_block(mut t: std.Tape, mut d: Draft) {
             put_token(mut t, mut d, "]")
         }
     }
-    put_object_end(mut t, mut d, names, required)
+    put_object_end(mut t, mut d, .Nested, names, required)
+}
+
+priv fn put_version(mut t: std.Tape, mut d: Draft) {
+    match t.pick(12) {
+        0 => {
+            note_root_error(mut d, "version", .WrongType)
+            put_token(mut t, mut d, ["null", "\"1\"", "[]"][t.pick(3)])
+        }
+        1 => {
+            note_root_error(mut d, "version", .InvalidVersion)
+            put_token(mut t, mut d, ["-1", "1.0", "1e0", "18446744073709551616"][t.pick(4)])
+        }
+        2 => {
+            let value = [0u64, 2, 99, std.u64.MAX][t.pick(4)]
+            note_root_error(mut d, "version", .UnsupportedVersion(value))
+            put_token(mut t, mut d, "$value")
+        }
+        _ => put_token(mut t, mut d, "1")
+    }
 }
 
 priv fn draw_document(mut t: std.Tape) -> Draft {
     let d = Draft {}
     if t.pick(8) == 7 { d.text.push(" \n") }
     if put_wrong_type(mut t, mut d, 5) { return d }
-    let required: Vec<str> = ["blocks"]
-    let names = draw_members(mut t, required)
+    let required: Vec<str> = ["blocks", "format", "version"]
+    let names = draw_members(mut t, .Root, required)
     put_token(mut t, mut d, "{")
     for i in 0..names.len() {
-        if !put_key(mut t, mut d, names, i, required) || put_wrong_type(mut t, mut d, 4) { continue }
+        if !put_key(mut t, mut d, .Root, names, i, required) { continue }
+        if names[i] == "format" {
+            if rarely(mut t) {
+                note_root_error(mut d, "format", .WrongType)
+                put_token(mut t, mut d, "false")
+            } else if t.pick(8) == 0 {
+                note_root_error(mut d, "format", .WrongFormat)
+                put_name(mut t, mut d, "other")
+            } else {
+                put_name(mut t, mut d, "bloodyrich")
+            }
+            continue
+        }
+        if names[i] == "version" {
+            put_version(mut t, mut d)
+            continue
+        }
+        if put_wrong_type(mut t, mut d, 4) { continue }
         put_token(mut t, mut d, "[")
         for j in 0..t.pick(4) {
             if j > 0 { put_token(mut t, mut d, ",") }
-            put_block(mut t, mut d)
+            put_block(mut t, mut d, j)
         }
         put_token(mut t, mut d, "]")
     }
-    put_object_end(mut t, mut d, names, required)
+    put_object_end(mut t, mut d, .Root, names, required)
     d
 }
 
 test "schema errors are reported exactly and only for well-formed JSON" (seed: u64, mut t: std.Tape) {
     let draft = draw_document(mut t)
     assert is_json(draft.text, .Reject)
-    assert (try decode(draft.text)).err() == draft.error
+    let expected = if draft.format_error.is_some() { draft.format_error }
+        else if draft.version_error.is_some() { draft.version_error }
+        else { draft.error }
+    assert (try decode(draft.text)).err() == expected
     check_input(draft.text)?
     // Break or bend the same input, so syntax errors land before and after schema errors.
     let bytes = mutate(mut t, draft.text)

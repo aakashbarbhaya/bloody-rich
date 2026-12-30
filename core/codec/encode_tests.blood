@@ -2,12 +2,12 @@ namespace bloodyrich
 
 test "a JSON round trip preserves Unicode and formatting boundaries" {
     let doc = Document.new()
-    doc.insert_paragraph(0)?
+    doc.insert_paragraph(0, BlockId.from_str("b1")?)?
     doc.insert_text(0, 0, "Café ☕ at 10")?
     doc.add_mark(0, 0, 9, .Bold)?
     doc.add_mark(0, 0, 5, .Italic)?
     let saved = encode(doc)
-    assert saved == r#"{"blocks":[{"kind":"paragraph","runs":[{"text":"Café","marks":["bold","italic"]},{"text":" ☕","marks":["bold"]},{"text":" at 10","marks":[]}]}]}"#
+    assert saved == r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"Café","marks":["bold","italic"]},{"text":" ☕","marks":["bold"]},{"text":" at 10"}]}]}"#
     let restored = decode(saved)?
     assert restored == doc
     assert encode(restored) == saved
@@ -15,12 +15,48 @@ test "a JSON round trip preserves Unicode and formatting boundaries" {
 
 test "empty document encodes without placeholders" {
     let doc = Document.new()
-    assert encode(doc) == r#"{"blocks":[]}"#
+    assert encode(doc) == r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
     assert decode(encode(doc))? == doc
-    assert decode(" \n{\"blocks\": [ ]}\t ")? == doc
-    doc.insert_paragraph(0)?
-    assert encode(doc) == r#"{"blocks":[{"kind":"paragraph","runs":[]}]}"#
+    assert decode(" \n{\"format\": \"bloodyrich\", \"version\":1, \"blocks\": [ ]}\t ")? == doc
+    doc.insert_paragraph(0, BlockId.from_str("b1")?)?
+    assert encode(doc) == r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph"}]}"#
     assert decode(encode(doc))? == doc
+}
+
+test "canonical string escapes preserve every scalar" {
+    let input = with_runs(r#"{"text":"\u0000\u0008\u0009\u000a\u000C\u000d\u001F\u0022\u005c\/\u00e9"}"#)
+    let expected = with_runs(r#"{"text":"\u0000\b\t\n\f\r\u001f\"\\/é"}"#)
+    let doc = decode(input)?
+    assert encode(doc) == expected
+    assert decode(expected)? == doc
+}
+
+test "every control character below U+0020 has one canonical escape" {
+    let hex = "0123456789abcdef"
+    for c in 0..32 {
+        let text = ""
+        text.push_scalar(c.to_u32())
+        let escape = match c {
+            8 => "\\b"
+            9 => "\\t"
+            10 => "\\n"
+            12 => "\\f"
+            13 => "\\r"
+            _ => "\\u00${hex[c / 16..c / 16 + 1]}${hex[c % 16..c % 16 + 1]}"
+        }
+        let doc = paragraph(text)?
+        let saved = encode(doc)
+        assert saved == with_runs("{\"text\":\"$escape\"}")
+        assert decode(saved)? == doc
+    }
+}
+
+test "characters outside the escape list are written directly" {
+    // Some JSON writers escape these for terminals, JavaScript or HTML.
+    let input = with_runs(r#"{"text":"\u007f\u0080\u2028\u2029\u002f"}"#)
+    let direct = with_runs("{\"text\":\"\u{7f}\u{80}\u{2028}\u{2029}/\"}")
+    assert encode(decode(input)?) == direct
+    assert encode(decode(direct)?) == direct
 }
 
 test "escaping and scalar sequences survive editing and reopening" {
@@ -33,7 +69,7 @@ test "escaping and scalar sequences survive editing and reopening" {
     // Place boundaries inside a combining sequence and a ZWJ sequence.
     doc.add_mark(0, 1, 7, .Italic)?
     doc.add_mark(0, 1, 7, .Bold)?
-    doc.insert_paragraph(1)?
+    doc.insert_paragraph(1, BlockId.from_str("b2")?)?
     doc.insert_text(1, 0, "end")?
     let reopened = decode(encode(doc))?
     assert reopened == doc
@@ -43,4 +79,69 @@ test "escaping and scalar sequences survive editing and reopening" {
     let again = decode(encode(reopened))?
     assert again.to_plain_text() == "$text\nend!"
     assert again.blocks()[0] == doc.blocks()[0]
+}
+
+test "format example preserves marked and plain text and an empty paragraph" {
+    let doc = paragraph("Deadline: Friday")?
+    doc.add_mark(0, 0, 8, .Bold)?
+    doc.insert_paragraph(1, BlockId.from_str("b2")?)?
+    let example = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"Deadline","marks":["bold"]},{"text":": Friday"}]},{"id":"b2","kind":"paragraph"}]}"#
+    assert encode(doc) == example
+    assert decode(example)? == doc
+}
+
+// Doc indexes the complete JSON independently of the Pull-based decoder.
+// Enumerate every key in source order so extra fields cannot hide in an object.
+priv fn keys(node: std.json.DocNode) -> Vec<str> {
+    let names: Vec<str> = []
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) { names.push(field.key_str()) }
+    names
+}
+
+priv fn assert_wire_shape(saved: str, doc: Document) needs { std.r#test.Asserts } fails { std.json.Bad, NotFound } {
+    let parsed = std.json.Doc.parse(saved)?
+    let root = parsed.root()
+    assert keys(root) == ["format", "version", "blocks"]
+    let .Some(format) = root.get("format") else { fail NotFound {} }
+    assert format.as_str() == .Some("bloodyrich")
+    let .Some(version) = root.get("version") else { fail NotFound {} }
+    assert version.raw_bytes().eq(b"1")
+    let .Some(blocks) = root.get("blocks") else { fail NotFound {} }
+    assert blocks.is_array() && blocks.len() == doc.block_count()
+    for i in 0..doc.block_count() {
+        let .Some(block) = blocks.at(i) else { fail NotFound {} }
+        let expected = doc.blocks()[i]
+        let .Some(id) = block.get("id") else { fail NotFound {} }
+        assert id.as_str_bytes() is .Some(value) && value.eq(expected.id().as_str())
+        let .Some(kind) = block.get("kind") else { fail NotFound {} }
+        assert kind.as_str() == .Some("paragraph")
+        if expected.runs().is_empty() {
+            assert keys(block) == ["id", "kind"]
+            continue
+        }
+        assert keys(block) == ["id", "kind", "content"]
+        let .Some(content) = block.get("content") else { fail NotFound {} }
+        assert content.is_array() && content.len() == expected.runs().len()
+        for j in 0..expected.runs().len() {
+            let .Some(run) = content.at(j) else { fail NotFound {} }
+            let .Some(text) = run.get("text") else { fail NotFound {} }
+            assert text.as_str_bytes() is .Some(value) && value.eq(expected.runs()[j].text())
+            let marks = expected.runs()[j].marks()
+            let names: Vec<str> = []
+            if marks.contains(.Bold) { names.push("bold") }
+            if marks.contains(.Italic) { names.push("italic") }
+            if names.is_empty() {
+                assert keys(run) == ["text"]
+            } else {
+                assert keys(run) == ["text", "marks"]
+                let .Some(array) = run.get("marks") else { fail NotFound {} }
+                assert array.is_array() && array.len() == names.len()
+                for k in 0..names.len() {
+                    let .Some(mark) = array.at(k) else { fail NotFound {} }
+                    assert mark.as_str() == .Some(names[k].clone())
+                }
+            }
+        }
+    }
 }

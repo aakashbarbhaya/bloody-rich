@@ -1,34 +1,42 @@
 namespace bloodyrich
 
-/// Provisional JSON shape: {"blocks":[{"kind":"paragraph","runs":[{"text":"a","marks":["bold","italic"]}]}]}.
-/// Every field is required. Arrays retain document order, marks are bold then
-/// italic when present, and object members are written in the order shown.
+/// Write canonical version 1 JSON. Preserve block and run order, omit empty
+/// optional arrays and emit mark names in ascending byte order.
 pub fn encode(doc: Document) -> str {
     let writer = std.json.Writer.new()
     writer.begin_object()
+    writer.field_str("format", "bloodyrich")
+    writer.field_u64("version", 1)
     writer.key("blocks")
     writer.begin_array()
     for block in doc.blocks() {
         writer.begin_object()
+        writer.field_str("id", block.id().as_str())
         match block.kind().tag {
             .Paragraph => writer.field_str("kind", "paragraph")
         }
-        writer.key("runs")
-        writer.begin_array()
-        for run in block.runs() {
-            writer.begin_object()
-            writer.field_str("text", run.text())
-            writer.key("marks")
+        if !block.runs().is_empty() {
+            writer.key("content")
             writer.begin_array()
-            if run.marks().contains(.Bold) { writer.str("bold") }
-            if run.marks().contains(.Italic) { writer.str("italic") }
+            for run in block.runs() { write_run(mut writer, run) }
             writer.end_array()
-            writer.end_object()
         }
-        writer.end_array()
         writer.end_object()
     }
     writer.end_array()
     writer.end_object()
     writer.finish()
+}
+
+priv fn write_run(mut writer: std.json.Writer, run: Run) {
+    writer.begin_object()
+    writer.field_str("text", run.text())
+    if (run.marks() != Marks {}) {
+        writer.key("marks")
+        writer.begin_array()
+        if run.marks().contains(.Bold) { writer.str("bold") }
+        if run.marks().contains(.Italic) { writer.str("italic") }
+        writer.end_array()
+    }
+    writer.end_object()
 }

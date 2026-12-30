@@ -12,6 +12,10 @@ namespace bloodyrich
 /// | MissingMember | the closing brace of the object that lacks the member |
 /// | UnknownMember | the first byte of the member's value |
 /// | DuplicateKey | the first byte of the repeated member's value |
+/// | WrongFormat | the opening quote of the format value |
+/// | InvalidVersion, UnsupportedVersion | the first byte of the number |
+/// | InvalidId, DuplicateId | the opening quote of the invalid or repeated ID |
+/// | EmptyOptional | the opening bracket of the empty content or marks array |
 /// | UnknownBlock | the opening quote of the kind value |
 /// | UnknownMark, DuplicateMark, MarkOrder | the opening quote of the offending mark |
 /// | EmptyRun | the opening quote of the empty text |
@@ -31,6 +35,12 @@ pub enum DecodeError.Kind {
     MissingMember
     UnknownMember
     DuplicateKey
+    WrongFormat
+    InvalidVersion
+    UnsupportedVersion(u64)
+    InvalidId
+    DuplicateId
+    EmptyOptional
     UnknownBlock
     UnknownMark
     DuplicateMark
@@ -47,13 +57,18 @@ pub enum DecodeError.Kind {
 /// in UTF-8 with paired surrogate escapes and at most std.json.MAX_DEPTH nested
 /// containers. Every other kind therefore implies well-formed JSON.
 ///
-/// The first error in reading order is reported. A missing member is found at its
+/// After syntax, check the root object, then format, then version, then
+/// the schema. Within each stage report the first error in reading order.
+/// Check each ID for uniqueness at its value. A missing member is found at its
 /// object's closing brace, and a run is compared with its neighbor once it has
 /// been read, so an error inside that run comes first.
 pub fn decode(bytes: [u8]) -> Document fails { DecodeError } {
     check_syntax(bytes)?
-    let reader = std.json.Pull.with_surrogates(bytes, .Reject)
-    read_document(mut reader) catch {
+    try {
+        check_envelope(bytes)?
+        let shape = std.json.Pull.with_surrogates(bytes, .Reject)
+        read_document(mut shape)?
+    } catch {
         // check_syntax already accepted every token with the same parser. Should
         // the two ever disagree, refuse the input.
         std.json.Bad { at, .. } => fail DecodeError { kind: .MalformedJson, offset: at }
@@ -84,42 +99,97 @@ priv fn expect_kind(p: std.json.Pull, kind: std.json.Kind) fails { DecodeError, 
     if p.peek_kind()? != kind { fail DecodeError { kind: .WrongType, offset: p.offset() } }
 }
 
+// Scan root members. Bookmark the first version value by byte range so
+// even a later format error wins. No schema data is built on this pass.
+priv fn check_envelope(bytes: [u8]) fails { DecodeError, std.json.Bad } {
+    let p = std.json.Pull.with_surrogates(bytes, .Reject)
+    let _ = p.next_doc()?
+    expect_kind(p, .Object)?
+    p.enter_object()?
+    let have_format = false
+    let version: Option<(u64, u64)> = .None
+    let repeated: Option<u64> = .None
+    while p.next_field_key()? is .Some(key) {
+        let offset = p.offset()
+        if std.json.key_eq(key, "format") {
+            if have_format { fail DecodeError { kind: .DuplicateKey, offset } }
+            have_format = true
+            expect_kind(p, .Str)?
+            if !std.json.key_eq(p.read_str_raw()?, "bloodyrich") { fail DecodeError { kind: .WrongFormat, offset } }
+        } else if std.json.key_eq(key, "version") {
+            let length = p.read_raw()?.len()
+            if version.is_none() {
+                version = .Some((offset, length))
+            } else if repeated.is_none() {
+                repeated = .Some(offset)
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
+    if !have_format { fail missing }
+    let .Some((offset, length)) = version else { fail missing }
+    let number = std.json.Pull.new(bytes[offset..offset + length])
+    if number.peek_kind()? != .Number { fail DecodeError { kind: .WrongType, offset } }
+    let found = number.read_u64() catch {
+        std.json.Bad { .. } => fail DecodeError { kind: .InvalidVersion, offset }
+    }
+    if found != 1 { fail DecodeError { kind: .UnsupportedVersion(found), offset } }
+    if repeated is .Some(at) { fail DecodeError { kind: .DuplicateKey, offset: at } }
+}
+
 priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std.json.Bad } {
     let _ = p.next_doc()?
     expect_kind(p, .Object)?
     p.enter_object()?
     let blocks: Vec<Block> = []
+    // One O(log n) insertion per bounded ID. Report a repeat immediately,
+    // before any later member, without hashing untrusted keys.
+    let ids = std.BTreeSet.new<str>()
     let seen = false
     while p.next_field_key()? is .Some(key) {
+        if std.json.key_eq(key, "format") || std.json.key_eq(key, "version") {
+            p.skip_value()?
+            continue
+        }
         if !std.json.key_eq(key, "blocks") { fail DecodeError { kind: .UnknownMember, offset: p.offset() } }
         if seen { fail DecodeError { kind: .DuplicateKey, offset: p.offset() } }
         seen = true
         expect_kind(p, .Array)?
         p.enter_array()?
         while p.next_elem_kind()?.is_some() {
-            blocks.push(read_block(mut p)?)
+            blocks.push(read_block(mut p, mut ids)?)
         }
     }
     if !seen { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
     Document { blocks }
 }
 
-priv fn read_block(mut p: std.json.Pull) -> Block fails { DecodeError, std.json.Bad } {
+priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>) -> Block fails { DecodeError, std.json.Bad } {
     expect_kind(p, .Object)?
     p.enter_object()?
     let runs: Vec<Run> = []
     let have_kind = false
-    let have_runs = false
+    let id: Option<BlockId> = .None
     while p.next_field_key()? is .Some(key) {
         let offset = p.offset()
-        if std.json.key_eq(key, "kind") {
+        if std.json.key_eq(key, "id") {
+            if id.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            expect_kind(p, .Str)?
+            let value = p.read_str()?
+            let valid = BlockId.from_str(value) catch {
+                InvalidBlockId {} => fail DecodeError { kind: .InvalidId, offset }
+            }
+            if !ids.insert(move value) { fail DecodeError { kind: .DuplicateId, offset } }
+            id = .Some(valid)
+        } else if std.json.key_eq(key, "kind") {
             if have_kind { fail DecodeError { kind: .DuplicateKey, offset } }
             have_kind = true
             expect_kind(p, .Str)?
             if !std.json.key_eq(p.read_str_raw()?, "paragraph") { fail DecodeError { kind: .UnknownBlock, offset } }
-        } else if std.json.key_eq(key, "runs") {
-            if have_runs { fail DecodeError { kind: .DuplicateKey, offset } }
-            have_runs = true
+        } else if std.json.key_eq(key, "content") {
+            if !runs.is_empty() { fail DecodeError { kind: .DuplicateKey, offset } }
             expect_kind(p, .Array)?
             p.enter_array()?
             while p.next_elem_kind()?.is_some() {
@@ -130,12 +200,15 @@ priv fn read_block(mut p: std.json.Pull) -> Block fails { DecodeError, std.json.
                 }
                 runs.push(move run)
             }
+            if runs.is_empty() { fail DecodeError { kind: .EmptyOptional, offset } }
         } else {
             fail DecodeError { kind: .UnknownMember, offset }
         }
     }
-    if !have_kind || !have_runs { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
-    Block { runs }
+    let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
+    if !have_kind { fail missing }
+    let .Some(block_id) = move id else { fail missing }
+    Block { id: block_id, runs }
 }
 
 priv fn read_run(mut p: std.json.Pull) -> Run fails { DecodeError, std.json.Bad } {
@@ -160,11 +233,11 @@ priv fn read_run(mut p: std.json.Pull) -> Run fails { DecodeError, std.json.Bad 
     }
     let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
     let .Some(content) = move text else { fail missing }
-    let .Some(styles) = marks else { fail missing }
-    Run { text: content, marks: styles }
+    Run { text: content, marks: marks ?? Marks {} }
 }
 
 priv fn read_marks(mut p: std.json.Pull) -> Marks fails { DecodeError, std.json.Bad } {
+    let start = p.offset()
     expect_kind(p, .Array)?
     p.enter_array()?
     let marks = Marks {}
@@ -183,5 +256,6 @@ priv fn read_marks(mut p: std.json.Pull) -> Marks fails { DecodeError, std.json.
         if mark is .Bold && marks.contains(.Italic) { fail DecodeError { kind: .MarkOrder, offset } }
         set_mark(mut marks, mark, true)
     }
+    if (marks == Marks {}) { fail DecodeError { kind: .EmptyOptional, offset: start } }
     marks
 }

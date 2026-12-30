@@ -13,6 +13,7 @@ priv fn assert_normalized(doc: Document) needs { std.r#test.Asserts } {
 
 // Reference paragraph: one flag per mark for every byte, and no notion of runs.
 priv struct ModelBlock {
+    id: str
     text: str = ""
     bold: Vec<bool> = []
     italic: Vec<bool> = []
@@ -54,6 +55,8 @@ priv fn assert_matches_model(doc: Document, model: Vec<ModelBlock>) needs { std.
     assert doc.block_count() == model.len()
     for i in 0..model.len() {
         let block = doc.blocks()[i]
+        assert block.id().as_str() == model[i].id
+        assert doc.block_index(block.id()) == .Some(i)
         assert block.to_text() == model[i].text
         let bold: Vec<bool> = []
         let italic: Vec<bool> = []
@@ -75,20 +78,33 @@ priv fn draw_offset(mut t: std.Tape, text: str) -> u64 {
     text.floor_char_boundary(t.pick(text.len() + 1))
 }
 
-priv fn step(mut t: std.Tape, mut doc: Document, mut model: Vec<ModelBlock>) -> bool needs { std.r#test.Asserts } fails { NotFound } {
+priv fn step(mut t: std.Tape, mut doc: Document, mut model: Vec<ModelBlock>, turn: u64) -> bool needs { std.r#test.Asserts } fails { NotFound, InvalidBlockId } {
     let n = model.len()
     let action: u64 = if n == 0 { 0 } else { t.pick(16) }
     let index = if action == 0 { t.pick(n + 2) } else if t.pick(16) == 0 { n } else { t.pick(n) }
     if action == 0 {
-        let result = try doc.insert_paragraph(index)
-        assert result.is_ok() == (index <= n)
-        if result.is_ok() { model.insert(index, ModelBlock {})? }
+        // The turn suffix guarantees a fresh ID unless we deliberately reuse one.
+        let duplicate = n > 0 && t.pick(4) == 0
+        let id = if duplicate { model[t.pick(n)].id.clone() } else { "B_${t.pick(10000)}-$turn" }
+        let token = BlockId.from_str(id)?
+        let result = try doc.insert_paragraph(index, token)
+        if index > n {
+            assert result.err() == .Some(.BlockOutOfRange)
+        } else if duplicate {
+            assert result.err() == .Some(.DuplicateId)
+        } else {
+            assert result.is_ok()
+            model.insert(index, ModelBlock { id })?
+        }
         return result.is_ok()
     }
     if action == 1 {
         let result = try doc.remove_block(index)
         assert result.is_ok() == (index < n)
-        if result.is_ok() { let _ = model.remove(index)? }
+        if result.is_ok() {
+            let removed = model.remove(index)?
+            assert doc.block_index(BlockId.from_str(removed.id)?).is_none()
+        }
         return result.is_ok()
     }
 
@@ -126,22 +142,24 @@ priv fn step(mut t: std.Tape, mut doc: Document, mut model: Vec<ModelBlock>) -> 
     result.is_ok()
 }
 
-test "edit sequences agree with a byte model of text and marks and round trip after each step" (seed: u64, mut t: std.Tape) {
+test "edit sequences match IDs, text, marks and canonical JSON after each step" (seed: u64, mut t: std.Tape) {
     let doc = Document.new()
     let model: Vec<ModelBlock> = []
     for i in 0..t.pick(4) {
-        doc.insert_paragraph(i)?
+        let id = "start-${t.pick(10000)}-$i"
+        doc.insert_paragraph(i, BlockId.from_str(id)?)?
         doc.insert_text(i, 0, "aé☕b😀")?
-        model.push(ModelBlock {})
+        model.push(ModelBlock { id })
         model_insert(mut model[i], 0, "aé☕b😀")?
     }
-    for _ in 0..24 {
+    for turn in 0..24 {
         let before = doc.clone()
-        if !step(mut t, mut doc, mut model)? { assert doc == before }
+        if !step(mut t, mut doc, mut model, turn)? { assert doc == before }
         assert_normalized(doc)
         assert_matches_model(doc, model)
         assert doc.to_plain_text() == std.text.join([block.text.clone() for block in model], "\n")
         let saved = encode(doc)
+        assert_wire_shape(saved, doc)?
         let loaded = decode(saved)?
         assert loaded == doc
         assert encode(loaded) == saved

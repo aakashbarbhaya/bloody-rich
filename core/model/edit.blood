@@ -5,27 +5,31 @@ namespace bloodyrich
 /// When several rules are broken, every edit reports the first in this order:
 ///
 /// 1. BlockOutOfRange for the block index
-/// 2. InvertedRange when start is past end, wherever the two offsets point
-/// 3. OffsetOutOfRange or NotScalarBoundary for start, or for the sole offset
-/// 4. OffsetOutOfRange or NotScalarBoundary for end
+/// 2. DuplicateId for a paragraph insertion with an ID already in use
+/// 3. InvertedRange when start is past end, wherever the two offsets point
+/// 4. OffsetOutOfRange or NotScalarBoundary for start, or for the sole offset
+/// 5. OffsetOutOfRange or NotScalarBoundary for end
 ///
 /// An offset past the end of the block is OffsetOutOfRange. NotScalarBoundary is
 /// only reported for an offset inside the block.
 @derive(Copy, Eq, Show)
 pub enum EditError {
     BlockOutOfRange
+    DuplicateId
     OffsetOutOfRange
     NotScalarBoundary
     InvertedRange
 }
 
-/// Insert before index, or append at block_count().
-pub fn Document.insert_paragraph(mut doc: Document, index: u64) fails { EditError } {
-    insert_block(mut doc.blocks, index)?
+/// Insert before index, or append at block_count(). Removing a block frees its ID.
+pub fn Document.insert_paragraph(mut doc: Document, index: u64, id: BlockId) fails { EditError } {
+    if index > doc.blocks.len() { fail .BlockOutOfRange }
+    if doc.block_index(id).is_some() { fail .DuplicateId }
+    insert_block(mut doc.blocks, index, id)?
 }
 
-priv fn insert_block(mut blocks: Vec<Block>, index: u64) fails { EditError } {
-    blocks.insert(index, Block { runs: [] }) catch {
+priv fn insert_block(mut blocks: Vec<Block>, index: u64, id: BlockId) fails { EditError } {
+    blocks.insert(index, Block { id: id.clone(), runs: [] }) catch {
         NotFound { .. } => fail .BlockOutOfRange
     }
 }
