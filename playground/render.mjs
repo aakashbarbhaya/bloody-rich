@@ -1,4 +1,4 @@
-import { cut, toByte } from './offsets.mjs';
+import { cut } from './offsets.mjs';
 
 export const count = n => n.toLocaleString('en-US');
 
@@ -108,7 +108,7 @@ export function viewNotice(total, { blocks, complete, cutParagraph, mixed }) {
     : 'All blocks are read-only. Load a document with a top-level paragraph to try edits.';
   if (mixed) return 'Too large to show in full. Only the start is shown. The saved document is complete.';
   const text = cutParagraph && blocks.at(-1).runs.map(run => run.text).join('');
-  const end = cutParagraph ? `, the last one cut at byte ${count(toByte(text, text.length))}` : '';
+  const end = cutParagraph ? `, the last one cut at byte ${count(new TextEncoder().encode(text).length)}` : '';
   return `Too large to show in full. Paragraphs shown: ${count(blocks.length)} of ${count(total)}${end}. ` +
     'The saved document is complete.';
 }
@@ -140,7 +140,7 @@ export function renderDocument(view, blocks) {
       run.textContent = text;
       if (kind) {
         run.className = 'chip';
-        run.dataset.label = label ?? kind;
+        run.dataset.label = label || kind;
         run.setAttribute('aria-label', run.dataset.label);
       }
       if (marks.includes('bold')) run.classList.add('bold');

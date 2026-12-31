@@ -59,6 +59,12 @@ export const samples = [
       { text: ' at noon.' },
     ]),
   ]),
+  sample('Hard clusters', [
+    paragraph('family', 'Family 👨‍👩‍👧‍👦'),
+    paragraph('flags', 'Flags 🇮🇳🇯🇵🇺'),
+    paragraph('marks', 'Cafe\u0301\u0323 · क्षि'),
+    paragraph('chip', [{ kind: 'app.user', label: '@Zoë' }, { text: '\u0301 beside a chip' }]),
+  ]),
   sample('Empty document', []),
 ];
 

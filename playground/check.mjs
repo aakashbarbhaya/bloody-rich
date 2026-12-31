@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import codes from '../dist/playground/status.mjs';
 import { resolveRange } from '../dist/playground/boundary.mjs';
 import { createBridge, statusName } from '../dist/playground/bridge.mjs';
-import { cut, toByte, toIndex } from '../dist/playground/offsets.mjs';
+import { cut, toIndex } from '../dist/playground/offsets.mjs';
 import {
   excerpt, hasMark, preview, pretty, viewModel, viewNotice, PREVIEW_LIMIT, VIEW_LIMIT,
 } from '../dist/playground/render.mjs';
@@ -28,15 +28,12 @@ for (const n of [109, 113, 119, 120]) equal(statusName(n), 'UNKNOWN_STATUS(' + n
 
 const mixed = 'aé中🌍𝄞e\u0301';
 for (const [index, byte] of [[0, 0], [1, 1], [2, 3], [3, 6], [5, 10], [7, 14], [8, 15], [9, 17]]) {
-  equal(toByte(mixed, index), byte);
   equal(toIndex(mixed, byte), index);
 }
-for (const index of [-1, 4, 6, 10, 0.5, 1.5, NaN, undefined]) equal(toByte(mixed, index), null);
 for (const byte of [-1, 18, 0.5, NaN, undefined]) equal(toIndex(mixed, byte), null);
 equal(toIndex(mixed, 2), 1);
 equal(toIndex(mixed, 9), 3);
 equal(toIndex('', 0), 0);
-equal(toByte('', 0), 0);
 for (const text of [mixed, '\ud800a', 'a\udc00', '\ud800\ud800\udc00', '\udc00\ud800']) {
   for (let index = 0, byte = 0; index < text.length;) {
     const character = String.fromCodePoint(text.codePointAt(index));
@@ -183,6 +180,51 @@ function save(handle) {
   return decode(result.data);
 }
 
+// Check the fixture's hand-written rows and count both host units independently.
+const clusters = (await read('../proof/fixture/clusters.json')).toString();
+const table = JSON.parse(await read('../proof/fixture/clusters-expected.json'));
+const fixture = load(clusters);
+const directions = [codes.DIRECTION_FLOOR, codes.DIRECTION_CEIL, codes.DIRECTION_PREVIOUS, codes.DIRECTION_NEXT];
+const units = [codes.UNIT_UTF16, codes.UNIT_SCALARS];
+const success = value => ({ status: OK, value });
+for (const [i, block] of JSON.parse(clusters).blocks.entries()) {
+  const text = block.content.map(item => item.text ?? '\ufffc').join('');
+  const rows = i === 0 ? table.filter(row => row[7] === OK) : [
+    [0, 0, 0, 0, 0, 0, 8, OK], [4, 2, 1, 0, 8, 0, 8, OK], [8, 4, 2, 8, 8, 0, 8, OK],
+  ];
+  const chars = [...text];
+  equal(rows.length, chars.length + 1);
+  for (const [n, row] of rows.entries()) {
+    const prefix = chars.slice(0, n).join('');
+    const byte = Buffer.byteLength(prefix);
+    equal(row.slice(0, 3), [byte, prefix.length, n]);
+    for (const [j, unit] of units.entries()) {
+      equal(bridge.hostOffset(fixture, i, byte, unit), success(row[j + 1]));
+      equal(bridge.byteOffset(fixture, i, row[j + 1], unit), success(byte));
+    }
+    for (const [j, direction] of directions.entries()) {
+      equal(bridge.clusterBoundary(fixture, i, byte, direction), success(row[j + 3]));
+    }
+  }
+}
+for (const [byte, utf16, , , , , , status] of table.filter(row => row[7] !== OK)) {
+  equal(status, codes.EDIT_NOT_SCALAR_BOUNDARY);
+  for (const unit of units) equal(bridge.hostOffset(fixture, 0, byte, unit), { status });
+  equal(bridge.byteOffset(fixture, 0, utf16, codes.UNIT_UTF16), { status });
+  for (const dir of directions) equal(bridge.clusterBoundary(fixture, 0, byte, dir), { status });
+}
+for (const [call, invalid] of [[bridge.hostOffset, codes.INVALID_UNIT], [bridge.byteOffset, codes.INVALID_UNIT],
+  [bridge.clusterBoundary, codes.INVALID_DIRECTION]]) {
+  equal(call(fixture, 2, 100, 0), { status: invalid });
+  equal(call(fixture, 2, 100, 1), { status: codes.EDIT_BLOCK_OUT_OF_RANGE });
+  equal(call(fixture, 0, 100, 1), { status: codes.EDIT_OFFSET_OUT_OF_RANGE });
+}
+equal(save(fixture), clusters);
+equal(bridge.free(fixture), OK);
+for (const call of [bridge.hostOffset, bridge.byteOffset, bridge.clusterBoundary]) {
+  equal(call(fixture, 2, 100, 0), { status: codes.INVALID_HANDLE });
+}
+
 for (const { source } of samples) {
   const handle = load(source);
   const json = save(handle);
@@ -213,7 +255,6 @@ equal(hasMark([{ text: 'a' }, ...around], 1, 4, 'bold'), true);
 equal(hasMark([...around, { text: 'b' }], 0, 3, 'bold'), true);
 equal(hasMark(around, 0, 1, 'italic'), false);
 equal(hasMark(around, 1, 3, 'bold'), true);
-equal(toByte(around.map(run => run.text).join(''), 2), 5);
 // The marker takes one unit even when its label has no room left.
 const chipIn = (room, label) => excerpt([{ runs: [
   { text: 'a'.repeat(VIEW_LIMIT - 97 - room) }, { ...around[1], label },
@@ -223,6 +264,8 @@ for (const [room, expected] of [[0, ''], [1, ''], [2, '🌍'], [3, '🌍!']]) {
   equal(chip.blocks[0].runs[1], { ...around[1], label: expected });
   equal(chip.complete, room === 3);
 }
+equal(viewNotice(1, chipIn(0, '🌍!')),
+  'Too large to show in full. Paragraphs shown: 1 of 1. The saved document is complete.');
 const longChip = { ...around[1], label: 'L'.repeat(VIEW_LIMIT) };
 const clipped = excerpt([{ runs: [around[1], longChip, around[2]] }]);
 equal(clipped.complete, false);

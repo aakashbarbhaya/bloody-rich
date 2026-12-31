@@ -19,6 +19,8 @@ Try **Read-only poll**. The box shows the kind, the label if the block has one, 
 
 Try **Mention and link**. The chip shows `@Zoë`, or the node kind when the writer supplies no label. The paragraph contains one U+FFFC per chip, so crossing the mention moves from byte 5 to byte 8. Insert text on either side or select across it and apply bold. The node stays intact. The link and underline have no styling or controls. Inspect the saved JSON to see their names and attributes on each text fragment.
 
+Try **Hard clusters**. Select the family emoji to see bytes 7–32, then move the caret across the flags, combining marks and Devanagari conjunct. The core converts both ends of a selection from UTF-16 to UTF-8. The chip occupies one UTF-16 unit, even beside a combining mark.
+
 Under **Refused loads**, try **Newer version** (2) and **Older version** (0). The strict reader reports `DECODE_NEWER_VERSION` or `DECODE_OLDER_VERSION` at byte 41 and leaves the current document in place. The proof bridge has no [registry](extensions.md) call yet, so the page cannot register extensions or validate a document against them.
 
 ## Keep it current
@@ -31,6 +33,7 @@ Bring the page up to date after every work item, in the same change or the one a
 
 ## Limits of the page
 
-- A document too large to show in full is cut in the view and in the JSON preview, with a notice. Block and chip labels share the view limit. A clipped chip still occupies one U+FFFC. Copy still copies the complete saved document.
+- The browser moves the caret. Edits use the proof bridge’s byte-range calls. Transactions, commands, queries and the registry have no bridge calls yet (AR1-08).
+- A document too large to show in full is cut in the view and in the JSON preview, with a notice. Block and chip labels share the view limit. A clipped chip still occupies one U+FFFC and shows its kind if no label fits. Copy still copies the complete saved document.
 - The insert field is a single line; line breaks in pasted text are dropped.
 - After a WebAssembly trap the page replaces the instance and restores the last saved document (ADR-022).

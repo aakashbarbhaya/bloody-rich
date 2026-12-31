@@ -32,7 +32,8 @@ function report(text, status) {
   call.append(result);
 }
 
-const selection = selectionController(view, $('caret'), position => {
+const byteOffset = (block, index) => bridge.byteOffset(handle, block, index, codes.UNIT_UTF16).value;
+const selection = selectionController(view, $('caret'), run, byteOffset, position => {
   for (const control of $('insert').elements) control.disabled = !position;
   for (const mark of Object.keys(marks)) {
     const pressed = position && !position.error &&
@@ -68,6 +69,8 @@ function refresh(next) {
 
 // No call, including disposal, is safe on a trapped instance (ADR-022).
 function run(action) {
+  // A selection event can still arrive after recovery has failed.
+  if (handle === undefined) return;
   try {
     action();
   } catch (error) {
@@ -97,6 +100,7 @@ function clearError() {
 function showOffset(offset) {
   source.setAttribute('aria-invalid', 'true');
   const text = source.value;
+  // A size error can point inside a scalar, where the core refuses to map an offset.
   const index = toIndex(text, offset);
   if (index === null) return;
   // A text area scrolls to a caret, not to a selected range: Chrome when it gains focus,

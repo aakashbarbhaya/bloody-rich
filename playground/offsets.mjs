@@ -1,13 +1,5 @@
-const encoder = new TextEncoder();
 const isHigh = code => (code & 0xfc00) === 0xd800;
 const isLow = code => (code & 0xfc00) === 0xdc00;
-
-// A DOM position between surrogate halves has no UTF-8 counterpart.
-export function toByte(text, index) {
-  if (!Number.isInteger(index) || index < 0 || index > text.length) return null;
-  if (index && text.codePointAt(index - 1) > 0xffff) return null;
-  return encoder.encode(text.slice(0, index)).length;
-}
 
 // Size errors can point inside a scalar. Select the whole offending scalar.
 export function toIndex(text, offset) {

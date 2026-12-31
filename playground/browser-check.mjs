@@ -89,6 +89,14 @@ function instrument() {
           live--;
           return exports.bloodyrichtext_free(handle);
         },
+        bloodyrichtext_byte_offset(handle, block, index, unit, out) {
+          if (window.trapRead) {
+            window.trapRead = false;
+            out = 0;
+          }
+          window.offsets?.push([Number(block), Number(index), unit]);
+          return exports.bloodyrichtext_byte_offset(handle, block, index, unit, out);
+        },
         bloodyrichtext_add_mark(handle, block, ...args) {
           targets.push(Number(block));
           if (window.fault) throw new window.fault('In a mark');
@@ -962,6 +970,19 @@ async function readOnlyLabels() {
 }
 
 async function inlineChips() {
+  await pickSample('Hard clusters');
+  equal(await evaluate(() => [...document.querySelectorAll('#view p')].map(p => p.textContent)),
+    ['Family 👨‍👩‍👧‍👦', 'Flags 🇮🇳🇯🇵🇺', 'Cafe\u0301\u0323 · क्षि', '\ufffc\u0301 beside a chip']);
+  await evaluate(() => { window.offsets = []; return selected([0, 7], [0, 18]); });
+  equal(await text('#position'), at(0, 7, 32));
+  equal(await evaluate(() => window.offsets.splice(0)), [[0, 7, 1], [0, 18, 1]]);
+  await evaluate(() => { delete window.offsets; });
+  await click('#bold');
+  equal(await text('#call'), 'add_mark(block 0, 7, 32, bold) → OK');
+
+  await loadSource(documentOf(editable('cut', [{ text: 'a'.repeat(65536 - 97) }, { kind: 'app.user', label: 'X' }])));
+  equal(await evaluate(() => document.querySelector('#view .chip').ariaLabel), 'app.user');
+
   await pickSample('Mention and link');
   const original = JSON.parse(await text('#json')).blocks[0].content;
   equal(await text('#view p'), 'Meet \ufffc at the riverside café at noon.');
@@ -1219,6 +1240,8 @@ async function recovery() {
   equal(await evaluate(() => [document.getElementById('insert').inert, document.getElementById('load').disabled,
     document.getElementById('samples').disabled, document.getElementById('copy').disabled]), [true, true, true, false],
   'only copying is left');
+  await evaluate(() => { window.offsets = []; return selected([0, 1]); });
+  equal(await evaluate(() => window.offsets), [], 'no reads from a discarded instance');
   await clean(5);
 }
 
@@ -1336,6 +1359,13 @@ async function run() {
   const times = await largeInputs();
   await clean();
   await recovery();
+  await navigate();
+  await started();
+  const saved = await text('#json');
+  await evaluate(() => { window.trapRead = true; return selected([0, 7]); });
+  equal(await text('#call'), 'WebAssembly trapped. Restored the last saved document in a new instance.');
+  equal(await text('#json'), saved);
+  await clean(2);
   await navigate();
   await started();
   await clean();

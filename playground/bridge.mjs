@@ -47,7 +47,17 @@ export function createBridge(module) {
     }
   });
 
+  function offset(call, handle, block, at, mode) {
+    return scratch(8, out => {
+      const status = call(handle, BigInt(block), BigInt(at), mode, out);
+      return status === codes.OK ? { status, value: Number(read(out)) } : { status };
+    });
+  }
+
   return {
+    hostOffset: (...args) => offset(api.bloodyrichtext_host_offset, ...args),
+    byteOffset: (...args) => offset(api.bloodyrichtext_byte_offset, ...args),
+    clusterBoundary: (...args) => offset(api.bloodyrichtext_cluster_boundary, ...args),
     load(data) {
       return scratch(16, out => input(data, (ptr, length) => {
         const status = api.bloodyrichtext_load(ptr, length, out, out + 8);

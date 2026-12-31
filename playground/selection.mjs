@@ -1,5 +1,4 @@
 import { resolveRange } from './boundary.mjs';
-import { toByte } from './offsets.mjs';
 
 // The paragraph or read-only box around a node. Ranges may end on a span or block boundary as
 // well as inside a text node.
@@ -32,7 +31,7 @@ function point(p, index) {
   return [p, 0];
 }
 
-export function selectionController(view, caret, changed) {
+export function selectionController(view, caret, run, byteOffset, changed) {
   const sheet = view.parentElement;
   const selection = window.getSelection();
   let position = null;
@@ -67,10 +66,9 @@ export function selectionController(view, caret, changed) {
       range = document.createRange();
       range.setStart(...point(p, next.start));
       range.setEnd(...point(p, next.end));
-      const text = p.textContent;
-      next.from = toByte(text, next.start);
-      next.to = next.start === next.end ? next.from : toByte(text, next.end);
-      if (next.from === null || next.to === null) {
+      next.from = byteOffset(next.block, next.start);
+      next.to = next.start === next.end ? next.from : byteOffset(next.block, next.end);
+      if (next.from === undefined || next.to === undefined) {
         position = { error: 'Choose a position between characters.' };
         range = null;
       } else if (!range.collapsed && CSS.highlights) {
@@ -106,8 +104,9 @@ export function selectionController(view, caret, changed) {
     }
   }
 
-  document.addEventListener('selectionchange', capture);
-  view.addEventListener('click', event => {
+  // Selection events now read Wasm too. Use the same trap recovery as edits.
+  document.addEventListener('selectionchange', () => run(capture));
+  view.addEventListener('click', event => run(() => {
     if (event.target.closest('.readonly')) {
       selection.removeAllRanges();
       return update(null);
@@ -128,9 +127,9 @@ export function selectionController(view, caret, changed) {
     if (node && p.contains(node)) selection.collapse(node, hit?.offset ?? fallback.startOffset);
     else selection.collapse(p, 0);
     capture();
-  });
+  }));
 
-  view.addEventListener('keydown', event => {
+  view.addEventListener('keydown', event => run(() => {
     const direction = {
       ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'backward', ArrowDown: 'forward',
       Home: 'backward', End: 'forward',
@@ -154,7 +153,7 @@ export function selectionController(view, caret, changed) {
     }
     capture();
     if (!caret.hidden) caret.scrollIntoView({ block: 'nearest' });
-  });
+  }));
 
   new ResizeObserver(draw).observe(view);
   return {
