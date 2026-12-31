@@ -15,4 +15,6 @@ Use the [local abstack index](.abstack/index.md) to select relevant skills and d
 
 Read the relevant [discovery](docs/discovery.md), [product](docs/product.md), [architecture](docs/architecture.md), [design](docs/design.md) and [learnings](docs/learnings.md) notes.
 
+After each work item, bring the [playground](docs/playground.md) up to date and look at it in a browser.
+
 For implementation, verify the outcome and review the diff before local human review. Commit, push or open a PR only when requested.

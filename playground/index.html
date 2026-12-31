@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+  <title>Bloody Rich Playground</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./playground.css">
+</head>
+<body>
+  <header>
+    <div class="row">
+      <h1><span aria-hidden="true">¶</span> Bloody Rich <span>Playground</span></h1>
+      <a href="https://github.com/aakashbarbhaya/bloody-rich">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+    <p>A pre-alpha look at the Bloody Rich editor core. You can load a document made of paragraphs, make text bold or italic, insert text from a field, and copy the saved JSON. You can’t yet type directly in the document, delete text, add or remove paragraphs, or undo.</p>
+  </header>
+  <main>
+    <noscript>Enable JavaScript to run the playground.</noscript>
+    <div id="startup" role="status">
+      <span>Loading the WebAssembly editor…</span>
+      <a hidden href="">Retry</a>
+    </div>
+    <div id="workspace" hidden>
+      <section class="editor" aria-labelledby="document-title">
+        <div class="row">
+          <h2 id="document-title">Document</h2>
+          <div class="field">
+            <label for="samples">Samples</label>
+            <select id="samples">
+              <option value="" disabled selected>Choose a sample</option>
+            </select>
+          </div>
+        </div>
+        <div class="paper">
+          <form id="insert">
+            <div class="marks">
+              <button type="button" class="bold" aria-pressed="false" id="bold">Bold</button>
+              <button type="button" class="italic" aria-pressed="false" id="italic">Italic</button>
+            </div>
+            <input id="text" aria-label="Text to insert" placeholder="Text to insert" dir="auto" autocomplete="off" required>
+            <button class="primary">Insert text</button>
+          </form>
+          <p id="view-notice" class="notice"></p>
+          <div class="sheet">
+            <div id="view" role="textbox" aria-multiline="true" aria-readonly="true"
+                 aria-labelledby="document-title" aria-describedby="view-notice hint position" tabindex="0"></div>
+            <div id="caret" aria-hidden="true" hidden></div>
+          </div>
+          <div class="strip">
+            <span id="position"></span>
+            <code id="call" role="status" aria-atomic="true"></code>
+          </div>
+        </div>
+        <p id="hint">Click or use arrow keys to place the caret. Drag or hold Shift with the arrows to select text in one paragraph for bold or italic. Line breaks pasted into the insert field are not kept.</p>
+      </section>
+      <section class="saved" aria-labelledby="saved-title">
+        <div class="row">
+          <h2 id="saved-title">Saved document</h2>
+          <button id="copy" title="Copy the exact saved bytes">Copy JSON</button>
+        </div>
+        <div class="paper">
+          <div class="strip">
+            <span id="size"></span>
+            <span id="copied" role="status"></span>
+          </div>
+          <p id="json-notice" class="notice"></p>
+          <pre id="json" tabindex="0" aria-label="Saved JSON, formatted for reading" aria-describedby="json-notice"></pre>
+        </div>
+      </section>
+      <section class="load" aria-labelledby="load-title">
+        <div class="row">
+          <h2 id="load-title"><label for="source">Load document</label></h2>
+          <button id="load">Load</button>
+        </div>
+        <p id="problem" role="alert"></p>
+        <textarea id="source" rows="7" spellcheck="false" autocapitalize="off" autocomplete="off"
+                  aria-describedby="problem" placeholder="Paste document JSON here"></textarea>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="./boot.mjs"></script>
+</body>
+</html>

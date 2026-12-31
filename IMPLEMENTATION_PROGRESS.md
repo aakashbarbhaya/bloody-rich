@@ -93,7 +93,7 @@ Acceptance criteria for pending items are the requirement text. They are refined
 | P1-03a | Bridge ABI, shared fixture, Blood desktop proof on macOS and Wasm proof in Node | P1-02 | Completed | `3170280` |
 | P1-03b | Remaining targets (Linux, Windows, browser, iOS, Android), platform matrix and React Native hosting decision | P1-03a | Completed | `81f895f` |
 | P1-04 | Safe load validation | P1-02 | Completed (checkbox open until P2-03 and Phase 4) | `7e1c9a7` |
-| P1-05 | Schema bounds and load fuzzing | P1-04 | Completed (checkbox open until P1-06) | |
+| P1-05 | Schema bounds and load fuzzing | P1-04 | Completed (checkbox open until P1-06) |`0702a89` |
 | P1-06 | Unknown content preservation | P1-04 | Pending | |
 | P1-07 | Version and migration handling | P1-06 | Pending | |
 | P1-08 | Extension registry | P1-06, P1-07 | Pending | |
@@ -104,7 +104,7 @@ Requested by the project owner on 2026-12-31 and not a line in `requirements.md`
 
 | ID | Title | Depends on | Status | Commit |
 | --- | --- | --- | --- | --- |
-| PG-01 | Playground page for the current state of the core | P1-05 | Remediation | |
+| PG-01 | Playground page for the current state of the core | P1-05 | Completed | |
 
 ### Phase 2: Core Editing Engine & Commands
 
@@ -236,41 +236,6 @@ Notes from completed items that a later item must pick up. Remove a note when it
 
 ## Item details
 
-The item in progress is described here. When it is completed, its section moves to the phase history.
+The item in progress is described here. When it is completed, its section moves to the phase history, or to the [playground history](docs/history/playground.md).
 
-
-### PG-01 — Playground page for the current state of the core
-
-**Requirement.** From the project owner on 2026-12-31: an HTML page in this repository, published for anyone to open, that demonstrates the current state of the editor and accepts input, updated after every work item. The owner approved an honest first scope: what the core can do today through the proof bridge, not a simulated editor.
-
-**Acceptance criteria.**
-
-1. A static page under `playground/`, built by `playground/build.sh` into `dist/playground/`, loads the core as WebAssembly through the proof ABI (ADR-018). It has no dependencies, makes no third-party requests, stores nothing, and works from a sub-path and from `/`.
-2. It shows a document as the core saved it: paragraphs, bold and italic, direction and language. Everything shown comes from the bytes the core returns.
-3. A selection inside one paragraph can be made bold or italic or cleared, and text can be inserted at the caret, each through one bridge call whose name, arguments and status are shown. Offsets sent to the core are UTF-8 byte offsets; a position inside a character is refused.
-4. The canonical JSON of the current document is shown and can be copied exactly.
-5. Any JSON can be loaded. A refusal shows the status name and the byte offset, marks the position in the input, and leaves the current document unchanged. Samples cover valid documents and each kind of refusal.
-6. Status names and numbers are generated from `bridge/status.blood`, never typed by hand.
-7. After a WebAssembly trap the page replaces the instance and restores the last saved document (ADR-022).
-8. The page says plainly that the project is pre-alpha and what is not built yet.
-9. It is usable with a keyboard and a screen reader, meets WCAG AA contrast in light and dark, and holds together from 360 px to wide screens and at 200% zoom.
-10. `playground/check.mjs` tests the modules against the built WebAssembly in Node, and a browser check guards interaction, styles and the content security policy.
-
-**Implementation summary.** Astra built the page: `index.html`, `playground.css`, and the modules `main.mjs`, `bridge.mjs`, `selection.mjs`, `offsets.mjs`, `render.mjs` and `samples.mjs` (five valid and five refused samples), with `build.sh`, a loopback server `serve.mjs` and `check.mjs` (230 checks).
-
-**Review outcome.** Round 1 (Neon): `CHANGES REQUIRED`. The build, the 230 checks and the server passed; 17 of 21 injected bugs were caught. In headless Chrome the page loaded from `/` and from `/bloody-rich/` with no failed, third-party or storage access; right-to-left, CJK and emoji offsets were right; hostile text stayed inert; trap recovery worked. Scores ranged from 7 to 9.
-
-| Finding | Severity | Summary | Disposition |
-| --- | --- | --- | --- |
-| F-01 | High | The "Insert text" label nearly vanishes on hover in both themes (1.34:1 and 1.28:1). | Accepted. |
-| F-02 | High | A triple-click on any paragraph, and select-all on a one-paragraph document, are refused as crossing blocks. | Accepted. |
-| F-03 | Medium | No content security policy, and the start-up script is inline. | Accepted. |
-| F-04 | Medium | A 17 MiB refused load blocks the page for about 3 seconds and a valid 16 MiB document for about 4. | Accepted. |
-| F-05 | Medium | `selection.mjs` is untested; the checks miss an unbalanced free, the ABI version check and the empty-input path; a buffer leaks when a call throws without trapping. | Accepted, with a browser-level check added. |
-| F-06 | Low | The Samples control's accessible name does not contain its visible label. | Accepted. |
-| F-07 | Low | A refused edit announces only "No edit made." | Accepted. |
-| F-08 | Low | The loading notice is styled and announced as an error, and shows beside the no-JavaScript notice. | Accepted. |
-| F-09 | Low | The pre-alpha notice understates what is missing. | Accepted. The insert field stays single-line. |
-| F-10 | Suggestion | The empty-document notice looks like document text; four-digit block numbers clip at 360 px. | Accepted. |
-
-Remediation is with Opus.
+No item is in progress. P1-06 is next.

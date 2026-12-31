@@ -1,0 +1,30 @@
+# Playground
+
+A static page that shows what the core can do today, in a browser, at <https://aakashbarbhaya.github.io/bloody-rich/>. It loads the core as WebAssembly through the [proof ABI](bridge.md) and adds nothing of its own: the document shown and the JSON beside it both come from the bytes the core saves. It has no dependencies, makes no requests to other sites and stores nothing.
+
+## Run it
+
+Use Blood 0.0.26, from the workspace root.
+
+```sh
+playground/build.sh                 # builds dist/playground/
+node playground/check.mjs           # tests the modules against the built WebAssembly
+node playground/browser-check.mjs   # drives headless Chrome: interaction, styles, security policy
+node playground/serve.mjs           # serves the build on a loopback port and prints the address
+```
+
+`browser-check.mjs` needs Chrome and takes 10 to 20 seconds. Set `CHROME_BIN` if Chrome is not in its usual place. Its time ceilings suit a developer machine, so it is a local check.
+
+## Keep it current
+
+Bring the page up to date after every work item, in the same change or the one after. When the bridge gains a call, the page gains the control for it, and the notice at the top that lists what a visitor can and cannot do yet is checked against [bridge/exports.blood](../bridge/exports.blood). Status names and numbers are generated from [bridge/status.blood](../bridge/status.blood) by the build and are never typed by hand. Look at the page in a browser, in light and dark and at a narrow width, before calling a change done.
+
+## Publishing
+
+[The workflow](../.github/workflows/playground.yml) builds the page on every push to `main` in the same pinned image and toolchain as the [Linux proof](../proof/linux/Dockerfile), runs `check.mjs`, and deploys `dist/playground/` with GitHub Pages. The page is served under `/bloody-rich/`, so every address in it is relative.
+
+## Limits of the page
+
+- A document too large to show in full is cut in the view and in the JSON preview, with a notice. Copy still copies the complete saved document.
+- The insert field is a single line; line breaks in pasted text are dropped.
+- After a WebAssembly trap the page replaces the instance and restores the last saved document (ADR-022).
