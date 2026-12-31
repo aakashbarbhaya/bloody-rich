@@ -251,3 +251,65 @@ test "registry reads preserve the registry, document and canonical bytes" {
     assert Registry.plain_text(registry, doc) == "Block\nNode"
     assert registry == before && doc == original && encode(doc) == bytes
 }
+
+test "editing reads leave their arguments and canonical bytes unchanged" {
+    let doc = paragraph("hi")?
+    let before = doc.clone()
+    let registry = Registry.new()
+    let saved_registry = registry.clone()
+    let id = BlockId.from_str("b1")?
+    let saved_id = id.clone()
+    let lang = ExtensionName.from_str("app.tag")?
+    let saved_name = lang.clone()
+    let mark = Mark.Bold
+    let pos = Position.text(id, 1)
+    let saved_pos = pos.clone()
+    let selection = Selection.caret(pos)
+    let saved_selection = selection.clone()
+    assert Selection.is_collapsed(selection)
+    let tx = Transaction.new()
+    assert Transaction.is_empty(tx)
+    tx.push(Step.insert_text(id, 1, "a"))
+    tx.push(Step.delete_text(id, 1, 2))
+    tx.push(Step.add_mark(id, 0, 1, mark))
+    tx.push(Step.remove_mark(id, 0, 1, mark))
+    tx.push(Step.set_block_direction(id, .None))
+    tx.push(Step.set_block_language(id, .None))
+    tx.push(Step.set_block_extension(id, lang, .None))
+    tx.push(Step.set_extension(lang, .None))
+    tx.push(Step.remove_block(id))
+    tx.push(Step.insert_paragraph(id, .None))
+    tx.set_selection(.Some(Selection.caret(Position.text(id, 0))))
+    let saved_tx = tx.clone()
+    assert Transaction.len(tx) == 10 && !Transaction.is_empty(tx)
+    assert Transaction.selection(tx) is .Some(s) && s == Selection.caret(Position.text(id, 0))
+    Transaction.check(tx, doc, registry)?
+    assert doc == before && encode(doc) == encode(before)
+    let other = doc.clone()
+    let applied = other.apply(tx, registry)?
+    assert_valid(other)
+    let saved_mapping = applied.mapping.clone()
+    assert Mapping.map(applied.mapping, pos, .Before).is_none()
+    assert Mapping.map(applied.mapping, pos, .After).is_none()
+    assert applied.mapping.entries == saved_mapping.entries
+    assert tx.selection == saved_tx.selection && tx.clear_selection == saved_tx.clear_selection
+    assert tx.steps.len() == saved_tx.steps.len()
+    for i in 0..tx.steps.len() {
+        assert tx.steps[i].data == saved_tx.steps[i].data
+        assert tx.steps[i].inverse == saved_tx.steps[i].inverse
+    }
+    let state = EditorState.new(doc.clone())
+    state.select(.Some(selection.clone()))?
+    let saved = state.clone()
+    let command = Command.toggle_mark(mark)
+    let saved_command = command.clone()
+    assert Command.id(command) == .ToggleMark
+    assert !Command.is_available(command, state, registry)
+    assert (try Command.prepare(command, state, registry)).err() == .Some(.NothingToChange)
+    assert EditorState.document(state) == doc
+    assert EditorState.selection(state) is .Some(s) && s == selection
+    assert EditorState.mark_coverage(state, mark) == .Inactive
+    assert command.data == saved_command.data
+    assert state == saved && registry == saved_registry && doc == before
+    assert id == saved_id && lang == saved_name && pos == saved_pos && selection == saved_selection && mark == .Bold
+}

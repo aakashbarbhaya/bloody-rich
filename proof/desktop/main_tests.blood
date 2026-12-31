@@ -193,3 +193,37 @@ test "cluster fixture checks the full table and refuses a changed answer" {
     assert !check_clusters(clusters, std.json.encode(rows))?
     assert !check_clusters(clusters, "[]")?
 }
+
+priv fn forward_selection(state: bloodyrichtext.EditorState) -> Option<view bloodyrichtext.Selection> from { state } {
+    state.selection()
+}
+
+priv fn edit_from_application(id: bloodyrichtext.BlockId)
+    needs { std.r#test.Asserts } fails { bloodyrichtext.TransactionError, bloodyrichtext.CommandError, bloodyrichtext.PositionError } {
+    let registry = bloodyrichtext.Registry.new()
+    let tx = bloodyrichtext.Transaction.new()
+    tx.push(bloodyrichtext.Step.insert_paragraph(id, .None))
+    tx.push(bloodyrichtext.Step.insert_text(id, 0, "ab"))
+    let doc = bloodyrichtext.Document.new()
+    tx.check(doc, registry)?
+    let applied = doc.apply(tx, registry)?
+    let inverse = move applied.inverse
+    let mapping = move applied.mapping
+    let pos = bloodyrichtext.Position.text(id, 2)
+    assert mapping.map(bloodyrichtext.Position.text(id, 0), .After) == .Some(pos.clone())
+    let state = bloodyrichtext.EditorState.new(doc.clone())
+    state.select(.Some(bloodyrichtext.Selection.caret(pos)))?
+    let command = bloodyrichtext.Command.delete_backward()
+    assert command.is_available(state, registry)
+    let result = state.run(command, registry)?
+    assert forward_selection(state) is .Some(s) && s.is_collapsed() && s.head.at == .Offset(1)
+    assert state.document().to_plain_text() == "a"
+    let _ = state.apply(result.inverse, registry)?
+    assert state.document() == doc
+    let _ = doc.apply(inverse, registry)?
+    assert doc == bloodyrichtext.Document.new()
+}
+
+test "transactions commands and lent selections work across packages" {
+    edit_from_application(bloodyrichtext.BlockId.from_str("a")?)?
+}

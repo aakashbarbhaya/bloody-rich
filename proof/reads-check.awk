@@ -8,7 +8,9 @@ function complain(text) { print "reads-check: " text > "/dev/stderr"; failed = 1
 # which cannot see what it reads.
 function constructs(params) {
     return params ~ /^((, )?[a-z0-9_]+: (str|bool|i64|u64|\[u8\]))*\)/ ||
-        params ~ /^move [a-z0-9_]+: (str|Vec<Value>|Vec<\(str, Value\)>)\) -> Value( |$)/
+        params ~ /^move [a-z0-9_]+: (str|Vec<Value>|Vec<\(str, Value\)>)\) -> Value( |$)/ ||
+        params ~ /^move [a-z0-9_]+: Option<Language>\) -> Step$/ ||
+        params ~ /^move [a-z0-9_]+: Document\) -> EditorState$/
 }
 
 # Drop the comment and empty the literals of one line. Refuse a literal that
@@ -62,8 +64,8 @@ END {
         type = params
         named = sub(/^(mut )?[a-z0-9_]+: /, "", type)
         sub(/[,)].*/, "", type)
+        if (params ~ /(^|, )mut [a-z0-9_]+: /) continue
         if (named && type in types) {
-            if (params ~ /^mut /) continue
             reads++
             if (!(name in called)) complain("public read " name " is not called by its qualified name in " ARGV[2])
         } else if (!constructs(params)) {

@@ -40,7 +40,7 @@ The private runner accepts an ordered list of steps, the current version and the
 
 The [test checker](../core/invariants_tests.blood) inspects the stored fields after core test decodes and property steps. It walks the tree and sorts the IDs with their full paths to check each index entry independently. It also checks that canonical bytes decode to the same document and encode identically again. [Replacement tests](../core/codec/replace_tests.blood) compare both outcomes with direct decoding, including truncations and arbitrary bytes.
 
-Blood enforces read-only borrows for accessors, returned views and encoding. The core has no storage capabilities. [Read tests](../core/reads_tests.blood) compare the document and bytes before and after reading. `proof/run.sh reads-check` compares the qualified calls in that file with the public reads that `blood map --sig core/` reports, and fails if a read is missing. It also fails on a public function whose shape it does not recognize, and on a literal in that file that it cannot scan. Bridge tests check saved bytes after reads and refused calls. Selection and rendering do not exist yet. P2-03 will check selection changes and Phase 4 will check rendering against the same guarantee.
+Blood enforces read-only borrows for accessors, returned views and encoding. The core has no storage capabilities. [Read tests](../core/reads_tests.blood) compare the document and bytes before and after reading. `proof/run.sh reads-check` compares the qualified calls in that file with the public reads that `blood map --sig core/` reports, and fails if a read is missing. It also fails on a public function whose shape it does not recognize, and on a literal in that file that it cannot scan. Bridge tests check saved bytes after reads and refused calls. The same inventory covers command preparation, availability, selection reads and mark coverage. Phase 4 will check rendering against the same guarantee.
 
 ## Attributes
 
@@ -54,7 +54,7 @@ The application owns the [registry](../core/registry/registry.blood) and chooses
 
 [Validation](../core/registry/validate.blood) borrows the document and registry, checks only registered rules and stops at the first [violation](extensions.md#validate-a-document) (ADR-042). It visits blocks in preorder with one reusable index path, bounded by 32 block levels. Each kind and mark lookup takes logarithmic time in its category. Each registered attribute costs a binary search in the owner's sorted attributes. For a fixed registry the work is linear in document size. Only a failure copies the path and any relevant registered names.
 
-The registry depends on the model. The model and codec have no dependency on it. Both plain-text reads use [one traversal](../core/plain_text.blood) with an optional registry (ADR-043). A stored label wins. A missing label can cost one kind lookup, and writing the result costs time proportional to its byte length. The proof ABI and editing operations are unchanged (ADR-044).
+The registry depends on the model. The model and codec have no dependency on it. Both plain-text reads use [one traversal](../core/plain_text.blood) with an optional registry (ADR-043). A stored label wins. A missing label can cost one kind lookup, and writing the result costs time proportional to its byte length. Core transactions accept a registry, leaving registered content and command hooks for P2-02b (ADR-057, ADR-058).
 
 ## Text
 
@@ -70,11 +70,19 @@ A [position](editing.md) names a block by ID and survives changes to other block
 
 ## Edits
 
-[Edits](../core/model/edit.blood) address one top-level block by zero-based index and use UTF-8 byte offsets on scalar boundaries (ADR-005). Ranges are half-open. Invalid edits leave the document unchanged. Edits check the block index first. Every change inside a block checks recognition next, even for empty edits and attribute setters. Removal can discard an inert subtree whole (ADR-028). Paragraph insertion then checks for a duplicate ID. Range edits check for inversion, then validate the start and end in order. Valid empty edits do nothing. Each node occupies three bytes. Both interior offsets fail the scalar boundary check. Insertions inherit the entire set of the containing run. At a boundary the run ending there wins, then the run starting there. A gap next to only nodes or in an empty paragraph gets an unmarked run. To edit a run in place, move its payload out with `std.mem.replace` and restore it after insertion.
+The proof bridge continues to call [model edits](../core/model/edit.blood). These address one top-level block by zero-based index and use UTF-8 byte offsets on scalar boundaries (ADR-005). Ranges are half-open. Invalid edits leave the document unchanged. Edits check the block index first. Every change inside a block checks recognition next, even for empty edits and attribute setters. Removal can discard an inert subtree whole (ADR-028). Paragraph insertion then checks for a duplicate ID. Range edits check for inversion, then validate the start and end in order. Valid empty edits do nothing. Each node occupies three bytes. Both interior offsets fail the scalar boundary check. Insertions inherit the entire set of the containing run. At a boundary the run ending there wins, then the run starting there. A gap next to only nodes or in an empty paragraph gets an unmarked run. To edit a run in place, move its payload out with `std.mem.replace` and restore it after insertion.
 
 Range edits move the elements into a new vector. Deletion discards covered nodes whole. A mark edit skips nodes, even their recognized marks. Only a split clones marks. Append each fragment to the preceding run when their marks match in full (ADR-035).
 
 Attribute setters take validated values. Pass `.None` to clear an override or remove an extension, and `.Some(Value.null())` to store null. A block attribute edit checks the index before any change. New paragraphs have no attributes. Text and mark edits leave them untouched.
+
+Applications can also address [steps](../core/edit/step.blood) by block ID and group them in an atomic [transaction](editing.md#steps-and-transactions) (ADR-052, ADR-053). Both entry points use the same model functions for changing one block and the running canonical length. Range steps also retain the original slice for undo. Restoring a slice joins matching neighbours and measures the result with the decoder's block size function.
+
+The [working copy](../core/edit/draft.blood) borrows the document throughout the dry run. On the first write to a block it clones that top-level block. A B-tree map records working slots, nested IDs of restored subtrees and removed IDs. Other IDs resolve through the original index. Document attributes are copied on first change. A log records insertions and removals in order. Following one block's next sibling through the log supplies the anchor needed to undo a removal. Each step checks the running byte count, accounting for commas using the current top-level count.
+
+After the final selection passes, commit swaps surviving working blocks into their original slots, moves any changed document attributes, replays structural changes through the model's index helpers and sets the final length. Restoring children adds their paths and sorts the index once. Commit has no remaining validation. A refusal or a call to `Transaction.check` simply discards the working copy.
+
+[Editor state](../core/edit/state.blood) applies the supplied selection or maps both ends through the forward changes (ADR-054). A state inverse remembers whether to restore an absent selection. [Commands](../core/command/) share one builder and use the same cluster range as mark coverage. Availability calls preparation, which ends in the dry run. Running applies the built transaction once (ADR-055, ADR-056).
 
 ## Canonical byte count
 
@@ -90,5 +98,16 @@ An edit validates its arguments and compares the old and new contributions to th
 | Delete text | Same boundary and commit work, plus a scan of deleted bytes for escaping. Deletion cannot increase the size. |
 | Set or clear language or direction | O(1) for either owner. The tag length is bounded. |
 | Set or clear an extension | O(log k) comparisons for k entries and O(k) worst-case shifts. The cached value lengths make the size check O(1). |
+| Check a transaction | Sum of individual edits plus cloning each touched block once, changed document attributes once and the slices, values or subtrees saved for undo. For k tracked IDs, each lookup costs O(log(k + 1)) plus O(log n) on a miss. Removal also scans prior structural changes for the successor. |
+| Apply a transaction | Check costs plus one swap per surviving edited block and normal index work per structural change. Restoring a subtree with children sorts n locations in O(n log n). |
+| Map a position | O(number of map entries + IDs in removed subtrees) worst case. No document walk. |
+| Prepare or run a command | Cluster reads and command construction, then check or apply respectively. Mark coverage visits inline elements through the selected range. |
+
+On macOS arm64, a release probe inserted one ASCII character at the midpoint. The medians below time only the call, excluding the deletion that resets each sample. The node case inserts between two nodes.
+
+| Paragraph | Model insertion | Document apply | Transaction check | Command run | Availability |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100,000 ASCII characters | 4.75 µs | 6.25 µs | 10.13 µs | 6.88 µs | 10.21 µs |
+| 100,000 inline nodes | 0.65 ms | 3.21 ms | 3.33 ms | 3.65 ms | 3.94 ms |
 
 Discarding owned data also costs the time to release its allocations. The [invariant tests](../core/invariants_tests.blood) compare stored counts with actual writer output at every level and independently enforce the document limit.

@@ -1,0 +1,169 @@
+namespace bloodyrichtext
+
+priv fn single_step(move edit: Step) -> Transaction {
+    let tx = Transaction.new()
+    tx.push(move edit)
+    tx
+}
+
+priv fn assert_round_trip(before: Document, tx: Transaction, expected: str) -> Applied
+    needs { std.r#test.Asserts } fails { TransactionError } {
+    let registry = Registry.new()
+    let doc = before.clone()
+    let bytes = encode(before)
+    tx.check(doc, registry)?
+    assert doc == before && encode(doc) == bytes
+    let result = doc.apply(tx, registry)?
+    assert_valid(doc)
+    assert encode(doc) == expected
+    assert result.inverse.len() == tx.len() && result.inverse.selection().is_none()
+    for item in result.inverse.steps { assert item.inverse }
+    let after = doc.clone()
+    result.inverse.check(doc, registry)?
+    assert doc == after
+    let undo = doc.apply(result.inverse, registry)?
+    assert_valid(doc)
+    assert doc == before && encode(doc) == bytes
+    undo.inverse.check(doc, registry)?
+    assert doc == before
+    let _ = doc.apply(undo.inverse, registry)?
+    assert_valid(doc)
+    assert doc == after && encode(doc) == expected
+    result
+}
+
+priv fn assert_step_bytes(input: str, move edit: Step, expected: str)
+    needs { std.r#test.Asserts } fails { DecodeError, TransactionError } {
+    let doc = checked_decode(input)?
+    let _ = assert_round_trip(doc, single_step(move edit), expected)?
+}
+
+priv fn assert_refusal(before: Document, tx: Transaction, error: TransactionError) needs { std.r#test.Asserts } {
+    let registry = Registry.new()
+    let doc = before.clone()
+    let saved = encode(before)
+    assert (try tx.check(doc, registry)).err() == .Some(error)
+    assert doc == before && encode(doc) == saved
+    assert (try doc.apply(tx, registry)).err() == .Some(error)
+    assert_valid(doc)
+    assert doc == before && encode(doc) == saved
+}
+
+priv fn refuse_step_on(doc: Document, move edit: Step, cause: StepError) needs { std.r#test.Asserts } {
+    assert_refusal(doc, single_step(move edit), .Step(0, cause))
+}
+
+test "step slices restore opaque marks nodes and joined neighbours" {
+    let id = BlockId.from_str("b1")?
+    let simple = with_runs(r#"{"text":"abcdef"}"#)
+    let mixed = with_runs(r#"{"text":"ab"},{"text":"cd","marks":["bold"]},{"text":"ef"}"#)
+    let marked = with_runs(r#"{"text":"abcdef","marks":["bold"]}"#)
+    let nested = with_runs(r#"{"text":"ab","marks":[{"kind":"link","attrs":{"url":"u"}}]},{"kind":"app.x","label":"Z","attrs":{"x":3},"marks":["bold","pin"]},{"text":"cd","marks":["italic","u"]}"#)
+    assert_step_bytes(nested, Step.delete_text(id, 1, 6),
+        with_runs(r#"{"text":"a","marks":[{"kind":"link","attrs":{"url":"u"}}]},{"text":"d","marks":["italic","u"]}"#))?
+    assert_step_bytes(mixed, Step.delete_text(id, 2, 4), with_runs(r#"{"text":"abef"}"#))?
+    assert_step_bytes(mixed, Step.insert_text(id, 4, "é"),
+        with_runs(r#"{"text":"ab"},{"text":"cdé","marks":["bold"]},{"text":"ef"}"#))?
+    for input in [simple.clone(), mixed.clone(), marked.clone()] {
+        assert_step_bytes(input, Step.add_mark(id, 0, 6, .Bold), marked)?
+        assert_step_bytes(input, Step.remove_mark(id, 0, 6, .Bold), simple)?
+    }
+    assert_step_bytes(simple, Step.add_mark(id, 2, 4, .Bold), mixed)?
+    assert_step_bytes(marked, Step.remove_mark(id, 2, 4, .Bold),
+        with_runs(r#"{"text":"ab","marks":["bold"]},{"text":"cd"},{"text":"ef","marks":["bold"]}"#))?
+    let empty_steps: Vec<Step> = [Step.insert_text(id, 0, ""), Step.delete_text(id, 2, 2), Step.add_mark(id, 2, 2, .Italic),
+        Step.remove_mark(id, 5, 5, .Bold)]
+    for edit in move empty_steps {
+        assert_step_bytes(nested, move edit, nested)?
+    }
+}
+
+test "step attributes restore absence replacement and removal on both owners" {
+    let id = BlockId.from_str("p")?
+    let name = ExtensionName.from_str("a.b")?
+    let empty = with_blocks(r#"{"id":"p","kind":"paragraph"}"#)
+    let left = with_blocks(r#"{"id":"p","kind":"paragraph","attrs":{"dir":"ltr"}}"#)
+    let right = with_blocks(r#"{"id":"p","kind":"paragraph","attrs":{"dir":"rtl"}}"#)
+    assert_step_bytes(empty, Step.set_block_direction(id, .Some(.Ltr)), left)?
+    assert_step_bytes(left, Step.set_block_direction(id, .Some(.Rtl)), right)?
+    assert_step_bytes(right, Step.set_block_direction(id, .None), empty)?
+    for block in [true, false] {
+        let en = Language.from_str("en")?
+        let fr = Language.from_str("fr")?
+        let lang1 = if block { with_blocks(r#"{"id":"p","kind":"paragraph","attrs":{"lang":"en"}}"#) }
+            else { r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en"},"blocks":[{"id":"p","kind":"paragraph"}]}"# }
+        let lang2 = lang1.replace(r#""en""#, r#""fr""#)
+        let first = lang1.replace(r#""lang":"en""#, r#""a.b":null"#)
+        let second = first.replace("null", "true")
+        let cases: Vec<(str, Option<Language>, str)> = [
+            (empty.clone(), .Some(en.clone()), lang1.clone()), (lang1.clone(), .Some(en), lang1.clone()),
+            (lang1, .Some(fr), lang2.clone()), (lang2, .None, empty.clone())]
+        for (input, value, output) in cases {
+            let edit = if block { Step.set_block_language(id, value.clone()) } else { Step.set_language(value.clone()) }
+            assert_step_bytes(input, move edit, output)?
+        }
+        let values: Vec<(str, Option<Value>, str)> = [
+            (empty.clone(), .Some(Value.null()), first.clone()), (first, .Some(Value.boolean(true)), second.clone()),
+            (second, .None, empty.clone())]
+        for (input, value, output) in values {
+            let edit = if block { Step.set_block_extension(id, name, value.clone()) } else { Step.set_extension(name, value.clone()) }
+            assert_step_bytes(input, move edit, output)?
+        }
+    }
+}
+
+priv const DEEP_CARD: str = r#"{"id":"c","kind":"card","label":"card","children":[{"id":"x","kind":"box","children":[{"id":"y","kind":"box","children":[{"id":"z","kind":"paragraph","content":[{"text":"keep"}]}]}]}]}"#
+
+test "step block insertions and removal restore deep subtrees at every sibling position" {
+    let a = r#"{"id":"a","kind":"paragraph"}"#
+    let b = r#"{"id":"b","kind":"paragraph"}"#
+    let p = r#"{"id":"p","kind":"paragraph"}"#
+    let id = BlockId.from_str("p")?
+    let card = BlockId.from_str("c")?
+    let pair = with_blocks("$a,$b")
+    let anchors: Vec<Option<BlockId>> = [.Some(BlockId.from_str("a")?), .Some(BlockId.from_str("b")?), .None]
+    let triples = ["$p,$a,$b", "$a,$p,$b", "$a,$b,$p"]
+    for i in 0..3 {
+        assert_step_bytes(pair, Step.insert_paragraph(id, anchors[i]), with_blocks(triples[i]))?
+        let input = with_blocks(triples[i].replace(p, DEEP_CARD))
+        let result = assert_round_trip(checked_decode(input)?, single_step(Step.remove_block(card)), pair)?
+        assert_refusal(checked_decode(input)?, result.inverse, .Step(0, .DuplicateId))
+        for name in ["x", "y", "z"] {
+            let other = with_blocks("$a,$b,{\"id\":\"$name\",\"kind\":\"paragraph\"}")
+            assert_refusal(checked_decode(other)?, result.inverse, .Step(0, .DuplicateId))
+        }
+    }
+}
+
+test "step refusals precede malformed offsets duplicate IDs and size" {
+    let p = r#"{"id":"p","kind":"paragraph","content":[{"text":"éa☕"}]}"#
+    let doc = checked_decode(with_blocks("$p,$DEEP_CARD"))?
+    let id = BlockId.from_str("p")?
+    let name = ExtensionName.from_str("app.x")?
+    let targets: Vec<(str, StepError)> = [("absent", .UnknownBlock), ("z", .UnrecognizedBlock), ("c", .UnrecognizedBlock)]
+    for (key, cause) in targets {
+        let bad = BlockId.from_str(key)?
+        let steps: Vec<Step> = [
+            Step.insert_text(bad, std.u64.MAX, "x"), Step.delete_text(bad, 7, 1),
+            Step.add_mark(bad, 6, 1, .Bold), Step.remove_mark(bad, 7, 1, .Italic),
+            Step.set_block_direction(bad, .None), Step.set_block_language(bad, .None),
+            Step.set_block_extension(bad, name, .None)]
+        for edit in move steps { refuse_step_on(doc, move edit, cause) }
+        if key != "c" {
+            refuse_step_on(doc, Step.remove_block(bad), cause)
+            refuse_step_on(doc, Step.insert_paragraph(id, .Some(bad.clone())), cause)
+        }
+    }
+    refuse_step_on(doc, Step.insert_paragraph(BlockId.from_str("z")?, .None), .DuplicateId)
+    refuse_step_on(doc, Step.insert_paragraph(id, .None), .DuplicateId)
+    refuse_step_on(doc, Step.insert_text(id, 7, ""), .OffsetOutOfRange)
+    refuse_step_on(doc, Step.insert_text(id, 1, ""), .NotScalarBoundary)
+    let ranges: Vec<(u64, u64, StepError)> = [
+        (std.u64.MAX, 1, .InvertedRange), (4, 1, .InvertedRange), (8, 10, .OffsetOutOfRange),
+        (1, 9, .NotScalarBoundary), (1, 1, .NotScalarBoundary), (0, 4, .NotScalarBoundary), (2, 8, .OffsetOutOfRange)]
+    for (a, b, cause) in ranges {
+        refuse_step_on(doc, Step.delete_text(id, a, b), cause)
+        refuse_step_on(doc, Step.add_mark(id, a, b, .Italic), cause)
+        refuse_step_on(doc, Step.remove_mark(id, a, b, .Bold), cause)
+    }
+}

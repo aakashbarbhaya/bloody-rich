@@ -1,0 +1,108 @@
+namespace bloodyrichtext
+
+// Reuse the model's edit generator. A single-edit reference document keeps
+// successive targets current even after removals and paragraph insertions.
+priv fn as_step(doc: Document, trial: Trial) -> Step {
+    match trial {
+        .Paragraph(i, id) => {
+            let before: Option<BlockId> = if i < doc.block_count() { .Some(doc.blocks[i].id.clone()) } else { .None }
+            Step.insert_paragraph(id, before)
+        }
+        .Remove(i) => Step.remove_block(doc.blocks[i].id)
+        .Insert(i, at, text) => Step.insert_text(doc.blocks[i].id, at, text)
+        .Range(i, a, b, change) => match change {
+            .Delete => Step.delete_text(doc.blocks[i].id, a, b)
+            .Set(mark, true) => Step.add_mark(doc.blocks[i].id, a, b, mark)
+            .Set(mark, false) => Step.remove_mark(doc.blocks[i].id, a, b, mark)
+        }
+        .Direction(i, dir) => Step.set_block_direction(doc.blocks[i].id, dir)
+        .Language(owner, lang) => if owner is .Some(i) {
+            Step.set_block_language(doc.blocks[i].id, lang.clone())
+        } else { Step.set_language(lang.clone()) }
+        .Extension(owner, name, value) => if owner is .Some(i) {
+            Step.set_block_extension(doc.blocks[i].id, name, value.clone())
+        } else { Step.set_extension(name, value.clone()) }
+    }
+}
+
+priv fn arbitrary_step(mut t: std.Tape, doc: Document) -> Step fails { InvalidBlockId, InvalidExtensionName } {
+    let id = if doc.block_count() > 0 && t.bool() { doc.blocks[t.pick(doc.block_count())].id.clone() }
+        else { BlockId.from_str(["child","bad","p","q","leaf","card"][t.pick(6)])? }
+    let at = t.pick(24)
+    let end = t.pick(24)
+    match t.pick(10) {
+        0 => Step.insert_text(id, at, t.utf8(10))
+        1 => Step.delete_text(id, at, end)
+        2 => Step.add_mark(id, at, end, .Italic)
+        3 => Step.remove_mark(id, at, end, .Bold)
+        4 => Step.set_block_language(id, .None)
+        5 => Step.set_block_direction(id, .Some(.Rtl))
+        6 => Step.set_block_extension(id, ExtensionName.from_str("a.b")?, .None)
+        7 => Step.remove_block(id)
+        8 => Step.insert_paragraph(id, .None)
+        _ => Step.insert_paragraph(id, .Some(BlockId.from_str(["child","bad","p"][t.pick(3)])?))
+    }
+}
+
+priv fn assert_mapped(doc: Document, mapping: Mapping, pos: Position) needs { std.r#test.Asserts } {
+    for bias in [Bias.Before, Bias.After] {
+        if mapping.map(pos, bias) is .Some(mapped) { assert (try doc.check_position(mapped)).is_ok() }
+    }
+}
+
+priv fn transaction_failure(result: Result<Applied, TransactionError>) -> Option<TransactionError> {
+    if result is .Err(error) { return .Some(error) }
+    .None
+}
+
+test "random transactions agree with sequential edits check inverse redo and all mapped positions" (seed: u64, mut t: std.Tape) {
+    let doc = checked_decode(draw_tree(mut t))?
+    let before = doc.clone()
+    let sequential = doc.clone()
+    let tx = Transaction.new()
+    let registry = Registry.new()
+    let expected: Option<TransactionError> = .None
+    let count = 1 + t.pick(6)
+    for i in 0..count {
+        let edit = if t.pick(5) == 0 { arbitrary_step(mut t, sequential)? }
+            else { as_step(sequential, draw_trial(mut t, sequential, i)?) }
+        if expected.is_none() {
+            let one = single_step(edit.clone())
+            let check = try one.check(sequential, registry)
+            let result = try sequential.apply(one, registry)
+            assert check.err() == transaction_failure(result)
+            assert_valid(sequential)
+            if result is .Err(.Step(0, cause)) { expected = .Some(.Step(i, cause)) }
+        }
+        tx.push(move edit)
+    }
+    let saved = encode(before)
+    assert (try tx.check(doc, registry)).err() == expected
+    assert doc == before && encode(doc) == saved
+    let result = try doc.apply(tx, registry)
+    assert transaction_failure(result) == expected
+    assert_valid(doc)
+    let .Ok(applied) = result else {
+        assert doc == before && encode(doc) == saved
+        return
+    }
+    assert doc == sequential
+    for block in before.blocks() {
+        if block.kind().is_recognized() {
+            let text = block.to_text()
+            for i in 0..=text.len() {
+                if text.is_char_boundary(i) { assert_mapped(doc, applied.mapping, Position.text(block.id(), i)) }
+            }
+        } else {
+            assert_mapped(doc, applied.mapping, Position.before(block.id()))
+            assert_mapped(doc, applied.mapping, Position.after(block.id()))
+        }
+    }
+    let bytes = encode(doc)
+    let undone = doc.apply(applied.inverse, registry)?
+    assert_valid(doc)
+    assert doc == before && encode(doc) == saved
+    let _ = doc.apply(undone.inverse, registry)?
+    assert_valid(doc)
+    assert doc == sequential && encode(doc) == bytes
+}

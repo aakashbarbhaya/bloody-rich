@@ -54,6 +54,14 @@ uncovered=$(missing Document.text)
 
 accept "$base_map" "$base_tests"
 accept_function 'Document.clear(mut doc: Document, index: u64) fails { EditError }'
+accept_function 'Document.copy(doc: Document, mut out: Block)'
+refuse "$(missing Document.copy)" "$base_map"$'\n  pub fn bloodyrichtext.Document.copy(doc: Document, out: Block)' "$base_tests"
+accept_function 'Step.set_language(move lang: Option<Language>) -> Step'
+refuse_function 'Step.set_language(move lang: Option<Document>) -> Step'
+refuse_function 'read(move lang: Option<Language>) -> str'
+accept_function 'EditorState.new(move document: Document) -> EditorState'
+refuse_function 'EditorState.new(move block: Block) -> EditorState'
+refuse_function 'read(move document: Document) -> EditorStateView'
 accept_function 'BlockId.from_str(value: str) -> BlockId fails { InvalidBlockId }'
 accept_function 'decode(bytes: [u8], strict: bool, depth: u64, base: i64) -> Document'
 accept_function 'Value.string(move text: str) -> Value'

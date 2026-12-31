@@ -298,18 +298,7 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeMap<str, Location>, m
         if label.is_some() { fail DecodeError { kind: .UnexpectedMember, offset: label_at } }
         if !children.is_empty() { fail DecodeError { kind: .UnexpectedMember, offset: children_at } }
     }
-    let encoded_len = block_bytes(block_id, block_kind) + attributes_bytes(attrs, lang, dir)
-    let label = label.unwrap_or("")
-    encoded_len += label_bytes(label)
-    if !children.is_empty() {
-        encoded_len += r#","children":[]"#.len() + separators(children.len())
-        for child in children { encoded_len += child.encoded_len }
-    }
-    for i in 0..content.len() {
-        encoded_len += match content[i].view() {
-            .Text(run) => run_bytes(run.marks, run.marks.core, i == 0) + text_bytes(run.text)
-            .Node(node) => content_prefix(i == 0) + node.encoded_len
-        }
-    }
-    Block { id: block_id, kind: block_kind, label, children, content, attrs, lang, dir, encoded_len }
+    let block = Block { id: block_id, kind: block_kind, label: label.unwrap_or(""), children, content, attrs, lang, dir, encoded_len: 0 }
+    block.encoded_len = measure_block(block)
+    block
 }

@@ -1,0 +1,57 @@
+namespace bloodyrichtext
+
+test "editing at scale checks types and toggles amid text and inline nodes" {
+    let id = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    for n in [1_000u64, 10_000, 100_000] {
+        for nodes in [false, true] {
+            let doc = if nodes {
+                let prefix = r#"{"kind":"x"},"#.repeat(n - 1)
+                checked_decode(with_runs("$prefix{\"kind\":\"x\"}"))?
+            } else { paragraph("a".repeat(n))? }
+            let state = EditorState.new(move doc)
+            let size = if nodes { n * 3 } else { n }
+            let mid = size / 2
+            state.select(.Some(span(id, mid, mid)))?
+            let before = state.clone()
+            let cmd = Command.insert_text("!")
+            let tx = cmd.prepare(state, registry)?
+            assert tx.len() == 1
+            tx.check(state.document(), registry)?
+            assert state == before
+            let applied = state.apply(tx, registry)?
+            assert_state_valid(state)
+            let block = state.document().blocks()[0]
+            assert block.text_len() == size + 1
+            let text = block.to_text()
+            assert text[mid..mid + 1] == "!"
+            assert state.selection() is .Some(s) && s == span(id, mid + 1, mid + 1)
+            state.select(.Some(span(id, 0, size + 1)))?
+            let toggle = Command.toggle_mark(.Bold)
+            assert toggle.is_available(state, registry)
+            let marked = state.run(toggle, registry)?
+            assert_state_valid(state)
+            assert state.mark_coverage(.Bold) == .Active
+            assert state.document().blocks()[0].to_text() == text
+            let _ = state.apply(marked.inverse, registry)?
+            assert_state_valid(state)
+            assert state.mark_coverage(.Bold) == .Inactive
+            let _ = state.apply(applied.inverse, registry)?
+            assert_state_valid(state)
+            assert state == before
+        }
+    }
+}
+
+test "editing at scale composes and reverses a thousand steps" {
+    let id = BlockId.from_str("b1")?
+    for count in [10u64, 100, 1_000] {
+        let tx = Transaction.new()
+        for i in 0..count { tx.push(Step.insert_text(id, i, "a")) }
+        assert tx.len() == count
+        let expected = with_runs(r#"{"text":"X"}"#.replace("X", "a".repeat(count)))
+        let result = assert_round_trip(paragraph("")?, tx, expected)?
+        assert result.mapping.map(Position.text(id, 0), .After) == .Some(Position.text(id, count))
+        assert result.mapping.map(Position.text(id, 0), .Before) == .Some(Position.text(id, 0))
+    }
+}

@@ -75,3 +75,19 @@ priv fn marks_bytes(marks: Marks, core: CoreMarks) -> u64 {
 priv fn run_bytes(marks: Marks, core: CoreMarks, first: bool) -> u64 {
     content_prefix(first) + r#"{"text":""}"#.len() + marks_bytes(marks, core)
 }
+
+priv fn measure_block(block: Block) -> u64 {
+    let encoded_len = block_bytes(block.id, block.kind) + attributes_bytes(block.attrs, block.lang, block.dir)
+    encoded_len += label_bytes(block.label)
+    if !block.children.is_empty() {
+        encoded_len += r#","children":[]"#.len() + separators(block.children.len())
+        for child in block.children { encoded_len += child.encoded_len }
+    }
+    for i in 0..block.content.len() {
+        encoded_len += match block.content[i].view() {
+            .Text(run) => run_bytes(run.marks, run.marks.core, i == 0) + text_bytes(run.text)
+            .Node(node) => content_prefix(i == 0) + node.encoded_len
+        }
+    }
+    encoded_len
+}

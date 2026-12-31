@@ -1,0 +1,170 @@
+namespace bloodyrichtext
+
+test "transaction restores an absent selection after setting a caret on a new block" {
+    let id = BlockId.from_str("b")?
+    let state = EditorState.new(Document.new())
+    let registry = Registry.new()
+    let tx = Transaction.new()
+    tx.push(Step.insert_paragraph(id, .None))
+    tx.push(Step.insert_text(id, 0, "abc"))
+    tx.set_selection(.Some(Selection.caret(Position.text(id, 1))))
+    tx.check(state.document(), registry)?
+    let applied = state.apply(tx, registry)?
+    assert_valid(state.document())
+    assert state.selection() is .Some(s) && s == Selection.caret(Position.text(id, 1))
+    let _ = state.apply(applied.inverse, registry)?
+    assert_valid(state.document())
+    assert state == EditorState.new(Document.new())
+}
+
+test "transaction refusal at every prefix and final selection preserves bytes and index" {
+    let p = BlockId.from_str("p")?
+    let c = BlockId.from_str("c")?
+    let x = BlockId.from_str("x")?
+    let first = r#"{"id":"p","kind":"paragraph","content":[{"text":"é"}]}"#
+    let doc = checked_decode(with_blocks("$first,$DEEP_CARD"))?
+    let steps: Vec<Step> = [Step.insert_text(p, 2, "x"), Step.set_language(.Some(Language.from_str("en")?)),
+        Step.add_mark(p, 0, 2, .Bold), Step.remove_block(c), Step.insert_paragraph(x, .Some(p.clone()))]
+    for bad in 0..=5 {
+        let tx = Transaction.new()
+        for i in 0..=5 {
+            if i == bad { tx.push(Step.delete_text(p, 1, 20)) }
+            if i < 5 { tx.push(steps[i].clone()) }
+        }
+        tx.set_selection(.Some(Selection.caret(Position.before(c))))
+        assert_refusal(doc, tx, .Step(bad, .NotScalarBoundary))
+    }
+    let tx = Transaction.new()
+    for edit in move steps { tx.push(move edit) }
+    tx.set_selection(.Some(Selection { anchor: Position.before(c), head: Position.before(x) }))
+    assert_refusal(doc, tx, .Selection(.UnknownBlock))
+    tx.set_selection(.Some(Selection { anchor: Position.text(p, 3), head: Position.before(x) }))
+    assert_refusal(doc, tx, .Selection(.NotAtomic))
+    tx.set_selection(.Some(Selection { anchor: Position.text(p, 3), head: Position.text(x, 0) }))
+    let _ = assert_round_trip(doc, tx, r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en"},"blocks":[{"id":"x","kind":"paragraph"},{"id":"p","kind":"paragraph","content":[{"text":"é","marks":["bold"]},{"text":"x"}]}]}"#)?
+}
+
+priv fn assert_limited(doc: Document, tx: Transaction, limit: u64, cause: TransactionError)
+    needs { std.r#test.Asserts } {
+    let registry = Registry.new()
+    let copy = doc.clone()
+    let saved = encode(doc)
+    assert (try make_draft(copy, tx, registry, limit)).err() == .Some(cause)
+    assert copy == doc && encode(copy) == saved
+    assert (try apply_transaction(mut copy, tx, registry, limit)).err() == .Some(cause)
+    assert_valid(copy)
+    assert copy == doc && encode(copy) == saved
+}
+
+test "transaction growing steps refuse last after structural checks" {
+    let doc = checked_decode(with_runs(r#"{"text":"aéb","marks":["bold"]}"#))?
+    let id = BlockId.from_str("b1")?
+    let name = ExtensionName.from_str("a.b")?
+    let lang = Language.from_str("en")?
+    let growth: Vec<Step> = [
+        Step.insert_paragraph(BlockId.from_str("x")?, .None), Step.insert_text(id, 1, "x"),
+        Step.add_mark(id, 1, 3, .Italic), Step.remove_mark(id, 1, 3, .Bold),
+        Step.set_block_direction(id, .Some(.Rtl)), Step.set_block_language(id, .Some(lang.clone())),
+        Step.set_block_extension(id, name, .Some(Value.null())), Step.set_language(.Some(lang)),
+        Step.set_extension(name, .Some(Value.null()))]
+    for edit in move growth {
+        let tx = single_step(move edit)
+        let copy = doc.clone()
+        tx.check(copy, Registry.new())?
+        assert copy == doc
+        let _ = copy.apply(tx, Registry.new())?
+        assert_valid(copy)
+        let size = encode(copy).len()
+        assert size > encode(doc).len()
+        assert_limited(doc, tx, size - 1, .Step(0, .DocumentTooLarge))
+        let exact = doc.clone()
+        let _ = apply_transaction(mut exact, tx, Registry.new(), size)?
+        assert_valid(exact)
+        assert exact == copy
+    }
+    let failures: Vec<(Step, StepError)> = [
+        (Step.insert_text(id, 2, "x"), .NotScalarBoundary), (Step.insert_text(id, 99, "x"), .OffsetOutOfRange),
+        (Step.add_mark(id, 0, 2, .Italic), .NotScalarBoundary), (Step.remove_mark(id, 1, 5, .Bold), .OffsetOutOfRange),
+        (Step.insert_paragraph(id, .None), .DuplicateId)]
+    for (edit, cause) in failures { assert_limited(doc, single_step(edit.clone()), 0, .Step(0, cause)) }
+}
+
+test "transaction stops after large valid steps at small and real document limits" {
+    let doc = paragraph("x")?
+    let id = BlockId.from_str("b1")?
+    for limit in [20_000u64, 16_777_216] {
+        let room = limit - encode(doc).len()
+        let tx = Transaction.new()
+        tx.push(Step.insert_text(id, 0, "a".repeat(room / 2)))
+        tx.push(Step.insert_text(id, 1, "b".repeat(room - room / 2)))
+        tx.push(Step.insert_text(id, 0, "c"))
+        if limit == 16_777_216 {
+            assert_refusal(doc, tx, .Step(2, .DocumentTooLarge))
+        } else {
+            assert_limited(doc, tx, limit, .Step(2, .DocumentTooLarge))
+        }
+    }
+}
+
+test "transaction inverse stores the deleted slice alone and revalidates stale restores" {
+    let id = BlockId.from_str("b1")?
+    let long = paragraph("a".repeat(100_000))?
+    let tx = single_step(Step.delete_text(id, 50_000, 50_010))
+    let result = assert_round_trip(long, tx, with_runs(r#"{"text":"FILL"}"#.replace("FILL", "a".repeat(99_990))))?
+    assert result.inverse.steps[0].data is .Edit(_, .RestoreContent(50000, items)) && items.len() == 1
+        && items[0].view() is .Text(run) && run.text() == "aaaaaaaaaa"
+    assert_refusal(Document.new(), result.inverse, .Step(0, .UnknownBlock))
+    assert_refusal(paragraph("x")?, result.inverse, .Step(0, .OffsetOutOfRange))
+    assert_limited(long, result.inverse, encode(long).len(), .Step(0, .DocumentTooLarge))
+    let marks = assert_round_trip(paragraph("é")?, single_step(Step.add_mark(id, 0, 2, .Bold)),
+        with_runs(r#"{"text":"é","marks":["bold"]}"#))?
+    assert_refusal(paragraph("x")?, marks.inverse, .Step(0, .OffsetOutOfRange))
+    assert_refusal(paragraph("☕")?, marks.inverse, .Step(0, .NotScalarBoundary))
+    let stale = assert_round_trip(paragraph("ab")?, marks.inverse, with_runs(r#"{"text":"é"}"#))?
+    assert stale.mapping.map(Position.text(id, 1), .After) == .Some(Position.text(id, 2))
+    let card = BlockId.from_str("c")?
+    let sibling = r#"{"id":"p","kind":"paragraph"}"#
+    let removed = assert_round_trip(checked_decode(with_blocks("$DEEP_CARD,$sibling"))?,
+        single_step(Step.remove_block(card)), with_blocks(sibling))?
+    assert_refusal(Document.new(), removed.inverse, .Step(0, .UnknownBlock))
+    let nested = checked_decode(with_blocks(r#"{"id":"q","kind":"box","children":[{"id":"p","kind":"paragraph"}]}"#))?
+    assert_refusal(nested, removed.inverse, .Step(0, .UnrecognizedBlock))
+    assert_limited(checked_decode(with_blocks(sibling))?, removed.inverse, 120, .Step(0, .DocumentTooLarge))
+}
+
+test "transaction structural replay follows the current successor through removal insertion and reuse" {
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"paragraph"},{"id":"c","kind":"paragraph"}"#))?
+    let tx = Transaction.new()
+    tx.push(Step.insert_text(a, 0, "old"))
+    tx.push(Step.remove_block(b))
+    tx.push(Step.insert_paragraph(b, .Some(c.clone())))
+    tx.push(Step.remove_block(a))
+    tx.push(Step.insert_paragraph(a, .None))
+    tx.push(Step.insert_text(a, 0, "new"))
+    tx.push(Step.remove_block(b))
+    tx.push(Step.remove_block(c))
+    let _ = assert_round_trip(doc, tx, with_blocks(r#"{"id":"a","kind":"paragraph","content":[{"text":"new"}]}"#))?
+}
+
+test "stale slice restores validate the target both endpoints and growth" {
+    let id = BlockId.from_str("b1")?
+    let content = assert_round_trip(paragraph("abc")?, single_step(Step.delete_text(id, 1, 2)),
+        with_runs(r#"{"text":"ac"}"#))?
+    let marks = assert_round_trip(checked_decode(with_runs(r#"{"text":"abc","marks":["bold"]}"#))?,
+        single_step(Step.remove_mark(id, 1, 2, .Bold)),
+        with_runs(r#"{"text":"a","marks":["bold"]},{"text":"b"},{"text":"c","marks":["bold"]}"#))?
+    let inert = checked_decode(with_blocks(r#"{"id":"b1","kind":"card"}"#))?
+    let nested = checked_decode(with_blocks(r#"{"id":"a","kind":"box","children":[{"id":"b1","kind":"paragraph"}]}"#))?
+    let plain = paragraph("abc")?
+    for tx in [content.inverse, marks.inverse] {
+        assert_refusal(Document.new(), tx, .Step(0, .UnknownBlock))
+        assert_refusal(inert, tx, .Step(0, .UnrecognizedBlock))
+        assert_refusal(nested, tx, .Step(0, .UnrecognizedBlock))
+        assert_refusal(paragraph("")?, tx, .Step(0, .OffsetOutOfRange))
+        assert_refusal(paragraph("é")?, tx, .Step(0, .NotScalarBoundary))
+        assert_limited(plain, tx, encode(plain).len(), .Step(0, .DocumentTooLarge))
+    }
+}

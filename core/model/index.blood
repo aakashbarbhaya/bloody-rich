@@ -42,6 +42,10 @@ priv fn insert_indexed_block(mut doc: Document, index: u64, slot: u64, move bloc
     assert inserted.is_ok()
     let indexed = try doc.index.insert(slot, top_location(index))
     assert indexed.is_ok()
+    if !doc.blocks[index].children.is_empty() {
+        index_children(mut doc.index, doc.blocks[index], top_location(index))
+        sort_locations(mut doc.index, doc.blocks)
+    }
 }
 
 // Compact survivors in ID order, dropping the entire subtree in one pass.
@@ -55,4 +59,29 @@ priv fn remove_locations(mut locations: Vec<Location>, index: u64) {
         kept += 1
     }
     locations.truncate(kept)
+}
+
+priv fn remove_indexed_block(mut doc: Document, index: u64) {
+    remove_locations(mut doc.index, index)
+    let removed = try doc.blocks.remove(index)
+    assert removed.is_ok()
+}
+
+// Restoring an inert subtree also restores the locations of all its children.
+// Sort once instead of shifting the index for every descendant.
+priv fn index_children(mut index: Vec<Location>, parent: Block, loc: Location) {
+    for i in 0..parent.children.len() {
+        let child = loc.clone()
+        child.rest.push(i.to_u32())
+        index_children(mut index, parent.children[i], child)
+        index.push(move child)
+    }
+}
+
+priv fn sort_locations(mut index: Vec<Location>, blocks: [Block]) {
+    index.sort_by { a, b =>
+        let left = descend(blocks[a.top.to_u64()], a.rest, 0)
+        let right = descend(blocks[b.top.to_u64()], b.rest, 0)
+        left.id.cmp(right.id)
+    }
 }

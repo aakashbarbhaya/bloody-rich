@@ -1,0 +1,202 @@
+namespace bloodyrichtext
+
+// The overlay shadows the document index. Slots stay stable even after a
+// removal, so replay can insert and then remove an intermediate block.
+priv struct WorkingCopy {
+    total: u64
+    count: u64
+    blocks: Vec<Block> = []
+    locations: std.BTreeMap<BlockId, Source>
+    originals: Vec<(u64, u64)> = []
+    changes: Vec<Structure> = []
+    root: Option<RootAttributes> = .None
+}
+
+priv struct RootAttributes {
+    lang: Option<Language>
+    attrs: Attributes
+}
+
+@derive(Copy, Eq)
+priv enum Source { Original(u64), Working(u64), Nested, Absent }
+
+priv enum Structure {
+    Insert(u64, Option<BlockId>)
+    Remove(BlockId, Option<BlockId>)
+}
+
+priv fn source_of(draft: WorkingCopy, doc: Document, id: BlockId) -> Source {
+    if draft.locations.get_cloned(id) is .Some(source) { return source }
+    let .Some(loc) = find_location(doc, id).1 else { return .Absent }
+    if loc.rest.is_empty() { .Original(loc.top.to_u64()) } else { .Nested }
+}
+
+priv fn top_block(draft: WorkingCopy, doc: Document, id: BlockId) -> view Block from { draft, doc } fails { StepError } {
+    match source_of(draft, doc, id) {
+        .Original(i) => doc.blocks[i]
+        .Working(i) => draft.blocks[i]
+        .Nested => fail .UnrecognizedBlock
+        .Absent => fail .UnknownBlock
+    }
+}
+
+priv fn working_slot(mut draft: WorkingCopy, doc: Document, id: BlockId) -> u64 fails { StepError } {
+    match source_of(draft, doc, id) {
+        .Absent => fail .UnknownBlock
+        .Nested => fail .UnrecognizedBlock
+        .Working(slot) => {
+            if !draft.blocks[slot].kind.is_recognized() { fail .UnrecognizedBlock }
+            slot
+        }
+        .Original(i) => {
+            if !doc.blocks[i].kind.is_recognized() { fail .UnrecognizedBlock }
+            let slot = draft.blocks.len()
+            draft.blocks.push(doc.blocks[i].clone())
+            draft.originals.push((slot, i))
+            draft.locations.insert(id.clone(), .Working(slot))
+            slot
+        }
+    }
+}
+
+// Follow just this block's successor through the structural changes. No
+// order vector or ID copies for all the untouched blocks are needed.
+priv fn next_sibling(draft: WorkingCopy, doc: Document, id: BlockId) -> Option<BlockId> {
+    let next: Option<BlockId> = .None
+    if doc.block_index(id) is .Some(i) && i + 1 < doc.block_count() {
+        next = .Some(doc.blocks[i + 1].id.clone())
+    }
+    for change in draft.changes {
+        match change {
+            .Insert(slot, before) => {
+                let added = draft.blocks[slot].id
+                if added == id { next = before.clone() }
+                else if before == next { next = .Some(added.clone()) }
+            }
+            .Remove(gone, successor) => {
+                if next is .Some(n) && n == gone { next = successor.clone() }
+            }
+        }
+    }
+    next
+}
+
+priv fn collect_ids(block: Block, mut ids: Vec<BlockId>) {
+    ids.push(block.id.clone())
+    for child in block.children { collect_ids(child, mut ids) }
+}
+
+priv fn stage_insert(mut draft: WorkingCopy, doc: Document, move block: Block,
+    before: Option<BlockId>, limit: u64) -> StepData fails { StepError } {
+    if before is .Some(anchor) { let _ = top_block(draft, doc, anchor)? }
+    let ids: Vec<BlockId> = []
+    collect_ids(block, mut ids)
+    for id in ids {
+        if source_of(draft, doc, id) != .Absent { fail .DuplicateId }
+    }
+    let comma: u64 = if draft.count == 0 { 0 } else { 1 }
+    resize(mut draft.total, 0, block.encoded_len + comma, limit) catch { e => fail step_error(e) }
+    let slot = draft.blocks.len()
+    let inverse = StepData.Remove(block.id.clone())
+    for id in move ids {
+        let source: Source = if id == block.id { .Working(slot) } else { .Nested }
+        draft.locations.insert(move id, source)
+    }
+    draft.count += 1
+    draft.blocks.push(move block)
+    draft.changes.push(.Insert(slot, before.clone()))
+    inverse
+}
+
+priv fn stage_remove(mut draft: WorkingCopy, doc: Document, id: BlockId, mut mapping: Mapping) -> StepData fails { StepError } {
+    let block = top_block(draft, doc, id)?.to_owned()
+    let next = next_sibling(draft, doc, id)
+    let ids: Vec<BlockId> = []
+    collect_ids(block, mut ids)
+    for removed in ids { draft.locations.insert(removed.clone(), .Absent) }
+    draft.count -= 1
+    draft.total -= block.encoded_len
+    if draft.count > 0 { draft.total -= 1 }
+    draft.changes.push(.Remove(id.clone(), next.clone()))
+    mapping.entries.push(.Remove(move ids))
+    .RestoreBlock(move block, move next)
+}
+
+priv fn apply_step(mut draft: WorkingCopy, doc: Document, edit: Step, registry: Registry,
+    mut mapping: Mapping, limit: u64) -> StepData fails { StepError } {
+    match edit.data {
+        .Edit(id, action) => {
+            let slot = working_slot(mut draft, doc, id)?
+            let old = apply_block_edit(mut draft.blocks[slot], mut draft.total, action, mut mapping, limit) catch { e => fail step_error(e) }
+            .Edit(id.clone(), move old)
+        }
+        .Paragraph(id, before) => stage_insert(mut draft, doc, empty_paragraph(id), before, limit)?
+        .RestoreBlock(block, before) => stage_insert(mut draft, doc, block.clone(), before, limit)?
+        .Remove(id) => stage_remove(mut draft, doc, id, mut mapping)?
+        .Language(lang) => {
+            let root = take_root(mut draft, doc)
+            let old = root.lang.clone()
+            change_language(mut root.lang, mut draft.total, !root.attrs.opaque.is_empty(), lang.clone(), limit) catch { e => fail step_error(e) }
+            draft.root = .Some(move root)
+            .Language(move old)
+        }
+        .Extension(name, value) => {
+            let root = take_root(mut draft, doc)
+            let old = previous_value(root.attrs, name)
+            change_extension(mut root.attrs, mut draft.total, root.lang.is_some(), name, value.clone(), limit) catch { e => fail step_error(e) }
+            draft.root = .Some(move root)
+            .Extension(name.clone(), move old)
+        }
+    }
+}
+
+priv fn take_root(mut draft: WorkingCopy, doc: Document) -> RootAttributes {
+    if std.mem.take(mut draft.root) is .Some(root) { return move root }
+    RootAttributes { lang: doc.lang.clone(), attrs: doc.attrs.clone() }
+}
+
+priv fn check_draft_position(draft: WorkingCopy, doc: Document, position: Position) fails { PositionError } {
+    match source_of(draft, doc, position.block) {
+        .Original(_) => doc.check_position(position)?
+        .Working(i) => check_place(draft.blocks[i], [], position.at)?
+        .Nested => fail .InertAncestor
+        .Absent => fail .UnknownBlock
+    }
+}
+
+// No fallible edit remains. The index is exact between successive changes.
+priv fn commit_draft(mut doc: Document, move draft: WorkingCopy) {
+    for (slot, index) in draft.originals {
+        if draft.locations.get_cloned(doc.blocks[index].id) == .Some(.Working(slot)) {
+            std.mem.swap(mut doc.blocks[index], mut draft.blocks[slot])
+        }
+    }
+    if move draft.root is .Some(root) {
+        doc.lang = move root.lang
+        doc.attrs = move root.attrs
+    }
+    for change in draft.changes {
+        match change {
+            .Insert(slot, before) => {
+                let index = doc.block_count()
+                if before is .Some(id) {
+                    let anchor = doc.block_index(id)
+                    assert anchor.is_some()
+                    index = anchor ?? index
+                }
+                let (at, found) = find_location(doc, draft.blocks[slot].id)
+                assert found.is_none()
+                let empty = empty_paragraph(draft.blocks[slot].id)
+                let block = std.mem.replace(mut draft.blocks[slot], move empty)
+                insert_indexed_block(mut doc, index, at, move block)
+            }
+            .Remove(id, _) => {
+                let index = doc.block_index(id)
+                assert index.is_some()
+                remove_indexed_block(mut doc, index ?? 0)
+            }
+        }
+    }
+    assert doc.block_count() == draft.count
+    doc.encoded_len = draft.total
+}

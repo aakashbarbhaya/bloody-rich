@@ -1,0 +1,161 @@
+namespace bloodyrichtext
+
+/// One primitive change, addressed by block ID. Only an inverse can put back inert content.
+pub struct Step {
+    priv data: StepData
+    priv inverse: bool = false
+}
+
+@derive(Eq)
+priv enum StepData {
+    Edit(BlockId, BlockEdit)
+    Language(Option<Language>)
+    Extension(ExtensionName, Option<Value>)
+    Paragraph(BlockId, Option<BlockId>)
+    Remove(BlockId)
+    RestoreBlock(Block, Option<BlockId>)
+}
+
+@derive(Eq)
+priv enum BlockEdit {
+    Insert(u64, str)
+    Range(u64, u64, Change)
+    Direction(Option<Direction>)
+    Language(Option<Language>)
+    Extension(ExtensionName, Option<Value>)
+    RestoreContent(u64, Vec<Inline>)
+    RestoreMarks(u64, u64, Vec<Inline>)
+}
+
+/// Why a step was refused. Carries no document text.
+@derive(Copy, Eq, Show)
+pub enum StepError {
+    UnknownBlock
+    UnrecognizedBlock
+    DuplicateId
+    OffsetOutOfRange
+    NotScalarBoundary
+    InvertedRange
+    DocumentTooLarge
+}
+
+/// Insert text at a UTF-8 scalar boundary, inheriting adjacent marks.
+pub fn Step.insert_text(block: BlockId, offset: u64, text: str) -> Step {
+    Step { data: .Edit(block.clone(), .Insert(offset, text.clone())) }
+}
+
+/// Delete the half-open byte range, including all covered inline nodes.
+pub fn Step.delete_text(block: BlockId, start: u64, end: u64) -> Step {
+    Step { data: .Edit(block.clone(), .Range(start, end, .Delete)) }
+}
+
+/// Add a mark to the text runs in the half-open byte range.
+pub fn Step.add_mark(block: BlockId, start: u64, end: u64, mark: Mark) -> Step {
+    Step { data: .Edit(block.clone(), .Range(start, end, .Set(mark, true))) }
+}
+
+/// Remove a mark from the text runs in the half-open byte range.
+pub fn Step.remove_mark(block: BlockId, start: u64, end: u64, mark: Mark) -> Step {
+    Step { data: .Edit(block.clone(), .Range(start, end, .Set(mark, false))) }
+}
+
+/// Set the direction override, or clear it to follow the block's text.
+pub fn Step.set_block_direction(block: BlockId, dir: Option<Direction>) -> Step {
+    Step { data: .Edit(block.clone(), .Direction(dir)) }
+}
+
+/// Set the block's language, or clear it to inherit the document language.
+pub fn Step.set_block_language(block: BlockId, move lang: Option<Language>) -> Step {
+    Step { data: .Edit(block.clone(), .Language(move lang)) }
+}
+
+/// Set or remove a block extension attribute. Some(null) stores an explicit null.
+pub fn Step.set_block_extension(block: BlockId, name: ExtensionName, move value: Option<Value>) -> Step {
+    Step { data: .Edit(block.clone(), .Extension(name.clone(), move value)) }
+}
+
+/// Set or clear the document language.
+pub fn Step.set_language(move lang: Option<Language>) -> Step {
+    Step { data: .Language(move lang) }
+}
+
+/// Set or remove a document extension attribute.
+pub fn Step.set_extension(name: ExtensionName, move value: Option<Value>) -> Step {
+    Step { data: .Extension(name.clone(), move value) }
+}
+
+/// Insert an empty paragraph before the named top-level block, or at the end.
+pub fn Step.insert_paragraph(id: BlockId, before: Option<BlockId>) -> Step {
+    Step { data: .Paragraph(id.clone(), before.clone()) }
+}
+
+/// Remove a top-level block with everything in it.
+pub fn Step.remove_block(id: BlockId) -> Step { Step { data: .Remove(id.clone()) } }
+
+priv fn step_error(error: EditError) -> StepError {
+    match error {
+        .BlockOutOfRange => .UnknownBlock
+        .UnrecognizedBlock => .UnrecognizedBlock
+        .DuplicateId => .DuplicateId
+        .OffsetOutOfRange => .OffsetOutOfRange
+        .NotScalarBoundary => .NotScalarBoundary
+        .InvertedRange => .InvertedRange
+        .DocumentTooLarge => .DocumentTooLarge
+    }
+}
+
+priv fn previous_value(attrs: Attributes, name: ExtensionName) -> Option<Value> {
+    let .Some(value) = lookup_opaque(attrs, name.as_name()) else { return .None }
+    .Some(value.to_owned())
+}
+
+priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
+    mut mapping: Mapping, limit: u64) -> BlockEdit fails { EditError } {
+    match edit {
+        .Insert(at, text) => {
+            insert_block_text(mut block, mut total, at, text, limit)?
+            mapping.entries.push(.Insert(block.id.clone(), at, text.len()))
+            .Range(at, at + text.len(), .Delete)
+        }
+        .Range(start, end, change) => {
+            let old = edit_block_range(mut block, mut total, start, end, change, limit, true)?
+            if change is .Delete {
+                mapping.entries.push(.Delete(block.id.clone(), start, end))
+                return .RestoreContent(start, move old)
+            }
+            .RestoreMarks(start, end, move old)
+        }
+        .Direction(dir) => {
+            let old = block.dir
+            change_direction(mut block, mut total, dir, limit)?
+            .Direction(old)
+        }
+        .Language(lang) => {
+            let old = block.lang.clone()
+            change_block_language(mut block, mut total, lang.clone(), limit)?
+            .Language(move old)
+        }
+        .Extension(name, value) => {
+            let old = previous_value(block.attrs, name)
+            change_block_extension(mut block, mut total, name, value.clone(), limit)?
+            .Extension(name.clone(), move old)
+        }
+        .RestoreContent(at, content) => {
+            let _ = replace_slice(mut block, mut total, at, at, content, limit)?
+            let n = slice_len(content)
+            mapping.entries.push(.Insert(block.id.clone(), at, n))
+            .Range(at, at + n, .Delete)
+        }
+        .RestoreMarks(start, end, content) => {
+            assert slice_len(content) == end - start
+            let old = replace_slice(mut block, mut total, start, end, content, limit)?
+            // A stale inverse can replace different text with the same byte length.
+            // Only in that case can interior scalar boundaries disappear.
+            if !same_offsets(old, content) {
+                mapping.entries.push(.Delete(block.id.clone(), start, end))
+                mapping.entries.push(.Insert(block.id.clone(), start, end - start))
+            }
+            .RestoreMarks(start, end, move old)
+        }
+    }
+}

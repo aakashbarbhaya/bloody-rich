@@ -1,0 +1,62 @@
+namespace bloodyrichtext
+
+/// Which side of inserted content a position at the insertion point follows.
+@derive(Copy, Eq, Show)
+pub enum Bias { Before, After }
+
+/// The position changes of a transaction in application order.
+pub struct Mapping { priv entries: Vec<MapEntry> = [] }
+
+@derive(Eq)
+priv enum MapEntry {
+    Insert(BlockId, u64, u64)
+    Delete(BlockId, u64, u64)
+    Remove(Vec<BlockId>)
+}
+
+/// Carry a position across the transaction. Removal is final even if the ID is reused.
+pub fn Mapping.map(mapping: Mapping, position: Position, bias: Bias) -> Option<Position> {
+    let at = position.at
+    for entry in mapping.entries {
+        match entry {
+            .Remove(ids) => if ids.contains(position.block) { return .None }
+            .Insert(id, start, count) => {
+                if id == position.block && at is .Offset(p) && (p > start || p == start && bias == .After) {
+                    // An arbitrary, unvalidated position can already be at u64.MAX.
+                    let next = p.checked_add(count) catch { std.Overflow {} => return .None }
+                    at = .Offset(next)
+                }
+            }
+            .Delete(id, start, end) => {
+                if id == position.block && at is .Offset(p) && p > start {
+                    at = .Offset(p - (std.num.min(p, end) - start))
+                }
+            }
+        }
+    }
+    .Some(Position { block: position.block.clone(), at })
+}
+
+// Mark inverses normally preserve every offset, even across run splits.
+// Compare the scalar widths of the two slices independently of run boundaries.
+priv fn scalar_widths(items: [Inline]) -> Vec<u8> {
+    let widths: Vec<u8> = []
+    for item in items {
+        match item.view() {
+            .Node(_) => widths.push(INLINE_OBJECT.len().to_u8())
+            .Text(run) => {
+                let i: u64 = 0
+                while i < run.text.len() {
+                    let next = i + std.text.decode_char(run.text, i).len
+                    widths.push((next - i).to_u8())
+                    i = next
+                }
+            }
+        }
+    }
+    widths
+}
+
+priv fn same_offsets(left: [Inline], right: [Inline]) -> bool {
+    scalar_widths(left) == scalar_widths(right)
+}

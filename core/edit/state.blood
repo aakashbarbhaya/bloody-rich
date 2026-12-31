@@ -1,0 +1,69 @@
+namespace bloodyrichtext
+
+/// Two positions in selection order. Anchor and head may name different blocks.
+@derive(Eq)
+pub struct Selection {
+    pub anchor: Position
+    pub head: Position
+}
+
+/// A collapsed selection at one position.
+pub fn Selection.caret(position: Position) -> Selection {
+    Selection { anchor: position.clone(), head: position.clone() }
+}
+
+/// Whether anchor and head coincide.
+pub fn Selection.is_collapsed(selection: Selection) -> bool { selection.anchor == selection.head }
+
+/// A document with an optional validated selection. Only apply and run edit the document.
+@derive(Eq)
+pub struct EditorState {
+    priv document: Document
+    priv selection: Option<Selection> = .None
+}
+
+/// Take ownership of a document with no selection.
+pub fn EditorState.new(move document: Document) -> EditorState { EditorState { document } }
+
+/// Borrow the current document.
+pub fn EditorState.document(state: EditorState) -> view Document { state.document }
+
+/// Borrow the current selection, if any.
+pub fn EditorState.selection(state: EditorState) -> Option<view Selection> from { state } {
+    selection_of(state.selection)
+}
+
+priv fn selection_of(value: Option<Selection>) -> Option<view Selection> from { value } {
+    match value {
+        .Some(selection) => .Some(selection)
+        .None => .None
+    }
+}
+
+/// Check the anchor, then the head, before replacing the selection. None clears it.
+pub fn EditorState.select(mut state: EditorState, move selection: Option<Selection>) fails { PositionError } {
+    if selection is .Some(s) {
+        state.document.check_position(s.anchor)?
+        state.document.check_position(s.head)?
+    }
+    state.selection = move selection
+}
+
+priv fn map_selection(mapping: Mapping, selection: Option<Selection>) -> Option<Selection> {
+    let s = selection_of(selection)?
+    let anchor = mapping.map(s.anchor, .After)?
+    let head = mapping.map(s.head, .After)?
+    .Some(Selection { anchor, head })
+}
+
+/// Apply atomically, mapping both ends after insertions unless a selection was supplied.
+/// The inverse restores both the previous document and the previous selection.
+pub fn EditorState.apply(mut state: EditorState, transaction: Transaction, registry: Registry) -> Applied fails { TransactionError } {
+    let applied = state.document.apply(transaction, registry)?
+    let next = if transaction.selection.is_some() || transaction.clear_selection {
+        transaction.selection.clone()
+    } else { map_selection(applied.mapping, state.selection) }
+    applied.inverse.clear_selection = state.selection.is_none()
+    applied.inverse.selection = std.mem.replace(mut state.selection, move next)
+    applied
+}

@@ -32,11 +32,19 @@ priv fn require_editable(doc: Document, index: u64) fails { EditError } {
 
 // The last check before committing a change. A block's length excludes
 // its comma, which belongs to the document's array.
-priv fn resize(mut doc: Document, owner: Option<u64>, removed: u64, added: u64, limit: u64) fails { EditError } {
-    let next = doc.encoded_len - removed + added
+priv fn resize(mut total: u64, removed: u64, added: u64, limit: u64) fails { EditError } {
+    let next = total - removed + added
     if next > limit { fail .DocumentTooLarge }
-    doc.encoded_len = next
-    if owner is .Some(i) { doc.blocks[i].encoded_len = doc.blocks[i].encoded_len - removed + added }
+    total = next
+}
+
+priv fn resize_block(mut block: Block, mut total: u64, removed: u64, added: u64, limit: u64) fails { EditError } {
+    resize(mut total, removed, added, limit)?
+    block.encoded_len = block.encoded_len - removed + added
+}
+
+priv fn empty_paragraph(id: BlockId) -> Block {
+    Block { id: id.clone(), content: [], encoded_len: block_bytes(id, PARAGRAPH) }
 }
 
 /// Insert before index, or append at block_count(). Removing a block frees its ID.
@@ -48,18 +56,16 @@ priv fn insert_paragraph_with_limit(mut doc: Document, index: u64, id: BlockId, 
     if index > doc.blocks.len() { fail .BlockOutOfRange }
     let (slot, found) = find_location(doc, id)
     if found.is_some() { fail .DuplicateId }
-    let encoded_len = block_bytes(id, PARAGRAPH)
+    let block = empty_paragraph(id)
     let comma: u64 = if doc.blocks.is_empty() { 0 } else { 1 }
-    resize(mut doc, .None, 0, encoded_len + comma, limit)?
-    insert_indexed_block(mut doc, index, slot, Block { id: id.clone(), content: [], encoded_len })
+    resize(mut doc.encoded_len, 0, block.encoded_len + comma, limit)?
+    insert_indexed_block(mut doc, index, slot, move block)
 }
 
 pub fn Document.remove_block(mut doc: Document, index: u64) fails { EditError } {
     if index >= doc.blocks.len() { fail .BlockOutOfRange }
-    remove_locations(mut doc.index, index)
     doc.encoded_len -= doc.blocks[index].encoded_len
-    let removed = try doc.blocks.remove(index)
-    assert removed.is_ok()
+    remove_indexed_block(mut doc, index)
     if !doc.blocks.is_empty() { doc.encoded_len -= 1 }
 }
 
@@ -98,20 +104,24 @@ pub fn Document.insert_text(mut doc: Document, index: u64, offset: u64, text: st
 
 priv fn insert_text_with_limit(mut doc: Document, index: u64, offset: u64, text: str, limit: u64) fails { EditError } {
     require_editable(doc, index)?
-    let position = locate(doc.blocks[index], offset)?
+    insert_block_text(mut doc.blocks[index], mut doc.encoded_len, offset, text, limit)?
+}
+
+priv fn insert_block_text(mut block: Block, mut total: u64, offset: u64, text: str, limit: u64) fails { EditError } {
+    let position = locate(block, offset)?
     if text.is_empty() { return }
     let added = text_bytes(text)
     if position is .Gap(_) {
-        added += run_bytes(Marks {}, CoreMarks {}, doc.blocks[index].content.is_empty())
+        added += run_bytes(Marks {}, CoreMarks {}, block.content.is_empty())
     }
-    resize(mut doc, .Some(index), 0, added, limit)?
+    resize_block(mut block, mut total, 0, added, limit)?
     match position {
         .Gap(i) => {
             // locate returns an index in 0..=len.
-            let inserted = try doc.blocks[index].content.insert(i, text_item(Run { text: text.clone() }))
+            let inserted = try block.content.insert(i, text_item(Run { text: text.clone() }))
             assert inserted.is_ok()
         }
-        .Run(i, at) => insert_in_run(mut doc.blocks[index].content[i], at, text)
+        .Run(i, at) => insert_in_run(mut block.content[i], at, text)
     }
 }
 
@@ -152,20 +162,32 @@ pub fn Document.remove_mark(mut doc: Document, index: u64, start: u64, end: u64,
     edit_range(mut doc, index, start, end, .Set(mark, false), MAX_DOCUMENT_BYTES)?
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum Change { Delete, Set(Mark, bool) }
 
 priv fn edit_range(mut doc: Document, index: u64, start: u64, end: u64, change: Change, byte_limit: u64) fails { EditError } {
     require_editable(doc, index)?
+    let _ = edit_block_range(mut doc.blocks[index], mut doc.encoded_len, start, end, change, byte_limit, false)?
+}
+
+priv fn validate_span(block: Block, start: u64, end: u64) fails { EditError } {
     if start > end { fail .InvertedRange }
-    let _ = locate(doc.blocks[index], start)?
-    if start == end { return }
-    let _ = locate(doc.blocks[index], end)?
-    let (removed, added) = range_bytes(doc.blocks[index], start, end, change)
-    resize(mut doc, .Some(index), removed, added, byte_limit)?
+    let _ = locate(block, start)?
+    if start != end { let _ = locate(block, end)? }
+}
+
+// Only transaction callers retain the old content.
+priv fn edit_block_range(mut block: Block, mut total: u64, start: u64, end: u64,
+    change: Change, byte_limit: u64, capture: bool) -> Vec<Inline> fails { EditError } {
+    validate_span(block, start, end)?
+    if start == end { return [] }
+    let (removed, added) = range_bytes(block, start, end, change)
+    resize_block(mut block, mut total, removed, added, byte_limit)?
+    let old: Vec<Inline> = []
+    if capture { append_slice(mut old, block.content, start, end) }
 
     // Move whole elements, splitting only at the two validated endpoints.
-    let items = std.mem.take(mut doc.blocks[index].content)
+    let items = std.mem.take(mut block.content)
     let out: Vec<Inline> = []
     let base: u64 = 0
     for item in move items {
@@ -189,7 +211,8 @@ priv fn edit_range(mut doc: Document, index: u64, start: u64, end: u64, change: 
             }
         }
     }
-    doc.blocks[index].content = move out
+    block.content = move out
+    old
 }
 
 // A validated endpoint can never cut a node.

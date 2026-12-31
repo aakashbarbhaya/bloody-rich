@@ -1,0 +1,126 @@
+namespace bloodyrichtext
+
+priv fn expect_command(input: str, anchor: u64, head: u64, command: Command, expected: str, a: u64, h: u64)
+    needs { std.r#test.Asserts } fails { DecodeError, InvalidBlockId, PositionError, CommandError, TransactionError } {
+    let id = BlockId.from_str("b1")?
+    let state = EditorState.new(checked_decode(input)?)
+    state.select(.Some(span(id, anchor, head)))?
+    let registry = Registry.new()
+    let before = state.clone()
+    assert command.is_available(state, registry)
+    let tx = command.prepare(state, registry)?
+    assert state == before
+    assert tx.selection() is .Some(s) && s == span(id, a, h)
+    let prepared = state.clone()
+    let _ = prepared.apply(tx, registry)?
+    assert_state_valid(prepared)
+    let applied = state.run(command, registry)?
+    assert_state_valid(state)
+    assert state == prepared
+    assert encode(state.document()) == expected
+    assert state.selection() is .Some(s) && s == span(id, a, h)
+    let _ = state.apply(applied.inverse, registry)?
+    assert_state_valid(state)
+    assert state == before && encode(state.document()) == encode(before.document())
+}
+
+priv fn expect_unavailable(state: EditorState, command: Command, error: CommandError) needs { std.r#test.Asserts } {
+    let registry = Registry.new()
+    let copy = state.clone()
+    assert !command.is_available(copy, registry)
+    assert (try command.prepare(copy, registry)).err() == .Some(error.clone())
+    assert copy == state
+    assert (try copy.run(command, registry)).err() == .Some(error.clone())
+    assert copy == state && encode(copy.document()) == encode(state.document())
+    assert_state_valid(copy)
+}
+
+test "commands widen hard clusters and skip interior mark boundaries in both directions" {
+    let clusters: Vec<(str, u64)> = [("👨‍👩‍👧‍👦", 4), ("🇮🇳", 4), ("e\u{301}", 1), ("क्षि", 6),
+        ("👍🏽", 4), ("กำ", 3), ("\u{1100}\u{1161}\u{11a8}", 3), ("1\u{fe0f}\u{20e3}", 1)]
+    let empty = with_blocks(r#"{"id":"b1","kind":"paragraph"}"#)
+    for (text, inside) in clusters {
+        let input = with_runs("{\"text\":\"$text\"}")
+        let split = with_runs("{\"text\":\"${text[..inside]}\"},{\"text\":\"${text[inside..]}\",\"marks\":[\"bold\"]}")
+        for json in [input.clone(), split] {
+            expect_command(json, inside, inside, Command.delete_backward(), empty, 0, 0)?
+            expect_command(json, 0, 0, Command.delete_forward(), empty, 0, 0)?
+            expect_command(json, inside, 0, Command.delete_selection(), empty, 0, 0)?
+        }
+        let typed = with_runs("{\"text\":\"${text}!\"}")
+        expect_command(input, inside, inside, Command.insert_text("!"), typed, text.len() + 1, text.len() + 1)?
+        expect_command(typed, inside, inside, Command.delete_forward(), input, text.len(), text.len())?
+    }
+    let input = with_runs(r#"{"text":"Aé🇮🇳Z"}"#)
+    expect_command(input, 2, 8, Command.insert_text("é"), with_runs(r#"{"text":"AéZ"}"#), 3, 3)?
+    expect_command(input, 8, 2, Command.toggle_mark(.Italic),
+        with_runs(r#"{"text":"A"},{"text":"é🇮🇳","marks":["italic"]},{"text":"Z"}"#), 12, 1)?
+    for command in [Command.delete_selection(), Command.delete_backward(), Command.delete_forward()] {
+        expect_command(input, 8, 2, command, with_runs(r#"{"text":"AZ"}"#), 1, 1)?
+    }
+}
+
+test "commands delete nodes replace text and toggle across all none and partial coverage" {
+    let input = with_runs(r#"{"text":"a"},{"kind":"x","marks":["bold"]},{"text":"b"}"#)
+    let joined = with_runs(r#"{"text":"ab"}"#)
+    expect_command(input, 1, 1, Command.delete_forward(), joined, 1, 1)?
+    expect_command(input, 4, 4, Command.delete_backward(), joined, 1, 1)?
+    expect_command(input, 1, 4, Command.insert_text("é"), with_runs(r#"{"text":"aéb"}"#), 3, 3)?
+    let all = with_runs(r#"{"text":"a","marks":["bold"]},{"kind":"x","marks":["bold"]},{"text":"b","marks":["bold"]}"#)
+    let part = with_runs(r#"{"text":"a","marks":["bold"]},{"kind":"x","marks":["bold"]},{"text":"b"}"#)
+    expect_command(input, 0, 5, Command.toggle_mark(.Bold), all, 0, 5)?
+    expect_command(part, 5, 0, Command.toggle_mark(.Bold), all, 5, 0)?
+    expect_command(all, 0, 5, Command.toggle_mark(.Bold), input, 0, 5)?
+    expect_command(part, 1, 1, Command.insert_text("X"),
+        with_runs(r#"{"text":"aX","marks":["bold"]},{"kind":"x","marks":["bold"]},{"text":"b"}"#), 2, 2)?
+}
+
+test "commands refuse in order and availability matches preparation and run" {
+    let input = checked_decode(with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"kind":"n"}]},{"id":"a","kind":"box"}"#))?
+    let state = EditorState.new(input)
+    let p = BlockId.from_str("p")?
+    let a = BlockId.from_str("a")?
+    let cases: Vec<(Command, Command.Id)> = [
+        (Command.insert_text(""), .InsertText), (Command.delete_selection(), .DeleteSelection),
+        (Command.delete_backward(), .DeleteBackward), (Command.delete_forward(), .DeleteForward),
+        (Command.toggle_mark(.Italic), .ToggleMark)]
+    for (command, id) in cases {
+        assert command.id() == id
+        state.select(.None)?
+        expect_unavailable(state, command, .NoSelection)
+        state.select(.Some(Selection { anchor: Position.before(a), head: Position.text(p, 0) }))?
+        expect_unavailable(state, command, .SelectionSpansBlocks)
+        state.select(.Some(Selection.caret(Position.after(a))))?
+        expect_unavailable(state, command, .NotText)
+        let at: u64 = if id == .DeleteForward { 3 } else { 0 }
+        state.select(.Some(span(p, at, at)))?
+        expect_unavailable(state, command, .NothingToChange)
+    }
+    state.select(.Some(span(p, 0, 3)))?
+    expect_unavailable(state, Command.toggle_mark(.Bold), .NothingToChange)
+    expect_unavailable(state, Command.insert_text(""), .NothingToChange)
+    expect_unavailable(state, Command.insert_text("x".repeat(16_777_216)), .Refused(.Step(1, .DocumentTooLarge)))
+}
+
+test "coverage skips nodes uses the typing side and widens interior offsets" {
+    let input = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"ab","marks":["bold"]},{"text":"c"},{"kind":"x","marks":["bold"]},{"kind":"y"},{"text":"e","marks":["bold"]},{"text":"́"}]},{"id":"q","kind":"paragraph"},{"id":"c","kind":"box"}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let c = BlockId.from_str("c")?
+    assert state.mark_coverage(.Bold) == .Inactive
+    let table: Vec<(u64, u64, Coverage)> = [
+        (0,0,.Active), (1,1,.Active), (2,2,.Active), (3,3,.Inactive), (6,6,.Inactive), (9,9,.Active),
+        (10,10,.Inactive), (12,12,.Inactive), (0,2,.Active), (2,3,.Inactive), (2,9,.Inactive),
+        (3,9,.Inactive), (3,6,.Inactive), (0,9,.Mixed), (9,0,.Mixed), (9,10,.Mixed), (12,10,.Mixed)]
+    for (a,h,want) in table {
+        state.select(.Some(span(p, a, h)))?
+        assert state.mark_coverage(.Bold) == want
+        assert state.mark_coverage(.Italic) == .Inactive
+    }
+    for s in [span(q, 0, 0), Selection.caret(Position.before(c)),
+        Selection { anchor: Position.text(p, 0), head: Position.text(q, 0) }] {
+        state.select(.Some(s.clone()))?
+        assert state.mark_coverage(.Bold) == .Inactive
+    }
+}

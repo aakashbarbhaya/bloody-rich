@@ -1,0 +1,75 @@
+namespace bloodyrichtext
+
+/// Ordered steps and an optional selection in the result.
+pub struct Transaction {
+    priv steps: Vec<Step> = []
+    priv selection: Option<Selection> = .None
+    // A state inverse must distinguish restoring no selection from mapping it.
+    priv clear_selection: bool = false
+}
+
+/// The inverse steps in undo order and the forward position mapping.
+pub struct Applied {
+    pub inverse: Transaction
+    pub mapping: Mapping
+}
+
+/// The zero-based failing step and its cause, or an invalid final selection.
+@derive(Copy, Eq, Show)
+pub enum TransactionError { Step(u64, StepError), Selection(PositionError) }
+
+/// Start with no steps and no explicit selection.
+pub fn Transaction.new() -> Transaction { Transaction {} }
+
+/// Append a step. Its arguments refer to the result of all preceding steps.
+pub fn Transaction.push(mut transaction: Transaction, move step: Step) { transaction.steps.push(move step) }
+
+/// Set the final selection. None requests the usual mapping of the current selection.
+pub fn Transaction.set_selection(mut transaction: Transaction, move selection: Option<Selection>) {
+    transaction.selection = move selection
+    transaction.clear_selection = false
+}
+
+/// Number of steps, independent of the selection.
+pub fn Transaction.len(transaction: Transaction) -> u64 { transaction.steps.len() }
+
+/// Whether the transaction has no steps. It may still set a selection.
+pub fn Transaction.is_empty(transaction: Transaction) -> bool { transaction.steps.is_empty() }
+
+/// The explicit selection to hold after applying the steps.
+pub fn Transaction.selection(transaction: Transaction) -> Option<view Selection> from { transaction } {
+    selection_of(transaction.selection)
+}
+
+/// Check every step and the final selection without committing any changes.
+pub fn Transaction.check(transaction: Transaction, doc: Document, registry: Registry) fails { TransactionError } {
+    let _ = make_draft(doc, transaction, registry, MAX_DOCUMENT_BYTES)?
+}
+
+/// Apply every step or none. The inverse restores the document alone.
+pub fn Document.apply(mut doc: Document, transaction: Transaction, registry: Registry) -> Applied fails { TransactionError } {
+    apply_transaction(mut doc, transaction, registry, MAX_DOCUMENT_BYTES)?
+}
+
+priv fn apply_transaction(mut doc: Document, transaction: Transaction, registry: Registry, limit: u64) -> Applied fails { TransactionError } {
+    let (draft, applied) = make_draft(doc, transaction, registry, limit)?
+    commit_draft(mut doc, move draft)
+    applied
+}
+
+priv fn make_draft(doc: Document, transaction: Transaction, registry: Registry,
+    limit: u64) -> (WorkingCopy, Applied) fails { TransactionError } {
+    let draft = WorkingCopy { total: doc.encoded_len, count: doc.block_count(), locations: std.BTreeMap.new() }
+    let inverse = Transaction.new()
+    let mapping = Mapping {}
+    for i in 0..transaction.len() {
+        let data = apply_step(mut draft, doc, transaction.steps[i], registry, mut mapping, limit) catch { e => fail TransactionError.Step(i, e) }
+        inverse.push(Step { data, inverse: true })
+    }
+    if transaction.selection() is .Some(selection) {
+        check_draft_position(draft, doc, selection.anchor) catch { e => fail TransactionError.Selection(e) }
+        check_draft_position(draft, doc, selection.head) catch { e => fail TransactionError.Selection(e) }
+    }
+    inverse.steps.reverse()
+    (move draft, Applied { inverse, mapping })
+}

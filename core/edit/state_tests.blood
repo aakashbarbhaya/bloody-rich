@@ -1,0 +1,133 @@
+namespace bloodyrichtext
+
+priv fn span(id: BlockId, anchor: u64, head: u64) -> Selection {
+    Selection { anchor: Position.text(id, anchor), head: Position.text(id, head) }
+}
+
+priv fn assert_state_valid(state: EditorState) needs { std.r#test.Asserts } {
+    assert_valid(state.document())
+    if state.selection() is .Some(s) {
+        assert (try state.document().check_position(s.anchor)).is_ok()
+        assert (try state.document().check_position(s.head)).is_ok()
+    }
+}
+
+test "selection validation and state mapping preserve order and restore the previous selection" {
+    let p = BlockId.from_str("p")?
+    let card = BlockId.from_str("c")?
+    let leaf = BlockId.from_str("z")?
+    let other = BlockId.from_str("missing")?
+    let first = r#"{"id":"p","kind":"paragraph","content":[{"text":"aéb"}]}"#
+    let state = EditorState.new(checked_decode(with_blocks("$first,$DEEP_CARD"))?)
+    let registry = Registry.new()
+    assert state.selection().is_none()
+    state.select(.Some(span(p, 4, 1)))?
+    let before = state.clone()
+    let errors: Vec<(Position, PositionError)> = [
+        (Position.text(other, 0), .UnknownBlock), (Position.before(leaf), .InertAncestor),
+        (Position.text(card, 0), .NotText), (Position.after(p), .NotAtomic),
+        (Position.text(p, 5), .OffsetOutOfRange), (Position.text(p, 2), .NotScalarBoundary)]
+    for (bad, error) in errors {
+        let invalid = Selection { anchor: bad.clone(), head: Position.before(other) }
+        assert (try state.select(.Some(invalid.clone()))).err() == .Some(error)
+        assert state == before
+        assert (try state.select(.Some(Selection { anchor: Position.before(card), head: bad.clone() }))).err() == .Some(error)
+        assert state == before
+        let tx = Transaction.new()
+        tx.set_selection(.Some(invalid.clone()))
+        assert (try state.apply(tx, registry)).err() == .Some(.Selection(error))
+        assert state == before
+    }
+    let tx = single_step(Step.insert_text(p, 1, "xyz"))
+    let applied = state.apply(tx, registry)?
+    assert_state_valid(state)
+    assert state.selection() is .Some(s) && s == span(p, 7, 4) && !s.is_collapsed()
+    let _ = state.apply(applied.inverse, registry)?
+    assert_state_valid(state)
+    assert state == before
+    tx.set_selection(.Some(span(p, 7, 7)))
+    let explicit = state.apply(tx, registry)?
+    assert_state_valid(state)
+    assert state.selection() is .Some(s) && s == span(p, 7, 7)
+    let _ = state.apply(explicit.inverse, registry)?
+    assert_state_valid(state)
+    assert state == before
+    let invalid = single_step(Step.delete_text(p, 0, 2))
+    assert (try state.apply(invalid, registry)).err() == .Some(.Step(0, .NotScalarBoundary))
+    assert state == before
+    state.select(.None)?
+    assert state.selection().is_none()
+    let only = Transaction.new()
+    only.set_selection(.Some(span(p, 1, 1)))
+    assert only.is_empty()
+    let set = state.apply(only, registry)?
+    assert_state_valid(state)
+    assert state.selection() is .Some(s) && s == span(p, 1, 1)
+    let _ = state.apply(set.inverse, registry)?
+    assert_state_valid(state)
+    assert state.selection().is_none()
+    for selection in [Selection.caret(Position.before(card)),
+        Selection { anchor: Position.text(p, 1), head: Position.after(card) },
+        Selection { anchor: Position.before(card), head: Position.text(p, 1) }] {
+        state.select(.Some(selection.clone()))?
+        let saved = state.clone()
+        let drop = state.apply(single_step(Step.remove_block(card)), registry)?
+        assert_state_valid(state)
+        assert state.selection().is_none()
+        let _ = state.apply(drop.inverse, registry)?
+        assert_state_valid(state)
+        assert state == saved
+    }
+}
+
+test "mapping tables cover both biases every boundary identity changes and ordered composition" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let card = BlockId.from_str("c")?
+    let leaf = BlockId.from_str("z")?
+    let first = r#"{"id":"p","kind":"paragraph","content":[{"text":"abcdef"}]},{"id":"q","kind":"paragraph"}"#
+    let original = checked_decode(with_blocks("$first,$DEEP_CARD"))?
+    let insert = single_step(Step.insert_text(p, 2, "xy"))
+    let delete = single_step(Step.delete_text(p, 2, 4))
+    let together = single_step(Step.insert_text(p, 2, "xy"))
+    together.push(Step.delete_text(p, 3, 6))
+    together.push(Step.insert_text(p, 3, "!"))
+    let identity = single_step(Step.add_mark(p, 2, 4, .Bold))
+    identity.push(Step.set_block_direction(p, .Some(.Ltr)))
+    identity.push(Step.set_language(.Some(Language.from_str("en")?)))
+    identity.push(Step.insert_paragraph(BlockId.from_str("new")?, .Some(q.clone())))
+    let cases: Vec<(Transaction, Vec<u64>, Vec<u64>)> = [
+        (insert, [0,1,2,5,6,7,8], [0,1,4,5,6,7,8]),
+        (delete, [0,1,2,2,2,3,4], [0,1,2,2,2,3,4]),
+        (together, [0,1,2,3,3,5,6], [0,1,4,4,4,5,6]),
+        (identity, [0,1,2,3,4,5,6], [0,1,2,3,4,5,6])]
+    for (tx, left, right) in cases {
+        let doc = original.clone()
+        let result = doc.apply(tx, Registry.new())?
+        assert_valid(doc)
+        for i in 0..=6 {
+            let pos = Position.text(p, i)
+            assert result.mapping.map(pos, .Before) == .Some(Position.text(p, left[i]))
+            assert result.mapping.map(pos, .After) == .Some(Position.text(p, right[i]))
+        }
+        for pos in [Position.text(q, 0), Position.before(card), Position.after(card)] {
+            for bias in [Bias.Before, Bias.After] { assert result.mapping.map(pos, bias) == .Some(pos.clone()) }
+        }
+    }
+    for reuse in [true, false] {
+        let tx = single_step(Step.remove_block(card))
+        if reuse {
+            tx.push(Step.insert_paragraph(card, .None))
+            tx.push(Step.insert_paragraph(leaf, .None))
+        }
+        let doc = original.clone()
+        let result = doc.apply(tx, Registry.new())?
+        assert_valid(doc)
+        for bias in [Bias.Before, Bias.After] {
+            assert result.mapping.map(Position.before(card), bias).is_none()
+            assert result.mapping.map(Position.after(card), bias).is_none()
+            assert result.mapping.map(Position.text(leaf, 0), bias).is_none()
+            assert result.mapping.map(Position.text(p, 2), bias) == .Some(Position.text(p, 2))
+        }
+    }
+}

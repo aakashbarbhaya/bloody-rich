@@ -1,0 +1,54 @@
+namespace bloodyrichtext
+
+// Both endpoints have been validated. Nodes are indivisible, and each
+// boundary run contributes only the text inside the slice.
+priv fn append_slice(mut out: Vec<Inline>, items: [Inline], start: u64, end: u64) {
+    if start == end { return }
+    let base: u64 = 0
+    for item in items {
+        if base >= end { break }
+        match item.view() {
+            .Node(_) => {
+                if base >= start { out.push(item.clone()) }
+                base += INLINE_OBJECT.len()
+            }
+            .Text(run) => {
+                let next = base + run.text.len()
+                if next > start {
+                    let left = std.num.max(base, start) - base
+                    let right = std.num.min(next, end) - base
+                    append_run(mut out, Run { text: run.text[left..right].clone(), marks: run.marks.clone() })
+                }
+                base = next
+            }
+        }
+    }
+}
+
+priv fn slice_len(items: [Inline]) -> u64 {
+    let n: u64 = 0
+    for item in items {
+        n += match item.view() {
+            .Node(_) => INLINE_OBJECT.len()
+            .Text(run) => run.text.len()
+        }
+    }
+    n
+}
+
+// Only for a disposable working block. The size check can follow the edit.
+priv fn replace_slice(mut block: Block, mut total: u64, start: u64, end: u64,
+    replacement: [Inline], limit: u64) -> Vec<Inline> fails { EditError } {
+    validate_span(block, start, end)?
+    let old: Vec<Inline> = []
+    let out: Vec<Inline> = []
+    append_slice(mut old, block.content, start, end)
+    append_slice(mut out, block.content, 0, start)
+    append_slice(mut out, replacement, 0, slice_len(replacement))
+    append_slice(mut out, block.content, end, block.text_len())
+    block.content = move out
+    let size = measure_block(block)
+    resize(mut total, block.encoded_len, size, limit)?
+    block.encoded_len = size
+    old
+}
