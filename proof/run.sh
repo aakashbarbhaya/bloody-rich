@@ -16,8 +16,8 @@ case "$target" in
     android) platform=Android/arm64 ;;
     linux-arm64) platform=Linux/aarch64 ;;
     linux-x64) platform=Linux/x86_64 ;;
-    header-check) build=awk ;;
-    *) echo "Usage: $0 desktop|desktop-x64|native|native-x64|native-asan|node|bun|chrome|firefox|ios-sim|android|linux-arm64|linux-x64|header-check" >&2; exit 2 ;;
+    header-check|reads-check) build=awk ;;
+    *) echo "Usage: $0 desktop|desktop-x64|native|native-x64|native-asan|node|bun|chrome|firefox|ios-sim|android|linux-arm64|linux-x64|header-check|reads-check" >&2; exit 2 ;;
 esac
 
 finished=
@@ -111,6 +111,15 @@ case "$target" in
         ;;
     header-check)
         bash proof/header-check.sh "$out"
+        ;;
+    reads-check)
+        bash proof/reads-check.sh "$out"
+        if ! blood map --sig core/ > "$out/map.txt"; then
+            cat "$out/map.txt" >&2
+            echo "blood map --sig core/ failed" >&2
+            exit 1
+        fi
+        awk -f proof/reads-check.awk "$out/map.txt" core/reads_tests.blood
         ;;
 esac
 finished=1

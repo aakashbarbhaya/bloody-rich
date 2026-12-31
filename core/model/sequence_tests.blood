@@ -1,16 +1,5 @@
 namespace bloodyrich
 
-priv fn assert_normalized(doc: Document) needs { std.r#test.Asserts } {
-    for block in doc.blocks() {
-        assert block.kind() == PARAGRAPH
-        let runs = block.runs()
-        for i in 0..runs.len() {
-            assert !runs[i].text().is_empty()
-            if i > 0 { assert runs[i - 1].marks() != runs[i].marks() }
-        }
-    }
-}
-
 // Reference paragraph: one flag per mark for every byte, and no notion of runs.
 priv struct ModelBlock {
     id: str
@@ -149,27 +138,28 @@ priv fn step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs, mut model
 
 test "edit sequences match IDs, text, marks and canonical JSON after each step" (seed: u64, mut t: std.Tape) {
     let doc = Document.new()
+    assert_valid(doc)
     let model: Vec<ModelBlock> = []
     let root = ModelAttrs {}
     for i in 0..t.pick(4) {
         let id = "start-${t.pick(10000)}-$i"
         doc.insert_paragraph(i, BlockId.from_str(id)?)?
+        assert_valid(doc)
         doc.insert_text(i, 0, "aé☕b😀")?
+        assert_valid(doc)
         model.push(ModelBlock { id })
         model_insert(mut model[i], 0, "aé☕b😀")?
     }
     for turn in 0..24 {
         let before = doc.clone()
         if !step(mut t, mut doc, mut root, mut model, turn)? { assert doc == before }
-        assert_normalized(doc)
+        assert_valid(doc)
         assert_matches_model(doc, model)
         assert_model_attrs(root, doc.language(), doc.extensions())
         assert doc.to_plain_text() == std.text.join([block.text.clone() for block in model], "\n")
         let saved = encode(doc)
         assert_wire_shape(saved, doc)?
-        let loaded = decode(saved)?
-        assert loaded == doc
-        assert encode(loaded) == saved
+        assert_reads(doc)
     }
 }
 

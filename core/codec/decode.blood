@@ -16,8 +16,8 @@ namespace bloodyrich
 /// | InvalidVersion, UnsupportedVersion | the first byte of the number |
 /// | InvalidId, DuplicateId | the opening quote of the invalid or repeated ID |
 /// | EmptyOptional | the opening brace of attrs or bracket of content or marks |
-/// | UnknownAttr, InvalidName | the first byte of the attribute's value |
-/// | InvalidDir, InvalidLang | the opening quote of the attribute's value |
+/// | UnknownAttribute, InvalidName | the first byte of the attribute's value |
+/// | InvalidDirection, InvalidLanguage | the opening quote of the attribute's value |
 /// | InvalidNumber | the first byte of the extension number |
 /// | ValueTooDeep | the opening bracket or brace of the first excess container |
 /// | UnknownBlock | the opening quote of the kind value |
@@ -45,10 +45,10 @@ pub enum DecodeError.Kind {
     InvalidId
     DuplicateId
     EmptyOptional
-    UnknownAttr
+    UnknownAttribute
     InvalidName
-    InvalidDir
-    InvalidLang
+    InvalidDirection
+    InvalidLanguage
     InvalidNumber
     ValueTooDeep
     UnknownBlock
@@ -57,6 +57,12 @@ pub enum DecodeError.Kind {
     MarkOrder
     EmptyRun
     AdjacentEqualMarks
+}
+
+/// Replace the entire document only after validation succeeds. On failure
+/// propagate the exact decode error and leave the previous document untouched.
+pub fn Document.replace_from_bytes(mut doc: Document, bytes: [u8]) fails { DecodeError } {
+    doc = decode(bytes)?
 }
 
 /// Read one UTF-8 JSON document. Reject unsupported and non-normalized data

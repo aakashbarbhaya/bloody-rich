@@ -13,9 +13,10 @@ proof/run.sh bun
 proof/run.sh native
 proof/run.sh native-asan
 proof/run.sh header-check
+proof/run.sh reads-check
 ```
 
-`header-check` builds nothing. It checks which constant declarations [header.awk](../proof/header.awk) copies into the C header and which it refuses.
+`header-check` builds nothing. It checks which constant declarations [header.awk](../proof/header.awk) copies into the C header and which it refuses. `reads-check` builds nothing either. It tests [reads-check.awk](../proof/reads-check.awk) on small samples, then uses it to check that the [read tests](../core/reads_tests.blood) call every public read of the core.
 
 These release proofs ran on macOS arm64 with Xcode clang, Node 26.13.0 and Bun 1.4.4. Wasm uses Homebrew LLD 23.1.8. The runner keeps a `BLOOD_WASM_LD` you set, otherwise uses the Homebrew linker if it is installed, otherwise lets `blood` find `wasm-ld` on `PATH`. Set the variable only when `wasm-ld` is not on `PATH` or an older one shadows it, such as the Android NDK's. The native library is a test of the C boundary. See the [platform matrix](platforms.md) for Linux, Rosetta, browser and mobile commands, prerequisites and results.
 
@@ -101,10 +102,10 @@ Prefix the names below with `BLOODYRICH_` in C. Compare with `OK` rather than te
 | 110 | `DECODE_INVALID_ID` | `InvalidId` |
 | 111 | `DECODE_DUPLICATE_ID` | `DuplicateId` |
 | 112 | `DECODE_EMPTY_OPTIONAL` | `EmptyOptional` |
-| 113 | `DECODE_UNKNOWN_ATTR` | `UnknownAttr` |
+| 113 | `DECODE_UNKNOWN_ATTRIBUTE` | `UnknownAttribute` |
 | 114 | `DECODE_INVALID_NAME` | `InvalidName` |
-| 115 | `DECODE_INVALID_DIR` | `InvalidDir` |
-| 116 | `DECODE_INVALID_LANG` | `InvalidLang` |
+| 115 | `DECODE_INVALID_DIRECTION` | `InvalidDirection` |
+| 116 | `DECODE_INVALID_LANGUAGE` | `InvalidLanguage` |
 | 117 | `DECODE_INVALID_NUMBER` | `InvalidNumber` |
 | 118 | `DECODE_VALUE_TOO_DEEP` | `ValueTooDeep` |
 | 119 | `DECODE_UNKNOWN_BLOCK` | `UnknownBlock` |

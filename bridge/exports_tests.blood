@@ -83,13 +83,17 @@ test "exports validate even empty edits and reject errors atomically" {
 
 test "save writes only complete canonical bytes and leaves spare capacity alone" {
     let h = open_sample()
-    let n = SAMPLE.len()
+    let n: u64 = 0
+    assert save_length(h, mut n) == OK
+    assert n == SAMPLE.len()
+    assert_saved(h, SAMPLE)
     let written: u64 = 97
     for size in [n - 1, 1, 0] {
         let out = Vec.filled<u8>(size, 171)
         assert save_json(h, mut out.view_of_mut(), mut written) == BUFFER_TOO_SMALL
         assert written == 97
         assert out == Vec.filled<u8>(size, 171)
+        assert_saved(h, SAMPLE)
     }
     for size in [n, n + 31] {
         let out = Vec.filled<u8>(size, 171)
@@ -98,6 +102,7 @@ test "save writes only complete canonical bytes and leaves spare capacity alone"
         assert written == n
         assert out.view_of()[..n].eq(std.bytes.of_str(SAMPLE))
         for i in n..size { assert out[i] == 171 }
+        assert_saved(h, SAMPLE)
     }
     assert free_document(h) == OK
 }

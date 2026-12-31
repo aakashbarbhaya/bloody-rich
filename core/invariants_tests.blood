@@ -1,0 +1,336 @@
+namespace bloodyrich
+
+// Locations are zero-based. None denotes document attributes. Within a value
+// each path component selects a list element or a map entry by position.
+@derive(Copy, Eq, Show)
+priv enum ValueFault { InvalidInteger, DuplicateKey, KeyOrder, WrongDepth, TooDeep }
+
+@derive(Eq, Show)
+priv enum Violation {
+    InvalidId(u64)
+    DuplicateId(u64)
+    EmptyRun(u64, u64)
+    AdjacentEqualMarks(u64, u64)
+    InvalidLanguage(Option<u64>)
+    InvalidName(Option<u64>, u64)
+    DuplicateName(Option<u64>, u64)
+    NameOrder(Option<u64>, u64)
+    InvalidValue(Option<u64>, u64, Vec<u64>, ValueFault)
+    RejectedEncoding(DecodeError)
+    ChangedDocument
+    ChangedEncoding
+}
+
+// Check the stored strings directly, independently of the constructors.
+priv fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for c in id.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+priv fn valid_language(tag: str) -> bool {
+    if tag.len() > 64 { return false }
+    let parts = tag.split_views("-")
+    for i in 0..parts.len() {
+        if parts[i].is_empty() || parts[i].len() > 8 { return false }
+        for c in parts[i].chars() {
+            if !(c >= 'a' && c <= 'z' || i > 0 && c >= '0' && c <= '9') { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.len() > 64 { return false }
+    let parts = name.split_views(".")
+    if parts.len() < 2 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for c in part.chars() {
+            if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return false }
+        }
+    }
+    true
+}
+
+// Leave the path at the first fault. Bound descent by actual nesting even
+// when a forged container claims to have depth zero.
+priv fn measured_depth(value: Value, mut path: Vec<u64>) -> u64 fails { ValueFault } {
+    let depth: u64 = 0
+    match value.data {
+        .Null | .Bool(_) | .String(_) => {}
+        .Integer(n) => {
+            if n < -9007199254740991 || n > 9007199254740991 { fail .InvalidInteger }
+        }
+        .List(items) => {
+            if path.len() >= 32 { fail .TooDeep }
+            depth = 1
+            for i in 0..items.len() {
+                path.push(i)
+                let child = measured_depth(items[i], mut path)?
+                path.truncate(path.len() - 1)
+                depth = std.num.max(depth, child + 1)
+            }
+        }
+        .Map(entries) => {
+            if path.len() >= 32 { fail .TooDeep }
+            depth = 1
+            for i in 0..entries.len() {
+                path.push(i)
+                if i > 0 {
+                    if entries[i - 1].0 == entries[i].0 { fail .DuplicateKey }
+                    if entries[i - 1].0 > entries[i].0 { fail .KeyOrder }
+                }
+                let child = measured_depth(entries[i].1, mut path)?
+                path.truncate(path.len() - 1)
+                depth = std.num.max(depth, child + 1)
+            }
+        }
+    }
+    if depth != value.depth { fail .WrongDepth }
+    depth
+}
+
+priv fn check_attrs(attrs: Attributes, block: Option<u64>) fails { Violation } {
+    if attrs.lang is .Some(lang) && !valid_language(lang.value) { fail .InvalidLanguage(block) }
+    for i in 0..attrs.extensions.len() {
+        let name = attrs.extensions[i].0.value
+        if !valid_name(name) { fail .InvalidName(block, i) }
+        if i > 0 {
+            let prev = attrs.extensions[i - 1].0.value
+            if prev == name { fail .DuplicateName(block, i) }
+            if prev > name { fail .NameOrder(block, i) }
+        }
+        let path: Vec<u64> = []
+        let _ = measured_depth(attrs.extensions[i].1, mut path) catch {
+            fault => fail .InvalidValue(block, i, move path, fault)
+        }
+    }
+}
+
+priv fn check_structure(doc: Document) fails { Violation } {
+    check_attrs(doc.attrs, .None)?
+    let ids = std.BTreeSet.new<str>()
+    for i in 0..doc.blocks.len() {
+        let block = doc.blocks[i]
+        if !valid_id(block.id.value) { fail .InvalidId(i) }
+        if !ids.insert(block.id.value.clone()) { fail .DuplicateId(i) }
+        check_attrs(block.attrs, .Some(i))?
+        for j in 0..block.runs.len() {
+            let run = block.runs[j]
+            if run.text.is_empty() { fail .EmptyRun(i, j) }
+            if j > 0 && block.runs[j - 1].marks == run.marks { fail .AdjacentEqualMarks(i, j) }
+        }
+    }
+}
+
+// The one terminating decode inside the oracle also checks total JSON depth.
+// Check its structure directly without starting another round trip.
+priv fn check_encoding(doc: Document, saved: str) fails { Violation } {
+    let restored = decode(saved) catch { e => fail .RejectedEncoding(e) }
+    check_structure(restored)?
+    if restored != doc { fail .ChangedDocument }
+    if encode(restored) != saved { fail .ChangedEncoding }
+}
+
+priv fn check_invariants(doc: Document) fails { Violation } {
+    check_structure(doc)?
+    check_encoding(doc, encode(doc))?
+}
+
+priv fn assert_valid(doc: Document) needs { std.r#test.Asserts } {
+    assert (try check_invariants(doc)).err() == .None
+}
+
+// All core tests decode through this helper, including expected failures.
+priv fn checked_decode(bytes: [u8]) -> Document needs { std.r#test.Asserts } fails { DecodeError } {
+    let doc = decode(bytes)?
+    assert_valid(doc)
+    doc
+}
+
+priv fn assert_accepted(doc: Document) needs { std.r#test.Asserts } fails { DecodeError } {
+    assert_valid(doc)
+    assert checked_decode(encode(doc))? == doc
+}
+
+priv fn wrapped(move value: Value, levels: u64, in_map: bool) -> Value fails { ValueError } {
+    for _ in 0..levels {
+        value = if in_map { Value.map([("k", move value)])? } else { Value.list([move value])? }
+    }
+    value
+}
+
+// The limits and character sets below come from docs/format.md.
+test "invariants accept block IDs, languages and extension names at every limit" {
+    let doc = Document.new()
+    let full_id = "AZaz09_-".repeat(8)
+    assert full_id.len() == 64
+    // IDs that differ only in case are distinct.
+    for id in ["a", "A", "0", "_", "-", full_id] {
+        doc.insert_paragraph(doc.block_count(), BlockId.from_str(id)?)?
+    }
+    assert_accepted(doc)?
+
+    let full_tag = "z${"-a0z9bcde".repeat(7)}"
+    assert full_tag.len() == 64
+    for tag in ["a", "z", "az-0", "abcdefgh-12345678", full_tag] {
+        let lang = Language.from_str(tag)?
+        let doc = paragraph("x")?
+        doc.set_language(.Some(lang.clone()))
+        doc.set_block_language(0, .Some(move lang))?
+        assert_accepted(doc)?
+    }
+
+    let full_name = "${"a-z_0-9.".repeat(7)}a-z_0-9_"
+    assert full_name.len() == 64
+    let doc = paragraph("x")?
+    // Ascending byte order puts "-" before ".", digits, "_" and letters.
+    for key in ["0.-", "_-.-_", "a.b", "a.b-", "a.b.c", "a.b0", "a.b_", "a.bb", full_name] {
+        let name = ExtensionName.from_str(key)?
+        doc.set_extension(name, .Some(Value.null()))
+        doc.set_block_extension(0, name, .Some(Value.null()))?
+        assert_accepted(doc)?
+    }
+}
+
+test "invariants accept extension values at every limit on both owners" {
+    let shared = Value.map([("k", Value.null())])?
+    let values: Vec<Value> = [
+        Value.integer(9007199254740991)?,
+        Value.integer(-9007199254740991)?,
+        wrapped(Value.null(), 32, false)?,
+        wrapped(Value.null(), 32, true)?,
+        wrapped(wrapped(Value.null(), 16, false)?, 16, true)?,
+        // The deepest child need not come last.
+        Value.list([wrapped(Value.null(), 31, true)?, Value.list([])?])?,
+        Value.map([("a", wrapped(Value.null(), 31, false)?), ("b", Value.map([])?)])?,
+        // Keys are unique within one map only.
+        Value.map([("j", shared.clone()), ("k", shared.clone())])?,
+        // UTF-8 byte order puts U+E000 before U+1F600. UTF-16 order does not.
+        Value.map([("", Value.null()), ("a", Value.null()), ("a\0", Value.null()), ("aa", Value.null()), ("\u{e000}", Value.null()), ("😀", Value.null())])?,
+    ]
+    let name = ExtensionName.from_str("a.b")?
+    for value in values {
+        let doc = paragraph("x")?
+        doc.set_extension(name, .Some(value.clone()))
+        doc.set_block_extension(0, name, .Some(value.clone()))?
+        assert_accepted(doc)?
+    }
+}
+
+test "invariants accept every change of marks between one-byte runs" {
+    let sets = [Marks {}, Marks { bold: true }, Marks { italic: true }, Marks { bold: true, italic: true }]
+    for left in sets {
+        for right in sets {
+            if left == right { continue }
+            let doc = Document.new()
+            doc.insert_paragraph(0, BlockId.from_str("a")?)?
+            doc.blocks[0].runs = [Run { text: "x", marks: left }, Run { text: "x", marks: right }, Run { text: "x", marks: left }]
+            assert_accepted(doc)?
+        }
+    }
+}
+
+test "invariants distinguish rejected, lossy and unstable encodings" {
+    let doc = Document.new()
+    assert_valid(doc)
+    assert (try check_encoding(doc, "")).err() == .Some(.RejectedEncoding(DecodeError { kind: .MalformedJson, offset: 0 }))
+    assert (try check_encoding(doc, encode(paragraph("x")?))).err() == .Some(.ChangedDocument)
+    assert (try check_encoding(doc, " ${encode(doc)}")).err() == .Some(.ChangedEncoding)
+}
+
+test "invariants locate the first invalid block or run" {
+    let doc = paragraph("ab")?
+    doc.insert_paragraph(1, BlockId.from_str("b2")?)?
+    assert_valid(doc)
+    doc.insert_paragraph(2, BlockId.from_str("b3")?)?
+    assert_valid(doc)
+    doc.insert_text(2, 0, "cd")?
+    assert_valid(doc)
+    doc.add_mark(2, 0, 1, .Bold)?
+    assert_valid(doc)
+    for id in ["", "bad.id", "é", "a".repeat(65), "/", ":", "@", "[", "`", "{"] {
+        doc.blocks[2].id.value = id.clone()
+        assert (try check_invariants(doc)).err() == .Some(.InvalidId(2))
+    }
+    doc.blocks[2].id.value = "b1"
+    doc.blocks[2].runs[1].text = ""
+    assert (try check_invariants(doc)).err() == .Some(.DuplicateId(2))
+    doc.blocks[2].id.value = "b3"
+    assert (try check_invariants(doc)).err() == .Some(.EmptyRun(2, 1))
+    doc.blocks[2].runs[1].text = "d"
+    doc.blocks[2].runs[1].marks = Marks { bold: true }
+    assert (try check_invariants(doc)).err() == .Some(.AdjacentEqualMarks(2, 1))
+}
+
+priv fn corrupt_attrs(attrs: Attributes, block: Option<u64>) -> Document {
+    let doc = Document { blocks: [] }
+    if block is .Some(i) {
+        for j in 0..=i { doc.blocks.push(Block { id: BlockId { value: "b$j" }, runs: [] }) }
+        doc.blocks[i].attrs = attrs.clone()
+    } else {
+        doc.attrs = attrs.clone()
+    }
+    doc
+}
+
+test "invariants locate malformed languages and extension names on both owners" {
+    let owners: Vec<Option<u64>> = [.None, .Some(1)]
+    for owner in owners {
+        for tag in ["", "A", "a1", "en-", "-en", "en--us", "en-123456789", "aa${"-abcdefgh".repeat(7)}", "`", "{", "a-/", "a-:"] {
+            let attrs = Attributes { lang: .Some(Language { value: tag.clone() }) }
+            assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.InvalidLanguage(owner))
+        }
+        let attrs = Attributes { extensions: [(ExtensionName { value: "b.b" }, Value.null())] }
+        attrs.extensions.push((ExtensionName { value: "c.c" }, Value.null()))
+        for name in ["cc", ".c", "c.", "c..c", "C.c", "c.é", "c.${"a".repeat(63)}", "c./", "c.:", "c.`", "c.{"] {
+            attrs.extensions[1].0.value = name.clone()
+            assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.InvalidName(owner, 1))
+        }
+        attrs.extensions[1].0.value = "b.b"
+        assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.DuplicateName(owner, 1))
+        attrs.extensions[1].0.value = "a.a"
+        assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.NameOrder(owner, 1))
+    }
+}
+
+priv fn assert_value_fault(move value: Value, path: Vec<u64>, fault: ValueFault) needs { std.r#test.Asserts } {
+    let attrs = Attributes { extensions: [
+        (ExtensionName { value: "a.a" }, Value.null()),
+        (ExtensionName { value: "b.b" }, move value),
+    ] }
+    let owners: Vec<Option<u64>> = [.None, .Some(1)]
+    for owner in owners {
+        assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.InvalidValue(owner, 1, path.clone(), fault))
+    }
+}
+
+test "invariants locate nested unsafe integers, duplicate and unordered keys" {
+    for n in [-9007199254740992i64, 9007199254740992] {
+        let bad = Value { data: .Integer(n) }
+        let map = Value.map([("a", Value.null()), ("b", move bad)])?
+        assert_value_fault(Value.list([move map])?, [0, 1], .InvalidInteger)
+    }
+    for key in ["b", "a"] {
+        let map = Value { data: .Map([("b", Value.null()), (key.clone(), Value.null())]), depth: 1 }
+        assert_value_fault(Value.list([Value.null(), move map])?, [1, 1], if key == "b" { .DuplicateKey } else { .KeyOrder })
+    }
+}
+
+test "invariants measure depth at every node and stop at the first excess container" {
+    let scalar = Value { data: .Null, depth: 1 }
+    assert_value_fault(Value.map([("x", move scalar)])?, [0], .WrongDepth)
+    assert_value_fault(Value { data: .List([]) }, [], .WrongDepth)
+    assert_value_fault(Value { data: .Map([]), depth: 2 }, [], .WrongDepth)
+    for parity in 0..2 {
+        let value = Value.null()
+        for i in 1..=33 {
+            value = if i % 2 == parity { Value { data: .List([move value]), depth: i } }
+                else { Value { data: .Map([("x", move value)]), depth: i } }
+        }
+        assert_value_fault(move value, Vec.filled(32, 0), .TooDeep)
+    }
+}

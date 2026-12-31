@@ -9,9 +9,9 @@ priv fn is_json(bytes: [u8], surrogates: std.json.Surrogates) -> bool {
     (try std.json.Doc.parse_bytes_with(bytes, options)).is_ok()
 }
 
-priv fn check_input(bytes: [u8]) needs { std.r#test.Asserts } fails { DecodeError } {
+priv fn check_input(bytes: [u8]) needs { std.r#test.Asserts } {
     let well_formed = is_json(bytes, .Reject)
-    match try decode(bytes) {
+    match try checked_decode(bytes) {
         .Err(error) => {
             assert error.offset <= bytes.len()
             assert is_syntax_error(error.kind) == !well_formed
@@ -20,11 +20,7 @@ priv fn check_input(bytes: [u8]) needs { std.r#test.Asserts } fails { DecodeErro
         }
         .Ok(doc) => {
             assert well_formed
-            assert_normalized(doc)
-            let canonical = encode(doc)
-            let reopened = decode(canonical)?
-            assert reopened == doc
-            assert encode(reopened) == canonical
+            assert_reads(doc)
         }
     }
 }
@@ -52,14 +48,18 @@ priv fn mutate(mut t: std.Tape, bytes: [u8]) -> Vec<u8> {
 }
 
 test "arbitrary bytes and mutated documents decode safely" (seed: u64, mut t: std.Tape) {
-    check_input(t.bytes(128))?
+    check_input(t.bytes(128))
     let doc = paragraph("é☕😀")?
     doc.add_mark(0, 2, 5, .Italic)?
+    assert_valid(doc)
     if t.bool() {
         doc.set_language(.Some(Language.from_str("ar")?))
+        assert_valid(doc)
         doc.set_block_extension(0, ExtensionName.from_str("a.b")?, .Some(Value.map([("v", Value.null())])?))?
+        assert_valid(doc)
     }
-    check_input(mutate(mut t, encode(doc)))?
+    assert_reads(doc)
+    check_input(mutate(mut t, encode(doc)))
 }
 
 // The generator knows which faults it writes and their exact output positions.
@@ -310,7 +310,7 @@ priv fn put_attrs(mut t: std.Tape, mut d: Draft, block: bool) {
         } else if name == "lang" || (block && name == "dir") {
             if put_wrong_type(mut t, mut d, 3) { continue }
             if t.pick(6) == 5 {
-                note_error(mut d, if name == "lang" { .InvalidLang } else { .InvalidDir }, d.text.len())
+                note_error(mut d, if name == "lang" { .InvalidLanguage } else { .InvalidDirection }, d.text.len())
                 put_name(mut t, mut d, ["", "EN", "a--b"][t.pick(3)])
             } else if name == "lang" {
                 put_name(mut t, mut d, ["en", "x-1", "zh-hans"][t.pick(3)])
@@ -318,7 +318,7 @@ priv fn put_attrs(mut t: std.Tape, mut d: Draft, block: bool) {
                 put_name(mut t, mut d, if t.bool() { "rtl" } else { "ltr" })
             }
         } else {
-            note_error(mut d, if name.contains(".") { .InvalidName } else { .UnknownAttr }, d.text.len())
+            note_error(mut d, if name.contains(".") { .InvalidName } else { .UnknownAttribute }, d.text.len())
             put_junk(mut t, mut d, t.pick(6), 2)
         }
     }
@@ -441,10 +441,10 @@ test "schema errors are reported exactly and only for well-formed JSON" (seed: u
     let expected = if draft.format_error.is_some() { draft.format_error }
         else if draft.version_error.is_some() { draft.version_error }
         else { draft.error }
-    assert (try decode(draft.text)).err() == expected
-    check_input(draft.text)?
+    assert (try checked_decode(draft.text)).err() == expected
+    check_input(draft.text)
     // Break or bend the same input, so syntax errors land before and after schema errors.
     let bytes = mutate(mut t, draft.text)
-    check_input(bytes)?
-    if !bytes.is_empty() { check_input(mutate(mut t, bytes))? }
+    check_input(bytes)
+    if !bytes.is_empty() { check_input(mutate(mut t, bytes)) }
 }

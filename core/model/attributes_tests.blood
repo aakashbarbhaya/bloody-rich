@@ -11,20 +11,30 @@ test "attribute edits distinguish absent overrides and explicit null" {
     assert doc.blocks()[0].direction().is_none()
     assert doc.blocks()[0].extensions().is_empty()
     doc.set_language(.Some(lang.clone()))
+    assert_valid(doc)
     doc.set_extension(name, .Some(Value.boolean(true)))
+    assert_valid(doc)
     doc.set_block_language(0, .Some(lang.clone()))?
+    assert_valid(doc)
     doc.set_block_direction(0, .Some(.Rtl))?
+    assert_valid(doc)
     doc.set_block_extension(0, name, .Some(Value.null()))?
+    assert_valid(doc)
     assert doc.language() == .Some(lang)
     assert doc.extension(name) is .Some(v) && v.view() is .Bool(true)
     assert doc.blocks()[0].language() == .Some(lang)
     assert doc.blocks()[0].direction() == .Some(.Rtl)
     assert doc.blocks()[0].extension(name) is .Some(v) && v.view() is .Null
     doc.set_language(.None)
+    assert_valid(doc)
     doc.set_extension(name, .None)
+    assert_valid(doc)
     doc.set_block_language(0, .None)?
+    assert_valid(doc)
     doc.set_block_direction(0, .None)?
+    assert_valid(doc)
     doc.set_block_extension(0, name, .None)?
+    assert_valid(doc)
     assert doc == plain
 }
 
@@ -69,8 +79,11 @@ test "bad block attribute indices leave all data unchanged" {
     let doc = paragraph("abc")?
     let name = ExtensionName.from_str("a.b")?
     doc.set_block_direction(0, .Some(.Ltr))?
+    assert_valid(doc)
     doc.set_block_language(0, .Some(Language.from_str("en")?))?
+    assert_valid(doc)
     doc.set_block_extension(0, name, .Some(Value.null()))?
+    assert_valid(doc)
     let before = doc.clone()
     let indices: Vec<u64> = [1, std.u64.MAX]
     for i in indices {
@@ -93,7 +106,9 @@ test "extension lookup replacement and removal follow canonical order" {
         assert doc.extension(names[i]).is_none()
         assert doc.blocks()[0].extension(names[i]).is_none()
         doc.set_extension(names[i], .Some(Value.integer(i.to_i64())?))
+        assert_valid(doc)
         doc.set_block_extension(0, names[i], .Some(Value.string("$i")))?
+        assert_valid(doc)
     }
     for i in 0..3 {
         assert doc.extensions()[i].0 == names[i]
@@ -103,16 +118,22 @@ test "extension lookup replacement and removal follow canonical order" {
     }
     let before = doc.clone()
     doc.set_extension(names[1], .Some(Value.integer(1)?))
+    assert_valid(doc)
     doc.set_block_extension(0, names[1], .Some(Value.string("1")))?
+    assert_valid(doc)
     assert doc == before
     doc.set_extension(names[1], .Some(Value.null()))
+    assert_valid(doc)
     assert doc != before
     assert doc.extension(names[1]) is .Some(v) && v.view() is .Null
     doc.set_block_extension(0, names[1], .Some(Value.null()))?
+    assert_valid(doc)
     assert doc.blocks()[0].extension(names[1]) is .Some(v) && v.view() is .Null
     for _ in 0..2 {
         doc.set_extension(names[1], .None)
+        assert_valid(doc)
         doc.set_block_extension(0, names[1], .None)?
+        assert_valid(doc)
         assert doc.extension(names[1]).is_none()
         assert doc.blocks()[0].extension(names[1]).is_none()
         assert doc.extensions().len() == 2 && doc.extensions()[1].0 == names[2]
@@ -130,14 +151,18 @@ priv fn effective_language(doc: Document, index: u64) -> Option<view str> from {
 test "effective language is the block's override, else the document's, else none" {
     let doc = paragraph("a")?
     doc.insert_paragraph(1, BlockId.from_str("b2")?)?
+    assert_valid(doc)
     assert effective_language(doc, 0).is_none() && effective_language(doc, 1).is_none()
     doc.set_block_language(1, .Some(Language.from_str("ar")?))?
+    assert_valid(doc)
     assert effective_language(doc, 0).is_none()
     assert effective_language(doc, 1) == .Some("ar")
     doc.set_language(.Some(Language.from_str("en-gb")?))
+    assert_valid(doc)
     assert effective_language(doc, 0) == .Some("en-gb")
     assert effective_language(doc, 1) == .Some("ar")
     doc.set_block_language(1, .None)?
+    assert_valid(doc)
     assert effective_language(doc, 1) == .Some("en-gb")
 }
 
@@ -156,11 +181,16 @@ test "attribute edits in a middle or last block change that block alone" {
     let name = ExtensionName.from_str("a.b")?
     for target in 1..3 {
         let doc = Document.new()
+        assert_valid(doc)
         for i in 0..3 {
             doc.insert_paragraph(i, BlockId.from_str("b$i")?)?
+            assert_valid(doc)
             doc.set_block_direction(i, .Some(.Ltr))?
+            assert_valid(doc)
             doc.set_block_language(i, .Some(Language.from_str("en")?))?
+            assert_valid(doc)
             doc.set_block_extension(i, name, .Some(Value.integer(1)?))?
+            assert_valid(doc)
         }
         for block in doc.blocks() { assert_block_attrs(block, name, .Some(.Ltr), "en", 1) }
         // Replace, clear, then set again, checking every block after each edit.
@@ -173,12 +203,15 @@ test "attribute edits in a middle or last block change that block alone" {
                 if part == 0 {
                     dir = next_dir
                     doc.set_block_direction(target, dir)?
+                    assert_valid(doc)
                 } else if part == 1 {
                     tag = next_tag.clone()
                     doc.set_block_language(target, if tag.is_empty() { .None } else { .Some(Language.from_str(tag)?) })?
+                    assert_valid(doc)
                 } else {
                     n = next_n
                     doc.set_block_extension(target, name, if n == 0 { .None } else { .Some(Value.integer(n)?) })?
+                    assert_valid(doc)
                 }
                 for i in 0..3 {
                     if i == target {
@@ -197,22 +230,33 @@ test "nested extensions and overrides stay with their paragraph through every ed
     let key = ExtensionName.from_str("app.meta")?
     let value = Value.map([("v", Value.list([Value.null(), Value.string("☕")])?)])?
     doc.set_language(.Some(Language.from_str("ar")?))
+    assert_valid(doc)
     doc.set_extension(key, .Some(value.clone()))
+    assert_valid(doc)
     doc.set_block_direction(0, .Some(.Ltr))?
+    assert_valid(doc)
     doc.set_block_language(0, .Some(Language.from_str("en")?))?
+    assert_valid(doc)
     doc.set_block_extension(0, key, .Some(value.clone()))?
+    assert_valid(doc)
     let before = doc.clone()
     doc.insert_paragraph(0, BlockId.from_str("new")?)?
+    assert_valid(doc)
     assert doc.blocks()[0].language().is_none() && doc.blocks()[0].direction().is_none()
     assert doc.blocks()[0].extensions().is_empty()
     assert doc.blocks()[1] == before.blocks()[0]
     doc.insert_text(1, 1, "!")?
+    assert_valid(doc)
     doc.add_mark(1, 0, 3, .Bold)?
+    assert_valid(doc)
     doc.remove_mark(1, 0, 3, .Bold)?
+    assert_valid(doc)
     doc.delete_text(1, 1, 2)?
+    assert_valid(doc)
     doc.remove_block(0)?
+    assert_valid(doc)
     assert doc == before
-    assert decode(encode(doc))? == before
+    assert checked_decode(encode(doc))? == before
 }
 
 test "each stored override participates in equality even when it matches the default" {
@@ -220,26 +264,38 @@ test "each stored override participates in equality even when it matches the def
     let plain = doc.clone()
     let tag = Language.from_str("en")?
     doc.set_language(.Some(tag.clone()))
+    assert_valid(doc)
     assert doc != plain
     let inherited = doc.clone()
     doc.set_block_language(0, .Some(tag.clone()))?
+    assert_valid(doc)
     assert doc != inherited
     let explicit = doc.clone()
     doc.set_block_direction(0, .Some(.Ltr))?
+    assert_valid(doc)
     assert doc != explicit
     let directed = doc.clone()
     let key = ExtensionName.from_str("a.b")?
     doc.set_block_extension(0, key, .Some(Value.null()))?
+    assert_valid(doc)
     assert doc != directed
     let all = doc.clone()
     doc.set_block_extension(0, key, .Some(Value.null()))?
+    assert_valid(doc)
     doc.set_block_direction(0, .Some(.Ltr))?
+    assert_valid(doc)
     doc.set_block_language(0, .Some(tag.clone()))?
+    assert_valid(doc)
     doc.set_language(.Some(tag.clone()))
+    assert_valid(doc)
     assert doc == all
     doc.set_block_extension(0, key, .None)?
+    assert_valid(doc)
     doc.set_block_direction(0, .None)?
+    assert_valid(doc)
     doc.set_block_language(0, .None)?
+    assert_valid(doc)
     doc.set_language(.None)
+    assert_valid(doc)
     assert encode(doc) == with_blocks(r#"{"id":"b1","kind":"paragraph"}"#)
 }

@@ -24,10 +24,10 @@ test "proof ABI 1 pins every status and mark number" {
     assert decode_status(.InvalidId) == 110
     assert decode_status(.DuplicateId) == 111
     assert decode_status(.EmptyOptional) == 112
-    assert decode_status(.UnknownAttr) == 113
+    assert decode_status(.UnknownAttribute) == 113
     assert decode_status(.InvalidName) == 114
-    assert decode_status(.InvalidDir) == 115
-    assert decode_status(.InvalidLang) == 116
+    assert decode_status(.InvalidDirection) == 115
+    assert decode_status(.InvalidLanguage) == 116
     assert decode_status(.InvalidNumber) == 117
     assert decode_status(.ValueTooDeep) == 118
     assert decode_status(.UnknownBlock) == 119
@@ -51,8 +51,8 @@ test "no status shares the number reserved for a call that did not complete" {
         DECODE_MALFORMED_JSON, DECODE_LONE_SURROGATE, DECODE_TRAILING_CONTENT, DECODE_WRONG_TYPE,
         DECODE_MISSING_MEMBER, DECODE_UNKNOWN_MEMBER, DECODE_DUPLICATE_KEY, DECODE_WRONG_FORMAT,
         DECODE_INVALID_VERSION, DECODE_UNSUPPORTED_VERSION, DECODE_INVALID_ID, DECODE_DUPLICATE_ID,
-        DECODE_EMPTY_OPTIONAL, DECODE_UNKNOWN_ATTR, DECODE_INVALID_NAME, DECODE_INVALID_DIR,
-        DECODE_INVALID_LANG, DECODE_INVALID_NUMBER, DECODE_VALUE_TOO_DEEP, DECODE_UNKNOWN_BLOCK,
+        DECODE_EMPTY_OPTIONAL, DECODE_UNKNOWN_ATTRIBUTE, DECODE_INVALID_NAME, DECODE_INVALID_DIRECTION,
+        DECODE_INVALID_LANGUAGE, DECODE_INVALID_NUMBER, DECODE_VALUE_TOO_DEEP, DECODE_UNKNOWN_BLOCK,
         DECODE_UNKNOWN_MARK, DECODE_DUPLICATE_MARK, DECODE_MARK_ORDER, DECODE_EMPTY_RUN,
         DECODE_ADJACENT_EQUAL_MARKS, EDIT_BLOCK_OUT_OF_RANGE, EDIT_DUPLICATE_ID,
         EDIT_OFFSET_OUT_OF_RANGE, EDIT_NOT_SCALAR_BOUNDARY, EDIT_INVERTED_RANGE,
@@ -61,17 +61,23 @@ test "no status shares the number reserved for a call that did not complete" {
 }
 
 test "refused publication leaves the handle untouched" {
-    let handle: u64 = 73
+    let handle = open_sample()
+    let original = handle
     assert publish(.Err(bloodyrich.Document.new()), mut handle) == HANDLE_UNAVAILABLE
-    assert handle == 73
+    assert handle == original
+    assert_saved(handle, SAMPLE)
+    assert free(handle) == OK
 }
 
 priv fn assert_failure(bytes: [u8], status: i32, at: u64) needs { std.r#test.Asserts } {
-    let handle: u64 = 27
+    let handle = open_sample()
+    let original = handle
     let offset: u64 = std.u64.MAX
     assert load(bytes, mut handle, mut offset) == status
-    assert handle == 27
+    assert handle == original
     assert offset == at
+    assert_saved(handle, SAMPLE)
+    assert free(handle) == OK
 }
 
 // The caret marks the first byte of the offending token.

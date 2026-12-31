@@ -2,33 +2,40 @@ namespace bloodyrich
 
 test "a JSON round trip preserves Unicode and formatting boundaries" {
     let doc = Document.new()
+    assert_valid(doc)
     doc.insert_paragraph(0, BlockId.from_str("b1")?)?
+    assert_valid(doc)
     doc.insert_text(0, 0, "Café ☕ at 10")?
+    assert_valid(doc)
     doc.add_mark(0, 0, 9, .Bold)?
+    assert_valid(doc)
     doc.add_mark(0, 0, 5, .Italic)?
+    assert_valid(doc)
     let saved = encode(doc)
     assert saved == r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"Café","marks":["bold","italic"]},{"text":" ☕","marks":["bold"]},{"text":" at 10"}]}]}"#
-    let restored = decode(saved)?
+    let restored = checked_decode(saved)?
     assert restored == doc
     assert encode(restored) == saved
 }
 
 test "empty document encodes without placeholders" {
     let doc = Document.new()
+    assert_valid(doc)
     assert encode(doc) == r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
-    assert decode(encode(doc))? == doc
-    assert decode(" \n{\"format\": \"bloodyrich\", \"version\":1, \"blocks\": [ ]}\t ")? == doc
+    assert checked_decode(encode(doc))? == doc
+    assert checked_decode(" \n{\"format\": \"bloodyrich\", \"version\":1, \"blocks\": [ ]}\t ")? == doc
     doc.insert_paragraph(0, BlockId.from_str("b1")?)?
+    assert_valid(doc)
     assert encode(doc) == r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph"}]}"#
-    assert decode(encode(doc))? == doc
+    assert checked_decode(encode(doc))? == doc
 }
 
 test "canonical string escapes preserve every scalar" {
     let input = with_runs(r#"{"text":"\u0000\u0008\u0009\u000a\u000C\u000d\u001F\u0022\u005c\/\u00e9"}"#)
     let expected = with_runs(r#"{"text":"\u0000\b\t\n\f\r\u001f\"\\/é"}"#)
-    let doc = decode(input)?
+    let doc = checked_decode(input)?
     assert encode(doc) == expected
-    assert decode(expected)? == doc
+    assert checked_decode(expected)? == doc
 }
 
 test "every control character below U+0020 has one canonical escape" {
@@ -47,7 +54,7 @@ test "every control character below U+0020 has one canonical escape" {
         let doc = paragraph(text)?
         let saved = encode(doc)
         assert saved == with_runs("{\"text\":\"$escape\"}")
-        assert decode(saved)? == doc
+        assert checked_decode(saved)? == doc
     }
 }
 
@@ -55,8 +62,8 @@ test "characters outside the escape list are written directly" {
     // Some JSON writers escape these for terminals, JavaScript or HTML.
     let input = with_runs(r#"{"text":"\u007f\u0080\u2028\u2029\u002f"}"#)
     let direct = with_runs("{\"text\":\"\u{7f}\u{80}\u{2028}\u{2029}/\"}")
-    assert encode(decode(input)?) == direct
-    assert encode(decode(direct)?) == direct
+    assert encode(checked_decode(input)?) == direct
+    assert encode(checked_decode(direct)?) == direct
 }
 
 test "escaping and scalar sequences survive editing and reopening" {
@@ -68,15 +75,20 @@ test "escaping and scalar sequences survive editing and reopening" {
     let doc = paragraph(text)?
     // Place boundaries inside a combining sequence and a ZWJ sequence.
     doc.add_mark(0, 1, 7, .Italic)?
+    assert_valid(doc)
     doc.add_mark(0, 1, 7, .Bold)?
+    assert_valid(doc)
     doc.insert_paragraph(1, BlockId.from_str("b2")?)?
+    assert_valid(doc)
     doc.insert_text(1, 0, "end")?
-    let reopened = decode(encode(doc))?
+    assert_valid(doc)
+    let reopened = checked_decode(encode(doc))?
     assert reopened == doc
     assert reopened.blocks()[0].to_text() == text
     assert_run(reopened.blocks()[0].runs()[1], "́👩", true, true)
     reopened.insert_text(1, 3, "!")?
-    let again = decode(encode(reopened))?
+    assert_valid(reopened)
+    let again = checked_decode(encode(reopened))?
     assert again.to_plain_text() == "$text\nend!"
     assert again.blocks()[0] == doc.blocks()[0]
 }
@@ -84,10 +96,12 @@ test "escaping and scalar sequences survive editing and reopening" {
 test "format example preserves marked and plain text and an empty paragraph" {
     let doc = paragraph("Deadline: Friday")?
     doc.add_mark(0, 0, 8, .Bold)?
+    assert_valid(doc)
     doc.insert_paragraph(1, BlockId.from_str("b2")?)?
+    assert_valid(doc)
     let example = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"Deadline","marks":["bold"]},{"text":": Friday"}]},{"id":"b2","kind":"paragraph"}]}"#
     assert encode(doc) == example
-    assert decode(example)? == doc
+    assert checked_decode(example)? == doc
 }
 
 // Doc indexes the complete JSON independently of the Pull-based decoder.
@@ -155,27 +169,31 @@ priv fn assert_wire_shape(saved: str, doc: Document) needs { std.r#test.Asserts 
 test "format examples preserve a right-to-left paragraph and nested extension data" {
     let doc = paragraph("مرحبا")?
     doc.set_language(.Some(Language.from_str("ar")?))
+    assert_valid(doc)
     doc.set_block_direction(0, .Some(.Rtl))?
+    assert_valid(doc)
     let rtl = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"ar"},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"dir":"rtl"},"content":[{"text":"مرحبا"}]}]}"#
     assert encode(doc) == rtl
-    assert decode(rtl)? == doc
-    assert decode(rtl)?.blocks()[0].language().is_none()
+    assert checked_decode(rtl)? == doc
+    assert checked_decode(rtl)?.blocks()[0].language().is_none()
     let nested = Document.new()
+    assert_valid(nested)
     let flags = Value.list([Value.boolean(true), Value.null(), Value.map([("z", Value.integer(-2)?), ("a", Value.string(""))])?])?
     nested.set_extension(ExtensionName.from_str("app.meta")?, .Some(Value.map([("title", Value.string("é")), ("flags", move flags)])?))
+    assert_valid(nested)
     let example = r#"{"format":"bloodyrich","version":1,"attrs":{"app.meta":{"flags":[true,null,{"a":"","z":-2}],"title":"é"}},"blocks":[]}"#
     assert encode(nested) == example
-    assert decode(example)? == nested
+    assert checked_decode(example)? == nested
     assert_wire_shape(example, nested)?
 }
 
 test "attribute and map order uses unescaped UTF-8 bytes across all names" {
     let input = r#"{"blocks":[{"attrs":{"lang.z":false,"lang":"en-us","dir.a":null,"dir":"ltr","a.a":[],"k.a":{}},"kind":"paragraph","id":"b1"}],"attrs":{"z.b":0,"lang":"ar","a.b":{"😀":1,"é":2,"a":[{"z":"\u0000\u000a\/","\u0061":false}],"A":3,"\"":4,"":5,"\u0000":6,"":7}},"version":1,"format":"bloodyrich"}"#
     let expected = r#"{"format":"bloodyrich","version":1,"attrs":{"a.b":{"":5,"\u0000":6,"\"":4,"A":3,"a":[{"a":false,"z":"\u0000\n/"}],"é":2,"":7,"😀":1},"lang":"ar","z.b":0},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"a.a":[],"dir":"ltr","dir.a":null,"k.a":{},"lang":"en-us","lang.z":false}}]}"#
-    let doc = decode(input)?
+    let doc = checked_decode(input)?
     assert encode(doc) == expected
-    assert decode(expected)? == doc
-    assert encode(decode(expected)?) == expected
+    assert checked_decode(expected)? == doc
+    assert encode(checked_decode(expected)?) == expected
     assert_wire_shape(expected, doc)?
 }
 
@@ -186,24 +204,28 @@ test "attribute names and strings may be spelled with escapes" {
     for name in names {
         let one = plain.replace("\"$name\"", "\"${escaped(name)}\"")
         assert one != plain
-        assert encode(decode(one)?) == plain
+        assert encode(checked_decode(one)?) == plain
         all = all.replace("\"$name\"", "\"${escaped(name)}\"")
     }
-    assert encode(decode(all)?) == plain
+    assert encode(checked_decode(all)?) == plain
 }
 
 test "a block language equal to the document's stays explicit" {
     let doc = paragraph("")?
     doc.insert_paragraph(1, BlockId.from_str("b2")?)?
+    assert_valid(doc)
     doc.set_language(.Some(Language.from_str("en")?))
+    assert_valid(doc)
     doc.set_block_language(0, .Some(Language.from_str("en")?))?
+    assert_valid(doc)
     let saved = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en"},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"lang":"en"}},{"id":"b2","kind":"paragraph"}]}"#
     assert encode(doc) == saved
-    let restored = decode(saved)?
+    let restored = checked_decode(saved)?
     assert restored == doc
     assert encode(restored) == saved
     // Only the block without its own tag follows a change of the document's.
     restored.set_language(.Some(Language.from_str("de")?))
+    assert_valid(restored)
     assert restored.blocks()[0].language() is .Some(lang) && lang.as_str() == "en"
     assert restored.blocks()[1].language().is_none()
 }
@@ -214,12 +236,12 @@ test "long attribute names and map keys retain order across tree splits" {
     fields.reverse()
     let members = std.text.join(fields, ",")
     let input = with_attrs("{$members}", false)
-    let doc = decode(input)?
+    let doc = checked_decode(input)?
     assert doc.extensions().len() == 128
     let saved = encode(doc)
     assert_wire_shape(saved, doc)?
-    assert decode(saved)? == doc
-    let nested = decode(with_value("{$members}", true))?
+    assert checked_decode(saved)? == doc
+    let nested = checked_decode(with_value("{$members}", true))?
     assert_wire_shape(encode(nested), nested)?
     let duplicate = "{$members,\"app.long-extension-name-0\": ^-0}"
     assert_schema_error(with_attrs(duplicate, false), .DuplicateKey)?

@@ -92,7 +92,7 @@ Acceptance criteria for pending items are the requirement text. They are refined
 | P1-03 | Platform bridge proof (parent of P1-03a and P1-03b) | P1-02 | Blocked (Windows) | |
 | P1-03a | Bridge ABI, shared fixture, Blood desktop proof on macOS and Wasm proof in Node | P1-02 | Completed | `3170280` |
 | P1-03b | Remaining targets (Linux, Windows, browser, iOS, Android), platform matrix and React Native hosting decision | P1-03a | Completed | `81f895f` |
-| P1-04 | Safe load validation | P1-02 | Pending | |
+| P1-04 | Safe load validation | P1-02 | Completed (checkbox open until P2-03 and Phase 4) | |
 | P1-05 | Schema bounds and load fuzzing | P1-04 | Pending | |
 | P1-06 | Unknown content preservation | P1-04 | Pending | |
 | P1-07 | Version and migration handling | P1-06 | Pending | |
@@ -195,7 +195,7 @@ A joint Fable and Neon review runs after every five completed items, at the end 
 
 | ID | Follow-up | Where it lands | Status |
 | --- | --- | --- | --- |
-| AR1-01 | A reusable invariant checker for documents (unique valid IDs, normalized runs, sorted unique attributes, value range, key order and depth, total JSON depth), run after every step of every property and after every decode in tests. Spell out the abbreviated decode error kinds (`UnknownAttr`, `InvalidDir`, `InvalidLang`). | P1-04 | Pending |
+| AR1-01 | A reusable invariant checker for documents (unique valid IDs, normalized runs, sorted unique attributes, value range, key order and depth, total JSON depth), run after every step of every property and after every decode in tests. Spell out the abbreviated decode error kinds (`UnknownAttr`, `InvalidDir`, `InvalidLang`). | P1-04 | Completed |
 | AR1-02 | Split this tracker: decisions to `docs/decisions.md`, completed items to `docs/history/`. Correct ADR-003's rationale and ADR-007's React Native clause, and record three decisions the code had already made (ADR-020 to ADR-022). | Done with the review | Completed |
 | AR1-03 | Block nesting limit of at most 32, so that the deepest document the model can build still fits the JSON parser's 128-container limit (3 + 2 x block depth + 5 + 32 value containers). Limits get their own typed errors. Boundary tests at every limit, and a scale test that would catch quadratic work. | P1-05 | Pending |
 | AR1-04 | One breaking model and format change, made once: stored block kinds, inline content that is not only text, child blocks, a plain-text fallback label for unknown blocks and inline nodes, and marks that can carry values (a bit set for plain marks plus a sorted list for the rest, no longer copied). The decoder validates a block after its `kind` is known, whatever the member order. The format says how attributed marks are written and ordered. New properties: member-order and escape invariance, and unknown content surviving edits elsewhere. | P1-06 | Pending |
@@ -220,6 +220,7 @@ Raising them means posting to the Blood project, which needs the project owner's
 Notes from completed items that a later item must pick up. Remove a note when its item is done.
 
 - P1-03: Windows is `Blocked` (no Windows host; cross-linking fails for lack of the Windows SDK libraries). The checkbox stays open until the tests and the desktop proof run on Windows, for example in a GitHub Actions job, which needs the project owner's decision.
+- P1-04: the checkbox stays open until P2-03 shows that changing a selection changes no document and Phase 4 shows that rendering does not. Both read a document through the read-only access that `proof/run.sh reads-check` inventories.
 - P1-05: input nested deeper than 128 containers is reported as `MalformedJson` today; decide whether that becomes a limit error.
 - P1-05: the boundary between a malformed token and trailing content follows the standard library's JSON parser and is pinned by a change-detector test, so a toolchain upgrade that moves it fails a test rather than changing behaviour silently.
 - Phase 4: the browser and Android proofs have not been started from a Linux host; Safari has not run the Wasm build; saving through the proof ABI encodes the document twice.

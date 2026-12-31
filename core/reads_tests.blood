@@ -1,0 +1,115 @@
+namespace bloodyrich
+
+// Call every public read by its qualified name, as in Document.blocks(doc) or
+// bloodyrich.encode(doc). proof/run.sh reads-check compares these calls with
+// the public API. Keep the document borrowed throughout.
+priv fn assert_reads(doc: Document) needs { std.r#test.Asserts } {
+    let before = doc.clone()
+    let saved = bloodyrich.encode(doc)
+    assert Document.block_count(doc) == doc.blocks.len()
+    assert Document.blocks(doc).len() == doc.blocks.len()
+    assert_language(Document.language(doc), doc.attrs.lang)
+    assert Document.extensions(doc).len() == doc.attrs.extensions.len()
+    for (name, value) in Document.extensions(doc) {
+        assert ExtensionName.as_str(name) == name.value
+        assert Document.extension(doc, name) is .Some(found) && found == value
+        assert_value_reads(value)
+    }
+    assert Document.extension(doc, unused_name(doc.attrs)).is_none()
+    let plain = ""
+    for i in 0..Document.block_count(doc) {
+        let block = Document.blocks(doc)[i]
+        let id = Block.id(block)
+        assert Block.kind(block) == PARAGRAPH
+        assert BlockId.as_str(id) == block.id.value
+        assert Document.block_index(doc, id) == .Some(i)
+        assert Block.direction(block) == block.dir
+        assert_language(Block.language(block), block.attrs.lang)
+        assert Block.extensions(block).len() == block.attrs.extensions.len()
+        for (name, value) in Block.extensions(block) {
+            assert ExtensionName.as_str(name) == name.value
+            assert Block.extension(block, name) is .Some(found) && found == value
+            assert_value_reads(value)
+        }
+        assert Block.extension(block, unused_name(block.attrs)).is_none()
+        let text = ""
+        assert Block.runs(block).len() == block.runs.len()
+        for run in Block.runs(block) {
+            assert Run.text(run) == run.text
+            let marks = Run.marks(run)
+            assert Marks.contains(marks, .Bold) == run.marks.bold
+            assert Marks.contains(marks, .Italic) == run.marks.italic
+            text.push(Run.text(run))
+        }
+        assert Block.to_text(block) == text
+        if i > 0 { plain.push("\n") }
+        plain.push(text)
+    }
+    assert Document.block_index(doc, unused_id(doc)).is_none()
+    assert Document.to_plain_text(doc) == plain
+    assert bloodyrich.encode(doc) == saved
+    assert doc == before
+}
+
+// Every count gives a different valid name of at most 27 bytes. Each block or
+// extension can rule out only one, so the search ends.
+priv fn unused_id(doc: Document) -> BlockId needs { std.r#test.Asserts } {
+    let n: u64 = 0
+    while (doc.blocks.any { block => block.id.value == "absent$n" }) { n += 1 }
+    let id = BlockId { value: "absent$n" }
+    assert valid_id(id.value)
+    id
+}
+
+priv fn unused_name(attrs: Attributes) -> ExtensionName needs { std.r#test.Asserts } {
+    let n: u64 = 0
+    while (attrs.extensions.any { entry => entry.0.value == "absent.$n" }) { n += 1 }
+    let name = ExtensionName { value: "absent.$n" }
+    assert valid_name(name.value)
+    name
+}
+
+priv fn assert_language(actual: Option<view Language>, stored: Option<Language>) needs { std.r#test.Asserts } {
+    if stored is .Some(tag) {
+        assert actual is .Some(lang) && Language.as_str(lang) == tag.value
+    } else {
+        assert actual.is_none()
+    }
+}
+
+priv fn assert_value_reads(value: Value) needs { std.r#test.Asserts } {
+    assert Value.depth(value) == value.depth
+    match Value.view(value) {
+        .Map(entries) => {
+            // Longer than every key in the map, so equal to none of them.
+            let absent_key = "!"
+            for (key, child) in entries {
+                absent_key.push(key)
+                assert Value.get_view(value, key.clone()) is .Some(found) && found == child
+                assert_value_reads(child)
+            }
+            assert Value.get_view(value, absent_key).is_none()
+        }
+        .List(items) => {
+            assert Value.get_view(value, "").is_none()
+            for child in items { assert_value_reads(child) }
+        }
+        .Null | .Bool(_) | .Integer(_) | .String(_) => assert Value.get_view(value, "").is_none()
+    }
+}
+
+test "every public read preserves all document fields and canonical bytes" {
+    let input = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en","x.a":{"key":[true,null,1,"é"]}},"blocks":[{"id":"a","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar","x.b":[{"":false}]},"content":[{"text":"مرحبا","marks":["bold","italic"]},{"text":"!"}]},{"id":"b","kind":"paragraph"}]}"#
+    let doc = checked_decode(input)?
+    assert encode(doc) == input
+    assert_reads(doc)
+}
+
+test "absent lookups avoid block IDs and extension names in use" {
+    let input = r#"{"format":"bloodyrich","version":1,"attrs":{"absent.0":1,"absent.1":2},"blocks":[{"id":"absent1","kind":"paragraph"},{"id":"absent0","kind":"paragraph","attrs":{"absent.0":3}}]}"#
+    let doc = checked_decode(input)?
+    assert unused_id(doc).value == "absent2"
+    assert unused_name(doc.attrs).value == "absent.2"
+    assert unused_name(doc.blocks[1].attrs).value == "absent.1"
+    assert_reads(doc)
+}

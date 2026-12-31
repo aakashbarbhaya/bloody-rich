@@ -1,0 +1,87 @@
+namespace bloodyrich
+
+// Report success separately so known bad inputs cannot pass by making both
+// entry points silently accept them. Compare the whole error, including offset
+// and the version payload, before inspecting the surviving document.
+priv fn attempt(mut doc: Document, bytes: [u8]) -> bool needs { std.r#test.Asserts } {
+    let before = doc.clone()
+    let saved = encode(doc)
+    let expected = try checked_decode(bytes)
+    let result = try doc.replace_from_bytes(bytes)
+    match expected {
+        .Err(error) => {
+            assert result.err() == .Some(error)
+            assert doc == before
+            assert encode(doc) == saved
+        }
+        .Ok(replacement) => {
+            assert result.is_ok()
+            assert doc == replacement
+            assert encode(doc) == encode(replacement)
+        }
+    }
+    assert_valid(doc)
+    assert_reads(doc)
+    result.is_ok()
+}
+
+test "failed replacements and every proper prefix preserve a nonempty document" {
+    let doc = checked_decode(r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"fr","a.b":[1]},"blocks":[{"id":"a","kind":"paragraph","attrs":{"dir":"ltr","a.b":true},"content":[{"text":"Café☕","marks":["bold"]}]}]}"#)?
+    let invalid: Vec<str> = [
+        "", " \n\r\t ", "{}", "null", "[]", r#"{"format":"bloodyrich","version":1,"blocks":["#,
+        r#"{"format":"other","version":1,"blocks":[]}"#,
+        r#"{"format":"bloodyrich","version":18446744073709551615,"blocks":[]}"#,
+        with_blocks(r#"{"id":"b","kind":"paragraph"},{"id":"b","kind":"paragraph"}"#),
+    ]
+    for input in invalid { assert !attempt(mut doc, input) }
+    assert !attempt(mut doc, b"\xff")
+    let bytes = std.bytes.of_str(encode(doc))
+    for end in 0..bytes.len() { assert !attempt(mut doc, bytes.view_of()[..end]) }
+    assert doc.block_count() == 1
+    assert doc.to_plain_text() == "Café☕"
+    assert encode(doc) == bytes.to_str()?
+}
+
+test "replacement loads noncanonical input and a valid zero-block document" {
+    let doc = paragraph("old")?
+    assert attempt(mut doc, r#" { "blocks":[{"kind":"paragraph","id":"new"}], "version":1, "format":"bloodyrich"}"#)
+    assert doc.blocks()[0].id().as_str() == "new"
+    assert attempt(mut doc, with_attrs(r#"{"lang":"fr"}"#, false))
+    assert doc.block_count() == 0 && doc.language().is_some()
+    assert attempt(mut doc, with_blocks(""))
+    assert doc == Document.new()
+}
+
+priv fn draw_prior(mut t: std.Tape) -> Document needs { std.r#test.Asserts }
+    fails { NotFound, InvalidBlockId, InvalidLanguage, InvalidExtensionName, ValueError } {
+    let doc = Document.new()
+    assert_valid(doc)
+    let root = ModelAttrs {}
+    let model: Vec<ModelBlock> = []
+    for turn in 0..t.pick(13) {
+        let _ = step(mut t, mut doc, mut root, mut model, turn)?
+        assert_valid(doc)
+        assert_reads(doc)
+    }
+    if t.bool() {
+        doc.set_extension(ExtensionName.from_str("app.value")?, .Some(draw_value(mut t, 4)?))
+        assert_valid(doc)
+    }
+    assert_reads(doc)
+    doc
+}
+
+test "replacement agrees with decode on generated, mutated and arbitrary bytes" (seed: u64, mut t: std.Tape) {
+    let doc = draw_prior(mut t)?
+    let other = draw_prior(mut t)?
+    let bytes = std.bytes.of_str(encode(doc))
+    assert !attempt(mut doc, bytes.view_of()[..t.pick(bytes.len())])
+    let _ = attempt(mut doc, t.bytes(256))
+    let _ = attempt(mut doc, mutate(mut t, encode(other)))
+    let _ = attempt(mut doc, draw_document(mut t).text)
+    assert attempt(mut doc, encode(other))
+    assert doc == other
+    assert !attempt(mut doc, ["", " \n", "{}", "null", "[]"][t.pick(5)])
+    assert attempt(mut doc, with_blocks(""))
+    assert doc == Document.new()
+}

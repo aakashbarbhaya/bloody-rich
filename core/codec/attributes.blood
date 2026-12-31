@@ -17,7 +17,7 @@ priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes
             expect_kind(p, .Str)?
             let text = p.read_str()?
             let lang = Language.from_str(text) catch {
-                InvalidLanguage {} => fail DecodeError { kind: .InvalidLang, offset }
+                InvalidLanguage {} => fail DecodeError { kind: .InvalidLanguage, offset }
             }
             attrs.lang = .Some(lang)
         } else if key == "dir" && owner is .Block {
@@ -29,10 +29,10 @@ priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes
             } else if std.json.key_eq(text, "rtl") {
                 dir = .Some(.Rtl)
             } else {
-                fail DecodeError { kind: .InvalidDir, offset }
+                fail DecodeError { kind: .InvalidDirection, offset }
             }
         } else {
-            if !key.contains(".") { fail DecodeError { kind: .UnknownAttr, offset } }
+            if !key.contains(".") { fail DecodeError { kind: .UnknownAttribute, offset } }
             let name = ExtensionName.from_str(key) catch {
                 InvalidExtensionName {} => fail DecodeError { kind: .InvalidName, offset }
             }

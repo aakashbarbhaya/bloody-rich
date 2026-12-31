@@ -6,23 +6,32 @@ priv fn unmark(marked: str) -> (str, u64) fails { NotFound } {
     ("${marked[..at]}${marked[at + 1..]}", at)
 }
 
-priv fn assert_error(input: [u8], kind: DecodeError.Kind, offset: u64) needs { std.r#test.Asserts } {
-    assert (try decode(input)).err() == .Some(DecodeError { kind, offset })
+// Run the complete rejection corpus through both entry points. Even rare
+// schema failures must preserve a live document and the exact error offset.
+priv fn assert_error(input: [u8], kind: DecodeError.Kind, offset: u64)
+    needs { std.r#test.Asserts } fails { InvalidBlockId, EditError } {
+    let error = DecodeError { kind, offset }
+    assert (try checked_decode(input)).err() == .Some(error)
+    let original = paragraph("keep")?
+    let doc = original.clone()
+    assert (try doc.replace_from_bytes(input)).err() == .Some(error)
+    assert doc == original
+    assert encode(doc) == encode(original)
 }
 
-priv fn assert_rejected(marked: str, kind: DecodeError.Kind) needs { std.r#test.Asserts } fails { NotFound } {
+priv fn assert_rejected(marked: str, kind: DecodeError.Kind) needs { std.r#test.Asserts } fails { NotFound, InvalidBlockId, EditError } {
     let (input, offset) = unmark(marked)?
-    assert_error(input, kind, offset)
+    assert_error(input, kind, offset)?
 }
 
 // For input that is one JSON object or array. Also break the syntax after the
 // schema error: bytes that are not one JSON value must be reported as such.
-priv fn assert_schema_error(marked: str, kind: DecodeError.Kind) needs { std.r#test.Asserts } fails { NotFound } {
+priv fn assert_schema_error(marked: str, kind: DecodeError.Kind) needs { std.r#test.Asserts } fails { NotFound, InvalidBlockId, EditError } {
     let (input, offset) = unmark(marked)?
-    assert_error(input, kind, offset)
+    assert_error(input, kind, offset)?
     let last = input.len() - 1
-    assert_error(input[..last], .MalformedJson, last)
-    assert_error("$input \n x", .TrailingContent, input.len() + 3)
+    assert_error(input[..last], .MalformedJson, last)?
+    assert_error("$input \n x", .TrailingContent, input.len() + 3)?
 }
 
 priv fn with_blocks(blocks: str) -> str {
@@ -41,7 +50,7 @@ priv fn escaped(text: str) -> str {
 }
 
 test "field order and escaped keys or paired surrogates are valid" {
-    let doc = decode(r#"{"bl\u006fcks":[{"content":[{"marks":["b\u006fld"],"te\u0078t":"\ud83d\ude00"}],"kind":"paragraph","id":"b1"}],"version":1,"format":"bloodyrich"}"#)?
+    let doc = checked_decode(r#"{"bl\u006fcks":[{"content":[{"marks":["b\u006fld"],"te\u0078t":"\ud83d\ude00"}],"kind":"paragraph","id":"b1"}],"version":1,"format":"bloodyrich"}"#)?
     assert doc.block_count() == 1
     assert_run(doc.blocks()[0].runs()[0], "😀", true, false)
     assert encode(doc) == r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"😀","marks":["bold"]}]}]}"#
@@ -54,10 +63,10 @@ test "every key and name may be spelled with escapes" {
     for name in names {
         let one = plain.replace("\"$name\"", "\"${escaped(name)}\"")
         assert one != plain
-        assert encode(decode(one)?) == plain
+        assert encode(checked_decode(one)?) == plain
         all = all.replace("\"$name\"", "\"${escaped(name)}\"")
     }
-    assert encode(decode(all)?) == plain
+    assert encode(checked_decode(all)?) == plain
 }
 
 test "malformed JSON and invalid UTF-8 are rejected" {
@@ -69,13 +78,13 @@ test "malformed JSON and invalid UTF-8 are rejected" {
         with_runs(r#"{"text":^"\ud800\q","marks":[]}"#),
     ]
     for input in bad { assert_rejected(input, .MalformedJson)? }
-    assert_error(b"\xff", .MalformedJson, 0)
-    assert_error(b"{\"blo\x80cks\":[]}", .MalformedJson, 1)
+    assert_error(b"\xff", .MalformedJson, 0)?
+    assert_error(b"{\"blo\x80cks\":[]}", .MalformedJson, 1)?
     let (valid, at) = unmark(with_runs(r#"{"text":^"ab"}"#))?
     let bytes = std.bytes.of_str(valid)
     bytes[at + 1] = 0xc0
     bytes[at + 2] = 0xaf
-    assert_error(bytes, .MalformedJson, at)
+    assert_error(bytes, .MalformedJson, at)?
 }
 
 test "malformed values under unknown or repeated keys are syntax errors" {
@@ -124,15 +133,15 @@ test "a number or literal must end where its token can end" {
     let trailing: Vec<str> = [r#"1^"a""#, "null^[]", "1^{}", "1 ^x", "null\n^]", r#""a"^b"#]
     for input in trailing { assert_rejected(input, .TrailingContent)? }
     // A glued invalid byte belongs to the token too. After whitespace it trails.
-    assert_error(b"1\xff", .MalformedJson, 0)
-    assert_error(b"1 \xff", .TrailingContent, 2)
+    assert_error(b"1\xff", .MalformedJson, 0)?
+    assert_error(b"1 \xff", .TrailingContent, 2)?
 }
 
 test "trailing JSON or junk points to the first extra byte" {
     assert_rejected(r#"{"blocks":[]}^{}"#, .TrailingContent)?
     assert_rejected("{\"blocks\":[]}  ^x", .TrailingContent)?
     assert_rejected("{\"blocks\":[]}^\0", .TrailingContent)?
-    assert_error(b"{\"blocks\":[]}\n\xff", .TrailingContent, 14)
+    assert_error(b"{\"blocks\":[]}\n\xff", .TrailingContent, 14)?
 }
 
 test "wrong types and deep junk never become documents" {
@@ -149,17 +158,17 @@ test "wrong types and deep junk never become documents" {
     deep.push("]".repeat(10000))
     // Four containers are already open where the run list starts.
     let offset = with_runs("^").find("^")? + std.json.MAX_DEPTH - 4
-    assert_error(with_runs(deep), .MalformedJson, offset)
+    assert_error(with_runs(deep), .MalformedJson, offset)?
 }
 
 test "the nesting limit separates syntax errors from schema errors" {
     let limit = std.json.MAX_DEPTH
     assert limit == 128
-    assert_error("${"[".repeat(limit)}${"]".repeat(limit)}", .WrongType, 0)
-    assert_error("${"[".repeat(limit + 1)}${"]".repeat(limit + 1)}", .MalformedJson, limit)
+    assert_error("${"[".repeat(limit)}${"]".repeat(limit)}", .WrongType, 0)?
+    assert_error("${"[".repeat(limit + 1)}${"]".repeat(limit + 1)}", .MalformedJson, limit)?
     let prefix = r#"{"format":"bloodyrich","version":1,"x":"#
-    assert_error("$prefix${"[".repeat(limit - 1)}${"]".repeat(limit - 1)}}", .UnknownMember, prefix.len())
-    assert_error("$prefix${"[".repeat(limit)}${"]".repeat(limit)}}", .MalformedJson, prefix.len() + limit - 1)
+    assert_error("$prefix${"[".repeat(limit - 1)}${"]".repeat(limit - 1)}}", .UnknownMember, prefix.len())?
+    assert_error("$prefix${"[".repeat(limit)}${"]".repeat(limit)}}", .MalformedJson, prefix.len() + limit - 1)?
 }
 
 test "required members cannot be omitted" {
@@ -332,11 +341,11 @@ test "IDs are validated after unescaping and compared byte for byte" {
         assert_schema_error(with_blocks("{\"id\":^\"$value\",\"kind\":\"paragraph\"}"), .InvalidId)?
     }
     let blocks = "{\"id\":\"${escaped(alphabet)}\",\"kind\":\"paragraph\"},{\"id\":\"A\",\"kind\":\"paragraph\"},{\"id\":\"a\",\"kind\":\"paragraph\"}"
-    let doc = decode(with_blocks(blocks))?
+    let doc = checked_decode(with_blocks(blocks))?
     assert doc.blocks()[0].id().as_str() == alphabet
     assert doc.blocks()[1].id().as_str() == "A"
     assert doc.blocks()[2].id().as_str() == "a"
-    assert decode(encode(doc))? == doc
+    assert checked_decode(encode(doc))? == doc
 }
 
 test "a duplicate ID fails at the second value even before a later error" {
@@ -388,13 +397,13 @@ test "adjacent runs must differ in marks" {
                 let prior = if i == 0 { r#"{"text":"x","marks":["bold"]}"# } else { r#"{"text":"x"}"# }
                 assert_schema_error(with_runs("$prior,$first,^$second"), .AdjacentEqualMarks)?
             } else {
-                assert decode(with_runs("$first,$second,$first"))?.blocks()[0].runs().len() == 3
+                assert checked_decode(with_runs("$first,$second,$first"))?.blocks()[0].runs().len() == 3
             }
         }
     }
     // Only neighbors within one block are compared.
     let fields = r#""kind":"paragraph","content":[{"text":"a","marks":["bold"]}]"#
-    assert decode(with_blocks("{\"id\":\"a\",$fields},{\"id\":\"b\",$fields}"))?.block_count() == 2
+    assert checked_decode(with_blocks("{\"id\":\"a\",$fields},{\"id\":\"b\",$fields}"))?.block_count() == 2
 }
 
 test "the first schema error in reading order is reported" {
@@ -422,11 +431,12 @@ test "the first schema error in reading order is reported" {
 test "invalid bytes anywhere in a saved document are never repaired" {
     let doc = paragraph("a long run with a quote \" and a multibyte tail ☕")?
     doc.add_mark(0, 0, 1, .Bold)?
+    assert_valid(doc)
     let bytes = std.bytes.of_str(encode(doc))
     for i in 0..bytes.len() {
         let original = bytes[i]
         bytes[i] = 0xff
-        let error = (try decode(bytes)).err()
+        let error = (try checked_decode(bytes)).err()
         assert error is .Some(_)
         if error is .Some(e) {
             assert e.kind == .MalformedJson
@@ -434,5 +444,5 @@ test "invalid bytes anywhere in a saved document are never repaired" {
         }
         bytes[i] = original
     }
-    assert decode(bytes)? == doc
+    assert checked_decode(bytes)? == doc
 }

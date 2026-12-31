@@ -22,6 +22,14 @@ The [codec](../core/codec/) owns the [version 1 format](format.md) independently
 
 The final pass reports schema errors in reading order. Temporary B-tree sets detect repeated block IDs, extension names and map keys at the second value, without hashing untrusted input. The decoder checks the 32-container limit before descending into extension values. It sorts each set of entries once. Beyond scanning the bytes, n blocks take O(n log n) ID comparisons and each object with k extension names or map keys takes O(k log k) comparisons. Map keys can have arbitrarily long common prefixes. Auxiliary storage covers the IDs and keys of open objects, including copies of long strings.
 
+## Load safety
+
+Private fields and checked constructors keep documents valid by construction. `Document.new()` creates a blank document. The decoder builds a document only after validating its input. [`Document.replace_from_bytes`](../core/codec/decode.blood) assigns that result only on success. A failure returns the original decode error and preserves the previous document and its canonical bytes. No error path substitutes a blank document. A valid load with zero blocks still succeeds.
+
+The [test checker](../core/invariants_tests.blood) inspects the stored fields after core test decodes and property steps, then checks that canonical bytes decode to the same document and encode identically again. [Replacement tests](../core/codec/replace_tests.blood) compare both outcomes with direct decoding, including truncations and arbitrary bytes.
+
+Blood enforces read-only borrows for accessors, returned views and encoding. The core has no storage capabilities. [Read tests](../core/reads_tests.blood) compare the document and bytes before and after reading. `proof/run.sh reads-check` compares the qualified calls in that file with the public reads that `blood map --sig core/` reports, and fails if a read is missing. It also fails on a public function whose shape it does not recognize, and on a literal in that file that it cannot scan. Bridge tests check saved bytes after reads and refused calls. Selection and rendering do not exist yet. P2-03 will check selection changes and Phase 4 will check rendering against the same guarantee.
+
 ## Attributes
 
 [Attributes](../core/model/attributes.blood) hold a language and a sorted vector of extension names and [values](../core/model/value.blood) on each document and block (ADR-013). Only a block can store a direction. Its absence follows the text. A missing block language inherits the document language. The model exposes explicit overrides so that changing the document language preserves the distinction (ADR-015, ADR-016). Lookups lend what they find as `Option<view T>`, which callers can pass on without copying.
