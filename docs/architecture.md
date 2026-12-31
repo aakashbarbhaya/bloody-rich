@@ -50,11 +50,11 @@ Value constructors validate safe integers, unique map keys and depth (ADR-014). 
 
 ## Extension registry
 
-The application owns the [registry](../core/registry/registry.blood) and chooses which reads share it (ADR-041). The registry holds five sorted vectors of specs. Lookups use binary search and lend the matching spec. A registration sorts its own k attributes in O(k log k) time and checks all rules before inserting. Insertion can shift the entire category. A block kind checks its attributes against the rules for every block. Registering a rule for every block searches the attributes of each registered block kind.
+The application owns the [registry](../core/registry/registry.blood) and passes it to reads, transactions and commands (ADR-041, ADR-058). The registry holds five sorted vectors of specs and a sixth for [command hooks](../core/command/hook.blood). Specs retain equality. A stored function has no equality, so neither hooks nor the registry derive `Eq` (ADR-057). Lookups use binary search and lend the matching spec. A registration sorts its own k attributes in O(k log k) time and checks all rules before inserting. Insertion can shift the entire category. A block kind checks its attributes against the rules for every block. Registering a rule for every block searches the attributes of each registered block kind.
 
 [Validation](../core/registry/validate.blood) borrows the document and registry, checks only registered rules and stops at the first [violation](extensions.md#validate-a-document) (ADR-042). It visits blocks in preorder with one reusable index path, bounded by 32 block levels. Each kind and mark lookup takes logarithmic time in its category. Each registered attribute costs a binary search in the owner's sorted attributes. For a fixed registry the work is linear in document size. Only a failure copies the path and any relevant registered names.
 
-The registry depends on the model. The model and codec have no dependency on it. Both plain-text reads use [one traversal](../core/plain_text.blood) with an optional registry (ADR-043). A stored label wins. A missing label can cost one kind lookup, and writing the result costs time proportional to its byte length. Core transactions accept a registry, leaving registered content and command hooks for P2-02b (ADR-057, ADR-058).
+The registry depends on the model. The model and codec have no dependency on it. Both plain-text reads use [one traversal](../core/plain_text.blood) with an optional registry (ADR-043). A stored label wins. A missing label can cost one kind lookup, and writing the result costs time proportional to its byte length. The registry stores the command layer’s hook record. Registration, lookup and invocation of hooks live in the command layer (ADR-046).
 
 ## Text
 
@@ -80,9 +80,13 @@ Applications can also address [steps](../core/edit/step.blood) by block ID and g
 
 The [working copy](../core/edit/draft.blood) borrows the document throughout the dry run. On the first write to a block it clones that top-level block. A B-tree map records working slots, nested IDs of restored subtrees and removed IDs. Other IDs resolve through the original index. Document attributes are copied on first change. A log records insertions and removals in order. Following one block's next sibling through the log supplies the anchor needed to undo a removal. Each step checks the running byte count, accounting for commas using the current top-level count.
 
+[Registered edits](../core/edit/registered.blood) use the same attribute validation as the registry, scoped to the owner being created or updated. They check a block kind before the rules for every block. An unrelated violation on load cannot veto an edit. A registered top-level block accepts attribute edits but remains atomic. Inverses bypass registry checks and retain all structural checks.
+
+A registered mark edit clips the selected slice, removes the named mark and joins equal neighbours before copying replacement attributes onto the remaining runs. This bounds copies of a large mark by the document limit. Nodes retain their own marks. Replacing the slice joins matching outside runs and measures the result. Node insertion uses the same slice operation. Node setters update the node, block and document sizes together.
+
 After the final selection passes, commit swaps surviving working blocks into their original slots, moves any changed document attributes, replays structural changes through the model's index helpers and sets the final length. Restoring children adds their paths and sorts the index once. Commit has no remaining validation. A refusal or a call to `Transaction.check` simply discards the working copy.
 
-[Editor state](../core/edit/state.blood) applies the supplied selection or maps both ends through the forward changes (ADR-054). A state inverse remembers whether to restore an absent selection. [Commands](../core/command/) share one builder and use the same cluster range as mark coverage. Availability calls preparation, which ends in the dry run. Running applies the built transaction once (ADR-055, ADR-056).
+[Editor state](../core/edit/state.blood) applies the supplied selection or maps both ends through the forward changes (ADR-054). A state inverse remembers whether to restore an absent selection. [Commands](../core/command/) share one builder and use the same cluster range as mark coverage. Both core and extension coverage use that range, skipping inline nodes. Block insertion also accepts an atomic selection and preserves both ends. Once a command builds its transaction, matching hooks inspect the original state and command in ascending name order. The first veto stops preparation or execution before any step runs. Availability calls preparation, which ends in the dry run. Running applies the built transaction once (ADR-055, ADR-056).
 
 ## Canonical byte count
 
@@ -98,10 +102,12 @@ An edit validates its arguments and compares the old and new contributions to th
 | Delete text | Same boundary and commit work, plus a scan of deleted bytes for escaping. Deletion cannot increase the size. |
 | Set or clear language or direction | O(1) for either owner. The tag length is bounded. |
 | Set or clear an extension | O(log k) comparisons for k entries and O(k) worst-case shifts. The cached value lengths make the size check O(1). |
+| Set or clear a registered mark | A constant number of passes over the block, plus mark comparisons, copied values and size measurement. |
+| Insert a registered leaf or node | Sort k supplied attributes in O(k log k), validate the owner, then update the block index for a leaf or rebuild the target paragraph for a node. |
 | Check a transaction | Sum of individual edits plus cloning each touched block once, changed document attributes once and the slices, values or subtrees saved for undo. For k tracked IDs, each lookup costs O(log(k + 1)) plus O(log n) on a miss. Removal also scans prior structural changes for the successor. |
 | Apply a transaction | Check costs plus one swap per surviving edited block and normal index work per structural change. Restoring a subtree with children sorts n locations in O(n log n). |
 | Map a position | O(number of map entries + IDs in removed subtrees) worst case. No document walk. |
-| Prepare or run a command | Cluster reads and command construction, then check or apply respectively. Mark coverage visits inline elements through the selected range. |
+| Prepare or run a command | Selection reads and command construction, a scan of the hooks and the cost of matching callbacks, then check or apply respectively. Mark coverage visits inline elements through the selected range. |
 
 On macOS arm64, a release probe inserted one ASCII character at the midpoint. The medians below time only the call, excluding the deletion that resets each sample. The node case inserts between two nodes.
 

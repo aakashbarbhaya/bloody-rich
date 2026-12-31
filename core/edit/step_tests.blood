@@ -8,7 +8,11 @@ priv fn single_step(move edit: Step) -> Transaction {
 
 priv fn assert_round_trip(before: Document, tx: Transaction, expected: str) -> Applied
     needs { std.r#test.Asserts } fails { TransactionError } {
-    let registry = Registry.new()
+    assert_registered_round_trip(before, tx, expected, Registry.new())?
+}
+
+priv fn assert_registered_round_trip(before: Document, tx: Transaction, expected: str, registry: Registry) -> Applied
+    needs { std.r#test.Asserts } fails { TransactionError } {
     let doc = before.clone()
     let bytes = encode(before)
     tx.check(doc, registry)?
@@ -18,15 +22,17 @@ priv fn assert_round_trip(before: Document, tx: Transaction, expected: str) -> A
     assert encode(doc) == expected
     assert result.inverse.len() == tx.len() && result.inverse.selection().is_none()
     for item in result.inverse.steps { assert item.inverse }
+    if (try registry.validate(before)).is_ok() { assert (try registry.validate(doc)).is_ok() }
     let after = doc.clone()
-    result.inverse.check(doc, registry)?
+    let empty = Registry.new()
+    result.inverse.check(doc, empty)?
     assert doc == after
-    let undo = doc.apply(result.inverse, registry)?
+    let undo = doc.apply(result.inverse, empty)?
     assert_valid(doc)
     assert doc == before && encode(doc) == bytes
-    undo.inverse.check(doc, registry)?
+    undo.inverse.check(doc, empty)?
     assert doc == before
-    let _ = doc.apply(undo.inverse, registry)?
+    let _ = doc.apply(undo.inverse, empty)?
     assert_valid(doc)
     assert doc == after && encode(doc) == expected
     result
@@ -39,7 +45,11 @@ priv fn assert_step_bytes(input: str, move edit: Step, expected: str)
 }
 
 priv fn assert_refusal(before: Document, tx: Transaction, error: TransactionError) needs { std.r#test.Asserts } {
-    let registry = Registry.new()
+    assert_registered_refusal(before, tx, error, Registry.new())
+}
+
+priv fn assert_registered_refusal(before: Document, tx: Transaction, error: TransactionError, registry: Registry)
+    needs { std.r#test.Asserts } {
     let doc = before.clone()
     let saved = encode(before)
     assert (try tx.check(doc, registry)).err() == .Some(error)

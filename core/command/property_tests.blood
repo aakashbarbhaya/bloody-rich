@@ -72,39 +72,61 @@ priv fn model_has(marks: Marks, mark: Mark) -> bool {
 }
 
 priv fn model_coverage(cells: [ScalarCell], a: u64, h: u64, mark: Mark) -> Coverage {
+    cell_coverage(cells, a, h, { marks => model_has(marks, mark) })
+}
+
+priv fn has_model_mark(marks: Marks) -> bool {
+    for mark in marks.opaque { if mark.name.as_str() == "0.m" { return true } }
+    false
+}
+
+priv fn cell_coverage(cells: [ScalarCell], a: u64, h: u64, has: Marks -> bool) -> Coverage {
     let breaks = model_breaks(cells)
     let (lo, hi) = model_bounds(breaks, a, h)
     let start = cell_index(cells, breaks[lo])
-    if lo == hi { return if model_has(adjacent_marks(cells, start), mark) { .Active } else { .Inactive } }
+    if lo == hi { return if has(adjacent_marks(cells, start)) { .Active } else { .Inactive } }
     let marked: u64 = 0
     let count: u64 = 0
     for i in start..cell_index(cells, breaks[hi]) {
         if cells[i].node.is_some() { continue }
         count += 1
-        if model_has(cells[i].marks, mark) { marked += 1 }
+        if has(cells[i].marks) { marked += 1 }
     }
     if marked == 0 { .Inactive } else if marked == count { .Active } else { .Mixed }
 }
 
 priv fn model_command(mut cells: Vec<ScalarCell>, a: u64, h: u64, kind: Command.Id,
-    mark: Mark, text: str) -> Option<(u64, u64)> fails { NotFound } {
+    mark: Mark, text: str, node: Inline, extra: OpaqueMark) -> Option<(u64, u64)> fails { NotFound } {
+    if kind == .InsertBlock { return .Some((a, h)) }
     let breaks = model_breaks(cells)
     let (lo, hi) = model_bounds(breaks, a, h)
     if kind == .InsertText && text.is_empty() { return .None }
     if lo == hi {
         if kind == .DeleteBackward && lo > 0 { lo -= 1 }
         else if kind == .DeleteForward && hi + 1 < breaks.len() { hi += 1 }
-        else if kind != .InsertText { return .None }
+        else if kind != .InsertText && kind != .InsertNode { return .None }
     }
     let start = cell_index(cells, breaks[lo])
     let end = cell_index(cells, breaks[hi])
-    if kind == .ToggleMark {
+    if kind == .ToggleMark || kind == .SetMark || kind == .ClearMark {
+        if kind == .ClearMark && cell_coverage(cells, a, h, has_model_mark) == .Inactive { return .None }
         let set = model_coverage(cells, a, h, mark) != .Active
         let changed = false
         for i in start..end {
             if cells[i].node.is_some() { continue }
             changed = true
-            if mark == .Bold { cells[i].marks.core.bold = set }
+            // The fixture mark sorts before every other mark in draw_tree.
+            if kind == .SetMark {
+                if !has_model_mark(cells[i].marks) {
+                    cells[i].marks.opaque.insert(0, extra.clone())?
+                    cells[i].marks.opaque_len += extra.encoded_len
+                }
+            } else if kind == .ClearMark {
+                if has_model_mark(cells[i].marks) {
+                    let _ = cells[i].marks.opaque.remove(0)?
+                    cells[i].marks.opaque_len -= extra.encoded_len
+                }
+            } else if mark == .Bold { cells[i].marks.core.bold = set }
             else { cells[i].marks.core.italic = set }
         }
         if !changed { return .None }
@@ -113,7 +135,10 @@ priv fn model_command(mut cells: Vec<ScalarCell>, a: u64, h: u64, kind: Command.
     }
     for _ in start..end { let _ = cells.remove(start)? }
     let caret = breaks[lo]
-    if kind == .InsertText {
+    if kind == .InsertNode {
+        cells.insert(start, ScalarCell { text: "\u{fffc}", marks: Marks {}, node: .Some(node.clone()) })?
+        caret += 3
+    } else if kind == .InsertText {
         let marks = adjacent_marks(cells, start)
         let i: u64 = 0
         let at = start
@@ -129,7 +154,13 @@ priv fn model_command(mut cells: Vec<ScalarCell>, a: u64, h: u64, kind: Command.
 }
 
 test "random commands match a scalar model for availability selection marks and undo" (seed: u64, mut t: std.Tape) {
-    let doc = checked_decode(draw_tree(mut t))?
+    let raw = draw_tree(mut t)
+    if t.bool() { raw = raw.replace(r#"["a","bold""#, r#"["0.m","a","bold""#) }
+    let doc = checked_decode(raw)?
+    let fixture = checked_decode(with_runs(r#"{"kind":"x.n"},{"text":"a","marks":["0.m"]}"#))?
+    let items = fixture.blocks()[0].content()
+    let .Text(run) = items[1].view() else { fail NotFound {} }
+    let extra = run.marks().opaque()[0]
     let q = BlockId.from_str("q")?
     let p = BlockId.from_str("p")?
     let card = BlockId.from_str("card")?
@@ -144,7 +175,10 @@ test "random commands match a scalar model for availability selection marks and 
         assert_valid(doc)
     }
     let state = EditorState.new(move doc)
-    let registry = Registry.new()
+    let registry = editing_registry()?
+    let extension = ExtensionName.from_str("0.m")?
+    registry.register_mark(MarkSpec { name: extension.clone() })?
+    let inserted = BlockId.from_str("added")?
     let id = if t.bool() { p.clone() } else { q.clone() }
     let .Some(block) = state.document().block(id) else { assert false; return }
     let cells = cells_of(block)
@@ -156,12 +190,18 @@ test "random commands match a scalar model for availability selection marks and 
     let choices: Vec<(Command.Id, Command)> = [
         (.InsertText, Command.insert_text(text)), (.DeleteSelection, Command.delete_selection()),
         (.DeleteBackward, Command.delete_backward()), (.DeleteForward, Command.delete_forward()),
-        (.ToggleMark, Command.toggle_mark(mark))]
+        (.ToggleMark, Command.toggle_mark(mark)), (.SetMark, Command.set_mark(extension, [])),
+        (.ClearMark, Command.clear_mark(extension)),
+        (.InsertNode, Command.insert_node(ExtensionName.from_str("x.n")?, .None, [])),
+        (.InsertBlock, Command.insert_block(inserted, ExtensionName.from_str("x.b")?, .None, []))]
     let choice = choices[t.pick(choices.len())]
     let command = choice.1
+    let watched = if t.bool() { choice.0 } else { choices[t.pick(choices.len())].0 }
+    let hook = ExtensionName.from_str("app.guard")?
+    registry.register_hook(CommandHook { name: hook.clone(), command: watched, check: veto_p })?
     let refusal: Option<CommandError> = match t.pick(16) {
         0 => .Some(.NoSelection)
-        1 => {
+        1 if choice.0 != .InsertBlock => {
             state.select(.Some(Selection.caret(Position.after(card))))?
             .Some(.NotText)
         }
@@ -173,13 +213,18 @@ test "random commands match a scalar model for availability selection marks and 
     }
     if refusal is .Some(error) {
         assert state.mark_coverage(mark) == .Inactive
-        expect_unavailable(state, command, error)
+        assert_unavailable(state, command, error, registry)
         return
     }
     state.select(.Some(span(id, a, h)))?
     for m in [Mark.Bold, Mark.Italic] { assert state.mark_coverage(m) == model_coverage(cells, a, h, m) }
-    let .Some((anchor, head)) = model_command(mut cells, a, h, choice.0, mark, text)? else {
-        expect_unavailable(state, command, .NothingToChange)
+    assert state.extension_mark_coverage(extension.as_name()) == cell_coverage(cells, a, h, has_model_mark)
+    let .Some((anchor, head)) = model_command(mut cells, a, h, choice.0, mark, text, items[0], extra)? else {
+        assert_unavailable(state, command, .NothingToChange, registry)
+        return
+    }
+    if watched == choice.0 && id == p {
+        assert_unavailable(state, command, .Vetoed(hook.clone()), registry)
         return
     }
     let before = state.clone()
@@ -192,7 +237,15 @@ test "random commands match a scalar model for availability selection marks and 
     assert state.selection() is .Some(s) && s == span(id, anchor, head)
     assert state.document().block(id) is .Some(after) && cells_of(after) == cells
     for m in [Mark.Bold, Mark.Italic] { assert state.mark_coverage(m) == model_coverage(cells, anchor, head, m) }
-    let _ = state.apply(applied.inverse, registry)?
+    assert state.extension_mark_coverage(extension.as_name()) == cell_coverage(cells, anchor, head, has_model_mark)
+    if choice.0 == .InsertBlock {
+        let .Some(index) = before.document().block_index(id) else { fail NotFound {} }
+        assert state.document().block_index(inserted) == .Some(index + 1)
+        assert state.document().blocks()[index + 1].kind().name().as_str() == "x.b"
+        assert state.document().block_count() == before.document().block_count() + 1
+    }
+    registry.validate(state.document())?
+    let _ = state.apply(applied.inverse, Registry.new())?
     assert_state_valid(state)
     assert state == before && encode(state.document()) == encode(before.document())
 }

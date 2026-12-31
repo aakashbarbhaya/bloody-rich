@@ -91,3 +91,9 @@ priv fn measure_block(block: Block) -> u64 {
     }
     encoded_len
 }
+
+priv fn node_bytes(name: Name, label: str, attrs: Attributes, marks: Marks) -> u64 {
+    r#"{"kind":""}"#.len() + name.value.len()
+        + attributes_bytes(attrs, .None, .None) + marks_bytes(marks, marks.core)
+        + label_bytes(label)
+}

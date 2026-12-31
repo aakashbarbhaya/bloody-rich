@@ -62,9 +62,7 @@ priv fn read_inline(mut p: std.json.Pull) -> Inline fails { DecodeError, std.jso
         return text_item(Run { text: move value, marks })
     }
     let .Some(name) = move kind else { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
-    let encoded_len = r#"{"kind":""}"#.len() + name.value.len()
-        + attributes_bytes(attrs, .None, .None) + marks_bytes(marks, marks.core)
-        + label_bytes(label)
+    let encoded_len = node_bytes(name, label, attrs, marks)
     Inline { data: .Node(InlineNode { kind: name, label, attrs, marks, encoded_len }) }
 }
 

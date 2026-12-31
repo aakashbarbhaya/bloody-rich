@@ -55,3 +55,61 @@ test "editing at scale composes and reverses a thousand steps" {
         assert result.mapping.map(Position.text(id, 0), .Before) == .Some(Position.text(id, 0))
     }
 }
+
+test "registered marks at scale preserve a thousand alternating runs and a hundred thousand nodes" {
+    let registry = editing_registry()?
+    let id = BlockId.from_str("b1")?
+    let m = ExtensionName.from_str("x.m")?
+    for count in [1_000u64, 10_000, 100_000] {
+        for nodes in [false, true] {
+            let text = "a".repeat(100)
+            let pair = r#"{"text":"X"},{"text":"X","marks":["bold"]}"#.replace("X", text)
+            let element = if nodes { r#"{"kind":"x.n"}"# } else { pair }
+            let n = if nodes { count } else { count / 200 }
+            let prefix = "$element,".repeat(n - 1)
+            let input = with_runs("$prefix$element")
+            let doc = checked_decode(input)?
+            let end = if nodes { count * 3 } else { count }
+            for set in [true, false] {
+                let step = if set { Step.set_mark(id, 0, end, m, []) } else { Step.clear_mark(id, 0, end, m) }
+                let _ = doc.apply(single_step(move step), registry)?
+                assert_valid(doc)
+                let block = doc.blocks()[0]
+                assert block.text_len() == end
+                assert block.content().len() == (if nodes { count } else { count / 100 })
+                for item in block.content() {
+                    match item.view() {
+                        .Node(node) => assert nodes && node.marks().opaque().is_empty()
+                        .Text(run) => {
+                            assert !nodes && run.text() == text
+                            if set { assert run.marks().opaque().len() == 1 && run.marks().opaque()[0].name() == m.as_name() }
+                            else { assert run.marks().opaque().is_empty() }
+                        }
+                    }
+                }
+                if nodes || !set { assert encode(doc) == input }
+            }
+        }
+    }
+}
+
+test "registered leaf scale appends ten thousand blocks one step at a time" {
+    let registry = editing_registry()?
+    let kind = ExtensionName.from_str("x.b")?
+    for count in [100u64, 1_000, 10_000] {
+        let doc = Document.new()
+        let tx = Transaction.new()
+        for i in 0..count {
+            tx.push(Step.insert_block(BlockId.from_str("b$i")?, kind, .None, [], .None))
+        }
+        let result = doc.apply(tx, registry)?
+        assert_valid(doc)
+        registry.validate(doc)?
+        assert result.inverse.len() == count && doc.block_count() == count
+        for i in 0..count {
+            let block = doc.blocks()[i]
+            assert block.id().as_str() == "b$i" && block.kind().name() == kind.as_name()
+            assert block.content().is_empty() && block.children().is_empty()
+        }
+    }
+}

@@ -55,23 +55,110 @@ priv fn transaction_failure(result: Result<Applied, TransactionError>) -> Option
     .None
 }
 
+priv fn draw_attributes(mut t: std.Tape, rules: [AttributeSpec]) -> Vec<(ExtensionName, Value)> fails { ValueError } {
+    let entries: Vec<(ExtensionName, Value)> = []
+    for rule in rules {
+        if t.pick(4) == 0 { continue }
+        let value = if t.bool() { Value.boolean(true) } else {
+            match rule.shape {
+                .Any | .Null => Value.null()
+                .Boolean => Value.boolean(false)
+                .Integer(_, _) => Value.integer(3)?
+                .String => Value.string("v")
+                .List => Value.list([])?
+                .Map => Value.map([])?
+            }
+        }
+        entries.push((rule.name.clone(), move value))
+        if t.pick(8) == 0 { entries.push((rule.name.clone(), Value.null())) }
+    }
+    entries
+}
+
+priv fn draw_registered_step(mut t: std.Tape, doc: Document, registry: Registry, turn: u64) -> Step
+    fails { InvalidExtensionName, InvalidBlockId, ValueError } {
+    let absent = ExtensionName.from_str("no.such")?
+    let fresh = BlockId.from_str("leaf$turn")?
+    let id = BlockId.from_str("p")?
+    if doc.block_count() > 0 && (t.bool() || !doc.contains_id(id)) {
+        id = doc.blocks()[t.pick(doc.block_count())].id.clone()
+    }
+    let at: u64 = 0
+    let end: u64 = 0
+    if doc.block(id) is .Some(b) {
+        let text = b.to_text()
+        at = text.floor_char_boundary(t.pick(text.len() + 1))
+        end = text.len()
+        if t.bool() && end >= 3 { at = text.floor_char_boundary(end - 3) }
+    }
+    let known = t.pick(5) != 0
+    match t.pick(6) {
+        0 => {
+            if known && !registry.blocks().is_empty() {
+                let spec = registry.blocks()[t.pick(registry.blocks().len())]
+                let attrs = draw_attributes(mut t, spec.attributes)?
+                attrs.append_move(draw_attributes(mut t, registry.block_attributes())?)
+                return Step.insert_block(fresh, spec.kind, .None, move attrs, .None)
+            }
+            Step.insert_block(fresh, absent, .Some("label"), [], .None)
+        }
+        1 => {
+            if known && !registry.inlines().is_empty() {
+                let spec = registry.inlines()[t.pick(registry.inlines().len())]
+                return Step.insert_node(id, at, spec.kind, .Some("n"), draw_attributes(mut t, spec.attributes)?)
+            }
+            Step.insert_node(id, at, absent, .None, [])
+        }
+        2 | 3 => {
+            if known && !registry.marks().is_empty() {
+                let spec = registry.marks()[t.pick(registry.marks().len())]
+                if t.bool() { return Step.clear_mark(id, 0, end, spec.name) }
+                return Step.set_mark(id, at, end, spec.name, draw_attributes(mut t, spec.attributes)?)
+            }
+            if t.bool() { Step.set_mark(id, 0, end, absent, []) } else { Step.clear_mark(id, at, end, absent) }
+        }
+        _ => {
+            let name = ExtensionName.from_str(["a.b", "app.data", "app.n"][t.pick(3)])?
+            let value: Option<Value> = if t.bool() { .None } else { .Some(Value.boolean(t.bool())) }
+            if t.bool() { Step.set_node_extension(id, at, name, move value) }
+            else { Step.set_block_extension(id, name, move value) }
+        }
+    }
+}
+
 test "random transactions agree with sequential edits check inverse redo and all mapped positions" (seed: u64, mut t: std.Tape) {
     let doc = checked_decode(draw_tree(mut t))?
     let before = doc.clone()
     let sequential = doc.clone()
     let tx = Transaction.new()
     let registry = Registry.new()
+    for _ in 0..t.pick(17) {
+        let request = draw_registration(mut t)?
+        let _ = try register_request(mut registry, request)
+    }
+    let valid = (try registry.validate(doc)).is_ok()
+    // Editing q cannot depend on a violation in the document, card or p.
+    let other = doc.clone()
+    let q = BlockId.from_str("q")?
+    let _ = other.apply(single_step(Step.insert_text(q, 0, "x")), registry)?
+    assert_valid(other)
+    assert (try registry.validate(other)).err() == (try registry.validate(doc)).err()
     let expected: Option<TransactionError> = .None
     let count = 1 + t.pick(6)
     for i in 0..count {
-        let edit = if t.pick(5) == 0 { arbitrary_step(mut t, sequential)? }
-            else { as_step(sequential, draw_trial(mut t, sequential, i)?) }
+        let edit = match t.pick(6) {
+            0 => arbitrary_step(mut t, sequential)?
+            1 | 2 => draw_registered_step(mut t, sequential, registry, i)?
+            _ => as_step(sequential, draw_trial(mut t, sequential, i)?)
+        }
         if expected.is_none() {
             let one = single_step(edit.clone())
             let check = try one.check(sequential, registry)
+            let was_valid = (try registry.validate(sequential)).is_ok()
             let result = try sequential.apply(one, registry)
             assert check.err() == transaction_failure(result)
             assert_valid(sequential)
+            if was_valid { registry.validate(sequential)? }
             if result is .Err(.Step(0, cause)) { expected = .Some(.Step(i, cause)) }
         }
         tx.push(move edit)
@@ -87,6 +174,7 @@ test "random transactions agree with sequential edits check inverse redo and all
         return
     }
     assert doc == sequential
+    if valid { registry.validate(doc)? }
     for block in before.blocks() {
         if block.kind().is_recognized() {
             let text = block.to_text()
@@ -99,6 +187,10 @@ test "random transactions agree with sequential edits check inverse redo and all
         }
     }
     let bytes = encode(doc)
+    let copy = doc.clone()
+    let _ = copy.apply(applied.inverse, Registry.new())?
+    assert_valid(copy)
+    assert copy == before && encode(copy) == saved
     let undone = doc.apply(applied.inverse, registry)?
     assert_valid(doc)
     assert doc == before && encode(doc) == saved

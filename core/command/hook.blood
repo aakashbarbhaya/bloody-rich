@@ -1,0 +1,34 @@
+namespace bloodyrichtext
+
+/// An application function that can veto one command. It captures nothing.
+pub struct CommandHook {
+    /// Stable registration ID, also reported on a veto.
+    pub name: ExtensionName
+    /// Only commands with this ID call the function.
+    pub command: Command.Id
+    /// Inspect the original state and request on read-only borrows.
+    pub check: fn(EditorState, Command) -> CommandHook.Verdict
+}
+
+/// Allow preparation to continue or refuse the command.
+@derive(Copy, Eq, Show)
+pub enum CommandHook.Verdict { Allow, Veto }
+
+/// Register one hook. A duplicate name leaves the registry unchanged.
+pub fn Registry.register_hook(mut registry: Registry, move hook: CommandHook) fails { RegistryError } {
+    let (i, found) = find_hook_spec(registry, hook.name.as_name())
+    if found.is_some() { fail .DuplicateHook }
+    insert_spec(mut registry.hooks, i, move hook)
+}
+
+/// Borrow a registered hook by its stable name.
+pub fn Registry.hook(registry: Registry, name: Name) -> Option<view CommandHook> from { registry } {
+    find_hook_spec(registry, name).1
+}
+
+/// Registered hooks in ascending name order.
+pub fn Registry.hooks(registry: Registry) -> [CommandHook] { registry.hooks.view_of() }
+
+priv fn find_hook_spec(registry: Registry, name: Name) -> (u64, Option<view CommandHook>) from { registry } {
+    find_spec(registry.hooks, { hook => hook.name.as_name().cmp(name) })
+}

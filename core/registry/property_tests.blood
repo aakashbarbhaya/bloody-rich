@@ -171,7 +171,7 @@ test "registry random registrations and validation agree with a JSON oracle" (se
         let expected = model_error(model, request)
         assert (try register_request(mut registry, request)).err() == expected
         if expected.is_none() { model.push(move request) }
-        else { assert registry == before }
+        else { assert same_registrations(registry, before) }
         assert_members(registry, model)
     }
     model.sort_by { a, b => a.id.cmp(b.id) }
@@ -195,6 +195,6 @@ test "registry random registrations and validation agree with a JSON oracle" (se
         assert (try registry.validate(doc)).err() == expected
         assert Registry.new().plain_text(doc) == doc.to_plain_text()
         assert_valid(doc)
-        assert doc == original && encode(doc) == saved && registry == before
+        assert doc == original && encode(doc) == saved && same_registrations(registry, before)
     }
 }

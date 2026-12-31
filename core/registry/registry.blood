@@ -46,16 +46,17 @@ pub enum RegistryError {
     DuplicateAttribute
     EmptyFallbackLabel
     InvalidRange
+    DuplicateHook
 }
 
 /// Application-owned extension rules, independent of any document.
-@derive(Eq)
 pub struct Registry {
     priv blocks: Vec<BlockSpec> = []
     priv inlines: Vec<InlineSpec> = []
     priv marks: Vec<MarkSpec> = []
     priv document_attributes: Vec<AttributeSpec> = []
     priv block_attributes: Vec<AttributeSpec> = []
+    priv hooks: Vec<CommandHook> = []
 }
 
 /// Start with no registered names.
@@ -92,7 +93,7 @@ priv fn insert_spec<T>(mut specs: Vec<T>, i: u64, move spec: T) {
 
 /// Register one block kind. Its attributes must be distinct from those of every block.
 pub fn Registry.register_block(mut registry: Registry, move spec: BlockSpec) fails { RegistryError } {
-    let (i, found) = find_spec(registry.blocks) { item => item.kind.cmp(spec.kind) }
+    let (i, found) = find_block_spec(registry, spec.kind.as_name())
     if found.is_some() { fail .DuplicateBlock }
     if spec.fallback_label is .Some(label) && label.is_empty() { fail .EmptyFallbackLabel }
     prepare_attributes(mut spec.attributes)?
@@ -104,7 +105,7 @@ pub fn Registry.register_block(mut registry: Registry, move spec: BlockSpec) fai
 
 /// Register one inline kind independently of block kinds.
 pub fn Registry.register_inline(mut registry: Registry, move spec: InlineSpec) fails { RegistryError } {
-    let (i, found) = find_spec(registry.inlines) { item => item.kind.cmp(spec.kind) }
+    let (i, found) = find_inline_spec(registry, spec.kind.as_name())
     if found.is_some() { fail .DuplicateInline }
     if spec.fallback_label is .Some(label) && label.is_empty() { fail .EmptyFallbackLabel }
     prepare_attributes(mut spec.attributes)?
@@ -113,7 +114,7 @@ pub fn Registry.register_inline(mut registry: Registry, move spec: InlineSpec) f
 
 /// Register one mark for both forms of inline content.
 pub fn Registry.register_mark(mut registry: Registry, move spec: MarkSpec) fails { RegistryError } {
-    let (i, found) = find_spec(registry.marks) { item => item.name.cmp(spec.name) }
+    let (i, found) = find_mark_spec(registry, spec.name.as_name())
     if found.is_some() { fail .DuplicateMark }
     prepare_attributes(mut spec.attributes)?
     insert_spec(mut registry.marks, i, move spec)
@@ -140,17 +141,17 @@ pub fn Registry.register_block_attribute(mut registry: Registry, move spec: Attr
 
 /// Lend the rules for a registered block kind.
 pub fn Registry.block(registry: Registry, kind: Name) -> Option<view BlockSpec> from { registry } {
-    find_spec(registry.blocks, { spec => spec.kind.as_name().cmp(kind) }).1
+    find_block_spec(registry, kind).1
 }
 
 /// Lend the rules for a registered inline node kind.
 pub fn Registry.inline(registry: Registry, kind: Name) -> Option<view InlineSpec> from { registry } {
-    find_spec(registry.inlines, { spec => spec.kind.as_name().cmp(kind) }).1
+    find_inline_spec(registry, kind).1
 }
 
 /// Lend the rules for a registered mark.
 pub fn Registry.mark(registry: Registry, name: Name) -> Option<view MarkSpec> from { registry } {
-    find_spec(registry.marks, { spec => spec.name.as_name().cmp(name) }).1
+    find_mark_spec(registry, name).1
 }
 
 /// Lend the rule for a document attribute.
@@ -177,3 +178,15 @@ pub fn Registry.document_attributes(registry: Registry) -> [AttributeSpec] { reg
 
 /// Attributes of every block in ascending name order.
 pub fn Registry.block_attributes(registry: Registry) -> [AttributeSpec] { registry.block_attributes.view_of() }
+
+priv fn find_block_spec(registry: Registry, kind: Name) -> (u64, Option<view BlockSpec>) from { registry } {
+    find_spec(registry.blocks, { spec => spec.kind.as_name().cmp(kind) })
+}
+
+priv fn find_inline_spec(registry: Registry, kind: Name) -> (u64, Option<view InlineSpec>) from { registry } {
+    find_spec(registry.inlines, { spec => spec.kind.as_name().cmp(kind) })
+}
+
+priv fn find_mark_spec(registry: Registry, name: Name) -> (u64, Option<view MarkSpec>) from { registry } {
+    find_spec(registry.marks, { spec => spec.name.as_name().cmp(name) })
+}

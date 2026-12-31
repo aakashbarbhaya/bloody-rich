@@ -35,3 +35,13 @@ priv fn coverage_of(range: TextSelection, has: Marks -> bool) -> Option<Coverage
     }
     result
 }
+
+/// Coverage by name among non-core marks, whether registered or unregistered.
+pub fn EditorState.extension_mark_coverage(state: EditorState, name: Name) -> Coverage {
+    let .Ok(range) = try text_selection(state) else { return .Inactive }
+    extension_coverage(range, name)
+}
+
+priv fn extension_coverage(range: TextSelection, name: Name) -> Coverage {
+    coverage_of(range, { marks => find_spec(marks.opaque, { m => m.name.cmp(name) }).1.is_some() }) ?? .Inactive
+}

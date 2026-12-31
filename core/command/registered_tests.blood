@@ -1,0 +1,92 @@
+namespace bloodyrichtext
+
+test "registered commands widen text preserve direction and insert after atomic or text selections" {
+    let registry = editing_registry()?
+    let id = BlockId.from_str("b1")?
+    let b = BlockId.from_str("b")?
+    let k = ExtensionName.from_str("x.b")?
+    let n = ExtensionName.from_str("x.n")?
+    let m = ExtensionName.from_str("x.m")?
+    let a = ExtensionName.from_str("x.a")?
+    let attrs: Vec<(ExtensionName, Value)> = [(a.clone(), Value.boolean(true))]
+    let input = with_runs(r#"{"text":"aéz"}"#)
+    let marked = with_runs(r#"{"text":"a"},{"text":"é","marks":[{"kind":"x.m","attrs":{"x.a":true}}]},{"text":"z"}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    state.select(.Some(span(id, 2, 1)))?
+    assert_command_result(state, Command.set_mark(m, attrs.clone()), registry, marked, span(id, 4, 1))?
+    assert_command_result(state, Command.insert_node(n, .Some("X"), attrs.clone()), registry,
+        with_runs(r#"{"text":"a"},{"kind":"x.n","label":"X","attrs":{"x.a":true}},{"text":"z"}"#), span(id, 4, 4))?
+    state.select(.Some(span(id, 2, 2)))?
+    assert_command_result(state, Command.insert_node(n, .None, []), registry,
+        with_runs(r#"{"text":"aé"},{"kind":"x.n"},{"text":"z"}"#), span(id, 7, 7))?
+    let selected = EditorState.new(checked_decode(marked)?)
+    selected.select(.Some(span(id, 1, 2)))?
+    assert_command_result(selected, Command.clear_mark(m), registry, input, span(id, 1, 4))?
+    let add = Command.insert_block(b, k, .Some("X"), move attrs)
+    let first = r#"{"id":"b1","kind":"paragraph","content":[{"text":"aéz"}]}"#
+    let leaf = r#"{"id":"b","kind":"x.b","label":"X","attrs":{"x.a":true}}"#
+    let atom = r#"{"id":"a","kind":"opaque"}"#
+    let atomic = Selection.caret(Position.before(BlockId.from_str("a")?))
+    let pair = EditorState.new(checked_decode(with_blocks("$first,$atom"))?)
+    pair.select(.Some(span(id, 2, 1)))?
+    assert_command_result(pair, add, registry, with_blocks("$first,$leaf,$atom"), span(id, 2, 1))?
+    pair.select(.Some(atomic.clone()))?
+    assert_command_result(pair, add, registry, with_blocks("$first,$atom,$leaf"), atomic)?
+}
+
+test "registered commands agree on selection refusals and report the exact failing step" {
+    let input = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["x.m"]},{"kind":"x.n"},{"text":"b"}]},{"id":"a","kind":"box"}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    let p = BlockId.from_str("p")?
+    let a = BlockId.from_str("a")?
+    let m = ExtensionName.from_str("x.m")?
+    let commands: Vec<(Command, Command.Id)> = [(Command.set_mark(m, []), .SetMark), (Command.clear_mark(m), .ClearMark),
+        (Command.insert_node(m, .None, []), .InsertNode), (Command.insert_block(p, m, .None, []), .InsertBlock)]
+    for (command, id) in commands {
+        assert command.id() == id
+        state.select(.None)?
+        expect_unavailable(state, command, .NoSelection)
+        state.select(.Some(Selection { anchor: Position.before(a), head: Position.text(p, 0) }))?
+        expect_unavailable(state, command, .SelectionSpansBlocks)
+        state.select(.Some(Selection.caret(Position.after(a))))?
+        if id != .InsertBlock { expect_unavailable(state, command, .NotText) }
+        if id == .SetMark || id == .ClearMark {
+            for range in [span(p, 1, 1), span(p, 1, 4)] {
+                state.select(.Some(range.clone()))?
+                assert_unavailable(state, command, .NothingToChange, editing_registry()?)
+            }
+        }
+        state.select(.Some(span(p, 0, 1)))?
+        let index: u64 = if id == .InsertNode { 1 } else { 0 }
+        expect_unavailable(state, command, .Refused(.Step(index, .Unregistered)))
+    }
+    let registry = editing_registry()?
+    state.select(.Some(span(p, 4, 5)))?
+    assert_unavailable(state, Command.clear_mark(m), .NothingToChange, registry)
+    assert_unavailable(state, Command.insert_block(p, ExtensionName.from_str("x.b")?, .None, []), .Refused(.Step(0, .DuplicateId)), registry)
+    assert_unavailable(state, Command.insert_node(ExtensionName.from_str("x.n")?, .Some(""), []), .Refused(.Step(1, .EmptyLabel)), registry)
+    let attr = ExtensionName.from_str("x.a")?
+    assert_unavailable(state, Command.set_mark(m, [(attr.clone(), Value.null())]), .Refused(.Step(0, .InvalidValue)), registry)
+}
+
+test "extension coverage finds registered and unknown names skips nodes and ignores core names" {
+    let input = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["bold","u","x.m"]},{"text":"b"},{"kind":"x.n","marks":["x.m"]},{"kind":"n"},{"text":"e","marks":["italic","u",{"kind":"x.m","attrs":{"x.a":true}}]},{"text":"́"}]},{"id":"a","kind":"box"}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    let p = BlockId.from_str("p")?
+    let a = BlockId.from_str("a")?
+    let cases: Vec<(u64, u64, Coverage)> = [(0, 1, .Active), (0, 2, .Mixed), (2, 1, .Inactive), (2, 8, .Inactive),
+        (5, 5, .Inactive), (1, 1, .Active), (8, 8, .Active), (0, 11, .Mixed), (8, 9, .Mixed), (9, 9, .Inactive)]
+    for name in [Name.from_str("x.m")?, Name.from_str("u")?] {
+        state.select(.None)?
+        assert state.extension_mark_coverage(name) == .Inactive
+        for (lo, hi, want) in cases {
+            state.select(.Some(span(p, lo, hi)))?
+            assert state.extension_mark_coverage(name) == want
+            for core in ["bold", "italic", "x.missing"] { assert state.extension_mark_coverage(Name.from_str(core)?) == .Inactive }
+        }
+        state.select(.Some(Selection.caret(Position.after(a))))?
+        assert state.extension_mark_coverage(name) == .Inactive
+        state.select(.Some(Selection { anchor: Position.before(a), head: Position.text(p, 1) }))?
+        assert state.extension_mark_coverage(name) == .Inactive
+    }
+}

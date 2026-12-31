@@ -232,6 +232,7 @@ test "registry reads preserve the registry, document and canonical bytes" {
     registry.register_block(BlockSpec { kind: id.clone(), fallback_label: .Some("Block") })?
     registry.register_inline(InlineSpec { kind: id.clone(), fallback_label: .Some("Node") })?
     registry.register_mark(MarkSpec { name: id.clone() })?
+    registry.register_hook(CommandHook { name: id.clone(), command: .InsertText, check: { _, _ => .Allow } })?
     registry.register_document_attribute(AttributeSpec { name: id.clone() })?
     registry.register_block_attribute(AttributeSpec { name: id.clone(), shape: .Null })?
 
@@ -244,12 +245,14 @@ test "registry reads preserve the registry, document and canonical bytes" {
     assert Registry.mark(registry, name) is .Some(m) && m == Registry.marks(registry)[0]
     assert Registry.document_attribute(registry, name) is .Some(d) && d == Registry.document_attributes(registry)[0]
     assert Registry.block_attribute(registry, name) is .Some(a) && a == Registry.block_attributes(registry)[0]
+    assert Registry.hook(registry, name) is .Some(h) && h.name == id && h.command == .InsertText
+    assert Registry.hooks(registry).len() == 1 && Registry.hooks(registry)[0].name == id
     Registry.validate(registry, doc)?
     assert Registry.block_fallback_label(registry, doc.blocks()[0]) == "Block"
     let .Node(node) = doc.blocks()[1].content()[0].view() else { fail NotFound {} }
     assert Registry.inline_fallback_label(registry, node) == "Node"
     assert Registry.plain_text(registry, doc) == "Block\nNode"
-    assert registry == before && doc == original && encode(doc) == bytes
+    assert same_registrations(registry, before) && doc == original && encode(doc) == bytes
 }
 
 test "editing reads leave their arguments and canonical bytes unchanged" {
@@ -309,7 +312,15 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     assert EditorState.document(state) == doc
     assert EditorState.selection(state) is .Some(s) && s == selection
     assert EditorState.mark_coverage(state, mark) == .Inactive
+    assert EditorState.extension_mark_coverage(state, lang.as_name()) == .Inactive
+    let steps: Vec<Step> = [Step.insert_block(id, lang, .None, [], .None), Step.insert_node(id, 0, lang, .None, []),
+        Step.set_mark(id, 0, 1, lang, []), Step.clear_mark(id, 0, 1, lang), Step.set_node_extension(id, 0, lang, .None)]
+    for step in steps { assert !step.inverse }
+    assert Command.set_mark(lang, []).id() == .SetMark
+    assert Command.clear_mark(lang).id() == .ClearMark
+    assert Command.insert_node(lang, .None, []).id() == .InsertNode
+    assert Command.insert_block(id, lang, .None, []).id() == .InsertBlock
     assert command.data == saved_command.data
-    assert state == saved && registry == saved_registry && doc == before
+    assert state == saved && same_registrations(registry, saved_registry) && doc == before
     assert id == saved_id && lang == saved_name && pos == saved_pos && selection == saved_selection && mark == .Bold
 }

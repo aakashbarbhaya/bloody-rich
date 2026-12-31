@@ -64,10 +64,10 @@ test "registry refusals are ordered and atomic for kinds and marks" {
     for (name, label, attrs, block_error, inline_error) in cases {
         let block = BlockSpec { kind: name.clone(), fallback_label: label.clone(), attributes: attrs.clone() }
         assert (try registry.register_block(move block)).err() == .Some(block_error)
-        assert registry == before
+        assert same_registrations(registry, before)
         let node = InlineSpec { kind: name.clone(), fallback_label: label.clone(), attributes: attrs.clone() }
         assert (try registry.register_inline(move node)).err() == .Some(inline_error)
-        assert registry == before
+        assert same_registrations(registry, before)
     }
     let marks: Vec<(ExtensionName, Vec<AttributeSpec>, RegistryError)> = [
         (id.clone(), [], .DuplicateMark),
@@ -79,7 +79,7 @@ test "registry refusals are ordered and atomic for kinds and marks" {
     for (name, attrs, error) in marks {
         let mark = MarkSpec { name: name.clone(), attributes: attrs.clone() }
         assert (try registry.register_mark(move mark)).err() == .Some(error)
-        assert registry == before
+        assert same_registrations(registry, before)
     }
 }
 
@@ -98,23 +98,34 @@ test "registry attribute range precedes duplicates and block collisions work in 
     for attr in [a.clone(), b.clone(), AttributeSpec { name: id.clone() }] {
         let invalid = AttributeSpec { name: attr.name.clone(), shape: .Integer(0, -1) }
         assert (try registry.register_document_attribute(invalid.clone())).err() == .Some(.InvalidRange)
-        assert registry == before
+        assert same_registrations(registry, before)
         assert (try registry.register_block_attribute(move invalid)).err() == .Some(.InvalidRange)
-        assert registry == before
+        assert same_registrations(registry, before)
     }
     assert (try registry.register_document_attribute(a.clone())).err() == .Some(.DuplicateAttribute)
-    assert registry == before
+    assert same_registrations(registry, before)
     assert (try registry.register_block_attribute(a.clone())).err() == .Some(.DuplicateAttribute)
-    assert registry == before
+    assert same_registrations(registry, before)
     assert (try registry.register_block_attribute(b.clone())).err() == .Some(.DuplicateAttribute)
-    assert registry == before
+    assert same_registrations(registry, before)
     let fresh = ExtensionName.from_str("z.last")?
     let invalid = AttributeSpec { name: id.clone(), shape: .Integer(1, 0) }
     let conflict = BlockSpec { kind: fresh.clone(), attributes: [a.clone(), move invalid] }
     assert (try registry.register_block(move conflict)).err() == .Some(.InvalidRange)
-    assert registry == before
+    assert same_registrations(registry, before)
     let collision = BlockSpec { kind: fresh.clone(), attributes: [b.clone(), a.clone()] }
     assert (try registry.register_block(move collision)).err() == .Some(.DuplicateAttribute)
-    assert registry == before
+    assert same_registrations(registry, before)
     registry.register_block(BlockSpec { kind: move fresh, attributes: [move b] })?
+}
+
+// Functions have no equality. Compare the specs and hook identities.
+priv fn same_registrations(a: Registry, b: Registry) -> bool {
+    if a.blocks != b.blocks || a.inlines != b.inlines || a.marks != b.marks
+        || a.document_attributes != b.document_attributes || a.block_attributes != b.block_attributes
+        || a.hooks.len() != b.hooks.len() { return false }
+    for i in 0..a.hooks.len() {
+        if a.hooks[i].name != b.hooks[i].name || a.hooks[i].command != b.hooks[i].command { return false }
+    }
+    true
 }

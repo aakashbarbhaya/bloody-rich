@@ -227,3 +227,47 @@ priv fn edit_from_application(id: bloodyrichtext.BlockId)
 test "transactions commands and lent selections work across packages" {
     edit_from_application(bloodyrichtext.BlockId.from_str("a")?)?
 }
+
+priv fn protect_poll(state: bloodyrichtext.EditorState, command: bloodyrichtext.Command)
+    -> bloodyrichtext.CommandHook.Verdict {
+    if command.id() == .InsertBlock && state.document().block_count() > 1 { return .Veto }
+    .Allow
+}
+
+priv fn application_registry() -> bloodyrichtext.Registry
+    fails { bloodyrichtext.InvalidExtensionName, bloodyrichtext.RegistryError } {
+    let registry = poll_registry()?
+    registry.register_inline(bloodyrichtext.InlineSpec { kind: bloodyrichtext.ExtensionName.from_str("app.user")? })?
+    registry.register_mark(bloodyrichtext.MarkSpec { name: bloodyrichtext.ExtensionName.from_str("app.link")? })?
+    registry.register_hook(bloodyrichtext.CommandHook {
+        name: bloodyrichtext.ExtensionName.from_str("app.one-poll")?, command: .InsertBlock, check: protect_poll
+    })?
+    registry
+}
+
+test "registered content and a vetoing application hook work across packages" {
+    let registry = application_registry()?
+    let p = bloodyrichtext.BlockId.from_str("p")?
+    let doc = bloodyrichtext.Document.new()
+    doc.insert_paragraph(0, p)?
+    doc.insert_text(0, 0, "Hi")?
+    let state = bloodyrichtext.EditorState.new(move doc)
+    state.select(.Some(bloodyrichtext.Selection {
+        anchor: bloodyrichtext.Position.text(p, 0), head: bloodyrichtext.Position.text(p, 2)
+    }))?
+    let link = bloodyrichtext.ExtensionName.from_str("app.link")?
+    let url = bloodyrichtext.ExtensionName.from_str("app.url")?
+    let _ = state.run(bloodyrichtext.Command.set_mark(link, [(url.clone(), bloodyrichtext.Value.string("/"))]), registry)?
+    assert state.extension_mark_coverage(link.as_name()) == .Active
+    state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(p, 2))))?
+    let user = bloodyrichtext.ExtensionName.from_str("app.user")?
+    let _ = state.run(bloodyrichtext.Command.insert_node(user, .Some("@Sam"), []), registry)?
+    let votes = bloodyrichtext.ExtensionName.from_str("app.votes")?
+    let poll = bloodyrichtext.Command.insert_block(bloodyrichtext.BlockId.from_str("b")?,
+        bloodyrichtext.ExtensionName.from_str("app.poll")?, .None, [(votes.clone(), bloodyrichtext.Value.integer(0)?)])
+    let _ = state.run(poll, registry)?
+    registry.validate(state.document())?
+    assert registry.plain_text(state.document()) == "Hi@Sam\nPoll"
+    let guard = bloodyrichtext.ExtensionName.from_str("app.one-poll")?
+    assert (try state.run(poll, registry)).err() == .Some(.Vetoed(guard.clone()))
+}

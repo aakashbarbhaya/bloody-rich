@@ -1,0 +1,389 @@
+namespace bloodyrichtext
+
+priv fn editing_registry() -> Registry fails { InvalidExtensionName, RegistryError } {
+    let registry = Registry.new()
+    let attr = AttributeSpec { name: ExtensionName.from_str("x.a")?, shape: .Boolean }
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("x.b")?, attributes: [attr.clone()],
+        fallback_label: .Some("Card"), allows_content: false, allows_children: false })?
+    registry.register_inline(InlineSpec { kind: ExtensionName.from_str("x.n")?, attributes: [attr.clone()],
+        fallback_label: .Some("Mention") })?
+    registry.register_mark(MarkSpec { name: ExtensionName.from_str("x.m")?, attributes: [move attr] })?
+    registry
+}
+
+priv fn assert_registered_bytes(registry: Registry, input: str, move edit: Step, expected: str)
+    needs { std.r#test.Asserts } fails { DecodeError, TransactionError } {
+    let _ = assert_registered_round_trip(checked_decode(input)?, single_step(move edit), expected, registry)?
+}
+
+test "registered leaf positions and top level attributes round trip without a registry" {
+    let registry = editing_registry()?
+    let id = BlockId.from_str("b")?
+    let kind = ExtensionName.from_str("x.b")?
+    let a = ExtensionName.from_str("x.a")?
+    let p = r#"{"id":"p","kind":"paragraph"}"#
+    let q = r#"{"id":"q","kind":"opaque"}"#
+    let b = r#"{"id":"b","kind":"x.b"}"#
+    let label = r#"{"id":"b","kind":"x.b","label":"a\nb","attrs":{"x.a":true,"z.a":null}}"#
+    let attrs: Vec<(ExtensionName, Value)> = [(ExtensionName.from_str("z.a")?, Value.null()), (a.clone(), Value.boolean(true))]
+    let input = with_blocks("$p,$q")
+    assert_registered_bytes(registry, input, Step.insert_block(id, kind, .None, [], .Some(BlockId.from_str("p")?)),
+        with_blocks("$b,$p,$q"))?
+    assert_registered_bytes(registry, input, Step.insert_block(id, kind, .Some("a\nb"), move attrs, .Some(BlockId.from_str("q")?)),
+        with_blocks("$p,$label,$q"))?
+    assert_registered_bytes(registry, input, Step.insert_block(id, kind, .None, [], .None), with_blocks("$p,$q,$b"))?
+    assert_registered_bytes(registry, with_blocks(b), Step.set_block_direction(id, .Some(.Rtl)),
+        with_blocks(r#"{"id":"b","kind":"x.b","attrs":{"dir":"rtl"}}"#))?
+    assert_registered_bytes(registry, with_blocks(b), Step.set_block_language(id, .Some(Language.from_str("fr")?)),
+        with_blocks(r#"{"id":"b","kind":"x.b","attrs":{"lang":"fr"}}"#))?
+    assert_registered_bytes(registry, with_blocks(b), Step.set_block_extension(id, a, .Some(Value.boolean(false))),
+        with_blocks(r#"{"id":"b","kind":"x.b","attrs":{"x.a":false}}"#))?
+}
+
+test "registered node insertion splits runs maps the three bytes and edits the exact node" {
+    let registry = editing_registry()?
+    let p = BlockId.from_str("b1")?
+    let kind = ExtensionName.from_str("x.n")?
+    let a = ExtensionName.from_str("x.a")?
+    let empty = with_blocks(r#"{"id":"b1","kind":"paragraph"}"#)
+    let n = r#"{"kind":"x.n"}"#
+    let text = r#"{"text":"ab","marks":["bold"]}"#
+    let left = r#"{"text":"a","marks":["bold"]}"#
+    let right = r#"{"text":"b","marks":["bold"]}"#
+    let tail = r#"{"text":"c"}"#
+    let cases: Vec<(str, u64, str)> = [
+        (empty.clone(), 0, with_runs(n)),
+        (with_runs(text), 0, with_runs("$n,$text")),
+        (with_runs(text), 1, with_runs("$left,$n,$right")),
+        (with_runs("$text,$tail"), 2, with_runs("$text,$n,$tail")),
+        (with_runs("$text,$n"), 5, with_runs("$text,$n,$n"))]
+    for (input, at, expected) in cases {
+        let tx = single_step(Step.insert_node(p, at, kind, .None, []))
+        let applied = assert_registered_round_trip(checked_decode(input)?, tx, expected, registry)?
+        assert applied.mapping.map(Position.text(p, at), .Before) == .Some(Position.text(p, at))
+        assert applied.mapping.map(Position.text(p, at), .After) == .Some(Position.text(p, at + 3))
+    }
+    assert_registered_bytes(registry, empty, Step.insert_node(p, 0, kind, .Some("@"), [(a.clone(), Value.boolean(true))]),
+        with_runs(r#"{"kind":"x.n","label":"@","attrs":{"x.a":true}}"#))?
+    let plain = with_runs(r#"{"text":"aa"},{"kind":"x.n","marks":["x.m"]}"#)
+    let on = with_runs(r#"{"text":"aa"},{"kind":"x.n","attrs":{"x.a":true},"marks":["x.m"]}"#)
+    let off = with_runs(r#"{"text":"aa"},{"kind":"x.n","attrs":{"x.a":false},"marks":["x.m"]}"#)
+    assert_registered_bytes(registry, plain, Step.set_node_extension(p, 2, a, .Some(Value.boolean(true))), on)?
+    assert_registered_bytes(registry, on, Step.set_node_extension(p, 2, a, .Some(Value.boolean(false))), off)?
+    assert_registered_bytes(registry, off, Step.set_node_extension(p, 2, a, .None), plain)?
+    assert_registered_bytes(registry, with_runs("$n,$n"), Step.set_node_extension(p, 3, ExtensionName.from_str("z.y")?, .Some(Value.null())),
+        with_runs(r#"{"kind":"x.n"},{"kind":"x.n","attrs":{"z.y":null}}"#))?
+}
+
+test "registered marks replace attributes coalesce equals and skip nodes and their marks" {
+    let registry = editing_registry()?
+    let p = BlockId.from_str("b1")?
+    let m = ExtensionName.from_str("x.m")?
+    let a = ExtensionName.from_str("x.a")?
+    let plain = with_runs(r#"{"text":"abcd"}"#)
+    let full = with_runs(r#"{"text":"abcd","marks":["x.m"]}"#)
+    let middle = with_runs(r#"{"text":"a"},{"text":"bc","marks":["x.m"]},{"text":"d"}"#)
+    let ends = with_runs(r#"{"text":"a","marks":["x.m"]},{"text":"bc"},{"text":"d","marks":["x.m"]}"#)
+    let old = with_runs(r#"{"text":"a","marks":[{"kind":"x.m","attrs":{"x.a":false}}]},{"text":"bc","marks":["x.m"]},{"text":"d"}"#)
+    let new = with_runs(r#"{"text":"abcd","marks":[{"kind":"x.m","attrs":{"x.a":true}}]}"#)
+    assert_registered_bytes(registry, plain, Step.set_mark(p, 1, 3, m, []), middle)?
+    assert_registered_bytes(registry, middle, Step.set_mark(p, 0, 4, m, []), full)?
+    assert_registered_bytes(registry, old, Step.set_mark(p, 0, 4, m, [(a.clone(), Value.boolean(true))]), new)?
+    assert_registered_bytes(registry, new, Step.set_mark(p, 0, 4, m, []), full)?
+    assert_registered_bytes(registry, full, Step.clear_mark(p, 1, 3, m), ends)?
+    for input in [old, middle, full, plain.clone()] {
+        assert_registered_bytes(registry, input, Step.clear_mark(p, 0, 4, m), plain)?
+    }
+    let input = with_runs(r#"{"text":"ab","marks":["a","bold","z"]},{"kind":"x.n","marks":["x.m"]},{"text":"cd","marks":["italic"]}"#)
+    let marked = with_runs(r#"{"text":"ab","marks":["a","bold","x.m","z"]},{"kind":"x.n","marks":["x.m"]},{"text":"cd","marks":["italic","x.m"]}"#)
+    assert_registered_bytes(registry, input, Step.set_mark(p, 0, 7, m, []), marked)?
+    assert_registered_bytes(registry, marked, Step.clear_mark(p, 0, 7, m), input)?
+    assert_registered_bytes(registry, input, Step.set_mark(p, 2, 5, m, []), input)?
+    assert_registered_bytes(registry, input, Step.clear_mark(p, 1, 1, m), input)?
+    let mixed = with_runs(r#"{"text":"a","marks":["other"]},{"kind":"x.n"},{"kind":"unknown","marks":["other"]}"#)
+    assert_registered_bytes(registry, mixed, Step.delete_text(p, 0, 7), with_blocks(r#"{"id":"b1","kind":"paragraph"}"#))?
+}
+
+test "registered content built by steps reloads with fallbacks and stays inert without its registry" {
+    let registry = editing_registry()?
+    let p = BlockId.from_str("p")?
+    let b = BlockId.from_str("b")?
+    let kind = ExtensionName.from_str("x.b")?
+    let n = ExtensionName.from_str("x.n")?
+    let m = ExtensionName.from_str("x.m")?
+    let a = ExtensionName.from_str("x.a")?
+    let attrs: Vec<(ExtensionName, Value)> = [(a.clone(), Value.boolean(true))]
+    let tx = Transaction.new()
+    tx.push(Step.insert_paragraph(p, .None))
+    tx.push(Step.insert_block(b, kind, .None, attrs.clone(), .None))
+    tx.push(Step.insert_text(p, 0, "a"))
+    tx.push(Step.insert_node(p, 1, n, .None, attrs.clone()))
+    tx.push(Step.set_mark(p, 0, 4, m, attrs.clone()))
+    let bytes = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":[{"kind":"x.m","attrs":{"x.a":true}}]},{"kind":"x.n","attrs":{"x.a":true}}]},{"id":"b","kind":"x.b","attrs":{"x.a":true}}]}"#
+    let doc = Document.new()
+    let _ = assert_registered_round_trip(doc, tx, bytes, registry)?
+    let _ = doc.apply(tx, registry)?
+    assert_valid(doc)
+    let loaded = load(encode(doc))?
+    let reader = move loaded.document
+    assert_valid(reader)
+    assert reader == doc && encode(reader) == bytes
+    registry.validate(reader)?
+    assert registry.plain_text(reader) == "aMention\nCard"
+    let empty = Registry.new()
+    empty.validate(reader)?
+    assert empty.plain_text(reader) == "ax.n\nx.b" && reader.to_plain_text() == "ax.n\nx.b"
+    let unrelated = Registry.new()
+    unrelated.register_mark(MarkSpec { name: n.clone() })?
+    unrelated.register_inline(InlineSpec { kind: kind.clone() })?
+    unrelated.register_block(BlockSpec { kind: m.clone() })?
+    let creations: Vec<Step> = [
+        Step.insert_block(BlockId.from_str("new")?, kind, .None, [], .None),
+        Step.insert_node(p, 0, n, .None, []), Step.set_mark(p, 0, 1, m, []), Step.clear_mark(p, 0, 1, m),
+        Step.set_node_extension(p, 1, a, .None)]
+    let changes: Vec<Step> = [Step.set_block_direction(b, .None), Step.set_block_language(b, .None), Step.set_block_extension(b, a, .None)]
+    for rules in [empty, unrelated] {
+        for step in creations { assert_registered_refusal(reader, single_step(step.clone()), .Step(0, .Unregistered), rules) }
+        for step in changes { assert_registered_refusal(reader, single_step(step.clone()), .Step(0, .UnrecognizedBlock), rules) }
+    }
+    for step in [Step.insert_text(b, 0, ""), Step.delete_text(b, 0, 0), Step.insert_node(b, 0, n, .None, []),
+        Step.set_mark(b, 0, 0, m, []), Step.clear_mark(b, 0, 0, m), Step.set_node_extension(b, 0, a, .None)] {
+        assert_registered_refusal(reader, single_step(step.clone()), .Step(0, .UnrecognizedBlock), registry)
+    }
+}
+
+priv fn required_registry() -> Registry fails { RegistryError, InvalidExtensionName } {
+    let registry = Registry.new()
+    let attr = AttributeSpec { name: ExtensionName.from_str("x.a")?, shape: .Boolean, required: true }
+    let last = AttributeSpec { name: ExtensionName.from_str("x.z")?, shape: .String }
+    registry.register_inline(InlineSpec { kind: ExtensionName.from_str("x.n")?, attributes: [last.clone(), attr.clone()] })?
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("x.b")?, attributes: [attr.clone()] })?
+    registry.register_mark(MarkSpec { name: ExtensionName.from_str("x.m")?, attributes: [last.clone(), attr.clone()] })?
+    registry.register_document_attribute(move attr)?
+    registry.register_block_attribute(AttributeSpec { name: ExtensionName.from_str("a.all")?, shape: .Null, required: true })?
+    registry
+}
+
+test "registered step refusals check targets then names labels duplicates attributes places and IDs" {
+    let registry = required_registry()?
+    let doc = checked_decode(with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"éa"},{"kind":"x.n","attrs":{"x.a":true}},{"text":"b"},{"kind":"other"}]},{"id":"b","kind":"x.b","attrs":{"a.all":null,"x.a":true},"children":[{"id":"c","kind":"x.b"}]}"#))?
+    let p = BlockId.from_str("p")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let x = BlockId.from_str("x")?
+    let k = ExtensionName.from_str("x.b")?
+    let n = ExtensionName.from_str("x.n")?
+    let m = ExtensionName.from_str("x.m")?
+    let a = ExtensionName.from_str("x.a")?
+    let z = ExtensionName.from_str("x.z")?
+    let all = ExtensionName.from_str("a.all")?
+    let good: Vec<(ExtensionName, Value)> = [(a.clone(), Value.boolean(false))]
+    let bad: Vec<(ExtensionName, Value)> = [(a.clone(), Value.null())]
+    let duplicate: Vec<(ExtensionName, Value)> = [(z.clone(), Value.null()), (z.clone(), Value.null())]
+    let both: Vec<(ExtensionName, Value)> = [(all.clone(), Value.null()), (a.clone(), Value.boolean(false))]
+    let cases: Vec<(Step, StepError)> = [
+        (Step.insert_block(p, m, .None, [], .Some(x.clone())), .UnknownBlock),
+        (Step.insert_block(p, m, .None, [], .Some(c.clone())), .UnrecognizedBlock),
+        (Step.insert_block(p, n, .Some(""), [], .None), .Unregistered),
+        (Step.insert_block(p, k, .Some(""), duplicate.clone(), .None), .EmptyLabel),
+        (Step.insert_block(p, k, .None, duplicate.clone(), .None), .DuplicateAttribute),
+        (Step.insert_block(p, k, .None, bad.clone(), .None), .InvalidValue),
+        (Step.insert_block(p, k, .None, good.clone(), .None), .MissingAttribute),
+        (Step.insert_block(c, k, .None, both.clone(), .None), .DuplicateId),
+        (Step.insert_paragraph(x, .None), .MissingAttribute),
+        (Step.insert_node(x, 1, k, .None, []), .UnknownBlock),
+        (Step.insert_node(b, 1, k, .None, []), .UnrecognizedBlock),
+        (Step.insert_node(p, 1, k, .Some(""), []), .Unregistered),
+        (Step.insert_node(p, 1, n, .Some(""), duplicate.clone()), .EmptyLabel),
+        (Step.insert_node(p, 1, n, .None, duplicate.clone()), .DuplicateAttribute),
+        (Step.insert_node(p, 1, n, .None, [(z.clone(), Value.null())]), .MissingAttribute),
+        (Step.insert_node(p, 1, n, .None, bad.clone()), .InvalidValue),
+        (Step.insert_node(p, 1, n, .None, good.clone()), .NotScalarBoundary),
+        (Step.insert_node(p, 11, n, .None, good.clone()), .OffsetOutOfRange),
+        (Step.set_mark(p, 5, 0, m, duplicate.clone()), .DuplicateAttribute),
+        (Step.set_mark(p, 5, 0, m, []), .MissingAttribute),
+        (Step.set_mark(p, 5, 0, m, bad.clone()), .InvalidValue),
+        (Step.set_node_extension(x, 0, a, .None), .UnknownBlock),
+        (Step.set_node_extension(c, 0, a, .None), .UnrecognizedBlock),
+        (Step.set_node_extension(p, 0, a, .None), .NotANode),
+        (Step.set_node_extension(p, 2, a, .None), .NotANode),
+        (Step.set_node_extension(p, 6, a, .None), .NotANode),
+        (Step.set_node_extension(p, 10, a, .None), .NotANode),
+        (Step.set_node_extension(p, 11, a, .None), .OffsetOutOfRange),
+        (Step.set_node_extension(p, 4, a, .None), .NotScalarBoundary),
+        (Step.set_node_extension(p, 7, a, .None), .Unregistered),
+        (Step.set_node_extension(p, 3, a, .None), .MissingAttribute),
+        (Step.set_node_extension(p, 3, a, .Some(Value.null())), .InvalidValue),
+        (Step.set_block_language(c, .None), .UnrecognizedBlock),
+        (Step.set_block_direction(c, .None), .UnrecognizedBlock),
+        (Step.set_block_extension(c, a, .None), .UnrecognizedBlock),
+        (Step.set_block_extension(b, a, .None), .MissingAttribute),
+        (Step.set_block_extension(b, a, .Some(Value.null())), .InvalidValue),
+        (Step.set_block_extension(b, all, .None), .MissingAttribute),
+        (Step.set_block_extension(p, all, .Some(Value.boolean(true))), .InvalidValue),
+        (Step.set_block_extension(p, all, .None), .MissingAttribute),
+        (Step.set_extension(a, .None), .MissingAttribute),
+        (Step.set_extension(a, .Some(Value.null())), .InvalidValue)]
+    let spans: Vec<(BlockId, u64, u64, ExtensionName, StepError)> = [
+        (x.clone(), 1, 0, n.clone(), .UnknownBlock), (b.clone(), 1, 0, n.clone(), .UnrecognizedBlock),
+        (p.clone(), 1, 0, n.clone(), .Unregistered), (p.clone(), 11, 1, m.clone(), .InvertedRange),
+        (p.clone(), 1, 11, m.clone(), .NotScalarBoundary), (p.clone(), 0, 1, m.clone(), .NotScalarBoundary),
+        (p.clone(), 11, 12, m.clone(), .OffsetOutOfRange), (p.clone(), 0, 11, m.clone(), .OffsetOutOfRange)]
+    for (id, start, end, name, cause) in spans {
+        cases.push((Step.set_mark(id, start, end, name, good.clone()), cause))
+        cases.push((Step.clear_mark(id, start, end, name), cause))
+    }
+    for (edit, cause) in cases { assert_registered_refusal(doc, single_step(edit.clone()), .Step(0, cause), registry) }
+    let valid = single_step(Step.insert_block(x, k, .None, both.clone(), .None))
+    let _ = doc.apply(valid, registry)?
+    assert_valid(doc)
+    assert_registered_refusal(doc, single_step(Step.set_block_extension(x, all, .None)), .Step(0, .MissingAttribute), registry)
+}
+
+test "registered edits validate only the touched owner and inverses restore its original violation" {
+    let registry = editing_registry()?
+    let b = BlockId.from_str("b")?
+    let p = BlockId.from_str("p")?
+    let a = ExtensionName.from_str("x.a")?
+    let free = ExtensionName.from_str("z.free")?
+    let input = with_blocks(r#"{"id":"b","kind":"x.b","attrs":{"x.a":1}},{"id":"p","kind":"paragraph","content":[{"kind":"x.n","attrs":{"x.a":1}}]}"#)
+    let doc = checked_decode(input)?
+    let fault = (try registry.validate(doc)).err()
+    assert fault is .Some(v) && v.kind == .InvalidValue && v.block == [0]
+    let tx = Transaction.new()
+    tx.push(Step.set_block_extension(p, free, .Some(Value.null())))
+    tx.push(Step.insert_text(p, 3, "!"))
+    let _ = doc.apply(tx, registry)?
+    assert_valid(doc)
+    assert (try registry.validate(doc)).err() == fault
+    for step in [Step.set_block_extension(b, free, .None), Step.set_node_extension(p, 0, free, .Some(Value.null())),
+        Step.set_block_language(b, .None), Step.set_block_direction(b, .Some(.Ltr))] {
+        assert_registered_refusal(doc, single_step(step.clone()), .Step(0, .InvalidValue), registry)
+    }
+    let fix = Transaction.new()
+    fix.push(Step.set_block_extension(b, a, .Some(Value.boolean(true))))
+    fix.push(Step.set_node_extension(p, 0, a, .None))
+    let restored = doc.clone()
+    let result = doc.apply(fix, registry)?
+    assert_valid(doc)
+    registry.validate(doc)?
+    let _ = doc.apply(result.inverse, registry)?
+    assert_valid(doc)
+    assert doc == restored && (try registry.validate(doc)).err() == fault
+}
+
+test "registered attribute edits enforce every constrained shape and accept any value for Any" {
+    let name = ExtensionName.from_str("app.attr")?
+    let shapes: Vec<(ValueShape, Value)> = [(.Null, Value.boolean(false)), (.Boolean, Value.null()),
+        (.String, Value.list([])?), (.List, Value.map([])?), (.Map, Value.string("")),
+        (.Integer(0, 2), Value.integer(-1)?), (.Integer(0, 2), Value.integer(3)?), (.Integer(0, 2), Value.null())]
+    for (shape, value) in shapes {
+        let registry = Registry.new()
+        registry.register_document_attribute(AttributeSpec { name: name.clone(), shape })?
+        let tx = single_step(Step.set_extension(name, .Some(value.clone())))
+        assert_registered_refusal(Document.new(), tx, .Step(0, .InvalidValue), registry)
+        let any = Registry.new()
+        any.register_document_attribute(AttributeSpec { name: name.clone(), required: true })?
+        let doc = Document.new()
+        let result = doc.apply(tx, any)?
+        assert_valid(doc)
+        any.validate(doc)?
+        assert_registered_refusal(doc, single_step(Step.set_extension(name, .None)), .Step(0, .MissingAttribute), any)
+        let _ = doc.apply(result.inverse, any)?
+        assert_valid(doc)
+        assert doc == Document.new()
+    }
+}
+
+test "registered edits check canonical growth last including mark splits and repeated attributes" {
+    let doc = checked_decode(with_runs(r#"{"text":"abc","marks":["x.m"]},{"kind":"x.n"},{"text":"d"}"#))?
+    let registry = editing_registry()?
+    let id = BlockId.from_str("b1")?
+    let k = ExtensionName.from_str("x.b")?
+    let n = ExtensionName.from_str("x.n")?
+    let m = ExtensionName.from_str("x.m")?
+    let a = ExtensionName.from_str("x.a")?
+    let big = ExtensionName.from_str("x.big")?
+    let growth: Vec<Step> = [Step.insert_block(BlockId.from_str("new")?, k, .None, [], .None),
+        Step.insert_node(id, 1, n, .None, []), Step.set_mark(id, 1, 7, m, [(a.clone(), Value.boolean(false))]),
+        Step.clear_mark(id, 1, 2, m), Step.set_node_extension(id, 3, a, .Some(Value.boolean(true)))]
+    for edit in growth {
+        let tx = single_step(edit.clone())
+        let copy = doc.clone()
+        let _ = copy.apply(tx, registry)?
+        assert_valid(copy)
+        let size = encode(copy).len()
+        assert size > encode(doc).len()
+        let exact = doc.clone()
+        assert (try apply_transaction(mut exact, tx, registry, size - 1)).err() == .Some(.Step(0, .DocumentTooLarge))
+        assert_valid(exact)
+        assert exact == doc
+        let _ = apply_transaction(mut exact, tx, registry, size)?
+        assert_valid(exact)
+        assert exact == copy
+    }
+    let cases: Vec<(Step, StepError)> = [
+        (Step.insert_block(id, k, .None, [], .None), .DuplicateId),
+        (Step.set_node_extension(id, 3, a, .Some(Value.null())), .InvalidValue),
+        (Step.set_node_extension(id, 0, a, .None), .NotANode),
+        (Step.set_mark(id, 0, 7, m, [(big.clone(), Value.string("x".repeat(200)))]), .DocumentTooLarge)]
+    for (step, cause) in cases {
+        assert (try make_draft(doc, single_step(step.clone()), registry, if cause == .DocumentTooLarge { 300 } else { 0 })).err() == .Some(.Step(0, cause))
+    }
+}
+
+test "registered draft edits use current owners and stale node inverses still check structure" {
+    let registry = editing_registry()?
+    let p = BlockId.from_str("b1")?
+    let b = BlockId.from_str("b")?
+    let kind = ExtensionName.from_str("x.b")?
+    let n = ExtensionName.from_str("x.n")?
+    let a = ExtensionName.from_str("x.a")?
+    let tx = Transaction.new()
+    tx.push(Step.insert_block(b, kind, .None, [], .None))
+    tx.push(Step.set_block_extension(b, a, .Some(Value.boolean(false))))
+    tx.push(Step.set_block_language(b, .Some(Language.from_str("fr")?)))
+    tx.push(Step.set_block_direction(b, .Some(.Rtl)))
+    tx.push(Step.insert_node(p, 0, n, .None, []))
+    tx.push(Step.set_node_extension(p, 0, a, .Some(Value.boolean(true))))
+    let expected = with_blocks(r#"{"id":"b1","kind":"paragraph","content":[{"kind":"x.n","attrs":{"x.a":true}}]},{"id":"b","kind":"x.b","attrs":{"dir":"rtl","lang":"fr","x.a":false}}"#)
+    let doc = paragraph("")?
+    let _ = assert_registered_round_trip(doc, tx, expected, registry)?
+    tx.push(Step.insert_text(b, 0, "x"))
+    assert_registered_refusal(doc, tx, .Step(6, .UnrecognizedBlock), registry)
+    let edit = single_step(Step.set_node_extension(p, 1, a, .Some(Value.boolean(true))))
+    let nodes = checked_decode(with_runs(r#"{"text":"a"},{"kind":"x.n"}"#))?
+    let applied = nodes.apply(edit, registry)?
+    assert_valid(nodes)
+    assert_refusal(paragraph("a")?, applied.inverse, .Step(0, .NotANode))
+    assert_refusal(paragraph("é")?, applied.inverse, .Step(0, .NotScalarBoundary))
+    assert_refusal(paragraph("")?, applied.inverse, .Step(0, .OffsetOutOfRange))
+}
+
+test "registered required attributes refuse removal and can be restored under conflicting rules" {
+    let registry = required_registry()?
+    let p = BlockId.from_str("p")?
+    let a = ExtensionName.from_str("x.a")?
+    let n = ExtensionName.from_str("x.n")?
+    let doc = checked_decode(r#"{"format":"bloodyrich","version":1,"attrs":{"x.a":false},"blocks":[{"id":"p","kind":"paragraph","attrs":{"a.all":null}}]}"#)?
+    registry.validate(doc)?
+    let tx = single_step(Step.insert_node(p, 0, n, .None, [(a.clone(), Value.boolean(true))]))
+    let _ = doc.apply(tx, registry)?
+    assert_valid(doc)
+    registry.validate(doc)?
+    assert_registered_refusal(doc, single_step(Step.set_node_extension(p, 0, a, .None)), .Step(0, .MissingAttribute), registry)
+    let before = doc.clone()
+    let tx = Transaction.new()
+    tx.push(Step.set_extension(a, .Some(Value.boolean(true))))
+    tx.push(Step.set_node_extension(p, 0, a, .Some(Value.boolean(false))))
+    let result = doc.apply(tx, registry)?
+    assert_valid(doc)
+    registry.validate(doc)?
+    let other = Registry.new()
+    let rule = AttributeSpec { name: a.clone(), shape: .String }
+    other.register_document_attribute(rule.clone())?
+    other.register_inline(InlineSpec { kind: n.clone(), attributes: [move rule] })?
+    let _ = doc.apply(result.inverse, other)?
+    assert_valid(doc)
+    assert doc == before && encode(doc) == encode(before)
+}

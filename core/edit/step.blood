@@ -12,6 +12,7 @@ priv enum StepData {
     Language(Option<Language>)
     Extension(ExtensionName, Option<Value>)
     Paragraph(BlockId, Option<BlockId>)
+    Leaf(BlockId, ExtensionName, Option<str>, Vec<(ExtensionName, Value)>, Option<BlockId>)
     Remove(BlockId)
     RestoreBlock(Block, Option<BlockId>)
 }
@@ -23,6 +24,9 @@ priv enum BlockEdit {
     Direction(Option<Direction>)
     Language(Option<Language>)
     Extension(ExtensionName, Option<Value>)
+    Node(u64, ExtensionName, Option<str>, Vec<(ExtensionName, Value)>)
+    MarkRange(u64, u64, ExtensionName, Option<Vec<(ExtensionName, Value)>>)
+    NodeExtension(u64, ExtensionName, Option<Value>)
     RestoreContent(u64, Vec<Inline>)
     RestoreMarks(u64, u64, Vec<Inline>)
 }
@@ -37,6 +41,12 @@ pub enum StepError {
     NotScalarBoundary
     InvertedRange
     DocumentTooLarge
+    Unregistered
+    EmptyLabel
+    DuplicateAttribute
+    MissingAttribute
+    InvalidValue
+    NotANode
 }
 
 /// Insert text at a UTF-8 scalar boundary, inheriting adjacent marks.
@@ -92,6 +102,34 @@ pub fn Step.insert_paragraph(id: BlockId, before: Option<BlockId>) -> Step {
 /// Remove a top-level block with everything in it.
 pub fn Step.remove_block(id: BlockId) -> Step { Step { data: .Remove(id.clone()) } }
 
+/// Insert a registered leaf before a top-level block or at the end.
+pub fn Step.insert_block(id: BlockId, kind: ExtensionName, label: Option<str>,
+    move attributes: Vec<(ExtensionName, Value)>, before: Option<BlockId>) -> Step {
+    Step { data: .Leaf(id.clone(), kind.clone(), label.clone(), move attributes, before.clone()) }
+}
+
+/// Insert an unmarked registered node at a scalar boundary.
+pub fn Step.insert_node(block: BlockId, offset: u64, kind: ExtensionName, label: Option<str>,
+    move attributes: Vec<(ExtensionName, Value)>) -> Step {
+    Step { data: .Edit(block.clone(), .Node(offset, kind.clone(), label.clone(), move attributes)) }
+}
+
+/// Set a registered mark on text in the range, replacing its attributes.
+pub fn Step.set_mark(block: BlockId, start: u64, end: u64, name: ExtensionName,
+    move attributes: Vec<(ExtensionName, Value)>) -> Step {
+    Step { data: .Edit(block.clone(), .MarkRange(start, end, name.clone(), .Some(move attributes))) }
+}
+
+/// Remove a registered mark from the text in the range.
+pub fn Step.clear_mark(block: BlockId, start: u64, end: u64, name: ExtensionName) -> Step {
+    Step { data: .Edit(block.clone(), .MarkRange(start, end, name.clone(), .None)) }
+}
+
+/// Set or clear an attribute of the registered node starting at this offset.
+pub fn Step.set_node_extension(block: BlockId, offset: u64, name: ExtensionName, move value: Option<Value>) -> Step {
+    Step { data: .Edit(block.clone(), .NodeExtension(offset, name.clone(), move value)) }
+}
+
 priv fn step_error(error: EditError) -> StepError {
     match error {
         .BlockOutOfRange => .UnknownBlock
@@ -110,15 +148,15 @@ priv fn previous_value(attrs: Attributes, name: ExtensionName) -> Option<Value> 
 }
 
 priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
-    mut mapping: Mapping, limit: u64) -> BlockEdit fails { EditError } {
+    mut mapping: Mapping, limit: u64, registry: Registry, inverse: bool) -> BlockEdit fails { StepError } {
     match edit {
         .Insert(at, text) => {
-            insert_block_text(mut block, mut total, at, text, limit)?
+            insert_block_text(mut block, mut total, at, text, limit) catch { e => fail step_error(e) }
             mapping.entries.push(.Insert(block.id.clone(), at, text.len()))
             .Range(at, at + text.len(), .Delete)
         }
         .Range(start, end, change) => {
-            let old = edit_block_range(mut block, mut total, start, end, change, limit, true)?
+            let old = edit_block_range(mut block, mut total, start, end, change, limit, true) catch { e => fail step_error(e) }
             if change is .Delete {
                 mapping.entries.push(.Delete(block.id.clone(), start, end))
                 return .RestoreContent(start, move old)
@@ -127,28 +165,43 @@ priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
         }
         .Direction(dir) => {
             let old = block.dir
-            change_direction(mut block, mut total, dir, limit)?
+            change_direction(mut block, mut total, dir, limit) catch { e => fail step_error(e) }
             .Direction(old)
         }
         .Language(lang) => {
             let old = block.lang.clone()
-            change_block_language(mut block, mut total, lang.clone(), limit)?
+            change_block_language(mut block, mut total, lang.clone(), limit) catch { e => fail step_error(e) }
             .Language(move old)
         }
         .Extension(name, value) => {
             let old = previous_value(block.attrs, name)
-            change_block_extension(mut block, mut total, name, value.clone(), limit)?
+            change_block_extension(mut block, mut total, name, value.clone(), limit) catch { e => fail step_error(e) }
             .Extension(name.clone(), move old)
         }
+        .Node(at, kind, label, attributes) => {
+            let node = registered_node(registry, kind, label, attributes)?
+            let _ = replace_slice(mut block, mut total, at, at, [move node], limit) catch { e => fail step_error(e) }
+            mapping.entries.push(.Insert(block.id.clone(), at, INLINE_OBJECT.len()))
+            .Range(at, at + INLINE_OBJECT.len(), .Delete)
+        }
+        .MarkRange(start, end, name, attributes) => {
+            let mark = registered_mark(registry, name, attributes)?
+            let old = change_marks(mut block, mut total, start, end, name.as_name(), mark, limit)?
+            .RestoreMarks(start, end, move old)
+        }
+        .NodeExtension(at, name, value) => {
+            let old = change_node(mut block, mut total, at, name, value, registry, inverse, limit)?
+            .NodeExtension(at, name.clone(), move old)
+        }
         .RestoreContent(at, content) => {
-            let _ = replace_slice(mut block, mut total, at, at, content, limit)?
+            let _ = replace_slice(mut block, mut total, at, at, content, limit) catch { e => fail step_error(e) }
             let n = slice_len(content)
             mapping.entries.push(.Insert(block.id.clone(), at, n))
             .Range(at, at + n, .Delete)
         }
         .RestoreMarks(start, end, content) => {
             assert slice_len(content) == end - start
-            let old = replace_slice(mut block, mut total, start, end, content, limit)?
+            let old = replace_slice(mut block, mut total, start, end, content, limit) catch { e => fail step_error(e) }
             // A stale inverse can replace different text with the same byte length.
             // Only in that case can interior scalar boundaries disappear.
             if !same_offsets(old, content) {

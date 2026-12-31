@@ -1,6 +1,6 @@
 # Extension registry
 
-An application builds a `Registry` and passes it to reads that need its rules. A document never holds a registry. The [format](format.md), `decode`, `load` and `encode` work the same on devices with and without the extension. Even content that fails a registered rule can be opened and saved unchanged.
+An application builds a `Registry` and passes it to reads, transactions and commands that need its rules. A document never holds a registry. The [format](format.md), `decode`, `load` and `encode` work the same on devices with and without the extension. Even content that fails a registered rule can be opened and saved unchanged.
 
 ## Register a poll
 
@@ -32,6 +32,7 @@ Use a stable dotted [name](format.md#names) for each registration. The same name
 | `register_mark` | `MarkSpec` | `mark` | `marks` |
 | `register_document_attribute` | `AttributeSpec` | `document_attribute` | `document_attributes` |
 | `register_block_attribute` | `AttributeSpec` | `block_attribute` | `block_attributes` |
+| `register_hook` | `CommandHook` | `hook` | `hooks` |
 
 A kind or mark can declare its own attributes. Registration checks for a repeated kind or mark first, then an empty fallback label, an inverted integer range and repeated attributes. A block kind and the rules for every block cannot both declare the same attribute. A refusal returns a `RegistryError` and leaves the registry unchanged.
 
@@ -52,4 +53,80 @@ Validation checks attributes within each group and marks on each element in asce
 
 `registry.block_fallback_label(block)` and `registry.inline_fallback_label(node)` prefer the stored label, then the registered label, then the kind name. `registry.plain_text(doc)` uses those labels for inline nodes and empty unrecognized leaves. Registration leaves the [block line rules](format.md#blocks-and-ids) unchanged. An empty registry gives the same text as `doc.to_plain_text()`.
 
-Command hooks and creating or editing registered content arrive with commands in P2-02. Proof ABI 1 has no registry call.
+## Create and edit registered content
+
+Pass the same registry to [transactions and commands](editing.md#steps-and-transactions) that you used for validation. A step names a block by ID and uses exact UTF-8 byte offsets. A command reads the selection and widens text ranges to whole grapheme clusters.
+
+| Step | Command | What changes |
+| --- | --- | --- |
+| `insert_block` | `insert_block` | Create a registered leaf with a fresh ID, optional label and attributes. The step inserts before a named top-level block or appends. The command inserts after the selected block, even an atomic one, and keeps the selection. |
+| `insert_node` | `insert_node` | Insert an unmarked node with an optional label and attributes in a paragraph. The command replaces selected content and puts the caret three bytes past the insertion point. |
+| `set_mark` | `set_mark` | Set the mark on text runs, replacing all its attributes. Leave nodes, their marks and other marks alone. |
+| `clear_mark` | `clear_mark` | Remove this mark from text only. Both mark commands preserve the direction of the widened selection. |
+| `set_node_extension` | | Set or clear an attribute of the registered node starting at the offset. |
+| `set_block_direction`, `set_block_language`, `set_block_extension` | | Change a paragraph or a registered top-level block. |
+| `set_extension` | | Change an attribute of the document itself. |
+
+Pass attributes as pairs of `ExtensionName` and `Value` in any order. For a setter, `None` removes a value and `Some(Value.null())` stores a null. A name outside the owner's rules is free. Only the owner being changed is checked. For example, an invalid poll can stay in the document while you edit another block. A setter on the poll must leave its attributes valid. The kind’s rules come first, then the rules for every block. Those rules also apply to new paragraphs, which start without attributes.
+
+After resolving the target or insertion anchor, a step checks registration (`Unregistered`), a supplied label (`EmptyLabel`), repeated attributes (`DuplicateAttribute`) and the owner's attributes in registered name order (`MissingAttribute` or `InvalidValue`). For a node setter the offset must first identify a node. A valid offset anywhere else gives `NotANode`. See [step errors](editing.md#steps-and-transactions) for the full order. A command reports a failing step as `Refused(TransactionError.Step(index, cause))` and is unavailable.
+
+An unregistered block still refuses attribute edits with `UnrecognizedBlock`. Text inside atomic blocks and all their descendants stay inaccessible to edits even with a registry. Unregistered marks and nodes survive editing around them. You can delete a whole node or block. The inverse restores the exact old content with any registry, including an empty one.
+
+## Allow or veto a command
+
+A Blood application registers a function that captures nothing. It receives read-only borrows of the original state and command. It can return `Allow` or `Veto`. It cannot edit the state, add steps or change the transaction. Each hook watches one command ID. Register separate names to watch several IDs. Reusing a hook name gives `RegistryError.DuplicateHook` and leaves every registration unchanged.
+
+Preparation, availability and execution consult matching hooks in ascending name order after the command has a meaningful selection and action, before checking its steps. The first veto gives `CommandError.Vetoed(name)`. Direct transactions do not call command hooks. A host across the bridge cannot register a Blood hook yet (AR1-08).
+
+The [desktop test](../proof/desktop/main_tests.blood) extends `poll_registry` above. In this example the first block is a greeting. The hook permits a single additional block.
+
+```blood
+priv fn protect_poll(state: bloodyrichtext.EditorState, command: bloodyrichtext.Command)
+    -> bloodyrichtext.CommandHook.Verdict {
+    if command.id() == .InsertBlock && state.document().block_count() > 1 { return .Veto }
+    .Allow
+}
+
+priv fn application_registry() -> bloodyrichtext.Registry
+    fails { bloodyrichtext.InvalidExtensionName, bloodyrichtext.RegistryError } {
+    let registry = poll_registry()?
+    registry.register_inline(bloodyrichtext.InlineSpec { kind: bloodyrichtext.ExtensionName.from_str("app.user")? })?
+    registry.register_mark(bloodyrichtext.MarkSpec { name: bloodyrichtext.ExtensionName.from_str("app.link")? })?
+    registry.register_hook(bloodyrichtext.CommandHook {
+        name: bloodyrichtext.ExtensionName.from_str("app.one-poll")?, command: .InsertBlock, check: protect_poll
+    })?
+    registry
+}
+```
+
+The following test creates a link, a mention and a poll. A second attempt is vetoed before the duplicate ID check.
+
+```blood
+test "registered content and a vetoing application hook work across packages" {
+    let registry = application_registry()?
+    let p = bloodyrichtext.BlockId.from_str("p")?
+    let doc = bloodyrichtext.Document.new()
+    doc.insert_paragraph(0, p)?
+    doc.insert_text(0, 0, "Hi")?
+    let state = bloodyrichtext.EditorState.new(move doc)
+    state.select(.Some(bloodyrichtext.Selection {
+        anchor: bloodyrichtext.Position.text(p, 0), head: bloodyrichtext.Position.text(p, 2)
+    }))?
+    let link = bloodyrichtext.ExtensionName.from_str("app.link")?
+    let url = bloodyrichtext.ExtensionName.from_str("app.url")?
+    let _ = state.run(bloodyrichtext.Command.set_mark(link, [(url.clone(), bloodyrichtext.Value.string("/"))]), registry)?
+    assert state.extension_mark_coverage(link.as_name()) == .Active
+    state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(p, 2))))?
+    let user = bloodyrichtext.ExtensionName.from_str("app.user")?
+    let _ = state.run(bloodyrichtext.Command.insert_node(user, .Some("@Sam"), []), registry)?
+    let votes = bloodyrichtext.ExtensionName.from_str("app.votes")?
+    let poll = bloodyrichtext.Command.insert_block(bloodyrichtext.BlockId.from_str("b")?,
+        bloodyrichtext.ExtensionName.from_str("app.poll")?, .None, [(votes.clone(), bloodyrichtext.Value.integer(0)?)])
+    let _ = state.run(poll, registry)?
+    registry.validate(state.document())?
+    assert registry.plain_text(state.document()) == "Hi@Sam\nPoll"
+    let guard = bloodyrichtext.ExtensionName.from_str("app.one-poll")?
+    assert (try state.run(poll, registry)).err() == .Some(.Vetoed(guard.clone()))
+}
+```

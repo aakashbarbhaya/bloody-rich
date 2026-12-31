@@ -5,12 +5,16 @@ priv fn expect_command(input: str, anchor: u64, head: u64, command: Command, exp
     let id = BlockId.from_str("b1")?
     let state = EditorState.new(checked_decode(input)?)
     state.select(.Some(span(id, anchor, head)))?
-    let registry = Registry.new()
-    let before = state.clone()
+    assert_command_result(state, command, Registry.new(), expected, span(id, a, h))?
+}
+
+priv fn assert_command_result(original: EditorState, command: Command, registry: Registry, expected: str, selection: Selection)
+    needs { std.r#test.Asserts } fails { CommandError, TransactionError } {
+    let state = original.clone()
     assert command.is_available(state, registry)
     let tx = command.prepare(state, registry)?
-    assert state == before
-    assert tx.selection() is .Some(s) && s == span(id, a, h)
+    assert state == original
+    assert tx.selection() is .Some(s) && s == selection
     let prepared = state.clone()
     let _ = prepared.apply(tx, registry)?
     assert_state_valid(prepared)
@@ -18,14 +22,18 @@ priv fn expect_command(input: str, anchor: u64, head: u64, command: Command, exp
     assert_state_valid(state)
     assert state == prepared
     assert encode(state.document()) == expected
-    assert state.selection() is .Some(s) && s == span(id, a, h)
+    assert state.selection() is .Some(s) && s == selection
     let _ = state.apply(applied.inverse, registry)?
     assert_state_valid(state)
-    assert state == before && encode(state.document()) == encode(before.document())
+    assert state == original && encode(state.document()) == encode(original.document())
 }
 
 priv fn expect_unavailable(state: EditorState, command: Command, error: CommandError) needs { std.r#test.Asserts } {
-    let registry = Registry.new()
+    assert_unavailable(state, command, error, Registry.new())
+}
+
+priv fn assert_unavailable(state: EditorState, command: Command, error: CommandError, registry: Registry)
+    needs { std.r#test.Asserts } {
     let copy = state.clone()
     assert !command.is_available(copy, registry)
     assert (try command.prepare(copy, registry)).err() == .Some(error.clone())

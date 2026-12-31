@@ -2,41 +2,81 @@ namespace bloodyrichtext
 
 /// Stable identity independent of the arguments of a command.
 @derive(Copy, Eq, Show)
-pub enum Command.Id { InsertText, DeleteSelection, DeleteBackward, DeleteForward, ToggleMark }
+pub enum Command.Id { InsertText, DeleteSelection, DeleteBackward, DeleteForward, ToggleMark, SetMark, ClearMark, InsertNode, InsertBlock }
 
 /// An editing request with typed arguments, evaluated against an editor state.
 pub struct Command { priv data: CommandData }
 
 @derive(Eq)
-priv enum CommandData { InsertText(str), DeleteSelection, DeleteBackward, DeleteForward, ToggleMark(Mark) }
+priv enum CommandData {
+    Text(TextCommand)
+    InsertBlock(BlockId, ExtensionName, Option<str>, Vec<(ExtensionName, Value)>)
+}
+
+@derive(Eq)
+priv enum TextCommand {
+    InsertText(str)
+    DeleteSelection
+    DeleteBackward
+    DeleteForward
+    ToggleMark(Mark)
+    SetMark(ExtensionName, Vec<(ExtensionName, Value)>)
+    ClearMark(ExtensionName)
+    InsertNode(ExtensionName, Option<str>, Vec<(ExtensionName, Value)>)
+}
 
 /// The first reason a command cannot run. Refused includes the transaction error.
 @derive(Eq)
-pub enum CommandError { NoSelection, SelectionSpansBlocks, NotText, NothingToChange, Refused(TransactionError) }
+pub enum CommandError { NoSelection, SelectionSpansBlocks, NotText, NothingToChange, Vetoed(ExtensionName), Refused(TransactionError) }
+
+priv fn text_command(move data: TextCommand) -> Command { Command { data: .Text(move data) } }
 
 /// Replace the selection with nonempty text.
-pub fn Command.insert_text(text: str) -> Command { Command { data: .InsertText(text.clone()) } }
+pub fn Command.insert_text(text: str) -> Command { text_command(.InsertText(text.clone())) }
 
 /// Delete a nonempty selection.
-pub fn Command.delete_selection() -> Command { Command { data: .DeleteSelection } }
+pub fn Command.delete_selection() -> Command { text_command(.DeleteSelection) }
 
 /// Delete the selection or the preceding cluster.
-pub fn Command.delete_backward() -> Command { Command { data: .DeleteBackward } }
+pub fn Command.delete_backward() -> Command { text_command(.DeleteBackward) }
 
 /// Delete the selection or the following cluster.
-pub fn Command.delete_forward() -> Command { Command { data: .DeleteForward } }
+pub fn Command.delete_forward() -> Command { text_command(.DeleteForward) }
 
 /// Remove the mark if active throughout the selection, otherwise add it throughout.
-pub fn Command.toggle_mark(mark: Mark) -> Command { Command { data: .ToggleMark(mark) } }
+pub fn Command.toggle_mark(mark: Mark) -> Command { text_command(.ToggleMark(mark)) }
+
+/// Set a registered mark on selected text, replacing its attributes.
+pub fn Command.set_mark(name: ExtensionName, move attributes: Vec<(ExtensionName, Value)>) -> Command {
+    text_command(.SetMark(name.clone(), move attributes))
+}
+
+/// Remove a registered mark from selected text.
+pub fn Command.clear_mark(name: ExtensionName) -> Command { text_command(.ClearMark(name.clone())) }
+
+/// Replace the selection with an unmarked registered node.
+pub fn Command.insert_node(kind: ExtensionName, label: Option<str>, move attributes: Vec<(ExtensionName, Value)>) -> Command {
+    text_command(.InsertNode(kind.clone(), label.clone(), move attributes))
+}
+
+/// Insert a registered leaf after the selected block, preserving the selection.
+pub fn Command.insert_block(id: BlockId, kind: ExtensionName, label: Option<str>,
+    move attributes: Vec<(ExtensionName, Value)>) -> Command {
+    Command { data: .InsertBlock(id.clone(), kind.clone(), label.clone(), move attributes) }
+}
 
 /// Identify the command without exposing its payload.
 pub fn Command.id(command: Command) -> Command.Id {
-    match command.data {
+    let .Text(data) = command.data else { return .InsertBlock }
+    match data {
         .InsertText(_) => .InsertText
         .DeleteSelection => .DeleteSelection
         .DeleteBackward => .DeleteBackward
         .DeleteForward => .DeleteForward
         .ToggleMark(_) => .ToggleMark
+        .SetMark(_, _) => .SetMark
+        .ClearMark(_) => .ClearMark
+        .InsertNode(_, _, _) => .InsertNode
     }
 }
 
@@ -58,6 +98,7 @@ pub fn EditorState.run(mut state: EditorState, command: Command, registry: Regis
     state.apply(tx, registry) catch { e => fail CommandError.Refused(e) }
 }
 
+@derive(Copy)
 priv struct TextSelection {
     block: view Block
     start: u64
@@ -65,10 +106,15 @@ priv struct TextSelection {
     reversed: bool
 }
 
-// Commands and queries share this reading of validated scalar positions.
-priv fn text_selection(state: EditorState) -> TextSelection from { state } fails { CommandError } {
+priv fn single_selection(state: EditorState) -> view Selection from { state } fails { CommandError } {
     let .Some(s) = state.selection() else { fail .NoSelection }
     if s.anchor.block != s.head.block { fail .SelectionSpansBlocks }
+    s
+}
+
+// Commands and queries share this reading of validated scalar positions.
+priv fn text_selection(state: EditorState) -> TextSelection from { state } fails { CommandError } {
+    let s = single_selection(state)?
     let .Offset(a) = s.anchor.at else { fail .NotText }
     let .Offset(b) = s.head.at else { fail .NotText }
     let .Some(block) = state.document().block(s.anchor.block) else { fail .NotText }
@@ -80,13 +126,55 @@ priv fn text_selection(state: EditorState) -> TextSelection from { state } fails
 }
 
 priv fn build_command(command: Command, state: EditorState, registry: Registry) -> Transaction fails { CommandError } {
-    let range = text_selection(state)?
+    let tx = Transaction.new()
+    let selection = match command.data {
+        .Text(data) => build_text_command(data, text_selection(state)?, mut tx)?
+        .InsertBlock(id, kind, label, attributes) => {
+            let s = single_selection(state)?
+            let doc = state.document()
+            let .Some(i) = doc.block_index(s.anchor.block) else { fail .NotText }
+            let before: Option<BlockId> = if i + 1 < doc.block_count() { .Some(doc.blocks()[i + 1].id.clone()) } else { .None }
+            tx.push(Step.insert_block(id, kind, label, attributes.clone(), before))
+            s.to_owned()
+        }
+    }
+    tx.set_selection(.Some(move selection))
+    for hook in registry.hooks() {
+        if hook.command != command.id() { continue }
+        let check = hook.check
+        if check(state, command) == .Veto { fail CommandError.Vetoed(hook.name.clone()) }
+    }
+    tx
+}
+
+priv fn mark_selection(range: TextSelection) -> Selection {
+    let left = Position.text(range.block.id(), range.start)
+    let right = Position.text(range.block.id(), range.end)
+    if range.reversed { Selection { anchor: right, head: left } }
+    else { Selection { anchor: left, head: right } }
+}
+
+priv fn build_text_command(data: TextCommand, range: TextSelection, mut tx: Transaction) -> Selection fails { CommandError } {
     let block = range.block
     let id = block.id()
     let start = range.start
     let end = range.end
-    let tx = Transaction.new()
-    let selection = match command.data {
+    match data {
+        .InsertNode(kind, label, attributes) => {
+            if start < end { tx.push(Step.delete_text(id, start, end)) }
+            tx.push(Step.insert_node(id, start, kind, label, attributes.clone()))
+            Selection.caret(Position.text(id, start + INLINE_OBJECT.len()))
+        }
+        .SetMark(name, attributes) => {
+            if start == end || coverage_of(range, { _ => true }).is_none() { fail .NothingToChange }
+            tx.push(Step.set_mark(id, start, end, name, attributes.clone()))
+            mark_selection(range)
+        }
+        .ClearMark(name) => {
+            if start == end || extension_coverage(range, name.as_name()) == .Inactive { fail .NothingToChange }
+            tx.push(Step.clear_mark(id, start, end, name))
+            mark_selection(range)
+        }
         .InsertText(text) => {
             if text.is_empty() { fail .NothingToChange }
             if start < end { tx.push(Step.delete_text(id, start, end)) }
@@ -95,7 +183,7 @@ priv fn build_command(command: Command, state: EditorState, registry: Registry) 
         }
         .DeleteSelection | .DeleteBackward | .DeleteForward => {
             if start == end {
-                match command.data {
+                match data {
                     .DeleteBackward => {
                         let .Some(prev) = (block.prev_cluster(start) ?? .None) else { fail .NothingToChange }
                         start = prev
@@ -115,13 +203,7 @@ priv fn build_command(command: Command, state: EditorState, registry: Registry) 
             let .Some(coverage) = coverage_of(range, { marks => marks.contains(mark) }) else { fail .NothingToChange }
             if coverage == .Active { tx.push(Step.remove_mark(id, start, end, mark)) }
             else { tx.push(Step.add_mark(id, start, end, mark)) }
-            let left = Position.text(id, start)
-            let right = Position.text(id, end)
-            if range.reversed { Selection { anchor: right, head: left } }
-            else { Selection { anchor: left, head: right } }
+            mark_selection(range)
         }
     }
-    tx.set_selection(.Some(move selection))
-    // Command hooks belong here, after construction and before either check or apply.
-    tx
 }

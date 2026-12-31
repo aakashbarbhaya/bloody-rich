@@ -67,7 +67,7 @@ assert mapping.map(bloodyrichtext.Position.text(id, 0), .After) == .Some(bloodyr
 assert inverse.len() == 2
 ```
 
-`check` is a dry run. Both calls edit a private working copy and validate any final selection against it. Only `apply` commits the result. A refusal leaves the original document, its ID index and its canonical bytes unchanged. `TransactionError.Step(i, cause)` counts from zero. `TransactionError.Selection(cause)` reports a bad final position after every step succeeded. Neither error includes document text. Pass the application's registry even for core steps, which use only the model rules.
+`check` is a dry run. Both calls edit a private working copy and validate any final selection against it. Only `apply` commits the result. A refusal leaves the original document, its ID index and its canonical bytes unchanged. `TransactionError.Step(i, cause)` counts from zero. `TransactionError.Selection(cause)` reports a bad final position after every step succeeded. Neither error includes document text. Pass the application's [registry](extensions.md#create-and-edit-registered-content) to both calls. Only the owner created or changed must satisfy its registered attribute rules.
 
 Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and exclude the end. Empty text, an empty range and a value equal to the old one are valid after the usual checks.
 
@@ -79,16 +79,21 @@ Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and 
 | `set_block_direction`, `set_block_language`, `set_block_extension` | Set a block override or extension. Pass `None` to clear it. | Restore the old value or absence. |
 | `set_language`, `set_extension` | Set or clear the document's own value. An explicit null is a value. | Restore the old value or absence. |
 | `insert_paragraph` | Insert an empty paragraph before the given top-level block or append with `None`. | Remove that paragraph. |
+| `insert_block` | Insert a registered leaf with an optional nonempty label and attributes before a top-level block or at the end. | Remove that leaf. |
+| `insert_node` | Insert an unmarked registered inline node at a scalar boundary. Map positions as for three inserted bytes. | Delete those three bytes. |
+| `set_mark`, `clear_mark` | Set a registered mark with replacement attributes or clear it on text only. Join adjacent runs whose full marks now agree. | Restore the old slice. |
+| `set_node_extension` | Set or clear an attribute of the registered inline node starting at the offset. | Restore the old value or absence. |
 | `remove_block` | Remove a top-level block of any kind and free every ID in its subtree. | Restore the whole subtree before its next sibling, or at the end. |
 
 The first applicable `StepError` wins.
 
-1. Resolve the target or insertion anchor in the current working copy. An absent ID gives `UnknownBlock`. A nested target gives `UnrecognizedBlock`. A top-level unrecognized block permits insertion before it and removal as a whole. Editing inside it gives `UnrecognizedBlock`.
-2. Insertion rejects an ID already present at any depth with `DuplicateId`. A range rejects a start past its end with `InvertedRange`.
-3. Check the sole offset, or the start followed by the end. Beyond the block gives `OffsetOutOfRange`. An interior byte gives `NotScalarBoundary`.
-4. Each step must fit the canonical byte limit. Exceeding it gives `DocumentTooLarge`, even if a later step would shrink the document.
+1. Resolve the target or insertion anchor. An absent ID gives `UnknownBlock`. A nested target gives `UnrecognizedBlock`. Atomic top-level blocks permit insertion before them and removal as a whole. Only registered ones allow changes to direction, language and extension attributes. Content edits still give `UnrecognizedBlock`.
+2. A named block kind, inline kind or mark must be registered in its category (`Unregistered`). A supplied label must be nonempty (`EmptyLabel`). Attribute names must be unique (`DuplicateAttribute`). Check each registered attribute in name order for required presence (`MissingAttribute`) and shape (`InvalidValue`). For blocks check the kind first, then rules for every block. A required block attribute prevents inserting an empty paragraph.
+3. A range starting past its end gives `InvertedRange`. Check the sole offset or the start followed by the end. Beyond the block gives `OffsetOutOfRange`. An interior byte gives `NotScalarBoundary`. A node setter needs the offset to find its owner, so it checks the offset and node start (`NotANode`) before registration and attributes.
+4. Inserting a block with an ID already in use at any depth gives `DuplicateId`.
+5. Each step must fit the canonical byte limit. Exceeding it gives `DocumentTooLarge`, even if a later step would shrink the document.
 
-`Applied.inverse` contains the inverse steps in reverse order. Private restoration steps carry the old slices or subtrees. Adjacent runs with identical marks join on restoration. Applying the inverse returns a new inverse for redo. An inverse used on a different document still checks the target, offsets, size and every restored ID. It restores saved content at those coordinates, so use it against the result it came from.
+`Applied.inverse` contains the inverse steps in reverse order. Private restoration steps carry the old slices or subtrees. Inverses skip registry checks so that even previously invalid or unregistered data can be restored. Adjacent runs with identical marks join on restoration. Applying the inverse returns a new inverse for redo. An inverse used on a different document still checks the target, offsets, size and every restored ID. It restores saved content at those coordinates, so use it against the result it came from.
 
 ## Mapping and editor state
 
@@ -124,7 +129,13 @@ Commands read a caret inside a cluster at its end and widen a nonempty range out
 | `delete_selection()` | Delete a nonempty range and leave the caret at its start. |
 | `delete_backward()`, `delete_forward()` | Delete a selected range as above. At a caret delete one preceding or following cluster and leave the caret at the deletion start. Refuse at the corresponding block edge. |
 | `toggle_mark(mark)` | Remove the mark when active throughout, otherwise add it throughout. Keep the widened range in its original direction. A caret or a range containing only nodes is refused. |
+| `set_mark(name, attributes)` | Set or replace a registered mark on selected text. Keep the widened range in its original direction. Refuse a caret or a range of nodes only. |
+| `clear_mark(name)` | Clear a registered mark and keep the widened range in its original direction. Refuse a caret or inactive coverage. |
+| `insert_node(kind, label, attributes)` | Replace the range with one registered node. Leave the caret just after it. |
+| `insert_block(id, kind, label, attributes)` | Insert a registered leaf after the selected top-level block, including an atomic block. Preserve the exact selection. |
 
-The first `CommandError` wins in this order. `NoSelection` means there is no selection. `SelectionSpansBlocks` means the ends name different blocks. `NotText` means an atomic block. `NothingToChange` covers the command-specific refusals above. `Refused` carries the transaction error. A refusal changes neither the document nor the selection.
+The first `CommandError` wins in this order. `NoSelection` means there is no selection. `SelectionSpansBlocks` means the ends name different blocks. `NotText` means an atomic block for a command that needs text. `NothingToChange` covers the command-specific refusals above. `Vetoed(name)` identifies the first [command hook](extensions.md#allow-or-veto-a-command) to refuse the request. `Refused` carries the transaction error. A refusal changes neither the document nor the selection.
 
 [EditorState.mark_coverage](../core/command/query.blood) uses the same widened range. It reports `Active` for all text marked, `Mixed` for some, and `Inactive` for none. It skips nodes. A caret reports the marks typing would take, preferring the run ending there and then the run starting there. With no adjacent text, no selection, only nodes, an atomic block or a selection across blocks, the answer is `Inactive`.
+
+`EditorState.extension_mark_coverage(name)` applies the same rules to a `Name` among the other marks. It works independently of registration and ignores differences in attributes. Passing `bold` or `italic` here always gives `Inactive`. Use `mark_coverage` for those two.

@@ -1,0 +1,65 @@
+namespace bloodyrichtext
+
+priv fn veto_p(state: EditorState, command: Command) -> CommandHook.Verdict {
+    if state.selection() is .Some(s) && s.anchor.block.as_str() == "p" { return .Veto }
+    .Allow
+}
+
+priv fn read_hook(state: EditorState, command: Command) -> CommandHook.Verdict {
+    let doc = state.document()
+    if command.id() == .InsertText && doc.block_count() == 2 && doc.to_plain_text() == "one\ntwo"
+        && state.selection() is .Some(s) && s.is_collapsed() && s.head.at == .Offset(1)
+        && state.mark_coverage(.Bold) == .Inactive { return .Allow }
+    .Veto
+}
+
+test "command hooks lend sorted registrations reject duplicates and veto only the selected block" {
+    let registry = editing_registry()?
+    let watch = ExtensionName.from_str("x.watch")?
+    let other = ExtensionName.from_str("x.other")?
+    let inspect = ExtensionName.from_str("x.inspect")?
+    registry.register_hook(CommandHook { name: watch.clone(), command: .InsertText, check: veto_p })?
+    registry.register_hook(CommandHook { name: inspect.clone(), command: .InsertText, check: read_hook })?
+    registry.register_hook(CommandHook { name: other.clone(), command: .DeleteSelection, check: { _, _ => .Veto } })?
+    assert registry.hooks().len() == 3
+    assert registry.hooks()[0].name == inspect && registry.hooks()[1].name == other && registry.hooks()[2].name == watch
+    assert registry.hook(watch.as_name()) is .Some(h) && h.command == .InsertText && h.name == watch
+    assert registry.hook(Name.from_str("x.s")?).is_none()
+    let before = registry.clone()
+    let duplicate = CommandHook { name: watch.clone(), command: .InsertNode, check: { _, _ => .Allow } }
+    assert (try registry.register_hook(move duplicate)).err() == .Some(.DuplicateHook)
+    assert same_registrations(registry, before)
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let input = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"one"}]},{"id":"q","kind":"paragraph","content":[{"text":"two"}]}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    let cmd = Command.insert_text("x")
+    state.select(.Some(span(p, 1, 1)))?
+    assert_unavailable(state, cmd, .Vetoed(watch.clone()), registry)
+    state.select(.Some(span(q, 1, 1)))?
+    assert_command_result(state, cmd, registry, input.replace("two", "txwo"), span(q, 2, 2))?
+    assert encode(state.document()) == input && same_registrations(registry, before)
+    state.select(.Some(span(q, 0, 0)))?
+    assert_unavailable(state, cmd, .Vetoed(inspect.clone()), registry)
+}
+
+test "command hooks take the first veto by name after selection refusals before the dry run" {
+    let first = ExtensionName.from_str("a.block")?
+    let last = ExtensionName.from_str("z.block")?
+    let p = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("abc")?)
+    let command = Command.set_mark(ExtensionName.from_str("missing.mark")?, [])
+    for reverse in [true, false] {
+        let registry = Registry.new()
+        let names = if reverse { [last.clone(), first.clone()] } else { [first.clone(), last.clone()] }
+        for name in names { registry.register_hook(CommandHook { name: name.clone(), command: .SetMark, check: { _, _ => .Veto } })? }
+        assert registry.hooks()[0].name == first && registry.hooks()[1].name == last
+        state.select(.None)?
+        assert_unavailable(state, command, .NoSelection, registry)
+        state.select(.Some(span(p, 0, 0)))?
+        assert_unavailable(state, command, .NothingToChange, registry)
+        state.select(.Some(span(p, 0, 1)))?
+        expect_unavailable(state, command, .Refused(.Step(0, .Unregistered)))
+        assert_unavailable(state, command, .Vetoed(first.clone()), registry)
+    }
+}

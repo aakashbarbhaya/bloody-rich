@@ -1,0 +1,129 @@
+namespace bloodyrichtext
+
+// Share validation's name order, presence and shape checks. A step reports
+// only the cause, never a path or the supplied value.
+priv fn check_attributes(specs: [AttributeSpec], attrs: Attributes) fails { StepError } {
+    validate_attributes(specs, attrs, [], .None, .None) catch {
+        violation => {
+            if violation.kind == .MissingAttribute { fail StepError.MissingAttribute }
+            fail StepError.InvalidValue
+        }
+    }
+}
+
+priv fn checked_attributes(specs: [AttributeSpec], attributes: [(ExtensionName, Value)]) -> Attributes fails { StepError } {
+    let attrs = Attributes {}
+    for (name, value) in attributes { attrs.opaque.push((name.name.clone(), value.clone())) }
+    attrs.opaque.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    for i in 1..attrs.opaque.len() {
+        if attrs.opaque[i - 1].0 == attrs.opaque[i].0 { fail .DuplicateAttribute }
+    }
+    check_attributes(specs, attrs)?
+    attrs
+}
+
+priv fn checked_label(label: Option<str>) -> str fails { StepError } {
+    let .Some(text) = label else { return "" }
+    if text.is_empty() { fail .EmptyLabel }
+    text.clone()
+}
+
+priv fn registered_leaf(registry: Registry, id: BlockId, kind: ExtensionName, label: Option<str>,
+    attributes: [(ExtensionName, Value)]) -> Block fails { StepError } {
+    let .Some(spec) = registry.block(kind.as_name()) else { fail .Unregistered }
+    let stored = checked_label(label)?
+    let attrs = checked_attributes(spec.attributes, attributes)?
+    let block = Block { id: id.clone(), kind: Block.Kind { name: kind.name.clone() },
+        label: move stored, attrs, content: [], encoded_len: 0 }
+    block.encoded_len = measure_block(block)
+    block
+}
+
+priv fn registered_node(registry: Registry, kind: ExtensionName, label: Option<str>,
+    attributes: [(ExtensionName, Value)]) -> Inline fails { StepError } {
+    let .Some(spec) = registry.inline(kind.as_name()) else { fail .Unregistered }
+    let stored = checked_label(label)?
+    let attrs = checked_attributes(spec.attributes, attributes)?
+    let marks = Marks {}
+    let encoded_len = node_bytes(kind.as_name(), stored, attrs, marks)
+    Inline { data: .Node(InlineNode { kind: kind.name.clone(), label: move stored, attrs, marks, encoded_len }) }
+}
+
+priv fn registered_mark(registry: Registry, name: ExtensionName,
+    attributes: Option<Vec<(ExtensionName, Value)>>) -> Option<OpaqueMark> fails { StepError } {
+    let .Some(spec) = registry.mark(name.as_name()) else { fail .Unregistered }
+    let .Some(entries) = attributes else { return .None }
+    let attrs = checked_attributes(spec.attributes, entries)?
+    let encoded_len = opaque_mark_bytes(name.as_name(), attrs)
+    .Some(OpaqueMark { name: name.name.clone(), attrs, encoded_len })
+}
+
+priv fn change_node(mut block: Block, mut total: u64, at: u64, name: ExtensionName,
+    value: Option<Value>, registry: Registry, inverse: bool, limit: u64) -> Option<Value> fails { StepError } {
+    // locate prefers the run ending at a shared boundary. Only its end
+    // can be the start of the following node.
+    let spot = locate(block, at) catch { e => fail step_error(e) }
+    let index = match spot {
+        .Gap(i) => i
+        .Run(i, offset) => {
+            let .Text(run) = block.content[i].view() else { fail .NotANode }
+            if offset != run.text.len() { fail .NotANode }
+            i + 1
+        }
+    }
+    if index >= block.content.len() { fail .NotANode }
+    let data = std.mem.replace(mut block.content[index].data, .Text(Run { text: "" }))
+    let .Node(node) = move data else { fail .NotANode }
+    let spec: Option<view InlineSpec> = if inverse { .None } else { registry.inline(node.kind) }
+    if !inverse && spec.is_none() { fail .Unregistered }
+    let old = previous_value(node.attrs, name)
+    let size = node.encoded_len
+    change_extension(mut node.attrs, mut node.encoded_len, false, name, value.clone(), std.u64.MAX) catch { e => fail step_error(e) }
+    if spec is .Some(rule) { check_attributes(rule.attributes, node.attrs)? }
+    resize_block(mut block, mut total, size, node.encoded_len, limit) catch { e => fail step_error(e) }
+    block.content[index].data = .Node(move node)
+    old
+}
+
+// Coalesce runs without the target mark first. Every surviving run in the
+// slice will have the same replacement, even when its attributes are large.
+priv fn change_marks(mut block: Block, mut total: u64, start: u64, end: u64, name: Name,
+    mark: Option<OpaqueMark>, limit: u64) -> Vec<Inline> fails { StepError } {
+    validate_span(block, start, end) catch { e => fail step_error(e) }
+    if start == end { return [] }
+    let items: Vec<Inline> = []
+    append_slice(mut items, block.content, start, end)
+    if items.view_of().all({ item => item.view() is .Node(_) }) { return items }
+    let changed: Vec<Inline> = []
+    for item in move items {
+        match move item.data {
+            .Node(node) => changed.push(Inline { data: .Node(move node) })
+            .Text(run) => {
+                let (i, found) = find_spec(run.marks.opaque) { m => m.name.cmp(name) }
+                if found is .Some(previous) {
+                    run.marks.opaque_len -= previous.encoded_len
+                    let _ = run.marks.opaque.try_remove(i)
+                }
+                append_run(mut changed, move run)
+            }
+        }
+    }
+    if mark is .Some(next) {
+        // Bound repeated copies before allocating them. Even after joining
+        // the two outside neighbours, each distinct run needs one mark.
+        let room = limit
+        for item in mut changed {
+            if item.view() is .Node(_) { continue }
+            if next.encoded_len > room { fail .DocumentTooLarge }
+            room -= next.encoded_len
+            let data = std.mem.replace(mut item.data, .Text(Run { text: "" }))
+            if move data is .Text(run) {
+                let i = run.marks.opaque.view_of().partition_point { m => m.name < name }
+                insert_spec(mut run.marks.opaque, i, next.clone())
+                run.marks.opaque_len += next.encoded_len
+                item.data = .Text(move run)
+            }
+        }
+    }
+    replace_slice(mut block, mut total, start, end, changed, limit) catch { e => fail step_error(e) }
+}
