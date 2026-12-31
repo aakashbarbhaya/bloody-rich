@@ -1,0 +1,120 @@
+namespace bloodyrichtext
+
+test "registry categories lend complete specs in name order" {
+    let registry = Registry.new()
+    let a = AttributeSpec { name: ExtensionName.from_str("a.x")?, shape: .Integer(-2, 2), required: true }
+    let z = AttributeSpec { name: ExtensionName.from_str("z.x")? }
+    for name in ["app.z", "app.a", "app.m"] {
+        let id = ExtensionName.from_str(name)?
+        registry.register_block(BlockSpec { kind: id.clone(), fallback_label: .Some(name.clone()),
+            allows_content: false, attributes: [z.clone(), a.clone()] })?
+        registry.register_inline(InlineSpec { kind: id.clone(), attributes: [z.clone(), a.clone()] })?
+        registry.register_mark(MarkSpec { name: id.clone(), attributes: [z.clone(), a.clone()] })?
+        registry.register_document_attribute(AttributeSpec { name: id.clone(), required: true })?
+        registry.register_block_attribute(AttributeSpec { name: move id, shape: .Null })?
+    }
+    assert registry.blocks().len() == 3 && registry.inlines().len() == 3 && registry.marks().len() == 3
+    assert registry.document_attributes().len() == 3 && registry.block_attributes().len() == 3
+    let names = ["app.a", "app.m", "app.z"]
+    for i in 0..names.len() {
+        let id = ExtensionName.from_str(names[i])?
+        let block = BlockSpec { kind: id.clone(), fallback_label: .Some(names[i].clone()),
+            allows_content: false, allows_children: true, attributes: [a.clone(), z.clone()] }
+        let node = InlineSpec { kind: id.clone(), fallback_label: .None, attributes: [a.clone(), z.clone()] }
+        let mark = MarkSpec { name: id.clone(), attributes: [a.clone(), z.clone()] }
+        let doc_attr = AttributeSpec { name: id.clone(), shape: .Any, required: true }
+        let block_attr = AttributeSpec { name: id.clone(), shape: .Null, required: false }
+        assert registry.blocks()[i] == block && registry.inlines()[i] == node && registry.marks()[i] == mark
+        assert registry.document_attributes()[i] == doc_attr && registry.block_attributes()[i] == block_attr
+        assert registry.block(id.as_name()) is .Some(b) && b == block
+        assert registry.inline(id.as_name()) is .Some(n) && n == node
+        assert registry.mark(id.as_name()) is .Some(m) && m == mark
+        assert registry.document_attribute(id.as_name()) is .Some(d) && d == doc_attr
+        assert registry.block_attribute(id.as_name()) is .Some(x) && x == block_attr
+    }
+    for name in ["a.x", "app.n", "z.x", "bold", "paragraph"] {
+        let id = Name.from_str(name)?
+        assert registry.block(id).is_none() && registry.inline(id).is_none() && registry.mark(id).is_none()
+        assert registry.document_attribute(id).is_none() && registry.block_attribute(id).is_none()
+    }
+    for name in ["bold", "paragraph"] {
+        assert (try ExtensionName.from_str(name)).err() == .Some(InvalidExtensionName {})
+    }
+}
+
+test "registry refusals are ordered and atomic for kinds and marks" {
+    let registry = Registry.new()
+    let id = ExtensionName.from_str("app.id")?
+    registry.register_block(BlockSpec { kind: id.clone() })?
+    registry.register_inline(InlineSpec { kind: id.clone() })?
+    registry.register_mark(MarkSpec { name: id.clone() })?
+    let before = registry.clone()
+    let fresh = ExtensionName.from_str("app.new")?
+    let a = AttributeSpec { name: ExtensionName.from_str("app.a")? }
+    let b = AttributeSpec { name: ExtensionName.from_str("app.b")?, shape: .Integer(3, 2) }
+    let cases: Vec<(ExtensionName, Option<str>, Vec<AttributeSpec>, RegistryError, RegistryError)> = [
+        (id.clone(), .None, [], .DuplicateBlock, .DuplicateInline),
+        (id.clone(), .Some(""), [], .DuplicateBlock, .DuplicateInline),
+        (fresh.clone(), .Some(""), [], .EmptyFallbackLabel, .EmptyFallbackLabel),
+        (fresh.clone(), .Some(""), [b.clone()], .EmptyFallbackLabel, .EmptyFallbackLabel),
+        (fresh.clone(), .None, [b.clone()], .InvalidRange, .InvalidRange),
+        (fresh.clone(), .None, [a.clone(), a.clone(), b.clone()], .InvalidRange, .InvalidRange),
+        (fresh.clone(), .None, [a.clone(), a.clone()], .DuplicateAttribute, .DuplicateAttribute)
+    ]
+    for (name, label, attrs, block_error, inline_error) in cases {
+        let block = BlockSpec { kind: name.clone(), fallback_label: label.clone(), attributes: attrs.clone() }
+        assert (try registry.register_block(move block)).err() == .Some(block_error)
+        assert registry == before
+        let node = InlineSpec { kind: name.clone(), fallback_label: label.clone(), attributes: attrs.clone() }
+        assert (try registry.register_inline(move node)).err() == .Some(inline_error)
+        assert registry == before
+    }
+    let marks: Vec<(ExtensionName, Vec<AttributeSpec>, RegistryError)> = [
+        (id.clone(), [], .DuplicateMark),
+        (id.clone(), [b.clone()], .DuplicateMark),
+        (fresh.clone(), [b.clone()], .InvalidRange),
+        (fresh.clone(), [a.clone(), a.clone(), b.clone()], .InvalidRange),
+        (fresh.clone(), [a.clone(), a.clone()], .DuplicateAttribute)
+    ]
+    for (name, attrs, error) in marks {
+        let mark = MarkSpec { name: name.clone(), attributes: attrs.clone() }
+        assert (try registry.register_mark(move mark)).err() == .Some(error)
+        assert registry == before
+    }
+}
+
+test "registry attribute range precedes duplicates and block collisions work in both orders" {
+    let registry = Registry.new()
+    let id = ExtensionName.from_str("app.id")?
+    let a = AttributeSpec { name: ExtensionName.from_str("app.a")?, shape: .Integer(1, 1) }
+    let b = AttributeSpec { name: ExtensionName.from_str("app.b")?, shape: .Integer(std.i64.MIN, std.i64.MAX) }
+    registry.register_document_attribute(a.clone())?
+    registry.register_block_attribute(a.clone())?
+    registry.register_block(BlockSpec { kind: id.clone(), attributes: [b.clone()] })?
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("a.first")? })?
+    registry.register_inline(InlineSpec { kind: id.clone(), attributes: [a.clone()] })?
+    registry.register_mark(MarkSpec { name: id.clone(), attributes: [a.clone()] })?
+    let before = registry.clone()
+    for attr in [a.clone(), b.clone(), AttributeSpec { name: id.clone() }] {
+        let invalid = AttributeSpec { name: attr.name.clone(), shape: .Integer(0, -1) }
+        assert (try registry.register_document_attribute(invalid.clone())).err() == .Some(.InvalidRange)
+        assert registry == before
+        assert (try registry.register_block_attribute(move invalid)).err() == .Some(.InvalidRange)
+        assert registry == before
+    }
+    assert (try registry.register_document_attribute(a.clone())).err() == .Some(.DuplicateAttribute)
+    assert registry == before
+    assert (try registry.register_block_attribute(a.clone())).err() == .Some(.DuplicateAttribute)
+    assert registry == before
+    assert (try registry.register_block_attribute(b.clone())).err() == .Some(.DuplicateAttribute)
+    assert registry == before
+    let fresh = ExtensionName.from_str("z.last")?
+    let invalid = AttributeSpec { name: id.clone(), shape: .Integer(1, 0) }
+    let conflict = BlockSpec { kind: fresh.clone(), attributes: [a.clone(), move invalid] }
+    assert (try registry.register_block(move conflict)).err() == .Some(.InvalidRange)
+    assert registry == before
+    let collision = BlockSpec { kind: fresh.clone(), attributes: [b.clone(), a.clone()] }
+    assert (try registry.register_block(move collision)).err() == .Some(.DuplicateAttribute)
+    assert registry == before
+    registry.register_block(BlockSpec { kind: move fresh, attributes: [move b] })?
+}

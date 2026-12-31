@@ -1,0 +1,63 @@
+namespace bloodyrichtext
+
+test "registry labels prefer stored text and preserve the plain text line rules" {
+    let registry = Registry.new()
+    let id = ExtensionName.from_str("app.item")?
+    let bare = ExtensionName.from_str("app.bare")?
+    registry.register_block(BlockSpec { kind: id.clone(), fallback_label: .Some("Card") })?
+    registry.register_inline(InlineSpec { kind: move id, fallback_label: .Some("Chip") })?
+    registry.register_block(BlockSpec { kind: bare.clone() })?
+    registry.register_inline(InlineSpec { kind: move bare })?
+    let input = with_blocks(r#"{"id":"0","kind":"paragraph"},
+        {"id":"1","kind":"app.item","label":"Title"},
+        {"id":"2","kind":"app.item"},
+        {"id":"3","kind":"app.bare"},
+        {"id":"4","kind":"other"},
+        {"id":"5","kind":"paragraph","content":[{"kind":"app.item","label":"Zoë"},{"kind":"app.item"},{"kind":"app.bare"},{"kind":"other"},{"kind":"x","label":"!"}]},
+        {"id":"6","kind":"app.item","label":"ignored","content":[{"text":"six"}]},
+        {"id":"7","kind":"app.item","children":[{"id":"7a","kind":"app.item"}]},
+        {"id":"8","kind":"app.item","label":"ignored","children":[{"id":"8a","kind":"paragraph"}]},
+        {"id":"9","kind":"app.item","content":[{"text":"nine "},{"kind":"app.item"}],"children":[{"id":"9a","kind":"other","label":"end"}]},
+        {"id":"10","kind":"app.item","label":"ignored","content":[{"text":"ten"}],"children":[{"id":"10a","kind":"paragraph"}]}"#)
+    let doc = checked_decode(input)?
+    let empty = Registry.new()
+    let blocks = doc.blocks()
+    let labels = ["paragraph", "Title", "Card", "app.bare", "other"]
+    for i in 0..labels.len() {
+        assert registry.block_fallback_label(blocks[i]) == labels[i]
+        assert empty.block_fallback_label(blocks[i]) == blocks[i].fallback_label()
+    }
+    let nodes = blocks[5].content()
+    let chips = ["Zoë", "Chip", "app.bare", "other", "!"]
+    for i in 0..chips.len() {
+        let .Node(node) = nodes[i].view() else { fail NotFound {} }
+        assert registry.inline_fallback_label(node) == chips[i]
+        assert empty.inline_fallback_label(node) == node.fallback_label()
+    }
+    assert registry.plain_text(doc) == "\nTitle\nCard\napp.bare\nother\nZoëChipapp.bareother!\nsix\nCard\n\nnine Chip\nend\nten\n"
+    assert doc.to_plain_text() == "\nTitle\napp.item\napp.bare\nother\nZoëapp.itemapp.bareother!\nsix\napp.item\n\nnine app.item\nend\nten\n"
+    assert empty.plain_text(doc) == doc.to_plain_text()
+    assert registry.plain_text(Document.new()) == ""
+}
+
+test "registry validation is independent of JSON presentation and cannot change canonical bytes" {
+    let canonical = r#"{"format":"bloodyrich","version":1,"attrs":{"x.a":null},"blocks":[{"id":"a","kind":"x.box","attrs":{"a.a":null,"x.z":null},"content":[{"kind":"x.node","label":"é","marks":[{"kind":"x.z","attrs":{"x.a":1}}]}]}]}"#
+    let reordered = r#"{"blocks":[{"content":[{"marks":[{"attrs":{"x.a":1},"kind":"x.z"}],"label":"é","kind":"x.node"}],"attrs":{"x.z":null,"a.a":null},"kind":"x.box","id":"a"}],"version":1,"attrs":{"x.a":null},"format":"bloodyrich"}"#
+    let escaped = r#"{"version":1,"format":"bloodyrich","attrs":{"x\u002ea":null},"blocks":[{"kind":"\u0078.box","id":"a","content":[{"label":"\u00e9","kind":"x.n\u006fde","marks":[{"kind":"x.\u007A","attrs":{"\u0078.a":1}}]}],"attrs":{"a.a":null,"x.z":null}}]}"#
+    let original = checked_decode(canonical)?
+    assert encode(original) == canonical
+    let registry = ordered_rules()?
+    let expected = Registry.Violation { kind: .InvalidValue, block: [0], element: .Some(0),
+        mark: .Some(ExtensionName.from_str("x.z")?), attribute: .Some(ExtensionName.from_str("x.a")?) }
+    for input in [canonical.clone(), reordered, escaped] {
+        let doc = checked_decode(input)?
+        assert doc == original
+        Registry.new().validate(doc)?
+        assert (try registry.validate(doc)).err() == .Some(expected.clone())
+        let saved = encode(doc)
+        assert saved == canonical
+        let reopened = checked_decode(saved)?
+        assert (try registry.validate(reopened)).err() == .Some(expected.clone())
+        assert encode(reopened) == canonical
+    }
+}

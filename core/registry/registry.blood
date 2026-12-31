@@ -1,0 +1,179 @@
+namespace bloodyrichtext
+
+/// What a registered attribute's value must be. Integer bounds are inclusive.
+@derive(Copy, Eq, Show)
+pub enum ValueShape { Any, Null, Boolean, Integer(i64, i64), String, List, Map }
+
+/// An attribute is optional unless required, even when its shape is Null.
+@derive(Eq)
+pub struct AttributeSpec {
+    pub name: ExtensionName
+    pub shape: ValueShape = .Any
+    pub required: bool = false
+}
+
+/// Rules for one block kind. A stored label is always allowed.
+@derive(Eq)
+pub struct BlockSpec {
+    pub kind: ExtensionName
+    pub fallback_label: Option<str> = .None
+    pub allows_content: bool = true
+    pub allows_children: bool = true
+    pub attributes: Vec<AttributeSpec> = []
+}
+
+/// Rules and an optional label for one inline node kind.
+@derive(Eq)
+pub struct InlineSpec {
+    pub kind: ExtensionName
+    pub fallback_label: Option<str> = .None
+    pub attributes: Vec<AttributeSpec> = []
+}
+
+/// Rules for a mark on a text run or inline node.
+@derive(Eq)
+pub struct MarkSpec {
+    pub name: ExtensionName
+    pub attributes: Vec<AttributeSpec> = []
+}
+
+/// A refused registration leaves the registry unchanged.
+@derive(Copy, Eq, Show)
+pub enum RegistryError {
+    DuplicateBlock
+    DuplicateInline
+    DuplicateMark
+    DuplicateAttribute
+    EmptyFallbackLabel
+    InvalidRange
+}
+
+/// Application-owned extension rules, independent of any document.
+@derive(Eq)
+pub struct Registry {
+    priv blocks: Vec<BlockSpec> = []
+    priv inlines: Vec<InlineSpec> = []
+    priv marks: Vec<MarkSpec> = []
+    priv document_attributes: Vec<AttributeSpec> = []
+    priv block_attributes: Vec<AttributeSpec> = []
+}
+
+/// Start with no registered names.
+pub fn Registry.new() -> Registry { Registry {} }
+
+// A single binary search gives either the registered spec or its insertion point.
+priv fn find_spec<T>(specs: Vec<T>, compare: T -> Ordering) -> (u64, Option<view T>) from { specs } {
+    let i = specs.view_of().partition_point { spec => compare(spec) is .Less }
+    if i < specs.len() && compare(specs[i]) is .Equal { return (i, .Some(specs[i])) }
+    (i, .None)
+}
+
+priv fn find_attribute(specs: Vec<AttributeSpec>, name: Name) -> (u64, Option<view AttributeSpec>) from { specs } {
+    find_spec(specs) { spec => spec.name.as_name().cmp(name) }
+}
+
+priv fn check_range(spec: AttributeSpec) fails { RegistryError } {
+    if spec.shape is .Integer(low, high) && low > high { fail .InvalidRange }
+}
+
+priv fn prepare_attributes(mut specs: Vec<AttributeSpec>) fails { RegistryError } {
+    for spec in specs { check_range(spec)? }
+    specs.sort_unstable_by { a, b => a.name.cmp(b.name) }
+    for i in 1..specs.len() {
+        if specs[i - 1].name == specs[i].name { fail .DuplicateAttribute }
+    }
+}
+
+// find_spec returns an index in 0..=len and no registration writes before this call.
+priv fn insert_spec<T>(mut specs: Vec<T>, i: u64, move spec: T) {
+    let inserted = try specs.insert(i, move spec)
+    assert inserted.is_ok()
+}
+
+/// Register one block kind. Its attributes must be distinct from those of every block.
+pub fn Registry.register_block(mut registry: Registry, move spec: BlockSpec) fails { RegistryError } {
+    let (i, found) = find_spec(registry.blocks) { item => item.kind.cmp(spec.kind) }
+    if found.is_some() { fail .DuplicateBlock }
+    if spec.fallback_label is .Some(label) && label.is_empty() { fail .EmptyFallbackLabel }
+    prepare_attributes(mut spec.attributes)?
+    for attr in spec.attributes {
+        if registry.block_attribute(attr.name.as_name()).is_some() { fail .DuplicateAttribute }
+    }
+    insert_spec(mut registry.blocks, i, move spec)
+}
+
+/// Register one inline kind independently of block kinds.
+pub fn Registry.register_inline(mut registry: Registry, move spec: InlineSpec) fails { RegistryError } {
+    let (i, found) = find_spec(registry.inlines) { item => item.kind.cmp(spec.kind) }
+    if found.is_some() { fail .DuplicateInline }
+    if spec.fallback_label is .Some(label) && label.is_empty() { fail .EmptyFallbackLabel }
+    prepare_attributes(mut spec.attributes)?
+    insert_spec(mut registry.inlines, i, move spec)
+}
+
+/// Register one mark for both forms of inline content.
+pub fn Registry.register_mark(mut registry: Registry, move spec: MarkSpec) fails { RegistryError } {
+    let (i, found) = find_spec(registry.marks) { item => item.name.cmp(spec.name) }
+    if found.is_some() { fail .DuplicateMark }
+    prepare_attributes(mut spec.attributes)?
+    insert_spec(mut registry.marks, i, move spec)
+}
+
+/// Register an attribute of the document itself.
+pub fn Registry.register_document_attribute(mut registry: Registry, move spec: AttributeSpec) fails { RegistryError } {
+    check_range(spec)?
+    let (i, found) = find_attribute(registry.document_attributes, spec.name.as_name())
+    if found.is_some() { fail .DuplicateAttribute }
+    insert_spec(mut registry.document_attributes, i, move spec)
+}
+
+/// Register an attribute of every block, including paragraphs and unregistered kinds.
+pub fn Registry.register_block_attribute(mut registry: Registry, move spec: AttributeSpec) fails { RegistryError } {
+    check_range(spec)?
+    let (i, found) = find_attribute(registry.block_attributes, spec.name.as_name())
+    if found.is_some() { fail .DuplicateAttribute }
+    for block in registry.blocks {
+        if find_attribute(block.attributes, spec.name.as_name()).1.is_some() { fail .DuplicateAttribute }
+    }
+    insert_spec(mut registry.block_attributes, i, move spec)
+}
+
+/// Lend the rules for a registered block kind.
+pub fn Registry.block(registry: Registry, kind: Name) -> Option<view BlockSpec> from { registry } {
+    find_spec(registry.blocks, { spec => spec.kind.as_name().cmp(kind) }).1
+}
+
+/// Lend the rules for a registered inline node kind.
+pub fn Registry.inline(registry: Registry, kind: Name) -> Option<view InlineSpec> from { registry } {
+    find_spec(registry.inlines, { spec => spec.kind.as_name().cmp(kind) }).1
+}
+
+/// Lend the rules for a registered mark.
+pub fn Registry.mark(registry: Registry, name: Name) -> Option<view MarkSpec> from { registry } {
+    find_spec(registry.marks, { spec => spec.name.as_name().cmp(name) }).1
+}
+
+/// Lend the rule for a document attribute.
+pub fn Registry.document_attribute(registry: Registry, name: Name) -> Option<view AttributeSpec> from { registry } {
+    find_attribute(registry.document_attributes, name).1
+}
+
+/// Lend the rule for an attribute registered for every block.
+pub fn Registry.block_attribute(registry: Registry, name: Name) -> Option<view AttributeSpec> from { registry } {
+    find_attribute(registry.block_attributes, name).1
+}
+
+/// Registered block kinds in ascending name order.
+pub fn Registry.blocks(registry: Registry) -> [BlockSpec] { registry.blocks.view_of() }
+
+/// Registered inline node kinds in ascending name order.
+pub fn Registry.inlines(registry: Registry) -> [InlineSpec] { registry.inlines.view_of() }
+
+/// Registered marks in ascending name order.
+pub fn Registry.marks(registry: Registry) -> [MarkSpec] { registry.marks.view_of() }
+
+/// Document attributes in ascending name order.
+pub fn Registry.document_attributes(registry: Registry) -> [AttributeSpec] { registry.document_attributes.view_of() }
+
+/// Attributes of every block in ascending name order.
+pub fn Registry.block_attributes(registry: Registry) -> [AttributeSpec] { registry.block_attributes.view_of() }

@@ -2,6 +2,8 @@
 
 This format stores the content, formatting and block identities needed to reopen and edit a document across devices. Version 1 is unreleased. Its vocabulary may grow until the first public release.
 
+The format never depends on an [extension registry](extensions.md). A registry can check a loaded document and supply fallback labels for display. Its rules and labels never change which bytes the reader accepts or the canonical bytes the writer saves.
+
 ## Envelope
 
 A document is one UTF-8 JSON object. Only `attrs` is optional.

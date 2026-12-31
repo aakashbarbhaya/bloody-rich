@@ -99,43 +99,14 @@ pub fn Block.children(block: Block) -> [Block] { block.children.view_of() }
 
 pub fn Block.content(block: Block) -> [Inline] { block.content.view_of() }
 
-priv fn append_text(mut out: str, block: Block, plain: bool) {
-    for item in block.content {
-        match item.view() {
-            .Text(run) => out.push(run.text)
-            .Node(node) => {
-                if plain { out.push(node.fallback_label()) }
-                else { out.push(INLINE_OBJECT) }
-            }
-        }
-    }
-}
-
 /// The offset space for edits. Each inline node occupies one INLINE_OBJECT.
 pub fn Block.to_text(block: Block) -> str {
     let out = ""
-    append_text(mut out, block, false)
-    out
-}
-
-// Track emitted lines separately because the first one can be empty.
-priv fn append_lines(mut out: str, mut started: bool, blocks: [Block]) {
-    for block in blocks {
-        if !block.content.is_empty() || block.children.is_empty() {
-            if started { out.push("\n") }
-            started = true
-            if block.content.is_empty() && !block.kind.is_recognized() {
-                out.push(block.fallback_label())
-            } else { append_text(mut out, block, true) }
+    for item in block.content {
+        match item.view() {
+            .Text(run) => out.push(run.text)
+            .Node(_) => out.push(INLINE_OBJECT)
         }
-        append_lines(mut out, mut started, block.children())
     }
-}
-
-/// Depth first, with one LF between contributions. Empty paragraphs count.
-pub fn Document.to_plain_text(doc: Document) -> str {
-    let out = ""
-    let started = false
-    append_lines(mut out, mut started, doc.blocks())
     out
 }

@@ -203,3 +203,30 @@ test "public reads lend nodes and both forms of opaque mark" {
     assert_reads(doc)
     assert doc.to_plain_text() == "clockZoëhi"
 }
+
+test "registry reads preserve the registry, document and canonical bytes" {
+    let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"app.x"},{"id":"b","kind":"paragraph","content":[{"kind":"app.x","marks":["app.x"]}]}"#))?
+    let id = ExtensionName.from_str("app.x")?
+    let registry = Registry.new()
+    registry.register_block(BlockSpec { kind: id.clone(), fallback_label: .Some("Block") })?
+    registry.register_inline(InlineSpec { kind: id.clone(), fallback_label: .Some("Node") })?
+    registry.register_mark(MarkSpec { name: id.clone() })?
+    registry.register_document_attribute(AttributeSpec { name: id.clone() })?
+    registry.register_block_attribute(AttributeSpec { name: id.clone(), shape: .Null })?
+
+    let before = registry.clone()
+    let original = doc.clone()
+    let bytes = encode(doc)
+    let name = id.as_name()
+    assert Registry.block(registry, name) is .Some(b) && b == Registry.blocks(registry)[0]
+    assert Registry.inline(registry, name) is .Some(n) && n == Registry.inlines(registry)[0]
+    assert Registry.mark(registry, name) is .Some(m) && m == Registry.marks(registry)[0]
+    assert Registry.document_attribute(registry, name) is .Some(d) && d == Registry.document_attributes(registry)[0]
+    assert Registry.block_attribute(registry, name) is .Some(a) && a == Registry.block_attributes(registry)[0]
+    Registry.validate(registry, doc)?
+    assert Registry.block_fallback_label(registry, doc.blocks()[0]) == "Block"
+    let .Node(node) = doc.blocks()[1].content()[0].view() else { fail NotFound {} }
+    assert Registry.inline_fallback_label(registry, node) == "Node"
+    assert Registry.plain_text(registry, doc) == "Block\nNode"
+    assert registry == before && doc == original && encode(doc) == bytes
+}

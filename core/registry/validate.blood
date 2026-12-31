@@ -1,0 +1,94 @@
+namespace bloodyrichtext
+
+/// Where a document breaks a registered rule. Indexes are zero-based. An empty
+/// block path denotes the document. Only registered names can appear here.
+@derive(Eq)
+pub struct Registry.Violation {
+    pub kind: Registry.Violation.Kind
+    pub block: Vec<u64>
+    pub element: Option<u64>
+    pub mark: Option<ExtensionName>
+    pub attribute: Option<ExtensionName>
+}
+
+/// A forbidden part of a block, an absent required attribute or a value of the wrong shape.
+@derive(Copy, Eq, Show)
+pub enum Registry.Violation.Kind { UnexpectedContent, UnexpectedChildren, MissingAttribute, InvalidValue }
+
+priv fn matches_shape(shape: ValueShape, value: Value) -> bool {
+    match shape {
+        .Any => true
+        .Null => value.view() is .Null
+        .Boolean => value.view() is .Bool(_)
+        .Integer(low, high) => value.view() is .Integer(n) && low <= n && n <= high
+        .String => value.view() is .String(_)
+        .List => value.view() is .List(_)
+        .Map => value.view() is .Map(_)
+    }
+}
+
+priv fn validate_attributes(specs: [AttributeSpec], attrs: Attributes, path: Vec<u64>,
+    element: Option<u64>, mark: Option<view MarkSpec>) fails { Registry.Violation } {
+    for spec in specs {
+        let kind: Registry.Violation.Kind = if lookup_opaque(attrs, spec.name.as_name()) is .Some(value) {
+            if matches_shape(spec.shape, value) { continue }
+            .InvalidValue
+        } else {
+            if !spec.required { continue }
+            .MissingAttribute
+        }
+        fail Registry.Violation {
+            kind, block: path.clone(), element,
+            mark: if mark is .Some(m) { .Some(m.name.clone()) } else { .None },
+            attribute: .Some(spec.name.clone())
+        }
+    }
+}
+
+priv fn validate_content(registry: Registry, content: [Inline], path: Vec<u64>) fails { Registry.Violation } {
+    for i in 0..content.len() {
+        let marks = match content[i].view() {
+            .Text(run) => run.marks()
+            .Node(node) => {
+                if registry.inline(node.kind()) is .Some(spec) {
+                    validate_attributes(spec.attributes, node.attrs, path, .Some(i), .None)?
+                }
+                node.marks()
+            }
+        }
+        for mark in marks.opaque() {
+            if registry.mark(mark.name()) is .Some(spec) {
+                validate_attributes(spec.attributes, mark.attrs, path, .Some(i), .Some(spec))?
+            }
+        }
+    }
+}
+
+priv fn validate_blocks(registry: Registry, blocks: [Block], mut path: Vec<u64>) fails { Registry.Violation } {
+    let depth = path.len()
+    for i in 0..blocks.len() {
+        path.push(i)
+        let block = blocks[i]
+        if registry.block(block.kind().name()) is .Some(spec) {
+            if !spec.allows_content && !block.content().is_empty() {
+                fail Registry.Violation { kind: .UnexpectedContent, block: path.clone(), element: .None, mark: .None, attribute: .None }
+            }
+            if !spec.allows_children && !block.children().is_empty() {
+                fail Registry.Violation { kind: .UnexpectedChildren, block: path.clone(), element: .None, mark: .None, attribute: .None }
+            }
+            validate_attributes(spec.attributes, block.attrs, path, .None, .None)?
+        }
+        validate_attributes(registry.block_attributes(), block.attrs, path, .None, .None)?
+        validate_content(registry, block.content(), path)?
+        validate_blocks(registry, block.children(), mut path)?
+        path.truncate(depth)
+    }
+}
+
+/// Check only registered rules, document attributes first, then blocks in
+/// preorder. Report the first violation without changing either value.
+pub fn Registry.validate(registry: Registry, doc: Document) fails { Registry.Violation } {
+    let path: Vec<u64> = []
+    validate_attributes(registry.document_attributes(), doc.attrs, path, .None, .None)?
+    validate_blocks(registry, doc.blocks(), mut path)?
+}

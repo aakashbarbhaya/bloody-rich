@@ -1,0 +1,195 @@
+namespace bloodyrichtext
+
+priv fn expect_violation(registry: Registry, input: str, kind: Registry.Violation.Kind,
+    move block: Vec<u64>, element: Option<u64>, mark: str, attribute: str)
+    needs { std.r#test.Asserts } fails { DecodeError, InvalidExtensionName } {
+    let doc = checked_decode(input)?
+    let expected = Registry.Violation {
+        kind, block: move block, element,
+        mark: if mark.is_empty() { .None } else { .Some(ExtensionName.from_str(mark)?) },
+        attribute: if attribute.is_empty() { .None } else { .Some(ExtensionName.from_str(attribute)?) }
+    }
+    assert (try registry.validate(doc)).err() == .Some(expected)
+}
+
+// Both placements have a preceding valid sibling. The inner parent also has
+// a preceding sibling, so a path cannot be a depth or a preorder counter.
+priv fn expect_at_depths(registry: Registry, block: str, kind: Registry.Violation.Kind,
+    element: Option<u64>, mark: str, attribute: str)
+    needs { std.r#test.Asserts } fails { DecodeError, InvalidExtensionName } {
+    let prior = r#"{"id":"p","kind":"paragraph","attrs":{"app.all":null}}"#
+    expect_violation(registry, with_blocks("$prior,$block"), kind, [1], element, mark, attribute)?
+    let outer = r#"{"id":"o","kind":"group","attrs":{"app.all":null},"children":[{"id":"s","kind":"leaf","attrs":{"app.all":null}},{"id":"i","kind":"group","attrs":{"app.all":null},"children":["#
+    expect_violation(registry, with_blocks("$prior,$outer$block]}]}"), kind, [1, 1, 0], element, mark, attribute)?
+}
+
+test "registry locates forbidden content and children at either depth" {
+    let registry = Registry.new()
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("app.leaf")?, allows_content: false, allows_children: false })?
+    registry.validate(checked_decode(with_blocks(r#"{"id":"b","kind":"app.leaf","label":"ok"}"#))?)?
+    let cases: Vec<(str, Registry.Violation.Kind)> = [
+        (r#"{"id":"b","kind":"app.leaf","content":[{"text":"secret"}]}"#, .UnexpectedContent),
+        (r#"{"id":"b","kind":"app.leaf","content":[{"kind":"app.x"}]}"#, .UnexpectedContent),
+        (r#"{"id":"b","kind":"app.leaf","children":[{"id":"c","kind":"paragraph"}]}"#, .UnexpectedChildren)
+    ]
+    for (block, kind) in cases { expect_at_depths(registry, block, kind, .None, "", "")? }
+    for allows in [true, false] {
+        let other = Registry.new()
+        other.register_block(BlockSpec { kind: ExtensionName.from_str("app.leaf")?, allows_content: allows, allows_children: !allows })?
+        let both = with_blocks(r#"{"id":"b","kind":"app.leaf","content":[{"text":"x"}],"children":[{"id":"c","kind":"paragraph"}]}"#)
+        expect_violation(other, both, if allows { .UnexpectedChildren } else { .UnexpectedContent }, [0], .None, "", "")?
+    }
+}
+
+test "registry locates missing and invalid values on every owner at either depth" {
+    let registry = Registry.new()
+    let rule = AttributeSpec { name: ExtensionName.from_str("app.a")?, shape: .Null, required: true }
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("app.card")?, attributes: [rule.clone()] })?
+    registry.register_inline(InlineSpec { kind: ExtensionName.from_str("app.node")?, attributes: [rule.clone()] })?
+    registry.register_mark(MarkSpec { name: ExtensionName.from_str("app.mark")?, attributes: [rule.clone()] })?
+    let all = Registry.new()
+    all.register_block_attribute(AttributeSpec { name: ExtensionName.from_str("app.all")?, shape: .Null, required: true })?
+    let document = Registry.new()
+    document.register_document_attribute(move rule)?
+    for missing in [true, false] {
+        let kind: Registry.Violation.Kind = if missing { .MissingAttribute } else { .InvalidValue }
+        let attrs = if missing { "" } else { r#","attrs":{"app.a":"private"}"# }
+        let input = "{\"format\":\"bloodyrich\",\"version\":1$attrs,\"blocks\":[]}"
+        expect_violation(document, input, kind, [], .None, "", "app.a")?
+        let card = "{\"id\":\"b\",\"kind\":\"app.card\"$attrs}"
+        expect_at_depths(registry, card, kind, .None, "", "app.a")?
+        let mark = if missing { r#""app.mark""# } else { "{\"kind\":\"app.mark\"$attrs}" }
+        let items: Vec<(str, str)> = [
+            ("{\"kind\":\"app.node\"$attrs}", ""),
+            ("{\"kind\":\"symbol\",\"marks\":[$mark]}", "app.mark"),
+            ("{\"text\":\"hi\",\"marks\":[$mark]}", "app.mark")
+        ]
+        for owner in ["paragraph", "app.card", "other"] {
+            let prefix = "{\"id\":\"b\",\"kind\":\"$owner\""
+            let common = if missing { "" } else { r#","attrs":{"app.all":false}"# }
+            expect_at_depths(all, "$prefix$common}", kind, .None, "", "app.all")?
+            for (item, name) in items {
+                let block = "$prefix,\"attrs\":{\"app.a\":null},\"content\":[{\"kind\":\"x\"},$item]}"
+                expect_at_depths(registry, block, kind, .Some(1), name, "app.a")?
+            }
+        }
+    }
+}
+
+test "registry shapes cover all value kinds and both inclusive bounds" {
+    let values = ["null", "false", "-1", "\"\"", "[1]", "{\"key\":null}"]
+    let shapes: Vec<ValueShape> = [.Any, .Null, .Boolean, .Integer(-2, 3), .String, .List, .Map]
+    for i in 0..shapes.len() {
+        let registry = Registry.new()
+        registry.register_document_attribute(AttributeSpec { name: ExtensionName.from_str("app.data")?, shape: shapes[i] })?
+        registry.validate(Document.new())?
+        for j in 0..values.len() {
+            let input = with_value(values[j], false)
+            if i == 0 || i == j + 1 { registry.validate(checked_decode(input)?)? }
+            else { expect_violation(registry, input, .InvalidValue, [], .None, "", "app.data")? }
+        }
+    }
+    let ranges: Vec<(ValueShape, str, bool)> = [
+        (.Integer(-2, 3), "-3", false), (.Integer(-2, 3), "-2", true),
+        (.Integer(-2, 3), "3", true), (.Integer(-2, 3), "4", false),
+        (.Integer(0, 0), "0", true), (.Integer(0, 0), "1", false),
+        (.Integer(std.i64.MIN, std.i64.MAX), "-9007199254740991", true),
+        (.Integer(std.i64.MIN, std.i64.MAX), "9007199254740991", true)
+    ]
+    for (shape, value, valid) in ranges {
+        let registry = Registry.new()
+        registry.register_document_attribute(AttributeSpec { name: ExtensionName.from_str("app.data")?, shape })?
+        let input = with_value(value, false)
+        if valid { registry.validate(checked_decode(input)?)? }
+        else { expect_violation(registry, input, .InvalidValue, [], .None, "", "app.data")? }
+    }
+}
+
+priv fn ordered_rules() -> Registry fails { InvalidExtensionName, RegistryError } {
+    let registry = Registry.new()
+    let attrs: Vec<AttributeSpec> = []
+    for suffix in ["z", "a"] {
+        let attr = AttributeSpec { name: ExtensionName.from_str("x.$suffix")?, shape: .Null }
+        registry.register_document_attribute(attr.clone())?
+        registry.register_block_attribute(AttributeSpec { name: ExtensionName.from_str("a.$suffix")?, shape: .Null })?
+        attrs.push(move attr)
+    }
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("x.leaf")?, allows_content: false,
+        allows_children: false, attributes: attrs.clone() })?
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("x.box")?, attributes: attrs.clone() })?
+    registry.register_inline(InlineSpec { kind: ExtensionName.from_str("x.node")?, attributes: attrs.clone() })?
+    for mark in ["x.z", "x.a"] {
+        registry.register_mark(MarkSpec { name: ExtensionName.from_str(mark)?, attributes: attrs.clone() })?
+    }
+    registry
+}
+
+test "registry first violation follows owner, element, name and tree order" {
+    let registry = ordered_rules()?
+    let doc = r#"{"blocks":[{"id":"b","kind":"x.leaf","content":[{"text":"x"}]}],"attrs":{"x.z":1},"version":1,"format":"bloodyrich"}"#
+    expect_violation(registry, doc, .InvalidValue, [], .None, "", "x.z")?
+    expect_violation(registry, with_attrs(r#"{"x.z":1,"x.a":2}"#, false), .InvalidValue, [], .None, "", "x.a")?
+    let both = with_blocks(r#"{"id":"b","kind":"x.leaf","children":[{"id":"c","kind":"p"}],"content":[{"text":"x"}]}"#)
+    expect_violation(registry, both, .UnexpectedContent, [0], .None, "", "")?
+    let children = with_blocks(r#"{"id":"b","kind":"x.leaf","attrs":{"x.a":0},"children":[{"id":"c","kind":"p"}]}"#)
+    expect_violation(registry, children, .UnexpectedChildren, [0], .None, "", "")?
+    let cases: Vec<(str, Option<u64>, str, str)> = [
+        (r#"{"id":"b","kind":"x.box","attrs":{"x.z":1,"x.a":2}}"#, .None, "", "x.a"),
+        (r#"{"id":"b","kind":"x.box","attrs":{"a.a":1,"x.z":2}}"#, .None, "", "x.z"),
+        (r#"{"id":"b","kind":"x.box","attrs":{"a.z":1,"a.a":2}}"#, .None, "", "a.a"),
+        (r#"{"id":"b","kind":"paragraph","attrs":{"a.z":1},"content":[{"kind":"x.node","attrs":{"x.a":2}}]}"#, .None, "", "a.z"),
+        (r#"{"id":"b","kind":"x.box","content":[{"kind":"x.node","attrs":{"x.z":1,"x.a":2}}]}"#, .Some(0), "", "x.a"),
+        (r#"{"id":"b","kind":"x.box","content":[{"kind":"x.node","attrs":{"x.z":1},"marks":[{"kind":"x.a","attrs":{"x.a":2}}]}]}"#, .Some(0), "", "x.z"),
+        (r#"{"id":"b","kind":"x.box","content":[{"text":"x","marks":[{"kind":"x.z","attrs":{"x.z":1,"x.a":2}}]}]}"#, .Some(0), "x.z", "x.a"),
+        (r#"{"id":"b","kind":"x.box","content":[{"text":"x","marks":[{"kind":"x.a","attrs":{"x.z":1}},{"kind":"x.z","attrs":{"x.a":2}}]}]}"#, .Some(0), "x.a", "x.z"),
+        (r#"{"id":"b","kind":"x.box","content":[{"text":"x","marks":[{"kind":"x.z","attrs":{"x.z":1}}]},{"kind":"x.node","attrs":{"x.a":2}}]}"#, .Some(0), "x.z", "x.z"),
+        (r#"{"id":"b","kind":"x.box","children":[{"id":"c","kind":"x.leaf","content":[{"text":"y"}]}],"content":[{"kind":"n","marks":[{"kind":"x.z","attrs":{"x.z":1}}]}]}"#, .Some(0), "x.z", "x.z")
+    ]
+    for (block, element, mark, attr) in cases {
+        expect_violation(registry, with_blocks(block), .InvalidValue, [0], element, mark, attr)?
+    }
+    let siblings = r#"{"id":"c","kind":"paragraph","attrs":{"a.z":2}},{"id":"d","kind":"x.box","attrs":{"x.a":1}}"#
+    expect_violation(registry, with_blocks(siblings), .InvalidValue, [0], .None, "", "a.z")?
+    expect_violation(registry, with_blocks(wrap_tree(siblings, 1, false)), .InvalidValue, [0, 0], .None, "", "a.z")?
+    let branch = wrap_tree(r#"{"id":"c","kind":"paragraph","attrs":{"a.z":1}}"#, 1, false)
+    expect_violation(registry, with_blocks("$branch,{\"id\":\"d\",\"kind\":\"x.box\",\"attrs\":{\"x.a\":1}}"), .InvalidValue, [0, 0], .None, "", "a.z")?
+}
+
+test "registry ignores unrelated names beside core and registered content" {
+    let input = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en","other.d":1,"x.a":null},"blocks":[
+        {"id":"b","kind":"x.box","label":"title","attrs":{"dir":"rtl","lang":"ar","other.b":false,"x.z":null,"a.a":null},
+         "content":[{"kind":"x.node","attrs":{"lang":true,"other.n":[],"x.a":null},
+                     "marks":["bold","italic",{"kind":"other.m","attrs":{"x.a":1}},{"kind":"x.a","attrs":{"other.a":1,"x.z":null}}]},
+                    {"text":"hi","marks":["bold","unknown","x.z"]},{"kind":"other.node","attrs":{"x.a":"free"}}],
+         "children":[{"id":"c","kind":"other.block","attrs":{"x.a":1,"a.z":null}},{"id":"p","kind":"paragraph","attrs":{"dir":"ltr","a.a":null}}]}]}"#
+    let doc = checked_decode(input)?
+    ordered_rules()?.validate(doc)?
+    Registry.new().validate(doc)?
+}
+
+test "registry checks each attribute for presence and shape before the next name" {
+    let registry = Registry.new()
+    let z = AttributeSpec { name: ExtensionName.from_str("z.last")?, shape: .Boolean, required: true }
+    let a = AttributeSpec { name: ExtensionName.from_str("a.first")?, shape: .Boolean, required: true }
+    registry.register_document_attribute(move z)?
+    registry.register_document_attribute(move a)?
+    expect_violation(registry, with_attrs(r#"{"z.last":1}"#, false), .MissingAttribute, [], .None, "", "a.first")?
+    expect_violation(registry, with_attrs(r#"{"a.first":1}"#, false), .InvalidValue, [], .None, "", "a.first")?
+    registry.validate(checked_decode(with_attrs(r#"{"a.first":false,"z.last":true}"#, false))?)?
+}
+
+test "registry violation owns long registered names at the maximum block depth" {
+    let mark = "app.very-long-mark-name-beyond-inline-storage"
+    let attr = "app.very-long-attribute-name-beyond-inline-storage"
+    let actual = {
+        let registry = Registry.new()
+        let rule = AttributeSpec { name: ExtensionName.from_str(attr)?, required: true }
+        registry.register_mark(MarkSpec { name: ExtensionName.from_str(mark)?, attributes: [move rule] })?
+        let leaf = "{\"id\":\"p\",\"kind\":\"paragraph\",\"content\":[{\"text\":\"private\",\"marks\":[\"$mark\"]}]}"
+        let doc = checked_decode(with_blocks(wrap_tree(leaf, 31, true)))?
+        (try registry.validate(doc)).err()
+    }
+    let expected = Registry.Violation { kind: .MissingAttribute, block: Vec.filled(32, 0), element: .Some(0),
+        mark: .Some(ExtensionName.from_str(mark)?), attribute: .Some(ExtensionName.from_str(attr)?) }
+    assert actual == .Some(expected)
+}

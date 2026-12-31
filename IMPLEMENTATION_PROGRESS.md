@@ -116,8 +116,8 @@ Acceptance criteria for pending items are the requirement text. They are refined
 | P1-06 | Unknown content preservation (parent of P1-06a and P1-06b) | P1-04 | Completed | See P1-06a and P1-06b |
 | P1-06a | Unrecognized block kinds and attributes, child blocks and the block depth limit | P1-05 | Completed | `a847856` |
 | P1-06b | Inline nodes, marks that carry values and unrecognized inline content | P1-06a | Completed | `39cee5f` |
-| P1-07 | Version and migration handling | P1-06 | In Progress (implemented, verification pending) | |
-| P1-08 | Extension registry | P1-06, P1-07 | In Progress (command hooks and creation with P2-02) | |
+| P1-07 | Version and migration handling | P1-06 | In Progress (implemented, verification pending) | `6785c9a` |
+| P1-08 | Extension registry | P1-06, P1-07 | In Progress (implemented, verification pending; command hooks and creation with P2-02) | |
 
 ### Playground
 
@@ -271,7 +271,7 @@ The chunk in progress is P1-07 and P1-08, worked under rule 13: both are designe
 | Stage | State |
 | --- | --- |
 | A. Design: baseline, architectural review, probes, decisions, criteria, briefs | Done on 2026-12-31 |
-| B. Implementation: P1-07, then P1-08, fast checks only, one local commit each | P1-07 implemented and committed locally (160 tests, check, lint); P1-08 pending |
+| B. Implementation: P1-07, then P1-08, fast checks only, one local commit each | Done: P1-07 committed locally as `6785c9a` (160 tests), P1-08 on top (177 tests); `blood test`, `check` and `lint` clean after each |
 | C. Testing, once: playground part, release tests, proofs, implementer's sweep, 300-second fuzz campaign, full review | Pending |
 | D. Remediation and re-review by delta | Pending |
 | E. Record, commit, push | Pending |

@@ -1,0 +1,200 @@
+namespace bloodyrichtext
+
+// The model keeps a small list of accepted requests and searches it linearly.
+// Kinds and marks have one rule, or two copies of it to provoke a refusal.
+@derive(Copy, Eq)
+priv enum Category { Block, Inline, Mark, DocumentAttribute, BlockAttribute }
+
+priv struct Registration {
+    category: Category
+    id: ExtensionName
+    attr: AttributeSpec
+    repeat: bool
+    label: Option<str>
+    content: bool
+    children: bool
+}
+
+priv fn draw_registration(mut t: std.Tape) -> Registration fails { InvalidExtensionName } {
+    let categories: Vec<Category> = [.Block, .Inline, .Mark, .DocumentAttribute, .BlockAttribute]
+    let category = categories[t.pick(5)]
+    let names = ["a.b", "app.data", "app.n"]
+    let id = match category {
+        .Block => if t.bool() { "app.poll" } else { "app.user" }
+        .Inline => if t.bool() { "app.user" } else { "app.poll" }
+        .Mark => if t.bool() { "m.link" } else { "app.poll" }
+        .DocumentAttribute | .BlockAttribute => names[t.pick(3)].clone()
+    }
+    let name = if category is .Block | .Inline | .Mark { names[t.pick(3)].clone() } else { id.clone() }
+    let shapes: Vec<ValueShape> = [.Any, .Null, .Boolean, .Integer(2, 6), .String, .List, .Map, .Integer(1, 0)]
+    let attr = AttributeSpec { name: ExtensionName.from_str(name)?, shape: shapes[t.pick(8)], required: t.pick(4) == 0 }
+    let labels: Vec<Option<str>> = [.None, .Some("title"), .Some("other"), .Some("")]
+    Registration {
+        category, id: ExtensionName.from_str(id)?, attr, repeat: t.pick(6) == 0,
+        label: labels[t.pick(4)].clone(), content: t.bool(), children: t.bool()
+    }
+}
+
+priv fn model_error(model: [Registration], next: Registration) -> Option<RegistryError> {
+    let duplicate = false
+    for prior in model {
+        if prior.id == next.id && prior.category == next.category {
+            match next.category {
+                .Block => return .Some(.DuplicateBlock)
+                .Inline => return .Some(.DuplicateInline)
+                .Mark => return .Some(.DuplicateMark)
+                .DocumentAttribute | .BlockAttribute => duplicate = true
+            }
+        }
+        if prior.attr.name == next.attr.name {
+            if prior.category == .Block && next.category == .BlockAttribute { duplicate = true }
+            if prior.category == .BlockAttribute && next.category == .Block { duplicate = true }
+        }
+    }
+    if next.category is .Block | .Inline {
+        if next.label == .Some("") { return .Some(.EmptyFallbackLabel) }
+    }
+    if next.attr.shape == .Integer(1, 0) { return .Some(.InvalidRange) }
+    if next.repeat && (next.category is .Block | .Inline | .Mark) { duplicate = true }
+    if duplicate { return .Some(.DuplicateAttribute) }
+    .None
+}
+
+priv fn register_request(mut registry: Registry, request: Registration) fails { RegistryError } {
+    let attrs: Vec<AttributeSpec> = [request.attr.clone()]
+    if request.repeat { attrs.push(request.attr.clone()) }
+    match request.category {
+        .Block => registry.register_block(BlockSpec {
+            kind: request.id.clone(), attributes: move attrs, fallback_label: request.label.clone(),
+            allows_content: request.content, allows_children: request.children
+        })?
+        .Inline => registry.register_inline(InlineSpec {
+            kind: request.id.clone(), attributes: move attrs, fallback_label: request.label.clone()
+        })?
+        .Mark => registry.register_mark(MarkSpec { name: request.id.clone(), attributes: move attrs })?
+        .DocumentAttribute => registry.register_document_attribute(request.attr.clone())?
+        .BlockAttribute => registry.register_block_attribute(request.attr.clone())?
+    }
+}
+
+priv fn assert_members(registry: Registry, model: [Registration]) needs { std.r#test.Asserts } {
+    let size = registry.blocks().len() + registry.inlines().len() + registry.marks().len()
+    assert size + registry.document_attributes().len() + registry.block_attributes().len() == model.len()
+    for item in model {
+        let key = item.id.as_name()
+        match item.category {
+            .Block => assert registry.block(key) is .Some(b) && b.kind == item.id && b.attributes[0] == item.attr
+            .Inline => assert registry.inline(key) is .Some(n) && n.kind == item.id && n.attributes[0] == item.attr
+            .Mark => assert registry.mark(key) is .Some(m) && m.name == item.id && m.attributes[0] == item.attr
+            .DocumentAttribute => assert registry.document_attribute(key) is .Some(a) && a == item.attr
+            .BlockAttribute => assert registry.block_attribute(key) is .Some(a) && a == item.attr
+        }
+    }
+}
+
+// Read the independently parsed JSON, including plain marks with no attrs.
+// Only one integer interval can be accepted from draw_registration.
+priv fn model_fault(owner: std.json.DocNode, rule: AttributeSpec) -> Option<Registry.Violation.Kind> {
+    if owner.get("attrs") is .Some(attrs) && attrs.get(rule.name.as_str()) is .Some(value) {
+        let valid = match rule.shape {
+            .Any => true
+            .Null => value.is_null()
+            .Boolean => value.is_bool()
+            .Integer(_, _) => value.as_i64() is .Some(n) && n > 1 && n < 7
+            .String => value.is_str()
+            .List => value.is_array()
+            .Map => value.is_object()
+        }
+        if !valid { return .Some(.InvalidValue) }
+    } else if rule.required { return .Some(.MissingAttribute) }
+    .None
+}
+
+priv fn model_rules(model: [Registration], category: Category, owner: std.json.DocNode,
+    path: Vec<u64>, element: Option<u64>) fails { Registry.Violation } {
+    // The model is sorted by id once after all the random requests.
+    for rule in model {
+        if rule.category != category { continue }
+        if category is .Block | .Inline | .Mark {
+            let name = if owner.get("kind") is .Some(k) { k.as_str() } else { owner.as_str() }
+            if name != .Some(rule.id.as_str().to_owned()) { continue }
+        }
+        if category == .Block {
+            let bad_content = owner.get("content").is_some() && !rule.content
+            let bad_children = owner.get("children").is_some() && !rule.children
+            if bad_content || bad_children {
+                fail Registry.Violation { kind: if bad_content { .UnexpectedContent } else { .UnexpectedChildren },
+                    block: path.clone(), element: .None, mark: .None, attribute: .None }
+            }
+        }
+        if model_fault(owner, rule.attr) is .Some(kind) {
+            fail Registry.Violation { kind, block: path.clone(), element,
+                mark: if category == .Mark { .Some(rule.id.clone()) } else { .None },
+                attribute: .Some(rule.attr.name.clone()) }
+        }
+    }
+}
+
+priv fn model_tree(model: [Registration], blocks: std.json.DocNode, path: Vec<u64>) fails { Registry.Violation } {
+    for i in 0..blocks.len() {
+        let .Some(block) = blocks.at(i) else { continue }
+        let here = path.clone()
+        here.push(i)
+        model_rules(model, .Block, block, here, .None)?
+        model_rules(model, .BlockAttribute, block, here, .None)?
+        if block.get("content") is .Some(items) {
+            for j in 0..items.len() {
+                let .Some(item) = items.at(j) else { continue }
+                model_rules(model, .Inline, item, here, .Some(j))?
+                if item.get("marks") is .Some(marks) {
+                    for k in 0..marks.len() {
+                        if marks.at(k) is .Some(mark) { model_rules(model, .Mark, mark, here, .Some(j))? }
+                    }
+                }
+            }
+        }
+        if block.get("children") is .Some(children) { model_tree(model, children, here)? }
+    }
+}
+
+priv fn model_validate(model: [Registration], root: std.json.DocNode) fails { Registry.Violation } {
+    model_rules(model, .DocumentAttribute, root, [], .None)?
+    if root.get("blocks") is .Some(blocks) { model_tree(model, blocks, [])? }
+}
+
+test "registry random registrations and validation agree with a JSON oracle" (seed: u64, mut t: std.Tape) {
+    let registry = Registry.new()
+    let model: Vec<Registration> = []
+    for _ in 0..16 {
+        let request = draw_registration(mut t)?
+        let before = registry.clone()
+        let expected = model_error(model, request)
+        assert (try register_request(mut registry, request)).err() == expected
+        if expected.is_none() { model.push(move request) }
+        else { assert registry == before }
+        assert_members(registry, model)
+    }
+    model.sort_by { a, b => a.id.cmp(b.id) }
+    let before = registry.clone()
+    // Give some of draw_tree's undotted fields extension names, retaining
+    // canonical key order and the mark position between bold and underline.
+    let input = draw_tree(mut t).replace("\"dir\":{", "\"app.data\":{")
+        .replace("\"align\":", "\"app.data\":").replace("\"z\":", "\"app.n\":")
+        .replace("\"dir\":null", "\"a.b\":null").replace("\"lang\":", "\"app.data\":")
+        .replace("\"kind\":\"link\"", "\"kind\":\"m.link\"")
+    let parsed = std.json.Doc.parse(input)?
+    let expected = (try model_validate(model, parsed.root())).err()
+    let original = checked_decode(input)?
+    let saved = encode(original)
+    assert saved == input
+    let shuffled = rewrite_json(mut t, parsed.root(), false)?
+    let escaped = rewrite_json(mut t, parsed.root(), true)?
+    for presentation in [input.clone(), shuffled, escaped, saved.clone()] {
+        let doc = checked_decode(presentation)?
+        assert doc == original && encode(doc) == saved
+        assert (try registry.validate(doc)).err() == expected
+        assert Registry.new().plain_text(doc) == doc.to_plain_text()
+        assert_valid(doc)
+        assert doc == original && encode(doc) == saved && registry == before
+    }
+}

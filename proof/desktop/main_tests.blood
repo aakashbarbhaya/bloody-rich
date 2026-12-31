@@ -129,3 +129,42 @@ test "inline views lend across the package boundary" {
     let moved = move loaded.document
     assert loaded.source_version == 1 && moved == doc
 }
+
+priv fn poll_registry() -> bloodyrichtext.Registry
+    fails { bloodyrichtext.InvalidExtensionName, bloodyrichtext.RegistryError } {
+    let registry = bloodyrichtext.Registry.new()
+    let votes = bloodyrichtext.AttributeSpec {
+        name: bloodyrichtext.ExtensionName.from_str("app.votes")?,
+        shape: .Integer(0, 100), required: true
+    }
+    let poll = bloodyrichtext.BlockSpec {
+        kind: bloodyrichtext.ExtensionName.from_str("app.poll")?,
+        fallback_label: .Some("Poll"), attributes: [move votes]
+    }
+    registry.register_block(move poll)?
+    registry
+}
+
+priv fn validated_label(registry: bloodyrichtext.Registry, doc: bloodyrichtext.Document)
+    -> view str from { registry, doc } fails { bloodyrichtext.Registry.Violation, NotFound } {
+    registry.validate(doc)?
+    let blocks = doc.blocks()
+    if blocks.is_empty() { fail NotFound {} }
+    registry.block_fallback_label(blocks[0])
+}
+
+priv fn registered_block(registry: bloodyrichtext.Registry, kind: bloodyrichtext.Name)
+    -> Option<view bloodyrichtext.BlockSpec> from { registry } {
+    registry.block(kind)
+}
+
+test "registry specs and fallback labels lend across the package boundary" {
+    let registry = poll_registry()?
+    let doc = bloodyrichtext.decode(r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"app.poll","attrs":{"app.votes":5}}]}"#)?
+    assert validated_label(registry, doc)? == "Poll"
+    let .Some(spec) = registered_block(registry, doc.blocks()[0].kind().name()) else { fail NotFound {} }
+    assert spec.allows_content && spec.allows_children && spec.attributes[0].required
+    assert spec.attributes[0].shape == .Integer(0, 100)
+    let bad = bloodyrichtext.decode(r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"app.poll"}]}"#)?
+    assert (try registry.validate(bad)).err() is .Some(v) && v.kind == .MissingAttribute
+}

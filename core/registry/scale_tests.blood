@@ -1,0 +1,55 @@
+namespace bloodyrichtext
+
+// Cycle through all 1,000 kinds. Each lookup must find the right label and
+// check a present required attribute before validation reaches the end.
+priv fn scale_registry(nodes: bool) -> Registry fails { InvalidExtensionName, RegistryError } {
+    let registry = Registry.new()
+    for i in 0..1000 {
+        let kind = ExtensionName.from_str("app.${1000 + i}")?
+        let attr = AttributeSpec { name: ExtensionName.from_str("app.n")?, shape: .Integer(i.to_i64(), i.to_i64()), required: true }
+        if nodes { registry.register_inline(InlineSpec { kind, fallback_label: .Some("n$i"), attributes: [move attr] })? }
+        else { registry.register_block(BlockSpec { kind, fallback_label: .Some("b$i"), attributes: [move attr] })? }
+    }
+    registry
+}
+
+test "registry validates and labels up to 100000 inline nodes against 1000 kinds" {
+    let registry = scale_registry(true)?
+    assert registry.inlines().len() == 1000
+    for count in [25000u64, 50000, 100000] {
+        let nodes = ""
+        let expected = ""
+        for i in 0..count {
+            let n = i % 1000
+            if i > 0 { nodes.push(",") }
+            nodes.push("{\"kind\":\"app.${1000 + n}\",\"attrs\":{\"app.n\":$n}}")
+            expected.push("n$n")
+        }
+        let doc = checked_decode(with_runs(nodes))?
+        assert doc.blocks()[0].content().len() == count
+        registry.validate(doc)?
+        assert registry.plain_text(doc) == expected
+    }
+}
+
+test "registry validates and labels up to 10000 blocks against 1000 kinds" {
+    let registry = scale_registry(false)?
+    assert registry.blocks().len() == 1000
+    for count in [2500u64, 5000, 10000] {
+        let blocks = ""
+        let expected = ""
+        for i in 0..count {
+            let n = i % 1000
+            if i > 0 {
+                blocks.push(",")
+                expected.push("\n")
+            }
+            blocks.push("{\"id\":\"$i\",\"kind\":\"app.${1000 + n}\",\"attrs\":{\"app.n\":$n}}")
+            expected.push("b$n")
+        }
+        let doc = checked_decode(with_blocks(blocks))?
+        assert doc.block_count() == count
+        registry.validate(doc)?
+        assert registry.plain_text(doc) == expected
+    }
+}

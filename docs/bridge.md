@@ -2,6 +2,8 @@
 
 Proof ABI **1** is unstable until Phase 4 (ADR-017, ADR-018). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
 
+No [extension registry](extensions.md) call crosses proof ABI 1.
+
 ## Run from the workspace root
 
 Use Blood 0.0.26. The runner builds offline under `dist/proof/<target>/` once the toolchain is installed, applies the [fixture edits](../proof/fixture/README.md) and checks the exact output bytes. A mismatch exits nonzero.

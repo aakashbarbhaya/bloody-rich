@@ -1,0 +1,53 @@
+namespace bloodyrichtext
+
+/// Lend the stored label, the registered fallback or the block kind's name, in that order.
+pub fn Registry.block_fallback_label(registry: Registry, block: Block) -> view str from { registry, block } {
+    if block.label() is .Some(label) { return label }
+    let kind = block.kind().name()
+    if registry.block(kind) is .Some(spec) && spec.fallback_label is .Some(label) { return label }
+    kind.as_str()
+}
+
+/// Lend the stored label, the registered fallback or the inline kind's name, in that order.
+pub fn Registry.inline_fallback_label(registry: Registry, node: InlineNode) -> view str from { registry, node } {
+    if node.label() is .Some(label) { return label }
+    if registry.inline(node.kind()) is .Some(spec) && spec.fallback_label is .Some(label) { return label }
+    node.kind().as_str()
+}
+
+/// Depth first, with one LF between contributions. Empty paragraphs count.
+pub fn Document.to_plain_text(doc: Document) -> str { plain_text(doc, .None) }
+
+/// The same lines as Document.to_plain_text, using registered fallback labels.
+pub fn Registry.plain_text(registry: Registry, doc: Document) -> str { plain_text(doc, .Some(registry)) }
+
+priv fn plain_text(doc: Document, registry: Option<view Registry>) -> str {
+    let out = ""
+    let started = false
+    append_lines(mut out, mut started, doc.blocks(), registry)
+    out
+}
+
+// Track emitted lines separately because the first one can be empty.
+priv fn append_lines(mut out: str, mut started: bool, blocks: [Block], registry: Option<view Registry>) {
+    for block in blocks {
+        if !block.content().is_empty() || block.children().is_empty() {
+            if started { out.push("\n") }
+            started = true
+            if block.content().is_empty() && !block.kind().is_recognized() {
+                if registry is .Some(r) { out.push(r.block_fallback_label(block)) }
+                else { out.push(block.fallback_label()) }
+            }
+            for item in block.content() {
+                match item.view() {
+                    .Text(run) => out.push(run.text())
+                    .Node(node) => {
+                        if registry is .Some(r) { out.push(r.inline_fallback_label(node)) }
+                        else { out.push(node.fallback_label()) }
+                    }
+                }
+            }
+        }
+        append_lines(mut out, mut started, block.children(), registry)
+    }
+}
