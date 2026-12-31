@@ -2,6 +2,7 @@ namespace bloodyrichtext
 
 test "select all scale skips taken IDs deletes all paragraphs and restores every byte" {
     let times: Vec<(u64, u64)> = []
+    let replay: Vec<u64> = []
     let creation: Vec<u64> = []
     let first = BlockId.from_str("b-0")?
     let registry = Registry.new()
@@ -13,6 +14,7 @@ test "select all scale skips taken IDs deletes all paragraphs and restores every
         let expected = Selection { anchor: Position.text(first, 0), head: Position.text(last, 2) }
         let create = std.u64.MAX
         let delete = std.u64.MAX
+        let redo = std.u64.MAX
         let undo = std.u64.MAX
         for _ in 0..3 {
             let input = doc.clone()
@@ -30,16 +32,25 @@ test "select all scale skips taken IDs deletes all paragraphs and restores every
             assert encode(state.document()) == with_blocks(BLANK)
             assert state.selection() is .Some(s) && s == span(first, 0, 0)
             let middle = std.perf.now_ns()
-            let _ = state.apply(result.inverse, registry)?
+            assert state.undo(registry)?.is_some()
             undo = std.num.min(undo, std.perf.now_ns() - middle)
             assert_state_valid(state)
             assert state.document() == doc && encode(state.document()) == bytes
             assert state.selection() is .Some(s) && s == expected
             assert state.next_block_id() == id
+            let end = std.perf.now_ns()
+            assert state.redo(registry)?.is_some()
+            redo = std.num.min(redo, std.perf.now_ns() - end)
+            assert_state_valid(state)
+            assert encode(state.document()) == with_blocks(BLANK)
+            assert state.selection() is .Some(s) && s == span(first, 0, 0)
+            assert state.undo_depth() == 1 && state.redo_depth() == 0
         }
         times.push((delete, undo))
         creation.push(create)
+        replay.push(redo)
     }
     check_paragraph_growth(times)
+    for elapsed in replay { assert elapsed > 0 && elapsed < 10 * replay[0] }
     for elapsed in creation { assert elapsed > 0 && elapsed < 10 * creation[0] }
 }

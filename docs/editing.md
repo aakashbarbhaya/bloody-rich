@@ -150,7 +150,54 @@ The [ID source](../core/edit/ids.blood) belongs to the state. It starts with pre
 
 `state.seed_block_ids(prefix)` restarts the search at zero with a host-supplied prefix. Use distinct prefixes for different devices. The prefix must be 1 to 43 ASCII letters, digits, underscores or hyphens. This leaves room for a hyphen and all 20 digits of the counter. A bad prefix gives `InvalidBlockId` and leaves the state unchanged. Registered block insertion still takes a caller-supplied ID.
 
-`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `composition()` and `next_block_id()`.
+`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `composition()`, `next_block_id()`, both history depths and the limits.
+
+## Undo and redo
+
+A new state starts with empty [history](../core/edit/history.blood). Each successful `state.apply`, `state.run` or `state.commit_composition` with at least one step records one undo entry or joins an open group. A new edit clears redo. Applying `Applied.inverse` by hand through `state.apply` counts as an ordinary new edit. A refusal changes nothing. A transaction with no steps, including Backspace when it only selects an object, leaves both stacks in place.
+
+`state.undo(registry)` restores the document and selection before the first edit in the entry. `state.redo(registry)` restores them after the last edit. Both restore the original anchor and head, including their direction or the absence of a selection, wherever the caret moved in between. They return `Some(mapping)` for positions carried through the change and `None` on an empty stack. The block ID counter stays advanced. Use `can_undo()` and `can_redo()` to enable controls and `undo_depth()` and `redo_depth()` to count entries.
+
+While composing, both controls are disabled and both operations fail with `HistoryError.Composing`, even on empty stacks. Provisional updates and cancellation never enter history. If a stored transaction fails, `HistoryError.Refused(cause)` reports a core defect. Both stacks are cleared and the document and selection stay intact.
+
+```blood
+state.clear_history()
+let _ = state.run(bloodyrichtext.Command.insert_text("!"), registry)?
+let _ = state.run(bloodyrichtext.Command.insert_text("?"), registry)?
+assert state.undo_depth() == 1
+assert state.undo(registry)?.is_some()
+assert state.document().to_plain_text() == "ab"
+assert state.can_redo()
+assert state.redo(registry)?.is_some()
+assert state.document().to_plain_text() == "ab!?"
+assert state.undo(registry)?.is_some()
+```
+
+### Grouping keys
+
+Typing one grapheme cluster at a text caret joins consecutive typing at the caret the last key left. A committed composition of one cluster follows the same rule. White space belongs to the preceding word. A non-space cluster after white space starts a new entry. The first scalar of each cluster determines white space. Backspace and Delete each group successive deletions of one cluster or inline node in the same direction. A change of direction starts another entry.
+
+For example, start just before `!`. Type `h`, `e`, `y`, two spaces, `y`, `o`, `u`. Press Backspace three times, then Delete once. The bar below marks the caret. Undo walks up the table and redo walks down it.
+
+| Entry | Result |
+| --- | --- |
+| Start | <code>│!</code> |
+| First word and spaces | <code>hey&nbsp;&nbsp;│!</code> |
+| Second word | <code>hey&nbsp;&nbsp;you│!</code> |
+| Three Backspaces | <code>hey&nbsp;&nbsp;│!</code> |
+| Delete | <code>hey&nbsp;&nbsp;│</code> |
+
+All other edits stand alone, including a break, split, join, block removal, range replacement, mark, several clusters, input with a line terminator and every direct `apply`. Undo, redo and an actual selection change through `select`, `move_selection`, `select_all` or a zero-step transaction close a group. Call `state.close_history_group()` on a pause, blur or save. The core has no clock.
+
+### Limits and reset
+
+`state.history_limits()` returns the current `HistoryLimits`. The default is 100 entries and 33,554,432 bytes (twice the document limit) across both stacks together. `state.set_history_limits(limits)` trims immediately. Zero for either field disables history.
+
+Count 64 bytes per entry, 64 per stored step and the content held by that step. Text and each run in a restored slice contribute their UTF-8 text bytes. An inline node, a block (including a saved join shell) or an attribute value contributes its canonical encoded length. An absent value contributes zero. These weights are independent of the platform. Moving an entry between stacks can change its weight because the inverse holds different content.
+
+Whenever either bound is exceeded, drop the oldest undo entry first. Once undo is empty, drop the redo entry farthest from the present, the one that would be redone last. Even the newest entry is discarded if it alone exceeds the bound.
+
+`state.clear_history()` forgets both stacks and closes the group. `state.replace_document(move document)` returns the old document and starts the new one without a selection, composition or history. It keeps the limits and the block ID prefix and finds a free ID in the new document.
 
 ## Selection and movement
 
@@ -176,7 +223,7 @@ Pass a `Motion` with `unit`, `way` and optional `extend` to `state.moved_selecti
 
 ### Select all and delete everything
 
-`state.select_all()` sets the anchor to the first position and the head to the last. It returns true only if the selection changed. Like movement, it changes only the selection. In one empty paragraph the result is a caret at 0, so `delete_selection()` gives `NothingToChange`.
+`state.select_all()` sets the anchor to the first position and the head to the last. It returns true only if the selection changed. Like movement, a changed selection closes the current history group. In one empty paragraph the result is a caret at 0, so `delete_selection()` gives `NothingToChange`.
 
 Deleting everything leaves a caret at 0 in one empty paragraph. Keep the first block when it takes text, otherwise the last if it takes text. A surviving paragraph keeps its ID and attributes. With two atomic ends, use a fresh paragraph even if there were paragraphs between them. A new one saves as `{"id":"b-0","kind":"paragraph"}` with its assigned ID. There is no content or placeholder text. The host can draw a placeholder.
 

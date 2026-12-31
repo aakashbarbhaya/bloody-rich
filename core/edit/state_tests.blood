@@ -8,8 +8,20 @@ priv fn same_content(a: EditorState, b: EditorState) -> bool {
     a.document == b.document && a.selection == b.selection
 }
 
+priv fn same_stack(a: HistoryStack, b: HistoryStack) -> bool {
+    if a.weight != b.weight || a.entries.len() != b.entries.len() { return false }
+    for i in 0..a.entries.len() {
+        let .Some(left) = a.entries.get(i) else { return false }
+        let .Some(right) = b.entries.get(i) else { return false }
+        if left != right { return false }
+    }
+    true
+}
+
 priv fn same_state(a: EditorState, b: EditorState) -> bool {
-    same_content(a, b) && a.ids == b.ids && a.composition == b.composition
+    same_content(a, b) && a.ids == b.ids && a.composition == b.composition &&
+        a.history.group == b.history.group && a.history.limits == b.history.limits &&
+        same_stack(a.history.undo, b.history.undo) && same_stack(a.history.redo, b.history.redo)
 }
 
 priv fn assert_state_valid(state: EditorState) needs { std.r#test.Asserts } {
@@ -66,9 +78,10 @@ test "selection validation and state mapping preserve order and restore the prev
     let _ = state.apply(explicit.inverse, registry)?
     assert_state_valid(state)
     assert same_content(state, before)
+    let restored = state.clone()
     let invalid = single_step(Step.delete_text(p, 0, 2))
     assert (try state.apply(invalid, registry)).err() == .Some(.Step(0, .NotScalarBoundary))
-    assert same_state(state, before)
+    assert same_state(state, restored)
     state.select(.None)?
     assert state.selection().is_none()
     let only = Transaction.new()

@@ -322,6 +322,9 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     assert Command.clear_mark(lang).id() == .ClearMark
     assert Command.insert_node(lang, .None, []).id() == .InsertNode
     assert Command.insert_block(id, lang, .None, []).id() == .InsertBlock
+    assert !EditorState.can_undo(state) && !EditorState.can_redo(state)
+    assert EditorState.undo_depth(state) == 0 && EditorState.redo_depth(state) == 0
+    assert EditorState.history_limits(state) == HistoryLimits {}
     assert EditorState.next_block_id(state).as_str() == "b-0"
     assert Command.split_block().id() == .SplitBlock
     assert Command.insert_break().id() == .InsertBreak

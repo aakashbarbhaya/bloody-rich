@@ -1,0 +1,210 @@
+namespace bloodyrichtext
+
+priv const DEFAULT_HISTORY_BYTES: u64 = 2 * MAX_DOCUMENT_BYTES
+
+/// Bounds on the number and total weight of entries across both stacks.
+@derive(Copy, Eq, Show)
+pub struct HistoryLimits { pub depth: u64 = 100, pub bytes: u64 = DEFAULT_HISTORY_BYTES }
+
+/// A composition blocks playback. A refused stored edit clears both stacks.
+@derive(Copy, Eq, Show)
+pub enum HistoryError { Composing, Refused(TransactionError) }
+
+// Only the newest undo entry can be open. Typing remembers whether the
+// last cluster started with white space. Isolated also means closed.
+@derive(Copy, Eq)
+priv enum HistoryGroup { Isolated, Typing(bool), DeleteBackward, DeleteForward }
+
+@derive(Eq)
+priv struct HistoryEntry {
+    steps: Vec<Step>
+    before: Option<Selection>
+    after: Option<Selection>
+    weight: u64
+    // A group appends single-step inverses in the order the keys arrived.
+    chronological: bool = false
+}
+
+priv struct HistoryStack {
+    entries: std.VecDeque<HistoryEntry> = std.VecDeque.new()
+    weight: u64 = 0
+}
+
+priv struct History {
+    undo: HistoryStack = HistoryStack {}
+    redo: HistoryStack = HistoryStack {}
+    group: HistoryGroup = .Isolated
+    limits: HistoryLimits = HistoryLimits {}
+}
+
+/// Whether there is an edit to undo. False while composing.
+pub fn EditorState.can_undo(state: EditorState) -> bool {
+    state.composition.is_none() && state.undo_depth() > 0
+}
+
+/// Whether there is an edit to redo. False while composing.
+pub fn EditorState.can_redo(state: EditorState) -> bool {
+    state.composition.is_none() && state.redo_depth() > 0
+}
+
+/// Number of undo entries, including any open group.
+pub fn EditorState.undo_depth(state: EditorState) -> u64 { state.history.undo.entries.len() }
+
+/// Number of redo entries.
+pub fn EditorState.redo_depth(state: EditorState) -> u64 { state.history.redo.entries.len() }
+
+/// End a run of typing or deletion, for example on pause, blur or save.
+pub fn EditorState.close_history_group(mut state: EditorState) { state.history.group = .Isolated }
+
+/// Forget all undo and redo entries, keeping the limits.
+pub fn EditorState.clear_history(mut state: EditorState) {
+    state.history = History { limits: state.history.limits }
+}
+
+/// The limits in force.
+pub fn EditorState.history_limits(state: EditorState) -> HistoryLimits { state.history.limits }
+
+/// Trim both stacks to the new limits. Zero for either disables recording.
+pub fn EditorState.set_history_limits(mut state: EditorState, limits: HistoryLimits) {
+    state.history.limits = limits
+    trim_history(mut state.history)
+}
+
+/// Start another document with no selection, composition or history. Keep the ID prefix and limits.
+pub fn EditorState.replace_document(mut state: EditorState, move document: Document) -> Document {
+    state.clear_history()
+    state.selection = .None
+    state.composition = .None
+    state.ids = initial_ids(document, state.ids.prefix.clone())
+    std.mem.replace(mut state.document, move document)
+}
+
+priv fn drop_oldest(mut stack: HistoryStack) {
+    if stack.entries.pop_front() is .Some(entry) { stack.weight -= entry.weight }
+}
+
+priv fn trim_history(mut history: History) {
+    while history.undo.entries.len() + history.redo.entries.len() > history.limits.depth ||
+        history.undo.weight + history.redo.weight > history.limits.bytes {
+        if !history.undo.entries.is_empty() { drop_oldest(mut history.undo) }
+        else { drop_oldest(mut history.redo) }
+    }
+    if history.undo.entries.is_empty() { history.group = .Isolated }
+}
+
+priv fn joins(previous: HistoryGroup, next: HistoryGroup) -> bool {
+    if previous is .Typing(space) && next is .Typing(now) { return !space || now }
+    previous != .Isolated && previous == next
+}
+
+priv fn push_entry(mut stack: HistoryStack, move entry: HistoryEntry) {
+    stack.weight += entry.weight
+    stack.entries.push_back(move entry)
+}
+
+priv fn pop_entry(mut stack: HistoryStack) -> Option<HistoryEntry> {
+    let entry = stack.entries.pop_back()?
+    stack.weight -= entry.weight
+    .Some(move entry)
+}
+
+priv fn record_edit(mut history: History, inverse: Transaction, after: Option<Selection>, group: HistoryGroup) {
+    if inverse.is_empty() {
+        if inverse.selection != after { history.group = .Isolated }
+        return
+    }
+    if history.limits.depth == 0 || history.limits.bytes == 0 { return }
+    history.redo = HistoryStack {}
+    let weight = step_weight(inverse.steps)
+    let join = joins(history.group, group)
+    history.group = group
+    let adjacent = history.undo.entries.back() is .Some(top) && top.after == inverse.selection
+    if join && adjacent && pop_entry(mut history.undo) is .Some(entry) {
+        entry.steps.append_cloned(inverse.steps)
+        entry.chronological = true
+        entry.after = after.clone()
+        entry.weight += weight
+        push_entry(mut history.undo, move entry)
+    } else {
+        push_entry(mut history.undo, HistoryEntry { steps: inverse.steps.clone(), before: inverse.selection.clone(),
+            after: after.clone(), weight: 64 + weight })
+    }
+    trim_history(mut history)
+}
+
+/// Restore the document and selection before the newest edit. None when the stack is empty.
+pub fn EditorState.undo(mut state: EditorState, registry: Registry) -> Option<Mapping> fails { HistoryError } {
+    replay(mut state, registry, false)?
+}
+
+/// Restore the document and selection after the last undone edit. None when the stack is empty.
+pub fn EditorState.redo(mut state: EditorState, registry: Registry) -> Option<Mapping> fails { HistoryError } {
+    replay(mut state, registry, true)?
+}
+
+priv fn replay(mut state: EditorState, registry: Registry, redo: bool) -> Option<Mapping> fails { HistoryError } {
+    if state.composition.is_some() { fail .Composing }
+    state.close_history_group()
+    let item = if redo { pop_entry(mut state.history.redo) } else { pop_entry(mut state.history.undo) }
+    let .Some(entry) = move item else { return .None }
+    if entry.chronological { entry.steps.reverse() }
+    let selection = if redo { entry.after.clone() } else { entry.before.clone() }
+    let tx = Transaction { steps: move entry.steps, clear_selection: selection.is_none(), selection }
+    let applied = apply_to_state(mut state, tx, registry, .None) catch {
+        e => {
+            state.clear_history()
+            fail HistoryError.Refused(e)
+        }
+    }
+    let weight = 64 + step_weight(applied.inverse.steps)
+    let reverse = HistoryEntry { steps: move applied.inverse.steps, before: move entry.before, after: move entry.after, weight }
+    if redo { push_entry(mut state.history.undo, move reverse) }
+    else { push_entry(mut state.history.redo, move reverse) }
+    trim_history(mut state.history)
+    .Some(move applied.mapping)
+}
+
+// Only inverses reach the stacks. A stored slice counts raw run text and
+// whole encoded nodes. A restored split holds just the source block's shell.
+priv fn history_slice_bytes(items: [Inline]) -> u64 {
+    let size: u64 = 0
+    for item in items {
+        size += match item.view() {
+            .Text(run) => run.text.len()
+            .Node(node) => node.encoded_len
+        }
+    }
+    size
+}
+
+priv fn history_language_bytes(lang: Option<Language>) -> u64 {
+    if lang is .Some(tag) { tag.as_str().len() + 2 } else { 0 }
+}
+
+priv fn history_value_bytes(value: Option<Value>) -> u64 {
+    if value is .Some(v) { v.encoded_len } else { 0 }
+}
+
+priv fn step_weight(steps: [Step]) -> u64 {
+    let size = 64 * steps.len()
+    for step in steps {
+        size += match step.data {
+            .RestoreBlock(block, _) => block.encoded_len
+            .Split(_, _, .Restore(shell)) => shell.encoded_len
+            .Language(lang) => history_language_bytes(lang)
+            .Extension(_, value) => history_value_bytes(value)
+            .Edit(_, edit) => match edit {
+                .Insert(_, text) => text.len()
+                .RestoreContent(_, items) => history_slice_bytes(items)
+                .RestoreMarks(_, _, items) => history_slice_bytes(items)
+                .Language(lang) => history_language_bytes(lang)
+                .Direction(dir) => if dir.is_some() { 5 } else { 0 }
+                .Extension(_, value) => history_value_bytes(value)
+                .NodeExtension(_, _, value) => history_value_bytes(value)
+                _ => 0
+            }
+            _ => 0
+        }
+    }
+    size
+}

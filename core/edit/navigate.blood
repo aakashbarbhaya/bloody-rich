@@ -193,17 +193,12 @@ pub fn EditorState.moved_selection(state: EditorState, motion: Motion) -> Option
 /// Replace the selection by the moved one and say whether it changed. Never touches the document.
 pub fn EditorState.move_selection(mut state: EditorState, motion: Motion) -> bool {
     let next = state.moved_selection(motion)
-    if next == state.selection { return false }
-    state.selection = move next
-    true
+    change_selection(mut state, move next)
 }
 
 /// Select from the first position to the last and say whether the selection changed.
 pub fn EditorState.select_all(mut state: EditorState) -> bool {
     let .Some(anchor) = state.document.first_position() else { return false }
     let .Some(head) = state.document.last_position() else { return false }
-    let next = Selection { anchor, head }
-    if state.selection() is .Some(current) && current == next { return false }
-    state.selection = .Some(move next)
-    true
+    change_selection(mut state, .Some(Selection { anchor, head }))
 }

@@ -1,0 +1,213 @@
+namespace bloodyrichtext
+
+priv fn assert_word(state: EditorState, id: BlockId, text: str, at: u64, undo: u64, redo: u64)
+    needs { std.r#test.Asserts } {
+    assert_depths(state, undo, redo)
+    assert encode(state.document()) == with_runs("{\"text\":\"$text\"}")
+    assert state.selection() is .Some(s) && s == span(id, at, at)
+}
+
+test "history groups hey two spaces you three Backspaces and Delete into four reversible entries" {
+    // The final Delete needs a character to its right.
+    let state = EditorState.new(paragraph("!")?)
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    state.select(.Some(span(p, 0, 0)))?
+    let stages: Vec<(str, u64)> = [("!", 0), ("hey  !", 5), ("hey  you!", 8), ("hey  !", 5), ("hey  ", 5)]
+    assert_word(state, p, "!", 0, 0, 0)
+    let keys = ["h", "e", "y", " ", " ", "y", "o", "u"]
+    for i in 0..keys.len() {
+        history_key(mut state, Command.insert_text(keys[i]))?
+        assert_depths(state, if i < 5 { 1 } else { 2 }, 0)
+    }
+    assert_word(state, p, "hey  you!", 8, 2, 0)
+    for _ in 0..3 {
+        history_key(mut state, Command.delete_backward())?
+        assert_depths(state, 3, 0)
+    }
+    assert_word(state, p, "hey  !", 5, 3, 0)
+    history_key(mut state, Command.delete_forward())?
+    assert_word(state, p, "hey  ", 5, 4, 0)
+    for i in 1..=4 {
+        assert state.undo(registry)?.is_some()
+        let (text, at) = stages[4 - i]
+        assert_word(state, p, text, at, 4 - i, i)
+    }
+    assert state.undo(registry)?.is_none()
+    for i in 1..=4 {
+        assert state.redo(registry)?.is_some()
+        let (text, at) = stages[i]
+        assert_word(state, p, text, at, i, 4 - i)
+    }
+    assert state.redo(registry)?.is_none()
+}
+
+test "history groups multiple scalars as one key and uses Unicode white space at the first scalar" {
+    let p = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("!")?)
+    state.select(.Some(span(p, 0, 0)))?
+    for text in ["A", "👨‍👩‍👧‍👦", "é", "\u{2003}\u{301}"] {
+        history_key(mut state, Command.insert_text(text))?
+        assert_depths(state, 1, 0)
+    }
+    history_key(mut state, Command.insert_text("."))?
+    assert_depths(state, 2, 0)
+    assert state.undo(Registry.new())?.is_some()
+    assert_word(state, p, "A👨‍👩‍👧‍👦é\u{2003}\u{301}!", 34, 1, 1)
+    assert state.undo(Registry.new())?.is_some()
+    assert_word(state, p, "!", 0, 0, 2)
+}
+
+test "history closes on each real selection change even after returning to the same caret" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    for event in ["select", "move", "all", "transaction", "close", "undo", "redo", "unchanged"] {
+        let state = EditorState.new(paragraph("!")?)
+        state.select(.Some(span(p, 1, 1)))?
+        history_key(mut state, Command.insert_text("a"))?
+        let tx = Transaction.new()
+        tx.set_selection(.Some(span(p, 1, 1)))
+        match event {
+            "select" => state.select(.None)?
+            "move" => assert state.move_selection(Motion { unit: .Cluster, way: .Backward })
+            "all" => assert state.select_all()
+            "transaction" => {
+                let _ = state.apply(tx, registry)?
+                assert_depths(state, 1, 0)
+            }
+            "close" => state.close_history_group()
+            "undo" => {
+                history_key(mut state, Command.insert_break())?
+                assert state.undo(registry)?.is_some()
+                assert_depths(state, 1, 1)
+            }
+            "redo" => {
+                assert state.undo(registry)?.is_some()
+                assert_depths(state, 0, 1)
+                assert state.redo(registry)?.is_some()
+                assert_depths(state, 1, 0)
+            }
+            _ => {
+                assert !state.move_selection(Motion { unit: .Document, way: .Forward })
+                tx.set_selection(.Some(span(p, 2, 2)))
+                let _ = state.apply(tx, registry)?
+                assert_depths(state, 1, 0)
+                assert_unavailable(state, Command.delete_forward(), .NothingToChange, registry)
+            }
+        }
+        if event != "unchanged" { assert state.history.group == .Isolated }
+        state.select(.Some(span(p, 2, 2)))?
+        history_key(mut state, Command.insert_text("b"))?
+        let count: u64 = if event == "unchanged" { 1 } else { 2 }
+        assert_word(state, p, "!ab", 3, count, 0)
+        assert state.undo(registry)?.is_some()
+        if count == 1 { assert_word(state, p, "!", 1, 0, 1) }
+        else { assert_word(state, p, "!a", 2, 1, 1) }
+    }
+}
+
+test "history isolates breaks splits joins replacements pastes line terminators and direct typing" {
+    let registry = Registry.new()
+    let p = BlockId.from_str("b1")?
+    let input = with_blocks(r#"{"id":"b1","kind":"paragraph","content":[{"text":"X"}]},{"id":"b2","kind":"paragraph","content":[{"text":"Y"}]}"#)
+    let commands: Vec<(str, Command)> = [
+        ("break", Command.insert_break()), ("split", Command.split_block()), ("join", Command.delete_forward()),
+        ("replace", Command.insert_text("x")), ("paste", Command.insert_text("ab")),
+        ("line", Command.insert_text("\r\n")), ("direct", Command.insert_text("c"))]
+    for (event, command) in commands {
+        let state = EditorState.new(checked_decode(input)?)
+        state.select(.Some(span(p, 1, 1)))?
+        history_key(mut state, Command.insert_text("a"))?
+        if event == "replace" { state.select(.Some(span(p, 1, 0)))? }
+        if event == "direct" {
+            let tx = command.prepare(state, registry)?
+            let _ = state.apply(tx, registry)?
+        } else { history_key(mut state, command)? }
+        assert_depths(state, 2, 0)
+        history_key(mut state, Command.insert_text("b"))?
+        assert_depths(state, 3, 0)
+        for i in 1..=3 {
+            assert state.undo(registry)?.is_some()
+            assert_depths(state, 3 - i, i)
+        }
+        assert encode(state.document()) == input && state.selection() is .Some(s) && s == span(p, 1, 1)
+    }
+}
+
+test "history joins forward deletion across nodes and separates direction ranges and joins" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let input = with_runs(r#"{"text":"a"},{"kind":"n"},{"text":"éxy"}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    state.select(.Some(span(p, 1, 1)))?
+    for _ in 0..2 {
+        history_key(mut state, Command.delete_forward())?
+        assert_depths(state, 1, 0)
+    }
+    assert_word(state, p, "axy", 1, 1, 0)
+    history_key(mut state, Command.delete_backward())?
+    assert_word(state, p, "xy", 0, 2, 0)
+    state.select(.Some(span(p, 0, 1)))?
+    history_key(mut state, Command.delete_forward())?
+    history_key(mut state, Command.delete_forward())?
+    assert_depths(state, 4, 0)
+    for i in 1..=4 {
+        assert state.undo(registry)?.is_some()
+        assert_depths(state, 4 - i, i)
+    }
+    assert encode(state.document()) == input && state.selection() is .Some(s) && s == span(p, 1, 1)
+    let pair = with_blocks(r#"{"id":"b1","kind":"paragraph","content":[{"text":"ab"}]},{"id":"q","kind":"paragraph","content":[{"text":"c"}]}"#)
+    let joined = EditorState.new(checked_decode(pair)?)
+    joined.select(.Some(span(p, 1, 1)))?
+    for n in 1..=3 {
+        history_key(mut joined, Command.delete_forward())?
+        assert_depths(joined, n, 0)
+    }
+}
+
+test "history groups an accepted cluster with typing and isolates a longer commit" {
+    let p = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("!")?)
+    let registry = Registry.new()
+    state.select(.Some(span(p, 0, 0)))?
+    history_key(mut state, Command.insert_text("a"))?
+    state.begin_composition()?
+    state.update_composition("cancel")?
+    assert state.cancel_composition()
+    for (text, depth) in [("é", 1u64), ("日本", 2)] {
+        state.begin_composition()?
+        state.update_composition(text)?
+        assert state.commit_composition(registry)?.is_some()
+        assert_depths(state, depth, 0)
+    }
+    history_key(mut state, Command.insert_text("x"))?
+    assert_word(state, p, "aé日本x!", 11, 3, 0)
+    for (text, at, n) in [("aé日本!", 10u64, 2u64), ("aé!", 4, 1), ("!", 0, 0)] {
+        assert state.undo(registry)?.is_some()
+        assert_word(state, p, text, at, n, 3 - n)
+    }
+}
+
+test "history keeps separate deletion maps and slices across a typing group and skips untouched clusters" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    // The first key combines with an existing accent. The second key
+    // advances past it, leaving a gap between the two inverse deletes.
+    for accent in ["", "\u{301}"] {
+        let state = EditorState.new(paragraph("${accent}! ")?)
+        state.select(.Some(span(p, 0, 0)))?
+        history_key(mut state, Command.insert_text("e"))?
+        history_key(mut state, Command.insert_text("x"))?
+        let n = accent.len()
+        assert_word(state, p, "e${accent}x! ", n + 2, 1, 0)
+        let .Some(back) = state.undo(registry)? else { fail NotFound {} }
+        assert_word(state, p, "${accent}! ", 0, 0, 1)
+        assert back.map(Position.text(p, n + 1), .Before) == .Some(Position.text(p, n))
+        assert back.map(Position.text(p, n + 3), .After) == .Some(Position.text(p, n + 1))
+        assert state.history.redo.weight == 194
+        let .Some(ahead) = state.redo(registry)? else { fail NotFound {} }
+        assert_word(state, p, "e${accent}x! ", n + 2, 1, 0)
+        assert ahead.map(Position.text(p, n), .After) == .Some(Position.text(p, n + 2))
+        assert state.history.undo.weight == 192
+    }
+}

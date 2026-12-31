@@ -117,7 +117,9 @@ pub fn Command.is_available(command: Command, state: EditorState, registry: Regi
 /// Build and apply the command atomically, returning its inverse and mapping.
 pub fn EditorState.run(mut state: EditorState, command: Command, registry: Registry) -> Applied fails { CommandError } {
     let tx = build_command(command, state, registry)?
-    state.apply(tx, registry) catch { e => fail CommandError.Refused(e) }
+    let caret = state.selection() is .Some(s) && s.is_collapsed()
+    let group = command_group(command, tx, caret)
+    apply_to_state(mut state, tx, registry, .Some(group)) catch { e => fail CommandError.Refused(e) }
 }
 
 @derive(Copy)
@@ -200,5 +202,22 @@ priv fn build_mark(data: MarkCommand, range: TextSelection, mut tx: Transaction)
             else { tx.push(Step.add_mark(id, start, end, mark)) }
             mark_selection(range)
         }
+    }
+}
+
+// A single step rules out replacements and new paragraphs. Check the
+// original range too, since a selection can span a gap with nothing in it.
+priv fn command_group(command: Command, tx: Transaction, caret: bool) -> HistoryGroup {
+    if !caret || tx.len() != 1 { return .Isolated }
+    let .Edit(_, action) = tx.steps[0].data else { return .Isolated }
+    match command.id() {
+        .InsertText => {
+            let .Insert(_, text) = action else { return .Isolated }
+            if text.is_empty() || std.text.next_grapheme(text, 0) != text.len() { return .Isolated }
+            .Typing(std.text.is_whitespace(std.text.decode_char(text, 0).c))
+        }
+        .DeleteBackward => if action is .Range(_, _, .Delete) { .DeleteBackward } else { .Isolated }
+        .DeleteForward => if action is .Range(_, _, .Delete) { .DeleteForward } else { .Isolated }
+        _ => .Isolated
     }
 }

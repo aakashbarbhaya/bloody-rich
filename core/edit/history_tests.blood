@@ -1,0 +1,189 @@
+namespace bloodyrichtext
+
+priv fn assert_depths(state: EditorState, undo: u64, redo: u64) needs { std.r#test.Asserts } {
+    assert_state_valid(state)
+    assert state.undo_depth() == undo && state.redo_depth() == redo
+    assert state.can_undo() == (undo > 0 && state.composition().is_none())
+    assert state.can_redo() == (redo > 0 && state.composition().is_none())
+    let limits = state.history_limits()
+    assert undo + redo <= limits.depth
+    assert state.history.undo.weight + state.history.redo.weight <= limits.bytes
+}
+
+priv fn history_key(mut state: EditorState, command: Command) needs { std.r#test.Asserts } fails { CommandError } {
+    let _ = state.run(command, Registry.new())?
+    assert_state_valid(state)
+}
+
+test "history restores literal bytes and both selections for every command after intervening moves" {
+    let p = BlockId.from_str("b1")?
+    let q = BlockId.from_str("b-0")?
+    let mark = ExtensionName.from_str("x.m")?
+    let registry = editing_registry()?
+    let ab = with_runs(r#"{"text":"ab"}"#)
+    let a = with_runs(r#"{"text":"a"}"#)
+    let b = with_runs(r#"{"text":"b"}"#)
+    let marked = with_runs(r#"{"text":"ab","marks":["x.m"]}"#)
+    let cases: Vec<(Command, str, Selection, str, Selection)> = [
+        (Command.insert_text("c"), ab.clone(), span(p, 2, 1), with_runs(r#"{"text":"ac"}"#), span(p, 2, 2)),
+        (Command.delete_selection(), ab.clone(), span(p, 1, 0), b.clone(), span(p, 0, 0)),
+        (Command.delete_backward(), ab.clone(), span(p, 1, 1), b, span(p, 0, 0)),
+        (Command.delete_forward(), ab.clone(), span(p, 1, 1), a, span(p, 1, 1)),
+        (Command.toggle_mark(.Bold), ab.clone(), span(p, 2, 0), with_runs(r#"{"text":"ab","marks":["bold"]}"#), span(p, 2, 0)),
+        (Command.set_mark(mark, []), ab.clone(), span(p, 0, 2), marked.clone(), span(p, 0, 2)),
+        (Command.clear_mark(mark), marked, span(p, 2, 0), ab.clone(), span(p, 2, 0)),
+        (Command.insert_node(ExtensionName.from_str("x.n")?, .None, []), ab.clone(), span(p, 1, 2),
+            with_runs(r#"{"text":"a"},{"kind":"x.n"}"#), span(p, 4, 4)),
+        (Command.insert_block(q, ExtensionName.from_str("x.b")?, .None, []), ab.clone(), span(p, 2, 1),
+            with_blocks(r#"{"id":"b1","kind":"paragraph","content":[{"text":"ab"}]},{"id":"b-0","kind":"x.b"}"#), span(p, 2, 1)),
+        (Command.split_block(), ab.clone(), span(p, 1, 1),
+            with_blocks(r#"{"id":"b1","kind":"paragraph","content":[{"text":"a"}]},{"id":"b-0","kind":"paragraph","content":[{"text":"b"}]}"#), span(q, 0, 0)),
+        (Command.insert_break(), ab, span(p, 1, 2), with_runs(r#"{"text":"a"},{"kind":"break"}"#), span(p, 4, 4))]
+    for (command, input, before, output, after) in cases {
+        let state = EditorState.new(checked_decode(input)?)
+        state.select(.Some(before.clone()))?
+        let _ = state.run(command, registry)?
+        assert_depths(state, 1, 0)
+        assert encode(state.document()) == output && state.selection() is .Some(s) && s == after
+        let away: u64 = if after == span(p, 0, 0) { 1 } else { 0 }
+        state.select(.Some(span(p, away, away)))?
+        assert state.undo(Registry.new())?.is_some()
+        assert_depths(state, 0, 1)
+        assert encode(state.document()) == input && state.selection() is .Some(s) && s == before
+        state.select(.Some(span(p, 0, 0)))?
+        assert state.redo(Registry.new())?.is_some()
+        assert_depths(state, 1, 0)
+        assert encode(state.document()) == output && state.selection() is .Some(s) && s == after
+    }
+}
+
+test "history maps a direct transaction as one edit restores absence and records manual inverses" {
+    let p = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("abc")?)
+    let registry = Registry.new()
+    let input = with_runs(r#"{"text":"abc"}"#)
+    let output = with_runs(r#"{"text":"aXYc","marks":["italic"]}"#)
+    assert_depths(state, 0, 0)
+    assert state.undo(registry)?.is_none() && state.redo(registry)?.is_none()
+    let tx = steps_of([Step.delete_text(p, 1, 2), Step.insert_text(p, 1, "XY"), Step.add_mark(p, 0, 4, .Italic)])
+    tx.set_selection(.Some(span(p, 3, 1)))
+    let applied = state.apply(tx, registry)?
+    assert_depths(state, 1, 0)
+    assert encode(state.document()) == output
+    state.select(.Some(span(p, 4, 4)))?
+    let .Some(back) = state.undo(registry)? else { fail NotFound {} }
+    assert_depths(state, 0, 1)
+    assert back.map(Position.text(p, 4), .After) == .Some(Position.text(p, 3))
+    assert encode(state.document()) == input && state.selection().is_none()
+    state.select(.Some(span(p, 0, 0)))?
+    let .Some(forward) = state.redo(registry)? else { fail NotFound {} }
+    assert_depths(state, 1, 0)
+    assert forward.map(Position.text(p, 3), .After) == .Some(Position.text(p, 4))
+    assert encode(state.document()) == output && state.selection() is .Some(s) && s == span(p, 3, 1)
+    let _ = state.apply(applied.inverse, registry)?
+    assert_depths(state, 2, 0)
+    assert state.selection().is_none() && encode(state.document()) == input
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 1, 1)
+    assert encode(state.document()) == output && state.selection() is .Some(s) && s == span(p, 3, 1)
+    assert state.redo(registry)?.is_some()
+    assert_depths(state, 2, 0)
+    assert state.selection().is_none() && encode(state.document()) == input
+}
+
+test "history preserves redo through selection only transactions selecting Backspace and refusals" {
+    let p = BlockId.from_str("p")?
+    let u = BlockId.from_str("u")?
+    let state = EditorState.new(checked_decode(with_blocks(r#"{"id":"u","kind":"box"},{"id":"p","kind":"paragraph","content":[{"text":"a"}]}"#))?)
+    let registry = Registry.new()
+    state.select(.Some(span(p, 1, 1)))?
+    history_key(mut state, Command.insert_text("b"))?
+    history_key(mut state, Command.insert_break())?
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 1, 1)
+    let tx = Transaction.new()
+    tx.set_selection(.Some(span(p, 0, 0)))
+    let _ = state.apply(tx, registry)?
+    assert_depths(state, 1, 1)
+    let saved = state.clone()
+    assert (try state.apply(single_step(Step.delete_text(p, 0, 7)), registry)).err() == .Some(.Step(0, .OffsetOutOfRange))
+    assert same_state(state, saved)
+    assert_unavailable(state, Command.delete_selection(), .NothingToChange, registry)
+    history_key(mut state, Command.delete_backward())?
+    assert_depths(state, 1, 1)
+    assert state.selection() is .Some(s) && s == Selection.block(u)
+    assert state.redo(registry)?.is_some()
+    assert_depths(state, 2, 0)
+    assert state.selection() is .Some(s) && s == span(p, 5, 5)
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 1, 1)
+    history_key(mut state, Command.insert_text("c"))?
+    assert_depths(state, 2, 0)
+    assert state.redo(registry)?.is_none()
+}
+
+test "history blocks playback during composition and resets both stacks on replacement or clear" {
+    let state = EditorState.new(paragraph("a")?)
+    let registry = Registry.new()
+    assert state.history_limits() == HistoryLimits { depth: 100, bytes: 33_554_432 }
+    let limits = HistoryLimits { depth: 7, bytes: 1234 }
+    state.set_history_limits(limits)
+    state.seed_block_ids("host")?
+    state.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
+    history_key(mut state, Command.insert_text("b"))?
+    history_key(mut state, Command.split_block())?
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 1, 1)
+    assert state.next_block_id().as_str() == "host-1"
+    let before = state.clone()
+    state.begin_composition()?
+    state.update_composition("候補")?
+    let active = state.clone()
+    assert_depths(state, 1, 1)
+    assert (try state.undo(registry)).err() == .Some(.Composing)
+    assert same_state(state, active)
+    assert (try state.redo(registry)).err() == .Some(.Composing)
+    assert same_state(state, active)
+    assert state.cancel_composition() && same_state(state, before)
+    state.begin_composition()?
+    state.update_composition("候補")?
+    assert state.commit_composition(registry)?.is_some()
+    assert_depths(state, 2, 0)
+    assert state.document().to_plain_text() == "ab候補"
+    let cleared = active.clone()
+    cleared.clear_history()
+    assert_depths(cleared, 0, 0)
+    assert same_content(cleared, active) && cleared.composition == active.composition
+    assert cleared.history_limits() == limits && cleared.next_block_id() == active.next_block_id()
+    let bytes = with_blocks(r#"{"id":"host-0","kind":"box","children":[{"id":"host-1","kind":"box"}]}"#)
+    let old = active.replace_document(checked_decode(bytes)?)
+    assert_valid(old)
+    assert encode(old) == with_runs(r#"{"text":"ab"}"#)
+    assert_depths(active, 0, 0)
+    assert encode(active.document()) == bytes && active.selection().is_none() && active.composition().is_none()
+    assert active.history_limits() == limits && active.next_block_id().as_str() == "host-2"
+}
+
+test "history clears both stacks on a damaged stored step and remains usable" {
+    let state = EditorState.new(paragraph("a")?)
+    let registry = Registry.new()
+    let p = BlockId.from_str("b1")?
+    state.select(.Some(span(p, 1, 1)))?
+    history_key(mut state, Command.insert_text("b"))?
+    history_key(mut state, Command.insert_break())?
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 1, 1)
+    for redo in [true, false] {
+        let copy = state.clone()
+        let entry = if redo { copy.history.redo.entries.pop_back() } else { copy.history.undo.entries.pop_back() }
+        let .Some(bad) = move entry else { fail NotFound {} }
+        bad.steps = [Step.delete_text(p, 0, 10)]
+        if redo { copy.history.redo.entries.push_back(move bad) } else { copy.history.undo.entries.push_back(move bad) }
+        let result = if redo { try copy.redo(registry) } else { try copy.undo(registry) }
+        assert result.err() == .Some(.Refused(.Step(0, .OffsetOutOfRange)))
+        assert_depths(copy, 0, 0)
+        assert same_content(copy, state) && copy.next_block_id() == state.next_block_id()
+        history_key(mut copy, Command.insert_text("!"))?
+        assert_depths(copy, 1, 0)
+    }
+}

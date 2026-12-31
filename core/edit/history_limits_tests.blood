@@ -1,0 +1,115 @@
+namespace bloodyrichtext
+
+test "history depth drops the oldest undo and then the farthest redo on shrinking" {
+    let p = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("!")?)
+    let registry = Registry.new()
+    state.select(.Some(span(p, 1, 1)))?
+    state.set_history_limits(HistoryLimits { depth: 3 })
+    let keys = ["a","b","c","d","e"]
+    for i in 0..keys.len() {
+        let _ = state.apply(single_step(Step.insert_text(p, 1 + i, keys[i])), registry)?
+        assert_depths(state, std.num.min(i + 1, 3), 0)
+    }
+    for (n, text) in [(2u64, "!abcd"), (1, "!abc"), (0, "!ab")] {
+        assert state.undo(registry)?.is_some()
+        assert_word(state, p, text, n + 3, n, 3 - n)
+    }
+    assert state.undo(registry)?.is_none()
+    assert state.redo(registry)?.is_some()
+    assert_word(state, p, "!abc", 4, 1, 2)
+    state.set_history_limits(HistoryLimits { depth: 1 })
+    assert_depths(state, 0, 1)
+    assert state.redo(registry)?.is_some()
+    assert_word(state, p, "!abcd", 5, 1, 0)
+    assert state.redo(registry)?.is_none()
+}
+
+test "history counts UTF8 bytes in deleted slices and trims grouped steps exactly" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let state = EditorState.new(paragraph("aécat!")?)
+    state.select(.Some(span(p, 0, 0)))?
+    // 64 per entry + 64 per step + 1, 2 and 3 text bytes. The last two fit exactly.
+    state.set_history_limits(HistoryLimits { bytes: 261 })
+    for (len, depth, weight) in [(1u64, 1u64, 129u64), (2, 2, 259), (3, 2, 261)] {
+        let _ = state.apply(single_step(Step.delete_text(p, 0, len)), registry)?
+        assert_depths(state, depth, 0)
+        assert state.history.undo.weight == weight
+    }
+    assert state.undo(registry)?.is_some()
+    assert_word(state, p, "cat!", 0, 1, 1)
+    assert state.undo(registry)?.is_some()
+    assert_word(state, p, "écat!", 0, 0, 2)
+    assert state.undo(registry)?.is_none()
+    // One grouped deletion holds 64 + 2 * 64 + 3 bytes.
+    state.set_history_limits(HistoryLimits { bytes: 195 })
+    history_key(mut state, Command.delete_forward())?
+    assert_depths(state, 1, 0)
+    history_key(mut state, Command.delete_forward())?
+    assert_word(state, p, "at!", 0, 1, 0)
+    assert state.history.undo.weight == 195
+    history_key(mut state, Command.delete_forward())?
+    assert_word(state, p, "t!", 0, 0, 0)
+    for limits in [HistoryLimits { depth: 0 }, HistoryLimits { bytes: 0 }] {
+        state.set_history_limits(limits)
+        history_key(mut state, Command.insert_text("X"))?
+        assert_depths(state, 0, 0)
+        let _ = state.apply(single_step(Step.delete_text(p, 0, 1)), registry)?
+        assert_word(state, p, "t!", 0, 0, 0)
+    }
+}
+
+test "history reweighs redo slices and drops the farthest one when the undo stack is empty" {
+    let p = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("!")?)
+    let registry = Registry.new()
+    state.select(.Some(span(p, 0, 0)))?
+    state.set_history_limits(HistoryLimits { bytes: 388 })
+    // Three 128-byte deletions. Undo restores 131 and then 130 on redo.
+    for (at, text) in [(0u64, "a"), (1, "bb"), (3, "ccc")] {
+        let _ = state.apply(single_step(Step.insert_text(p, at, text)), registry)?
+        assert_state_valid(state)
+    }
+    assert_word(state, p, "abbccc!", 6, 3, 0)
+    assert state.history.undo.weight == 384
+    assert state.undo(registry)?.is_some()
+    assert_word(state, p, "abb!", 3, 2, 1)
+    assert state.history.undo.weight == 256 && state.history.redo.weight == 131
+    assert state.undo(registry)?.is_some()
+    assert_word(state, p, "a!", 1, 0, 2)
+    assert state.history.redo.weight == 261
+    state.set_history_limits(HistoryLimits { bytes: 260 })
+    assert_depths(state, 0, 1)
+    assert state.history.redo.weight == 130
+    assert state.redo(registry)?.is_some()
+    assert_word(state, p, "abb!", 3, 1, 0)
+    state.set_history_limits(HistoryLimits { bytes: 129 })
+    assert state.undo(registry)?.is_some()
+    assert_word(state, p, "a!", 1, 0, 0)
+}
+
+test "history weighs saved nodes shells blocks and attribute values by canonical length" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let node = r#"{"kind":"x.n","attrs":{"x.a":true}}"#
+    let right = r#"{"id":"q","kind":"paragraph","attrs":{"lang":"fr"}}"#
+    let left = r#"{"id":"p","kind":"paragraph","attrs":{"dir":"ltr","lang":"hi","x.attr":false},"content":[{"text":"é","marks":["bold"]},NODE]}"#.replace("NODE", node)
+    let registry = editing_registry()?
+    registry.register_block_attribute(AttributeSpec { name: ExtensionName.from_str("x.attr")?, shape: .Boolean })?
+    let attr = ExtensionName.from_str("x.a")?
+    let cases: Vec<(Step, u64)> = [
+        (Step.delete_text(p, 0, 5), 2 + node.len()), (Step.add_mark(p, 0, 5, .Italic), 2 + node.len()),
+        (Step.join_block(p, q), right.len()), (Step.remove_block(p), left.len()),
+        (Step.set_block_language(p, .None), 4), (Step.set_block_direction(p, .None), 5),
+        (Step.set_block_extension(p, ExtensionName.from_str("x.attr")?, .None), 5), (Step.set_node_extension(p, 2, attr, .None), 4)]
+    for (step, bytes) in cases {
+        let state = EditorState.new(checked_decode(with_blocks("$left,$right"))?)
+        state.set_history_limits(HistoryLimits { bytes: 128 + bytes })
+        let _ = state.apply(single_step(step.clone()), registry)?
+        assert_depths(state, 1, 0)
+        assert state.history.undo.weight == 128 + bytes
+        state.set_history_limits(HistoryLimits { bytes: 127 + bytes })
+        assert_depths(state, 0, 0)
+    }
+}

@@ -1,0 +1,173 @@
+namespace bloodyrichtext
+
+// The reference keeps snapshots at both ends of each edit. It can check
+// every playback, including when the oldest reachable document has changed.
+priv struct HistoryPoint {
+    bytes: str
+    selection: Option<Selection>
+}
+
+priv struct HistoryPair {
+    before: HistoryPoint
+    after: HistoryPoint
+}
+
+priv struct HistoryModel {
+    past: Vec<HistoryPair> = []
+    future: Vec<HistoryPair> = []
+    open: Option<Command.Id> = .None
+    space: bool = false
+    dropped: u64 = 0
+}
+
+priv fn history_point(state: EditorState) -> HistoryPoint {
+    HistoryPoint { bytes: encode(state.document()), selection: state.selection.clone() }
+}
+
+priv fn expect_point(state: EditorState, point: HistoryPoint) needs { std.r#test.Asserts } {
+    assert encode(state.document()) == point.bytes && state.selection == point.selection
+}
+
+priv fn check_stack_weight(stack: HistoryStack) -> u64 needs { std.r#test.Asserts } {
+    let weight: u64 = 0
+    for i in 0..stack.entries.len() {
+        if stack.entries.get(i) is .Some(entry) {
+            assert !entry.steps.is_empty()
+            let bytes = 64 + step_weight(entry.steps)
+            assert entry.weight == bytes
+            weight += bytes
+        }
+    }
+    assert weight == stack.weight
+    weight
+}
+
+// Observe lost entries by the change in combined depth, accounting for
+// joins and discarded branches first. The default trials must lose none.
+priv fn check_history_model(state: EditorState, mut model: HistoryModel)
+    needs { std.r#test.Asserts } fails { NotFound } {
+    let count = state.undo_depth() + state.redo_depth()
+    let limits = state.history_limits()
+    assert count <= limits.depth
+    assert check_stack_weight(state.history.undo) + check_stack_weight(state.history.redo) <= limits.bytes
+    if (limits == HistoryLimits {}) { assert count == model.past.len() + model.future.len() }
+    while model.past.len() + model.future.len() > count {
+        if !model.past.is_empty() { let _ = model.past.remove(0)? }
+        else { let _ = model.future.remove(0)? }
+        model.dropped += 1
+    }
+    if model.past.is_empty() { model.open = .None }
+    assert_depths(state, model.past.len(), model.future.len())
+}
+
+priv fn model_playback(mut state: EditorState, mut model: HistoryModel, redo: bool)
+    needs { std.r#test.Asserts } fails { HistoryError, NotFound } {
+    let registry = Registry.new()
+    model.open = .None
+    if redo {
+        assert state.redo(registry)?.is_some() == !model.future.is_empty()
+        if !model.future.is_empty() {
+            let pair = model.future.pop()?
+            expect_point(state, pair.after)
+            model.past.push(move pair)
+        }
+    } else {
+        assert state.undo(registry)?.is_some() == !model.past.is_empty()
+        if !model.past.is_empty() {
+            let pair = model.past.pop()?
+            expect_point(state, pair.before)
+            model.future.push(move pair)
+        }
+    }
+    check_history_model(state, mut model)?
+}
+
+priv fn model_record(mut model: HistoryModel, move before: HistoryPoint, state: EditorState,
+    kind: Option<Command.Id>, space: bool) fails { NotFound } {
+    model.future = []
+    let after = history_point(state)
+    if kind.is_some() && kind == model.open && !(kind == .Some(.InsertText) && model.space && !space) {
+        let pair = model.past.pop()?
+        model.past.push(HistoryPair { before: move pair.before, after })
+    } else { model.past.push(HistoryPair { before, after }) }
+    model.space = space
+    model.open = kind
+}
+
+priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: HistoryModel, turn: u64)
+    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound } {
+    let saved = state.clone()
+    let before = history_point(state)
+    let registry = Registry.new()
+    if t.pick(6) == 0 {
+        let tx = draw_outside(mut t, state.document(), before.selection, turn)?
+        if (try state.apply(tx, registry)).is_err() {
+            assert same_state(state, saved)
+            return
+        }
+        model_record(mut model, move before, state, .None, false)?
+        return
+    }
+    let choices = ["a", " ", "é", "は", "x", "two", "\n"]
+    let i = t.pick(14)
+    let command = if i < choices.len() { Command.insert_text(choices[i]) }
+        else if i < 10 { Command.delete_backward() }
+        else if i < 12 { Command.delete_forward() }
+        else if i == 12 { Command.split_block() } else { Command.delete_selection() }
+    let .Ok(result) = try state.run(command, registry) else {
+        assert same_state(state, saved)
+        return
+    }
+    if result.inverse.is_empty() {
+        if state.selection != before.selection { model.open = .None }
+        return
+    }
+    let kind: Option<Command.Id> = .None
+    if before.selection is .Some(s) && s.anchor == s.head && s.head.at is .Offset(_) && result.inverse.len() == 1 {
+        if i < 5 { kind = .Some(.InsertText) }
+        else if i >= 7 && i < 12 && result.inverse.steps[0].data is .Edit(_, .RestoreContent(_, _)) {
+            kind = .Some(command.id())
+        }
+    }
+    model_record(mut model, move before, state, kind, i == 1)?
+}
+
+test "random history replays each retained snapshot across branches grouping and limits" (seed: u64, mut t: std.Tape) {
+    let input = draw_tree(mut t)
+    let state = EditorState.new(checked_decode(input)?)
+    let model = HistoryModel {}
+    if t.bool() { state.set_history_limits(HistoryLimits { depth: 1 + t.pick(6), bytes: 128 + t.pick(1024) }) }
+    let initial = draw_composition_selection(mut t, state.document())
+    state.select(move initial)?
+    check_history_model(state, mut model)?
+    for turn in 0..(16 + t.pick(25)) {
+        let action = t.pick(14)
+        if action < 4 {
+            model_playback(mut state, mut model, action >= 2)?
+            continue
+        }
+        if action == 4 {
+            state.close_history_group()
+            model.open = .None
+        } else if action == 5 || state.selection().is_none() && state.document().block_count() > 0 {
+            let next = draw_composition_selection(mut t, state.document())
+            if next != state.selection { model.open = .None }
+            state.select(move next)?
+        } else if action == 6 {
+            let motion = Motion { unit: .Cluster, way: if t.bool() { .Forward } else { .Backward }, extend: t.bool() }
+            if state.move_selection(motion) { model.open = .None }
+        } else { draw_history_edit(mut t, mut state, mut model, turn)? }
+        check_history_model(state, mut model)?
+    }
+    // Reach the tip before saving the end. Give the retained branch room
+    // for heavier reverse steps so neither final walk loses an endpoint.
+    state.set_history_limits(HistoryLimits {})
+    while state.can_redo() { model_playback(mut state, mut model, true)? }
+    let end = encode(state.document())
+    while state.can_undo() { model_playback(mut state, mut model, false)? }
+    model_playback(mut state, mut model, false)?
+    if model.dropped == 0 { assert encode(state.document()) == input }
+    while state.can_redo() { model_playback(mut state, mut model, true)? }
+    model_playback(mut state, mut model, true)?
+    assert encode(state.document()) == end
+}

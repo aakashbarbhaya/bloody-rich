@@ -180,3 +180,14 @@ test "stale slice restores validate the target both endpoints and growth" {
         assert_limited(plain, tx, encode(plain).len(), .Step(0, .DocumentTooLarge))
     }
 }
+
+test "adjacent inverse deletions check every boundary and preserve indexed failures on a stale document" {
+    let p = BlockId.from_str("b1")?
+    let tx = steps_of([Step.insert_text(p, 0, "a"), Step.insert_text(p, 1, "b"), Step.insert_text(p, 2, "c")])
+    let result = assert_round_trip(paragraph("")?, tx, with_runs(r#"{"text":"abc"}"#))?
+    // The combined span fits, but the second step starts inside é.
+    assert_refusal(paragraph("éx")?, result.inverse, .Step(1, .NotScalarBoundary))
+    let rich = with_runs(r#"{"text":"a","marks":["bold"]},{"text":"bc","marks":["italic"]}"#)
+    let restored = assert_round_trip(checked_decode(rich)?, result.inverse, with_blocks(r#"{"id":"b1","kind":"paragraph"}"#))?
+    assert restored.inverse.len() == 3 && restored.mapping.entries.len() == 3
+}

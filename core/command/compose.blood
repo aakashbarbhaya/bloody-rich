@@ -14,7 +14,8 @@ pub fn EditorState.commit_composition(mut state: EditorState, registry: Registry
         }
         e => fail CompositionError.Refused(e)
     }
-    let applied = state.apply(tx, registry) catch { e => fail CompositionError.Refused(.Refused(e)) }
+    let group = command_group(command, tx, place.is_collapsed())
+    let applied = apply_to_state(mut state, tx, registry, .Some(group)) catch { e => fail CompositionError.Refused(.Refused(e)) }
     let _ = state.cancel_composition()
     .Some(move applied)
 }

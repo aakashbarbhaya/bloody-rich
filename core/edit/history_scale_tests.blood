@@ -1,0 +1,58 @@
+namespace bloodyrichtext
+
+test "history scale appends a long word and undoes it as one entry" {
+    let times: Vec<(u64, u64)> = []
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let key = Command.insert_text("a")
+    for n in [25_000u64, 50_000, 100_000] {
+        let state = EditorState.new(paragraph("")?)
+        state.select(.Some(span(p, 0, 0)))?
+        let start = std.perf.now_ns()
+        for _ in 0..n { let _ = state.run(key, registry)? }
+        let typing = std.perf.now_ns() - start
+        assert_state_valid(state)
+        assert state.undo_depth() == 1 && state.redo_depth() == 0
+        assert state.document().to_plain_text() == "a".repeat(n)
+        assert state.selection() is .Some(s) && s == span(p, n, n)
+        let middle = std.perf.now_ns()
+        let mapping = state.undo(registry)?
+        let undo = std.perf.now_ns() - middle
+        assert_state_valid(state)
+        assert mapping is .Some(m) && m.map(Position.text(p, n), .After) == .Some(Position.text(p, 0))
+        assert state.document().to_plain_text() == ""
+        assert state.undo_depth() == 0 && state.redo_depth() == 1
+        assert state.selection() is .Some(s) && s == span(p, 0, 0)
+        times.push((typing, undo))
+    }
+    check_paragraph_growth(times)
+}
+
+test "history scale drops the oldest isolated entries at depth ten thousand" {
+    let times: Vec<u64> = []
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let add = single_step(Step.insert_text(p, 0, "a"))
+    let remove = single_step(Step.delete_text(p, 0, 1))
+    for n in [5_000u64, 10_000, 20_000] {
+        let best = std.u64.MAX
+        for _ in 0..3 {
+            let state = EditorState.new(paragraph("")?)
+            state.set_history_limits(HistoryLimits { depth: 10_000 })
+            let start = std.perf.now_ns()
+            for _ in 0..(n / 2) {
+                let _ = state.apply(add, registry)?
+                let _ = state.apply(remove, registry)?
+            }
+            best = std.num.min(best, std.perf.now_ns() - start)
+            assert_state_valid(state)
+            assert state.undo_depth() == std.num.min(n, 10_000) && state.redo_depth() == 0
+            assert state.document().to_plain_text() == ""
+            assert state.undo(registry)?.is_some()
+            assert_state_valid(state)
+            assert state.document().to_plain_text() == "a"
+        }
+        times.push(best)
+    }
+    for elapsed in times { assert elapsed > 0 && elapsed < 10 * times[0] }
+}

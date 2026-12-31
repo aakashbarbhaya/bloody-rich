@@ -21,6 +21,8 @@ priv fn assert_command_result(original: EditorState, command: Command, registry:
     assert_state_valid(prepared)
     let applied = state.run(command, registry)?
     assert_state_valid(state)
+    // A prepared transaction applied directly always starts closed.
+    state.close_history_group()
     assert same_state(state, prepared)
     assert encode(state.document()) == expected
     assert state.selection() is .Some(s) && s == selection

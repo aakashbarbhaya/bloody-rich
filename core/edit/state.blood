@@ -15,8 +15,9 @@ pub fn Selection.caret(position: Position) -> Selection {
 /// Whether anchor and head coincide.
 pub fn Selection.is_collapsed(selection: Selection) -> bool { selection.anchor == selection.head }
 
-/// A document with an optional validated selection and an optional composition.
+/// A document with its selection, composition, block IDs and bounded undo history.
 pub struct EditorState {
+    priv history: History = History {}
     priv ids: IdSource
     priv composition: Option<Composition> = .None
     priv document: Document
@@ -50,7 +51,14 @@ pub fn EditorState.select(mut state: EditorState, move selection: Option<Selecti
         state.document.check_position(s.anchor)?
         state.document.check_position(s.head)?
     }
+    let _ = change_selection(mut state, move selection)
+}
+
+priv fn change_selection(mut state: EditorState, move selection: Option<Selection>) -> bool {
+    if state.selection == selection { return false }
+    state.close_history_group()
     state.selection = move selection
+    true
 }
 
 priv fn map_selection(mapping: Mapping, selection: Option<Selection>) -> Option<Selection> {
@@ -63,6 +71,12 @@ priv fn map_selection(mapping: Mapping, selection: Option<Selection>) -> Option<
 /// Apply atomically, mapping both ends after insertions unless a selection was supplied.
 /// The inverse restores both the previous document and the previous selection.
 pub fn EditorState.apply(mut state: EditorState, transaction: Transaction, registry: Registry) -> Applied fails { TransactionError } {
+    apply_to_state(mut state, transaction, registry, .Some(.Isolated))?
+}
+
+// The only application path for a state. Playback alone omits recording.
+priv fn apply_to_state(mut state: EditorState, transaction: Transaction, registry: Registry,
+    record: Option<HistoryGroup>) -> Applied fails { TransactionError } {
     let applied = state.document.apply(transaction, registry)?
     advance_ids(mut state.ids, state.document)
     if std.mem.take(mut state.composition) is .Some(value) {
@@ -73,5 +87,6 @@ pub fn EditorState.apply(mut state: EditorState, transaction: Transaction, regis
     } else { map_selection(applied.mapping, state.selection) }
     applied.inverse.clear_selection = state.selection.is_none()
     applied.inverse.selection = std.mem.replace(mut state.selection, move next)
+    if record is .Some(group) { record_edit(mut state.history, applied.inverse, state.selection, group) }
     applied
 }

@@ -63,9 +63,38 @@ priv fn created_here(created: [(u64, u64)], slot: u64) -> bool {
     at < created.len() && created[at].1 == slot
 }
 
-priv fn make_draft(doc: Document, transaction: Transaction, registry: Registry,
-    limit: u64) -> (WorkingCopy, Applied) fails { TransactionError } {
-    let draft = WorkingCopy { total: doc.encoded_len, count: doc.block_count(), locations: std.BTreeMap.new(), links: std.BTreeMap.new() }
+// Undoing adjacent keystrokes deletes right to left. Every range still
+// addresses the original block. Save each inverse and map as usual, but
+// rebuild the surviving prefix and suffix just once. Fall back to the step
+// loop on any mismatch, including invalid endpoints, for exact refusals.
+priv fn adjacent_deletions(doc: Document, steps: [Step], limit: u64) -> Option<(Step, Transaction, Mapping)> {
+    if steps.len() < 2 || !steps[0].inverse || doc.encoded_len > limit { return .None }
+    let .Edit(id, .Range(_, end, .Delete)) = steps[0].data else { return .None }
+    let block = doc.block(id)?
+    if !is_text_block(block) { return .None }
+    let inverse = Transaction.new()
+    let mapping = Mapping {}
+    let start = end
+    for step in steps {
+        let .Edit(target, .Range(a, b, .Delete)) = step.data else { return .None }
+        if target != id || b != start || a >= b { return .None }
+        if (try validate_span(block, a, b)).is_err() { return .None }
+        let items: Vec<Inline> = []
+        append_slice(mut items, block.content, a, b)
+        inverse.push(Step { data: .Edit(id.clone(), .RestoreContent(a, move items)), inverse: true })
+        mapping.entries.push(.Delete(id.clone(), a, b))
+        start = a
+    }
+    .Some((Step.delete_text(id, start, end), move inverse, move mapping))
+}
+
+priv fn stage_steps(mut draft: WorkingCopy, doc: Document, transaction: Transaction, registry: Registry,
+    limit: u64) -> (Transaction, Mapping) fails { TransactionError } {
+    if adjacent_deletions(doc, transaction.steps, limit) is .Some((batch, inverse, mapping)) {
+        let combined = Mapping {}
+        let _ = apply_step(mut draft, doc, batch, registry, mut combined, limit) catch { e => fail TransactionError.Step(0, e) }
+        return (move inverse, move mapping)
+    }
     let inverse = Transaction.new()
     let mapping = Mapping {}
     let created: Vec<(u64, u64)> = []
@@ -88,6 +117,13 @@ priv fn make_draft(doc: Document, transaction: Transaction, registry: Registry,
         if !(source_of(draft, doc, block.id) is .Working(at, _) && at == slot) { continue }
         check_attributes(registry.block_attributes(), block.attrs) catch { e => fail TransactionError.Step(i, e) }
     }
+    (move inverse, move mapping)
+}
+
+priv fn make_draft(doc: Document, transaction: Transaction, registry: Registry,
+    limit: u64) -> (WorkingCopy, Applied) fails { TransactionError } {
+    let draft = WorkingCopy { total: doc.encoded_len, count: doc.block_count(), locations: std.BTreeMap.new(), links: std.BTreeMap.new() }
+    let (inverse, mapping) = stage_steps(mut draft, doc, transaction, registry, limit)?
     if transaction.selection() is .Some(selection) {
         check_draft_position(draft, doc, selection.anchor) catch { e => fail TransactionError.Selection(e) }
         check_draft_position(draft, doc, selection.head) catch { e => fail TransactionError.Selection(e) }
