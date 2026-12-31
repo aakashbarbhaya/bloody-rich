@@ -126,6 +126,11 @@ test "migration starts at the source version and chains only the remaining steps
 test "migration attributes failures to the producing step and stops before the next" {
     let cases: Vec<(Step, MigrationError.Cause)> = [
         (Step { apply: refuse_step }, .Input(DecodeError { kind: .InvalidId, offset: 17 })),
+        // A refusal wins even if the partial output already exceeds the 128-byte limit.
+        (Step { apply: { _, out =>
+            out.push("!".repeat(129))
+            .Some(DecodeError { kind: .InvalidName, offset: 23 })
+        } }, .Input(DecodeError { kind: .InvalidName, offset: 23 })),
         (Step { apply: malformed_step }, .Result(DecodeError { kind: .MalformedJson, offset: 1 })),
         (Step { apply: unchanged_step }, .Result(DecodeError { kind: .OlderVersion(3), offset: 33 })),
         (Step { apply: oversized_step }, .ResultTooLarge),
