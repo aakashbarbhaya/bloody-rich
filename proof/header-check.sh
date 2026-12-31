@@ -51,3 +51,13 @@ refuse_constant $'priv const OK: i32 = 1\nconst\tBAD'
 refuse_constant '// no constants at all'
 refuse 'priv const OK: i32 = 1' "$guard_open"
 refuse 'priv const OK: i32 = 1' "$guard_open" "$guard_close" "$guard_close"
+
+# Check the real table as well, including any newly added declarations.
+header "$(cat bridge/status.blood)" "$guard_open" "$guard_close" > "$out/combined.h"
+for pair in 'DECODE_BLOCK_TOO_DEEP 127' 'DECODE_UNEXPECTED_MEMBER 128' 'EDIT_UNRECOGNIZED_BLOCK 206'; do
+    grep -Fxq "#define BLOODYRICHTEXT_$pair" "$out/combined.h"
+done
+if grep -E '^#define BLOODYRICHTEXT_([^ ]+ (113|119)$|DECODE_UNKNOWN_(BLOCK|ATTRIBUTE) )' "$out/combined.h"; then
+    echo 'Retired status in generated header' >&2
+    exit 1
+fi

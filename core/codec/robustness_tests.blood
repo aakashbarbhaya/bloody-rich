@@ -61,6 +61,7 @@ test "arbitrary bytes and mutated documents decode safely" (seed: u64, mut t: st
     }
     assert_reads(doc)
     check_input(mutate(mut t, encode(doc)))
+    check_input(mutate(mut t, draw_tree(mut t)))
 }
 
 // The generator knows which faults it writes and their exact output positions.
@@ -68,6 +69,7 @@ test "arbitrary bytes and mutated documents decode safely" (seed: u64, mut t: st
 // closing brace, without parsing the draft or calling the decoder.
 priv struct Draft {
     text: str = ""
+    id_count: u64 = 0
     format_error: Option<DecodeError> = .None
     version_error: Option<DecodeError> = .None
     error: Option<DecodeError> = .None
@@ -286,6 +288,7 @@ priv fn put_attrs(mut t: std.Tape, mut d: Draft, block: bool) {
     if t.bool() { names.push("lang") }
     if block && t.bool() { names.push("dir") }
     if names.is_empty() || t.bool() { names.push("app.value") }
+    if t.bool() { names.push(if block { "align" } else { "dir" }) }
     if t.pick(8) == 7 { names.push(names[t.pick(names.len())].clone()) }
     if t.pick(6) == 5 {
         let bad: Vec<str> = ["", "format", "version", "A.b", "a..b", ".bad"]
@@ -306,7 +309,7 @@ priv fn put_attrs(mut t: std.Tape, mut d: Draft, block: bool) {
         if names.slice(0, i).contains(name) {
             note_error(mut d, .DuplicateKey, d.text.len())
             put_junk(mut t, mut d, t.pick(6), 2)
-        } else if name == "app.value" {
+        } else if name == "app.value" || name == "align" || name == "format" || name == "version" || !block && name == "dir" {
             put_extension(mut t, mut d)
         } else if name == "lang" || (block && name == "dir") {
             if put_wrong_type(mut t, mut d, 3) { continue }
@@ -319,29 +322,36 @@ priv fn put_attrs(mut t: std.Tape, mut d: Draft, block: bool) {
                 put_name(mut t, mut d, if t.bool() { "rtl" } else { "ltr" })
             }
         } else {
-            note_error(mut d, if name.contains(".") { .InvalidName } else { .UnknownAttribute }, d.text.len())
+            note_error(mut d, .InvalidName, d.text.len())
             put_junk(mut t, mut d, t.pick(6), 2)
         }
     }
     put_token(mut t, mut d, "}")
 }
 
-priv fn put_block(mut t: std.Tape, mut d: Draft, index: u64) {
+priv fn put_block(mut t: std.Tape, mut d: Draft, level: u64) {
     if put_wrong_type(mut t, mut d, 5) { return }
     let required: Vec<str> = ["kind", "id"]
+    let kind = ["paragraph", "paragraph", "app.card", "heading", "paragraph"][t.pick(5)]
+    let label_at: Option<u64> = .None
+    let children_at: Option<u64> = .None
     let names = draw_members(mut t, .Nested, required)
     if t.bool() { add_optional(mut t, mut names, "attrs") }
     if t.pick(4) != 0 { add_optional(mut t, mut names, "content") }
+    if kind != "paragraph" && t.bool() || rarely(mut t) { add_optional(mut t, mut names, "label") }
+    if level < 3 && (kind != "paragraph" && t.bool() || rarely(mut t)) { add_optional(mut t, mut names, "children") }
     put_token(mut t, mut d, "{")
     for i in 0..names.len() {
-        if !put_key(mut t, mut d, .Nested, names, i, ["kind", "id", "content", "attrs"]) { continue }
+        if !put_key(mut t, mut d, .Nested, names, i, ["kind", "id", "content", "attrs", "label", "children"]) { continue }
         if names[i] == "attrs" {
             put_attrs(mut t, mut d, true)
             continue
         }
         if names[i] == "id" {
             if put_wrong_type(mut t, mut d, 3) { continue }
-            // A valid prefix always has IDs b0 through b(index - 1).
+            // Number IDs as they are written, even when children come first.
+            let index = d.id_count
+            d.id_count += 1
             if t.pick(12) == 0 {
                 note_error(mut d, .InvalidId, d.text.len())
                 put_name(mut t, mut d, ["", "bad.id", " ", "x".repeat(65)][t.pick(4)])
@@ -353,9 +363,28 @@ priv fn put_block(mut t: std.Tape, mut d: Draft, index: u64) {
             }
         } else if names[i] == "kind" {
             if put_wrong_type(mut t, mut d, 3) { continue }
-            let kind = if t.pick(20) == 19 { "heading" } else { "paragraph" }
-            if kind == "heading" { note_error(mut d, .UnknownBlock, d.text.len()) }
-            put_name(mut t, mut d, kind)
+            if rarely(mut t) {
+                note_error(mut d, .InvalidName, d.text.len())
+                put_name(mut t, mut d, "Bad")
+            } else { put_name(mut t, mut d, kind) }
+        } else if names[i] == "label" {
+            label_at = .Some(d.text.len())
+            if put_wrong_type(mut t, mut d, 3) { continue }
+            if rarely(mut t) {
+                note_error(mut d, .EmptyOptional, d.text.len())
+                put_name(mut t, mut d, "")
+            } else { put_name(mut t, mut d, "Label") }
+        } else if names[i] == "children" {
+            children_at = .Some(d.text.len())
+            if put_wrong_type(mut t, mut d, 4) { continue }
+            if rarely(mut t) {
+                note_error(mut d, .EmptyOptional, d.text.len())
+                put_token(mut t, mut d, "[]")
+            } else {
+                put_token(mut t, mut d, "[")
+                put_block(mut t, mut d, level + 1)
+                put_token(mut t, mut d, "]")
+            }
         } else if !put_wrong_type(mut t, mut d, 4) {
             let count = if rarely(mut t) { 0 } else { 1 + t.pick(3) }
             if count == 0 { note_error(mut d, .EmptyOptional, d.text.len()) }
@@ -373,6 +402,10 @@ priv fn put_block(mut t: std.Tape, mut d: Draft, index: u64) {
         }
     }
     put_object_end(mut t, mut d, .Nested, names, required)
+    if kind == "paragraph" {
+        if label_at is .Some(at) { note_error(mut d, .UnexpectedMember, at) }
+        if children_at is .Some(at) { note_error(mut d, .UnexpectedMember, at) }
+    }
 }
 
 priv fn put_version(mut t: std.Tape, mut d: Draft) {
@@ -428,7 +461,7 @@ priv fn draw_document(mut t: std.Tape) -> Draft {
         put_token(mut t, mut d, "[")
         for j in 0..t.pick(4) {
             if j > 0 { put_token(mut t, mut d, ",") }
-            put_block(mut t, mut d, j)
+            put_block(mut t, mut d, 1)
         }
         put_token(mut t, mut d, "]")
     }
@@ -483,7 +516,7 @@ test "small load limits count input bytes and canonical encoding never grows" (s
     let value = "\"${pieces[t.pick(4)]}${pieces[t.pick(4)]}\""
     let valid = with_value(value, t.bool())
     let _ = checked_decode(valid)?
-    let inputs = [valid, draft.text.clone(), draw_nested(mut t)]
+    let inputs = [valid, draft.text.clone(), draw_nested(mut t), draw_tree(mut t)]
     for input in inputs {
         check_load_limit(input, input.len())
         check_load_limit(input, input.len() - 1)

@@ -1,12 +1,17 @@
 namespace bloodyrichtext
 
-// Locations are zero-based. None denotes document attributes. Within a value
+// Blocks are numbered in zero-based preorder. None denotes document attributes. Within a value
 // each path component selects a list element or a map entry by position.
 @derive(Copy, Eq, Show)
 priv enum ValueFault { InvalidInteger, DuplicateKey, KeyOrder, WrongDepth, TooDeep, WrongSize }
 
 @derive(Eq, Show)
 priv enum Violation {
+    InvalidKind(u64)
+    ForbiddenLabel(u64)
+    ForbiddenChildren(u64)
+    BlockTooDeep(u64)
+    DefinedName(Option<u64>, u64)
     InvalidId(u64)
     DuplicateId(u64)
     EmptyRun(u64, u64)
@@ -46,9 +51,8 @@ priv fn valid_language(tag: str) -> bool {
 }
 
 priv fn valid_name(name: str) -> bool {
-    if name.len() > 64 { return false }
+    if name.is_empty() || name.len() > 64 { return false }
     let parts = name.split_views(".")
-    if parts.len() < 2 { return false }
     for part in parts {
         if part.is_empty() { return false }
         for c in part.chars() {
@@ -101,16 +105,17 @@ priv fn measured_depth(value: Value, mut path: Vec<u64>) -> u64 fails { ValueFau
 
 priv fn check_attrs(attrs: Attributes, block: Option<u64>) fails { Violation } {
     if attrs.lang is .Some(lang) && !valid_language(lang.value) { fail .InvalidLanguage(block) }
-    for i in 0..attrs.extensions.len() {
-        let name = attrs.extensions[i].0.value
+    for i in 0..attrs.opaque.len() {
+        let name = attrs.opaque[i].0.value
+        if name == "lang" || block.is_some() && name == "dir" { fail .DefinedName(block, i) }
         if !valid_name(name) { fail .InvalidName(block, i) }
         if i > 0 {
-            let prev = attrs.extensions[i - 1].0.value
+            let prev = attrs.opaque[i - 1].0.value
             if prev == name { fail .DuplicateName(block, i) }
             if prev > name { fail .NameOrder(block, i) }
         }
         let path: Vec<u64> = []
-        let _ = measured_depth(attrs.extensions[i].1, mut path) catch {
+        let _ = measured_depth(attrs.opaque[i].1, mut path) catch {
             fault => fail .InvalidValue(block, i, move path, fault)
         }
     }
@@ -119,8 +124,18 @@ priv fn check_attrs(attrs: Attributes, block: Option<u64>) fails { Violation } {
 priv fn check_structure(doc: Document) fails { Violation } {
     check_attrs(doc.attrs, .None)?
     let ids = std.BTreeSet.new<str>()
-    for i in 0..doc.blocks.len() {
-        let block = doc.blocks[i]
+    let next: u64 = 0
+    check_blocks(doc.blocks, mut ids, mut next, 1)?
+}
+
+priv fn check_blocks(blocks: Vec<Block>, mut ids: std.BTreeSet<str>, mut next: u64, level: u64) fails { Violation } {
+    for block in blocks {
+        let i = next
+        next += 1
+        if level > 32 { fail .BlockTooDeep(i) }
+        let name = block.kind.name.value
+        if !valid_name(name) { fail .InvalidKind(i) }
+        if name == "paragraph" && !block.label.is_empty() { fail .ForbiddenLabel(i) }
         if !valid_id(block.id.value) { fail .InvalidId(i) }
         if !ids.insert(block.id.value.clone()) { fail .DuplicateId(i) }
         check_attrs(block.attrs, .Some(i))?
@@ -129,6 +144,8 @@ priv fn check_structure(doc: Document) fails { Violation } {
             if run.text.is_empty() { fail .EmptyRun(i, j) }
             if j > 0 && block.runs[j - 1].marks == run.marks { fail .AdjacentEqualMarks(i, j) }
         }
+        if !block.children.is_empty() && name == "paragraph" { fail .ForbiddenChildren(i) }
+        check_blocks(block.children, mut ids, mut next, level + 1)?
         if block.encoded_len != written_block_bytes(block) { fail .WrongBlockSize(i) }
     }
 }
@@ -307,23 +324,23 @@ test "invariants locate malformed languages and extension names on both owners" 
             let attrs = Attributes { lang: .Some(Language { value: tag.clone() }) }
             assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.InvalidLanguage(owner))
         }
-        let attrs = Attributes { extensions: [(ExtensionName { value: "b.b" }, Value.null())] }
-        attrs.extensions.push((ExtensionName { value: "c.c" }, Value.null()))
-        for name in ["cc", ".c", "c.", "c..c", "C.c", "c.é", "c.${"a".repeat(63)}", "c./", "c.:", "c.`", "c.{"] {
-            attrs.extensions[1].0.value = name.clone()
+        let attrs = Attributes { opaque: [(Name { value: "b.b" }, Value.null())] }
+        attrs.opaque.push((Name { value: "c.c" }, Value.null()))
+        for name in ["", ".c", "c.", "c..c", "C.c", "c.é", "c.${"a".repeat(63)}", "c./", "c.:", "c.`", "c.{"] {
+            attrs.opaque[1].0.value = name.clone()
             assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.InvalidName(owner, 1))
         }
-        attrs.extensions[1].0.value = "b.b"
+        attrs.opaque[1].0.value = "b.b"
         assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.DuplicateName(owner, 1))
-        attrs.extensions[1].0.value = "a.a"
+        attrs.opaque[1].0.value = "a.a"
         assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.NameOrder(owner, 1))
     }
 }
 
 priv fn assert_value_fault(move value: Value, path: Vec<u64>, fault: ValueFault) needs { std.r#test.Asserts } {
-    let attrs = Attributes { extensions: [
-        (ExtensionName { value: "a.a" }, Value.null()),
-        (ExtensionName { value: "b.b" }, move value),
+    let attrs = Attributes { opaque: [
+        (Name { value: "a.a" }, Value.null()),
+        (Name { value: "b.b" }, move value),
     ] }
     let owners: Vec<Option<u64>> = [.None, .Some(1)]
     for owner in owners {
@@ -377,4 +394,42 @@ test "invariants reject an oversized encoding even with an accurate length" {
     doc.blocks[0].encoded_len += extra
     doc.encoded_len += extra
     assert (try check_invariants(doc)).err() == .Some(.DocumentTooLarge)
+}
+
+test "invariants locate owner-defined names in opaque attributes" {
+    for name in ["dir", "lang"] {
+        let attrs = Attributes { opaque: [(Name { value: name.clone() }, Value.null())] }
+        assert (try check_invariants(corrupt_attrs(attrs, .Some(1)))).err() == .Some(.DefinedName(.Some(1), 0))
+        if name == "lang" {
+            assert (try check_invariants(corrupt_attrs(attrs, .None))).err() == .Some(.DefinedName(.None, 0))
+        }
+    }
+}
+
+test "invariants locate invalid kinds, labels, child lists and nested IDs and sizes" {
+    let doc = paragraph("x")?
+    let child = paragraph("abc")?
+    let leaf = child.blocks.remove(0)?
+    doc.blocks[0].kind.name.value = "A"
+    assert (try check_invariants(doc)).err() == .Some(.InvalidKind(0))
+    doc.blocks[0].kind = PARAGRAPH
+    doc.blocks[0].label = "x"
+    assert (try check_invariants(doc)).err() == .Some(.ForbiddenLabel(0))
+    doc.blocks[0].label = ""
+    doc.blocks[0].children = [leaf.clone()]
+    assert (try check_invariants(doc)).err() == .Some(.ForbiddenChildren(0))
+    doc.blocks[0].kind.name.value = "card"
+    assert (try check_invariants(doc)).err() == .Some(.DuplicateId(1))
+    leaf.id.value = "b2"
+    leaf.encoded_len += 1
+    doc.blocks[0].children = [move leaf]
+    assert (try check_invariants(doc)).err() == .Some(.WrongBlockSize(1))
+    let tree = doc.blocks.remove(0)?
+    tree.children = []
+    for i in 1..=32 {
+        tree = Block { id: BlockId { value: "n$i" }, kind: Block.Kind { name: Name { value: "nest" } },
+            children: [move tree], runs: [], encoded_len: 0 }
+    }
+    doc.blocks.push(move tree)
+    assert (try check_invariants(doc)).err() == .Some(.BlockTooDeep(32))
 }

@@ -17,7 +17,7 @@ test "the core derives the exact expected fixture from the input" {
         let reopened = bloodyrichtext.decode(saved)?
         assert reopened == doc
         assert bloodyrichtext.encode(reopened) == saved
-        edit(mut doc)?
+        assert edit(mut doc)?
         assert std.bytes.of_str(bloodyrichtext.encode(doc)) == fixture("expected")?
     }
 }
@@ -60,7 +60,8 @@ priv fn assert_refused(args: [str], input: str, message: str)
 }
 
 test "every failure exits 1 and leaves the output alone" {
-    let valid = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdef"}]}]}"#
+    let missing = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdef"}]}]}"#
+    let valid = provide { std.sys.SystemFs } { fixture("input")?.to_str()? }
     let short = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph"}]}"#
     // The insertion fits this text, but its first mark range ends past it.
     let partial = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"01234"}]}]}"#
@@ -75,6 +76,7 @@ test "every failure exits 1 and leaves the output alone" {
     assert_refused(["in.json", "out.json"], future, "Cannot decode input at byte 33")?
     assert_refused(["in.json", "out.json"], short, "Cannot apply fixture edits")?
     assert_refused(["in.json", "out.json"], partial, "Cannot apply fixture edits")?
+    assert_refused(["in.json", "out.json"], missing, "Expected an unrecognized block")?
     assert_refused(["in.json", "dir"], valid, "Cannot write output")?
     assert_refused(["in.json", "no/out.json"], valid, "Cannot write output")?
 }

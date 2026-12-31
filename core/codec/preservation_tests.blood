@@ -1,0 +1,199 @@
+namespace bloodyrichtext
+
+// Generate canonical input directly, independent of the document encoder.
+// Every case has text, a labelled container, two kinds of children, opaque
+// data on both owners, and keys and values that have several escape spellings.
+priv fn draw_tree(mut t: std.Tape) -> str {
+    let text = std.json.encode("a/😀☕\n\u{8}\t\r\u{c}\"\\${t.utf8(6)}")
+    let kind = if t.bool() { "app.poll" } else { "poll" }
+    let leaf = "{\"id\":\"leaf\",\"kind\":\"v${t.pick(100)}\",\"attrs\":{\"x\":$text}}"
+    for i in 0..t.pick(4) {
+        leaf = "{\"id\":\"n$i\",\"kind\":\"group\",\"children\":[$leaf]}"
+    }
+    let child = r#"{"id":"child","kind":"paragraph","content":[{"text":"hi","marks":["italic"]}]}"#
+    let children = if t.bool() { "$leaf,$child" } else { "$child,$leaf" }
+    let own = if t.bool() { ",\"content\":[{\"text\":$text}]" } else { "" }
+    let card = "{\"id\":\"card\",\"kind\":\"$kind\",\"label\":$text,\"attrs\":{\"a.b\":true,\"z\":${t.pick(10)}}$own,\"children\":[$children]}"
+    let first = "{\"id\":\"p\",\"kind\":\"paragraph\",\"attrs\":{\"align\":[$text],\"dir\":\"rtl\"},\"content\":[{\"text\":$text,\"marks\":[\"bold\"]}]}"
+    let blocks = if t.bool() { "$first,$card" } else { "$card,$first" }
+    "{\"format\":\"bloodyrich\",\"version\":1,\"attrs\":{\"dir\":{\"/😀\":$text,\"z\":null}},\"blocks\":[$blocks,{\"id\":\"q\",\"kind\":\"paragraph\"}]}"
+}
+
+priv fn hex_unit(mut t: std.Tape, mut out: str, unit: u64) {
+    let digits = if t.bool() { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    out.push("\\u")
+    for divisor in [4096u64, 256, 16, 1] {
+        let i = unit / divisor % 16
+        out.push(digits[i..i + 1])
+    }
+}
+
+priv fn respell(mut t: std.Tape, text: str) -> str {
+    let out = "\""
+    for scalar in text.chars() {
+        let c = scalar.to_u64()
+        if t.bool() {
+            if c <= 65535 { hex_unit(mut t, mut out, c) }
+            else {
+                hex_unit(mut t, mut out, 0xd800 + (c - 65536) / 1024)
+                hex_unit(mut t, mut out, 0xdc00 + (c - 65536) % 1024)
+            }
+        } else {
+            match c {
+                8 => out.push("\\b")
+                9 => out.push("\\t")
+                10 => out.push("\\n")
+                12 => out.push("\\f")
+                13 => out.push("\\r")
+                34 => out.push("\\\"")
+                47 => out.push("\\/")
+                92 => out.push("\\\\")
+                _ => if c < 32 { hex_unit(mut t, mut out, c) } else { out.push_scalar(scalar) }
+            }
+        }
+    }
+    out.push("\"")
+    out
+}
+
+// Shuffle by drawing without replacement. The independent Doc parser gives
+// us object boundaries even for maps nested inside opaque values.
+priv fn shuffle_members(mut t: std.Tape, move fields: Vec<str>) -> str fails { NotFound } {
+    let out = "{ "
+    while !fields.is_empty() {
+        let i = t.pick(fields.len())
+        out.push(fields.swap_remove(i)?)
+        if !fields.is_empty() { out.push([", ", " ,\n", "\t,\r", ","][t.pick(4)]) }
+    }
+    out.push(" }")
+    out
+}
+
+priv fn rewrite_json(mut t: std.Tape, node: std.json.DocNode, escapes: bool) -> str fails { NotFound, std.Malformed } {
+    let parts: Vec<str> = []
+    if node.is_object() {
+        let iter = node.fields()
+        while iter.next(node) is .Some(field) {
+            let key = if escapes { respell(mut t, field.key_str()) } else { std.json.encode(field.key_str()) }
+            let value = rewrite_json(mut t, field.value, escapes)?
+            parts.push(if escapes { "$key:$value" } else { "$key : $value" })
+        }
+        if !escapes { return shuffle_members(mut t, move parts)? }
+        return "{${std.text.join(parts, ",")}}"
+    }
+    if node.is_array() {
+        for i in 0..node.len() {
+            let .Some(item) = node.at(i) else { fail NotFound {} }
+            parts.push(rewrite_json(mut t, item, escapes)?)
+        }
+        return "[${std.text.join(parts, ",")}]"
+    }
+    if escapes && node.as_str() is .Some(text) { return respell(mut t, text) }
+    std.text.from_utf8_slice(node.raw_bytes())?
+}
+
+priv fn check_presentation(mut t: std.Tape, escapes: bool) needs { std.r#test.Asserts }
+    fails { NotFound, std.Malformed, std.json.Bad, DecodeError } {
+    let original = draw_tree(mut t)
+    let doc = checked_decode(original)?
+    assert encode(doc) == original
+    let parsed = std.json.Doc.parse(original)?
+    let variant = rewrite_json(mut t, parsed.root(), escapes)?
+    let other = checked_decode(variant)?
+    assert other == doc
+    assert encode(other) == original
+    assert_wire_shape(original, other)?
+}
+
+test "member order and whitespace preserve trees and locate forbidden values" (seed: u64, mut t: std.Tape) {
+    check_presentation(mut t, false)?
+    let fields: Vec<str> = [r#""id":"p""#, r#""kind":"paragraph""#]
+    let fault = t.pick(3)
+    if fault != 0 { fields.push(r#""label": ^"😀""#) }
+    let children = r#"[{"id":"q","kind":"card"}]"#
+    if fault != 1 { fields.push(if fault == 0 { "\"children\":^$children" } else { "\"children\":$children" }) }
+    for _ in 0..3 {
+        let marked = with_blocks(shuffle_members(mut t, fields.clone())?)
+        assert_rejected(marked, .UnexpectedMember)?
+    }
+}
+
+test "escape spellings preserve every key and string in a tree" (seed: u64, mut t: std.Tape) {
+    check_presentation(mut t, true)?
+}
+
+priv fn inert_trial(mut t: std.Tape, i: u64) -> Trial fails { InvalidExtensionName } {
+    match t.pick(7) {
+        0 => .Insert(i, t.pick_any(), t.utf8(4))
+        1 => .Direction(i, .Some(.Rtl))
+        2 => .Language(.Some(i), .None)
+        3 => .Extension(.Some(i), ExtensionName.from_str("a.b")?, .None)
+        4 => .Range(i, 0, 0, .Delete)
+        _ => .Range(i, t.pick_any(), t.pick_any(), .Set(.Bold, t.bool()))
+    }
+}
+
+// Compare the raw canonical slices, including nested values and all descendants.
+// Track removals separately so an edit dropping a whole block cannot pass.
+priv fn check_survivors(original: std.json.DocNode, saved: str, ids: Vec<str>) needs { std.r#test.Asserts }
+    fails { std.json.Bad, NotFound } {
+    let parsed = std.json.Doc.parse(saved)?
+    let root = parsed.root()
+    let .Some(attrs) = root.get("attrs") else { fail NotFound {} }
+    let .Some(old_attrs) = original.get("attrs") else { fail NotFound {} }
+    let .Some(dir) = attrs.get("dir") else { fail NotFound {} }
+    let .Some(old_dir) = old_attrs.get("dir") else { fail NotFound {} }
+    assert dir.raw_bytes().eq(old_dir.raw_bytes())
+    let .Some(before) = original.get("blocks") else { fail NotFound {} }
+    let .Some(blocks) = root.get("blocks") else { fail NotFound {} }
+    assert blocks.len() == ids.len()
+    for i in 0..ids.len() {
+        let .Some(item) = blocks.at(i) else { fail NotFound {} }
+        let .Some(id) = item.get("id") else { fail NotFound {} }
+        assert id.as_str() == .Some(ids[i].clone())
+        if ids[i] != "card" && ids[i] != "p" { continue }
+        let matched = false
+        for j in 0..before.len() {
+            let .Some(old) = before.at(j) else { fail NotFound {} }
+            let .Some(key) = old.get("id") else { fail NotFound {} }
+            if key.as_str() != id.as_str() { continue }
+            matched = true
+            if ids[i] == "card" { assert item.raw_bytes().eq(old.raw_bytes()) }
+            else {
+                let .Some(a) = item.get("attrs") else { fail NotFound {} }
+                let .Some(b) = old.get("attrs") else { fail NotFound {} }
+                let .Some(x) = a.get("align") else { fail NotFound {} }
+                let .Some(y) = b.get("align") else { fail NotFound {} }
+                assert x.raw_bytes().eq(y.raw_bytes())
+            }
+        }
+        assert matched
+    }
+}
+
+test "unrecognized content survives edits and refusals byte for byte" (seed: u64, mut t: std.Tape) {
+    let input = draw_tree(mut t)
+    let original = std.json.Doc.parse(input)?
+    let doc = checked_decode(input)?
+    assert encode(doc) == input
+    let ids = [block.id().as_str().to_owned() for block in doc.blocks()]
+    for turn in 0..16 {
+        let card = ids.find_index { id => id == "card" }
+        if card is .Some(i) && (turn == 0 || turn > 1 && t.pick(5) == 0) {
+            let before = doc.clone()
+            let saved = encode(doc)
+            let edit = inert_trial(mut t, i)?
+            assert (try apply_trial(mut doc, edit)).err() == .Some(.UnrecognizedBlock)
+            assert doc == before && encode(doc) == saved
+        } else {
+            let edit: Trial = if turn == 1 {
+                .Insert(if ids[0] == "p" { 0 } else { 1 }, 0, "!")
+            } else { draw_trial(mut t, doc, turn)? }
+            if edit is .Remove(i) { let _ = ids.remove(i)? }
+            if edit is .Paragraph(i, id) { ids.insert(i, id.as_str().to_owned())? }
+            apply_trial(mut doc, edit)?
+        }
+        assert_valid(doc)
+        check_survivors(original.root(), encode(doc), ids)?
+    }
+}

@@ -38,13 +38,29 @@ export const samples = [
   sample('Extension attributes', [
     paragraph('caption', 'View of the harbour, 1984.', { 'gallery.frame': { width: 30, unit: 'cm' } }),
   ], { 'gallery.tags': ['archive', 'landscapes'], 'gallery.loan': null }),
+  sample('Read-only poll', [
+    {
+      id: 'poll', kind: 'app.poll', label: 'Where should we meet?',
+      attrs: { closed: false, 'poll.votes': 3 },
+      content: [{ text: 'Choose a spot by Friday.' }],
+      children: [
+        paragraph('option', 'The café by the bridge.'),
+        { id: 'map', kind: 'app.map', label: 'Riverside café' },
+      ],
+    },
+    paragraph('reply', 'I’ll bring the postcards.', { align: 'start' }),
+  ], { color: 'red' }),
   sample('Empty document', []),
 ];
+
+let deep = { id: 'leaf', kind: 'note' };
+for (let i = 0; i < 32; i++) deep = { id: String(i), kind: 'group', children: [deep] };
 
 export const invalid = [
   { name: 'Malformed JSON', source: '{"format":"bloodyrich","version":1,"blocks":[}' },
   sample('Unsupported version', [], undefined, 2),
   sample('Duplicate ID', [paragraph('note', 'Café 🌍'), paragraph('note', 'A second note.')]),
-  sample('Unknown block', [{ id: 'title', kind: 'heading' }]),
+  sample('Paragraph with children', [{ ...paragraph('parent'), children: [paragraph('child')] }]),
+  sample('Blocks too deep', [deep]),
   { name: 'Nesting too deep', source: '['.repeat(129) + ']'.repeat(129) },
 ];

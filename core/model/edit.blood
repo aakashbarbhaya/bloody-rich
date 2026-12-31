@@ -5,22 +5,29 @@ namespace bloodyrichtext
 /// When several rules are broken, every edit reports the first in this order:
 ///
 /// 1. BlockOutOfRange for the block index
-/// 2. DuplicateId for a paragraph insertion with an ID already in use
-/// 3. InvertedRange when start is past end, wherever the two offsets point
-/// 4. OffsetOutOfRange or NotScalarBoundary for start, or for the sole offset
-/// 5. OffsetOutOfRange or NotScalarBoundary for end
-/// 6. DocumentTooLarge for the resulting canonical encoding
+/// 2. UnrecognizedBlock for edits inside an inert block
+/// 3. DuplicateId for a paragraph insertion with an ID already in use
+/// 4. InvertedRange when start is past end, wherever the two offsets point
+/// 5. OffsetOutOfRange or NotScalarBoundary for start, or for the sole offset
+/// 6. OffsetOutOfRange or NotScalarBoundary for end
+/// 7. DocumentTooLarge for the resulting canonical encoding
 ///
 /// An offset past the end of the block is OffsetOutOfRange. NotScalarBoundary is
 /// only reported for an offset inside the block.
 @derive(Copy, Eq, Show)
 pub enum EditError {
     BlockOutOfRange
+    UnrecognizedBlock
     DuplicateId
     OffsetOutOfRange
     NotScalarBoundary
     InvertedRange
     DocumentTooLarge
+}
+
+priv fn require_editable(doc: Document, index: u64) fails { EditError } {
+    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    if !doc.blocks[index].kind.is_recognized() { fail .UnrecognizedBlock }
 }
 
 // The last check before committing a change. A block's length excludes
@@ -39,8 +46,8 @@ pub fn Document.insert_paragraph(mut doc: Document, index: u64, id: BlockId) fai
 
 priv fn insert_paragraph_with_limit(mut doc: Document, index: u64, id: BlockId, limit: u64) fails { EditError } {
     if index > doc.blocks.len() { fail .BlockOutOfRange }
-    if doc.block_index(id).is_some() { fail .DuplicateId }
-    let encoded_len = paragraph_bytes(id)
+    if doc.contains_id(id) { fail .DuplicateId }
+    let encoded_len = block_bytes(id, PARAGRAPH)
     let comma: u64 = if doc.blocks.is_empty() { 0 } else { 1 }
     resize(mut doc, .None, 0, encoded_len + comma, limit)?
     // The index has already been validated.
@@ -80,7 +87,7 @@ pub fn Document.insert_text(mut doc: Document, index: u64, offset: u64, text: st
 }
 
 priv fn insert_text_with_limit(mut doc: Document, index: u64, offset: u64, text: str, limit: u64) fails { EditError } {
-    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    require_editable(doc, index)?
     let (i, at) = locate(doc.blocks[index], offset)?
     if text.is_empty() { return }
     let added = text_bytes(text)
@@ -124,7 +131,7 @@ pub fn Document.remove_mark(mut doc: Document, index: u64, start: u64, end: u64,
 priv enum Change { Delete, Set(Mark, bool) }
 
 priv fn edit_range(mut doc: Document, index: u64, start: u64, end: u64, change: Change, byte_limit: u64) fails { EditError } {
-    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    require_editable(doc, index)?
     if start > end { fail .InvertedRange }
     let _ = locate(doc.blocks[index], start)?
     if start == end { return }

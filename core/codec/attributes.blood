@@ -8,7 +8,7 @@ priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes
     expect_kind(p, .Object)?
     p.enter_object()?
     let dir: Option<Direction> = .None
-    let names = std.BTreeSet.new<ExtensionName>()
+    let names = std.BTreeSet.new<Name>()
     while p.next_field_key()? is .Some(raw) {
         let offset = p.offset()
         let key = std.json.key_str(raw)?
@@ -32,18 +32,17 @@ priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes
                 fail DecodeError { kind: .InvalidDirection, offset }
             }
         } else {
-            if !key.contains(".") { fail DecodeError { kind: .UnknownAttribute, offset } }
-            let name = ExtensionName.from_str(key) catch {
-                InvalidExtensionName {} => fail DecodeError { kind: .InvalidName, offset }
+            let name = Name.from_str(key) catch {
+                InvalidName {} => fail DecodeError { kind: .InvalidName, offset }
             }
             if !names.insert(name.clone()) { fail DecodeError { kind: .DuplicateKey, offset } }
-            attrs.extensions.push((name, read_value(mut p, 0)?))
+            attrs.opaque.push((name, read_value(mut p, 0)?))
         }
     }
-    if dir.is_none() && attrs.lang.is_none() && attrs.extensions.is_empty() {
+    if dir.is_none() && attrs.lang.is_none() && attrs.opaque.is_empty() {
         fail DecodeError { kind: .EmptyOptional, offset: start }
     }
-    attrs.extensions.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    attrs.opaque.sort_unstable_by { a, b => a.0.cmp(b.0) }
     dir
 }
 

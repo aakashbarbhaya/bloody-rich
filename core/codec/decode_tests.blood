@@ -288,8 +288,8 @@ test "unknown members and names fail without echoing text" {
     assert_schema_error(r#"{"version":1,"format":"bloodyrich","":^[]}"#, .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","extra":^0}"#), .UnknownMember)?
     assert_schema_error(with_runs(r#"{"text":"a","extra":^0}"#), .UnknownMember)?
-    assert_schema_error(with_blocks(r#"{"kind":^"heading"}"#), .UnknownBlock)?
-    assert_schema_error(with_blocks(r#"{"kind": ^""}"#), .UnknownBlock)?
+    assert_schema_error(with_blocks(r#"{"kind":"heading"^}"#), .MissingMember)?
+    assert_schema_error(with_blocks(r#"{"kind": ^""}"#), .InvalidName)?
     assert_schema_error(with_runs(r#"{"text":"a","marks":[^"underline"]}"#), .UnknownMark)?
     assert_schema_error(with_runs(r#"{"text":"a","marks":["bold", ^"Italic"]}"#), .UnknownMark)?
     assert_schema_error(r#"{"version":1,"format":"bloodyrich","private user content":^42}"#, .UnknownMember)?
@@ -298,10 +298,11 @@ test "unknown members and names fail without echoing text" {
 test "reserved forms and the old runs member are refused" {
     assert_schema_error(r#"{"format":"bloodyrich","version":1,"blocks":[],"attrs":^{}}"#, .EmptyOptional)?
     assert_schema_error(r#"{"format":"bloodyrich","version":1,"blocks":[],"ext":^{}}"#, .UnknownMember)?
-    assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","children":^[]}"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","children":^[]}"#), .EmptyOptional)?
     assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","attrs":^{}}"#), .EmptyOptional)?
     assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","runs":^[]}"#), .UnknownMember)?
-    assert_schema_error(with_blocks(r#"{"id":"x","kind":^"app.card"}"#), .UnknownBlock)?
+    let card = with_blocks(r#"{"id":"x","kind":"app.card"}"#)
+    assert encode(checked_decode(card)?) == card
     assert_schema_error(with_runs(r#"{"text":"x","marks":[^"app.link"]}"#), .UnknownMark)?
     assert_schema_error(with_runs(r#"{"text":"x","marks":[^{"kind":"bold","attrs":{}}]}"#), .WrongType)?
     // The unknown member comes before the closing brace, where text would be missing.
@@ -408,11 +409,11 @@ test "adjacent runs must differ in marks" {
 
 test "the first schema error in reading order is reported" {
     assert_schema_error(r#"{"extra":^1,"blocks":{},"version":1,"format":"bloodyrich"}"#, .UnknownMember)?
-    assert_schema_error(with_blocks(r#"{"kind":^"heading","extra":1}, 2"#), .UnknownBlock)?
+    assert_schema_error(with_blocks(r#"{"kind":"heading","extra":^1}, 2"#), .UnknownMember)?
     assert_schema_error(with_runs(r#"{"marks":[^"code","code"],"text":""}"#), .UnknownMark)?
     // Members are checked as they come. The kind is not resolved ahead of them.
     assert_schema_error(with_blocks(r#"{"attrs":^{},"kind":"app.card"}"#), .EmptyOptional)?
-    assert_schema_error(with_blocks(r#"{"kind":^"app.card","attrs":{}}"#), .UnknownBlock)?
+    assert_schema_error(with_blocks(r#"{"kind":"app.card","attrs":^{}}"#), .EmptyOptional)?
     // An unknown member is refused before its value is looked at.
     assert_schema_error(with_blocks(r#"{"extra":^{"id":"bad id","id":1}}"#), .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"extra":^1,"extra":2}"#), .UnknownMember)?

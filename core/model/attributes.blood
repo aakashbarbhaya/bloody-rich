@@ -35,37 +35,58 @@ pub fn Language.from_str(value: str) -> Language fails { InvalidLanguage } {
 pub fn Language.as_str(lang: Language) -> view str { lang.value }
 
 @derive(Eq, Ord)
-pub struct ExtensionName {
+pub struct Name {
     priv value: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct InvalidName {}
+
+/// Core and extension names share the same nonempty segment grammar.
+pub fn Name.from_str(value: str) -> Name fails { InvalidName } {
+    if value.is_empty() || value.len() > 64 { fail InvalidName {} }
+    let after_dot = true
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '.' {
+            if after_dot { fail InvalidName {} }
+            after_dot = true
+        } else {
+            if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '_' && c != '-' { fail InvalidName {} }
+            after_dot = false
+        }
+    }
+    if after_dot { fail InvalidName {} }
+    Name { value: value.clone() }
+}
+
+pub fn Name.as_str(name: Name) -> view str { name.value }
+
+pub fn Name.is_extension(name: Name) -> bool { name.value.contains(".") }
+
+/// Only dotted names are writable through extension setters.
+@derive(Eq, Ord)
+pub struct ExtensionName {
+    priv name: Name
 }
 
 @derive(Copy, Eq, Show)
 pub struct InvalidExtensionName {}
 
-/// At least two nonempty dot-separated segments, at most 64 bytes in all.
 pub fn ExtensionName.from_str(value: str) -> ExtensionName fails { InvalidExtensionName } {
-    if value.len() < 3 || value.len() > 64 || !value.contains(".") { fail InvalidExtensionName {} }
-    let after_dot = true
-    for i in 0..value.len() {
-        let c = value.byte(i)
-        if c == '.' {
-            if after_dot { fail InvalidExtensionName {} }
-            after_dot = true
-        } else {
-            if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '_' && c != '-' { fail InvalidExtensionName {} }
-            after_dot = false
-        }
-    }
-    if after_dot { fail InvalidExtensionName {} }
-    ExtensionName { value: value.clone() }
+    let name = Name.from_str(value) catch { InvalidName {} => fail InvalidExtensionName {} }
+    if !name.is_extension() { fail InvalidExtensionName {} }
+    ExtensionName { name }
 }
 
-pub fn ExtensionName.as_str(name: ExtensionName) -> view str { name.value }
+pub fn ExtensionName.as_name(name: ExtensionName) -> view Name { name.name }
+
+pub fn ExtensionName.as_str(name: ExtensionName) -> view str { name.name.as_str() }
 
 @derive(Eq)
 priv struct Attributes {
     lang: Option<Language> = .None
-    extensions: Vec<(ExtensionName, Value)> = []
+    opaque: Vec<(Name, Value)> = []
 }
 
 pub fn Document.language(doc: Document) -> Option<view Language> from { doc } { language_of(doc.attrs) }
@@ -84,28 +105,28 @@ priv fn language_of(attrs: Attributes) -> Option<view Language> from { attrs } {
 /// None follows the block's text.
 pub fn Block.direction(block: Block) -> Option<Direction> { block.dir }
 
-/// Extension attributes in ascending name order.
-pub fn Document.extensions(doc: Document) -> [(ExtensionName, Value)] { doc.attrs.extensions.view_of() }
+/// Attributes kept without interpretation, in ascending name order.
+pub fn Document.opaque_attributes(doc: Document) -> [(Name, Value)] { doc.attrs.opaque.view_of() }
 
-/// Extension attributes in ascending name order.
-pub fn Block.extensions(block: Block) -> [(ExtensionName, Value)] { block.attrs.extensions.view_of() }
+/// Attributes kept without interpretation, in ascending name order.
+pub fn Block.opaque_attributes(block: Block) -> [(Name, Value)] { block.attrs.opaque.view_of() }
 
-priv fn extension_index(attrs: Attributes, name: ExtensionName) -> u64 {
-    attrs.extensions.view_of().partition_point { entry => entry.0 < name }
+priv fn opaque_index(attrs: Attributes, name: Name) -> u64 {
+    attrs.opaque.view_of().partition_point { entry => entry.0 < name }
 }
 
-priv fn lookup_extension(attrs: Attributes, name: ExtensionName) -> Option<view Value> from { attrs } {
-    let i = extension_index(attrs, name)
-    if i < attrs.extensions.len() && attrs.extensions[i].0 == name { return .Some(attrs.extensions[i].1) }
+priv fn lookup_opaque(attrs: Attributes, name: Name) -> Option<view Value> from { attrs } {
+    let i = opaque_index(attrs, name)
+    if i < attrs.opaque.len() && attrs.opaque[i].0 == name { return .Some(attrs.opaque[i].1) }
     .None
 }
 
-pub fn Document.extension(doc: Document, name: ExtensionName) -> Option<view Value> from { doc } {
-    lookup_extension(doc.attrs, name)
+pub fn Document.opaque_attribute(doc: Document, name: Name) -> Option<view Value> from { doc } {
+    lookup_opaque(doc.attrs, name)
 }
 
-pub fn Block.extension(block: Block, name: ExtensionName) -> Option<view Value> from { block } {
-    lookup_extension(block.attrs, name)
+pub fn Block.opaque_attribute(block: Block, name: Name) -> Option<view Value> from { block } {
+    lookup_opaque(block.attrs, name)
 }
 
 pub fn Document.set_language(mut doc: Document, move lang: Option<Language>) fails { EditError } {
@@ -130,9 +151,9 @@ pub fn Document.set_block_extension(mut doc: Document, index: u64, name: Extensi
 }
 
 priv fn set_direction_with_limit(mut doc: Document, index: u64, dir: Option<Direction>, limit: u64) fails { EditError } {
-    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    require_editable(doc, index)?
     let block = doc.blocks[index]
-    let others = block.attrs.lang.is_some() || !block.attrs.extensions.is_empty()
+    let others = block.attrs.lang.is_some() || !block.attrs.opaque.is_empty()
     let old = attribute_bytes(direction_bytes(block.dir), others)
     resize(mut doc, .Some(index), old, attribute_bytes(direction_bytes(dir), others), limit)?
     doc.blocks[index].dir = dir
@@ -140,7 +161,7 @@ priv fn set_direction_with_limit(mut doc: Document, index: u64, dir: Option<Dire
 
 priv fn owner_attrs(doc: Document, owner: Option<u64>) -> view Attributes from { doc } fails { EditError } {
     if owner is .Some(i) {
-        if i >= doc.blocks.len() { fail .BlockOutOfRange }
+        require_editable(doc, i)?
         return doc.blocks[i].attrs
     }
     doc.attrs
@@ -152,7 +173,7 @@ priv fn has_direction(doc: Document, owner: Option<u64>) -> bool {
 
 priv fn set_language_with_limit(mut doc: Document, owner: Option<u64>, move lang: Option<Language>, limit: u64) fails { EditError } {
     let attrs = owner_attrs(doc, owner)?
-    let others = has_direction(doc, owner) || !attrs.extensions.is_empty()
+    let others = has_direction(doc, owner) || !attrs.opaque.is_empty()
     let old = attribute_bytes(language_bytes(attrs.lang), others)
     resize(mut doc, owner, old, attribute_bytes(language_bytes(lang), others), limit)?
     if owner is .Some(i) { doc.blocks[i].attrs.lang = move lang }
@@ -161,11 +182,11 @@ priv fn set_language_with_limit(mut doc: Document, owner: Option<u64>, move lang
 
 priv fn set_extension_with_limit(mut doc: Document, owner: Option<u64>, name: ExtensionName, move value: Option<Value>, limit: u64) fails { EditError } {
     let attrs = owner_attrs(doc, owner)?
-    let i = extension_index(attrs, name)
-    let found = i < attrs.extensions.len() && attrs.extensions[i].0 == name
-    let others = has_direction(doc, owner) || attrs.lang.is_some() || attrs.extensions.len() > (if found { 1 } else { 0 })
-    let old = if found { attribute_bytes(extension_bytes(name, attrs.extensions[i].1), others) } else { 0 }
-    let next = if value is .Some(item) { attribute_bytes(extension_bytes(name, item), others) } else { 0 }
+    let i = opaque_index(attrs, name.as_name())
+    let found = i < attrs.opaque.len() && attrs.opaque[i].0 == name.as_name()
+    let others = has_direction(doc, owner) || attrs.lang.is_some() || attrs.opaque.len() > (if found { 1 } else { 0 })
+    let old = if found { attribute_bytes(opaque_bytes(name.as_name(), attrs.opaque[i].1), others) } else { 0 }
+    let next = if value is .Some(item) { attribute_bytes(opaque_bytes(name.as_name(), item), others) } else { 0 }
     resize(mut doc, owner, old, next, limit)?
     if owner is .Some(index) { set_extension(mut doc.blocks[index].attrs, i, found, name, move value) }
     else { set_extension(mut doc.attrs, i, found, name, move value) }
@@ -173,14 +194,14 @@ priv fn set_extension_with_limit(mut doc: Document, owner: Option<u64>, name: Ex
 
 priv fn set_extension(mut attrs: Attributes, i: u64, found: bool, name: ExtensionName, move value: Option<Value>) {
     let .Some(item) = move value else {
-        if found { let _ = attrs.extensions.try_remove(i) }
+        if found { let _ = attrs.opaque.try_remove(i) }
         return
     }
     if found {
-        attrs.extensions[i].1 = move item
+        attrs.opaque[i].1 = move item
     } else {
         // partition_point always returns a valid insertion index.
-        let inserted = try attrs.extensions.insert(i, (name.clone(), move item))
+        let inserted = try attrs.opaque.insert(i, (name.name.clone(), move item))
         assert inserted.is_ok()
     }
 }

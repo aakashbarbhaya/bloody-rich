@@ -110,3 +110,29 @@ test "many small blocks fill the document limit and expose a final duplicate" {
     input[offset + 1] = '1'
     assert_error(input, .DuplicateId, offset)?
 }
+
+// Wide at the deepest level so scanning forward for each ancestor's kind
+// would repeatedly traverse nearly the entire input.
+priv fn wide_tree(count: u64, last: bool) -> str {
+    let leaves = ""
+    let label = "x".repeat(960)
+    for i in 0..count {
+        if i > 0 { leaves.push(",") }
+        let id = 100_000 + i
+        if last { leaves.push("{\"label\":\"$label\",\"id\":\"$id\",\"kind\":\"note\"}") }
+        else { leaves.push("{\"id\":\"$id\",\"kind\":\"note\",\"label\":\"$label\"}") }
+    }
+    with_blocks(wrap_tree(leaves, 31, last))
+}
+
+test "deep wide trees with kind last at every level load up to the size limit" {
+    for count in [4096u64, 8192, 16384] {
+        let input = wide_tree(count, true)
+        let expected = wide_tree(count, false)
+        assert input.len() == expected.len() && input.len() <= MAX_DOCUMENT_BYTES
+        if count == 16384 { assert input.len() > 16_000_000 }
+        let doc = checked_decode(input)?
+        assert encode(doc) == expected
+        assert doc.contains_id(BlockId.from_str("${99999 + count}")?)
+    }
+}

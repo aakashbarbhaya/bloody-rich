@@ -95,7 +95,7 @@ test "every growing edit fits exactly and fails atomically one byte short" {
 // then exactly on it.
 test "every public growing edit stops at the real document limit" {
     let limit: u64 = 16_777_216
-    let doc = paragraph("abc")?
+    let doc = checked_decode(r#"{"format":"bloodyrich","version":1,"attrs":{"a":null},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"b":1},"content":[{"text":"abc"}]},{"id":"x","kind":"card","label":"☕","children":[{"id":"child","kind":"app.note","attrs":{"a":true}}]}]}"#)?
     doc.add_mark(0, 0, 3, .Bold)?
     doc.insert_paragraph(1, BlockId.from_str("fill")?)?
     doc.insert_text(1, 0, "x")?
@@ -161,6 +161,7 @@ priv fn draw_trial(mut t: std.Tape, doc: Document, turn: u64) -> Trial needs { s
     let count = doc.block_count()
     if count == 0 || t.pick(10) == 0 { return .Paragraph(t.pick(count + 1), BlockId.from_str("new$turn")?) }
     let i = t.pick(count)
+    if !doc.blocks()[i].kind().is_recognized() { return .Remove(i) }
     let owner: Option<u64> = if t.bool() { .None } else { .Some(i) }
     let text = doc.blocks()[i].to_text()
     let a = text.floor_char_boundary(t.pick(text.len() + 1))
@@ -177,8 +178,12 @@ priv fn draw_trial(mut t: std.Tape, doc: Document, turn: u64) -> Trial needs { s
 }
 
 test "small limits accept exactly the edits whose canonical bytes fit" (seed: u64, mut t: std.Tape) {
-    let doc = paragraph("abcde\n☕xyz")?
-    doc.add_mark(0, 0, 5, .Bold)?
+    let doc = if t.bool() {
+        let plain = paragraph("abcde\n☕xyz")?
+        plain.add_mark(0, 0, 5, .Bold)?
+        assert_valid(plain)
+        plain
+    } else { checked_decode(draw_tree(mut t))? }
     let limit = encode(doc).len() + t.pick(48)
     for turn in 0..20 {
         let edit = draw_trial(mut t, doc, turn)?

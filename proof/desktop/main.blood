@@ -1,9 +1,10 @@
 namespace bloodyrichtext_desktop
 
-priv fn edit(mut doc: bloodyrichtext.Document) fails { bloodyrichtext.EditError } {
+priv fn edit(mut doc: bloodyrichtext.Document) -> bool fails { bloodyrichtext.EditError } {
     doc.insert_text(0, 5, "中")?
     doc.add_mark(0, 3, 12, .Italic)?
     doc.remove_mark(0, 8, 12, .Bold)?
+    (try doc.insert_text(3, 0, "中")).err() == .Some(.UnrecognizedBlock)
 }
 
 priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
@@ -20,7 +21,8 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let doc = bloodyrichtext.decode(bytes) catch {
         e => return error("Cannot decode input at byte ${e.offset}: ${e.kind}")
     }
-    edit(mut doc) catch { e => return error("Cannot apply fixture edits: $e") }
+    let refused = edit(mut doc) catch { e => return error("Cannot apply fixture edits: $e") }
+    if !refused { return error("Expected an unrecognized block at index 3") }
     std.sys.write_text(args[1], bloodyrichtext.encode(doc)) catch {
         e => return error("Cannot write output: $e")
     }

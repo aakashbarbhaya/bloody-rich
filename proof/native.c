@@ -89,6 +89,7 @@ static void *edit(void *arg) {
     EXPECT(bloodyrichtext_insert_text(h, 0, 5, text, sizeof text - 1), BLOODYRICHTEXT_OK);
     EXPECT(bloodyrichtext_add_mark(h, 0, 3, 12, BLOODYRICHTEXT_MARK_ITALIC), BLOODYRICHTEXT_OK);
     EXPECT(bloodyrichtext_remove_mark(h, 0, 8, 12, BLOODYRICHTEXT_MARK_BOLD), BLOODYRICHTEXT_OK);
+    EXPECT(bloodyrichtext_insert_text(h, 3, 0, text, sizeof text - 1), BLOODYRICHTEXT_EDIT_UNRECOGNIZED_BLOCK);
     leave_thread();
     return NULL;
 }
@@ -114,7 +115,7 @@ int main(int argc, char **argv) {
     CHECK(h != 0 && offset == 72);
     EXPECT(bloodyrichtext_insert_text(h, 0, 5, NULL, 0), BLOODYRICHTEXT_OK);
     EXPECT(bloodyrichtext_insert_text(h, 0, 4, NULL, 0), BLOODYRICHTEXT_EDIT_NOT_SCALAR_BOUNDARY);
-    EXPECT(bloodyrichtext_add_mark(h, 3, 0, 1, BLOODYRICHTEXT_MARK_BOLD), BLOODYRICHTEXT_EDIT_BLOCK_OUT_OF_RANGE);
+    EXPECT(bloodyrichtext_add_mark(h, 4, 0, 1, BLOODYRICHTEXT_MARK_BOLD), BLOODYRICHTEXT_EDIT_BLOCK_OUT_OF_RANGE);
     EXPECT(bloodyrichtext_remove_mark(h, 0, 0, 1, 3), BLOODYRICHTEXT_INVALID_MARK);
     const uint8_t bad[] = {0xff};
     EXPECT(bloodyrichtext_insert_text(h, 0, 0, bad, sizeof bad), BLOODYRICHTEXT_INVALID_UTF8);

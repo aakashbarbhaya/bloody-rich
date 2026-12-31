@@ -40,7 +40,7 @@ const selection = selectionController(view, $('caret'), position => {
     $(mark).setAttribute('aria-pressed', String(Boolean(pressed)));
   }
   const label = $('position');
-  if (!position) label.textContent = 'No blocks';
+  if (!position) label.textContent = blocks.length ? 'No paragraph selected' : 'No blocks';
   else if (position.error) label.textContent = position.error;
   else {
     const { block, from, to } = position;

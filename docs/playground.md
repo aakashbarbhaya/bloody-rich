@@ -15,6 +15,8 @@ node playground/serve.mjs           # serves the build on a loopback port and pr
 
 `browser-check.mjs` needs Chrome and takes 10 to 20 seconds. Set `CHROME_BIN` if Chrome is not in its usual place. Its time ceilings suit a developer machine, so it is a local check.
 
+Try **Read-only poll**. The box shows the kind, the label if the block has one, its text and its children. Only top-level paragraphs accept a caret or selection. Insert text into the paragraph below the poll and check that the saved poll is intact. **Paragraph with children** and **Blocks too deep** show the two block refusals.
+
 ## Keep it current
 
 Bring the page up to date after every work item, in the same change or the one after. When the bridge gains a call, the page gains the control for it, and the notice at the top that lists what a visitor can and cannot do yet is checked against [bridge/exports.blood](../bridge/exports.blood). Status names and numbers are generated from [bridge/status.blood](../bridge/status.blood) by the build and are never typed by hand. Look at the page in a browser, in light and dark and at a narrow width, before calling a change done.

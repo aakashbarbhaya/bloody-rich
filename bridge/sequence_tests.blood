@@ -1,5 +1,7 @@
 namespace bloodyrichtext_bridge
 
+priv const MIXED: str = r#"{"format":"bloodyrich","version":1,"attrs":{"dir":1},"blocks":[{"id":"a","kind":"paragraph","attrs":{"x":true},"content":[{"text":"é🌍"}]},{"id":"b","kind":"paragraph"},{"id":"c","kind":"app.card","label":"Poll","attrs":{"v":1},"children":[{"id":"d","kind":"paragraph"}]}]}"#
+
 priv struct Step {
     action: u64
     block: u64
@@ -70,8 +72,8 @@ priv fn draw_refusal(mut t: std.Tape, json_len: u64) -> Refusal {
 // The core's private checker stays in its own package. This sample is already
 // canonical, so compare the public result directly with the known bytes.
 priv fn sample_document() -> bloodyrichtext.Document needs { std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
-    let doc = bloodyrichtext.decode(SAMPLE)?
-    assert bloodyrichtext.encode(doc) == SAMPLE
+    let doc = bloodyrichtext.decode(MIXED)?
+    assert bloodyrichtext.encode(doc) == MIXED
     doc
 }
 
@@ -118,7 +120,10 @@ test "bridge handles match the core after each step" {
     for seed in 0..32 {
         let t = std.tape.fresh(seed)
         let expected = sample_document()?
-        let h = open_sample()
+        let h: u64 = 0
+        let offset: u64 = 99
+        assert load_json(MIXED, mut h, mut offset) == OK
+        assert h != 0 && offset == 99
         for _ in 0..64 {
             let s = draw_step(mut t, expected)
             if t.pick(4) == 0 {

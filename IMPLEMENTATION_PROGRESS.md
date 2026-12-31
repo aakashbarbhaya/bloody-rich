@@ -55,11 +55,26 @@ Target names accepted by `--target`: `macos-arm64`, `macos-x64`, `linux-x64`, `l
 | Seat | Provider and model | Options |
 | --- | --- | --- |
 | Fable (orchestrator, commits) | `claudeAgent` / `claude-fable-5-2` | `effort: high` |
-| Astra (implementation) | `codex` / `gpt-6.3-astra` | `reasoningEffort: high` |
+| Astra (implementation) | `codex` / `gpt-6.3-astra` | `reasoningEffort: high`; from the delegate after P1-06a's first implementation run, also `serviceTier: priority` (the fast tier), at the owner's request on 2026-12-31 |
 | Neon (read-only review) | `antigravity` / `gemini-4-neon` | `thought_level: high` |
 | Opus (remediation) | `claudeAgent` / `claude-opus-5-6` | `effort: high` |
 
-All four were reported available by `orchestrator_capabilities` on 2026-12-30.
+All four were reported available by `orchestrator_capabilities` on 2026-12-30 and again on 2026-12-31, before P1-06.
+
+### Working rules that keep an item short
+
+P1-06a took five review rounds and most of a day. Nothing was found in the core after round 1; the time went into the playground's tests, repeated full reviews, repeated long runs and one avoidable regression. These rules come from that item and apply to every later one.
+
+1. **The implementer sweeps its own work with injected bugs before handing off.** Every condition, early return, guard and fallback in the non-test code it changed, Blood and JavaScript alike, is broken once in a scratch copy. Each survivor gets a test or a one-line reason why nothing changes. The table is part of the handoff. Three reviews in a row each found one more untested line in `playground/selection.mjs` until this was done.
+2. **Round 1 is the only full review.** A later round goes to a fresh Neon with the earlier findings and the diff since the previous round (Fable saves `git diff HEAD` as a patch before each round). It checks that each finding is closed, reviews what changed, reruns the suites the change can affect, and carries forward the scores of dimensions the change cannot affect. It reviews the whole item again only if the change reaches past the files of the findings.
+3. **One long fuzz campaign per item.** The implementer runs `blood test --fuzz 30s`. Fable runs the single `--fuzz 300s` campaign (about 55 minutes for 11 properties) in a scratch copy as soon as the Blood sources stop changing, usually while round 1 is under review, and records a hash of the Blood sources with it. The result stands for as long as the hash matches; it is repeated only if a Blood file changes.
+4. **Platform runs are pinned the same way.** `ios-sim`, `android`, `linux-arm64` and `linux-x64` run once, during a review, and stand while the hash of the Blood, C and host sources matches.
+5. **Fable does not write source in remediation.** It may add a test of up to about 30 lines for a finding. Anything larger, and any change, removal or simplification of non-test code, goes to Opus. Fable's own six "simplifications" in round 3 of P1-06a cost a round and one was a regression.
+6. **A script that injects bugs makes its own scratch copy every time it starts** (`rsync` from the repository at the top of the script). A stale copy cost a full run.
+7. **A background job dies with the session.** Give it a log file with a start line and an exit line, and on resuming read the log before assuming it finished. A 55-minute fuzz run was lost this way.
+8. **Nothing else changes the checkout while an item is open.** The project rename landed in the middle of P1-06a and every check had to be repeated. Repository-wide changes wait for the gap between items.
+9. **Keep the playground part of an item small**: the samples, the notice and the least rendering that keeps the page honest. Anything that needs new selection or offset logic is its own `PG-nn` item right after, with its own review, so that a gap in a page test cannot hold up the core.
+10. **Suggestions on approval do not reopen the item.** Each is applied as a small test, deferred to a named later item, or declined with a reason.
 
 ### Commit conventions
 
@@ -70,6 +85,7 @@ Set by the project owner on 2026-12-31.
 - The history was rebuilt in logical groups on 2026-12-31 at the owner's request, keeping all code. Hashes from before that date no longer exist.
 - An item's commit cannot contain its own hash, so the hash is recorded here with the next commit.
 - `README.md` stays a few plain lines about the project's aim. Work items do not add to it; detail belongs in `docs/`.
+- From 2026-12-31 the owner wants `main` pushed after every completed work item, so that the live playground keeps up. After the push, confirm the GitHub run succeeded and the live page loads the new build.
 
 ## Requirement IDs
 
@@ -93,8 +109,10 @@ Acceptance criteria for pending items are the requirement text. They are refined
 | P1-03a | Bridge ABI, shared fixture, Blood desktop proof on macOS and Wasm proof in Node | P1-02 | Completed | `3170280` |
 | P1-03b | Remaining targets (Linux, Windows, browser, iOS, Android), platform matrix and React Native hosting decision | P1-03a | Completed | `81f895f` |
 | P1-04 | Safe load validation | P1-02 | Completed (checkbox open until P2-03 and Phase 4) | `7e1c9a7` |
-| P1-05 | Schema bounds and load fuzzing | P1-04 | Completed (checkbox open until P1-06) |`0702a89` |
-| P1-06 | Unknown content preservation | P1-04 | Pending | |
+| P1-05 | Schema bounds and load fuzzing | P1-04 | Completed | `0702a89` |
+| P1-06 | Unknown content preservation (parent of P1-06a and P1-06b) | P1-04 | In Progress | See P1-06a and P1-06b |
+| P1-06a | Unrecognized block kinds and attributes, child blocks and the block depth limit | P1-05 | Completed | Recorded with the next commit |
+| P1-06b | Inline nodes, marks that carry values and unrecognized inline content | P1-06a | Pending | |
 | P1-07 | Version and migration handling | P1-06 | Pending | |
 | P1-08 | Extension registry | P1-06, P1-07 | Pending | |
 
@@ -104,7 +122,7 @@ Requested by the project owner on 2026-12-31 and not a line in `requirements.md`
 
 | ID | Title | Depends on | Status | Commit |
 | --- | --- | --- | --- | --- |
-| PG-01 | Playground page for the current state of the core | P1-05 | Completed |`6ad028e` |
+| PG-01 | Playground page for the current state of the core | P1-05 | Completed | `6ad028e`, `9bd4ee1` |
 
 ### Phase 2: Core Editing Engine & Commands
 
@@ -195,6 +213,8 @@ Requested by the project owner on 2026-12-31 and not a line in `requirements.md`
 
 A joint Fable and Neon review runs after every five completed items, at the end of every phase, and immediately after P1-03.
 
+Completed since the last review: P1-04, P1-05, PG-01 and P1-06a. The next review is due when P1-06b is completed, before P1-07 starts.
+
 | When | Outcome | Follow-up items |
 | --- | --- | --- |
 | 2026-12-31, after P1-03b (five items complete) | No structural rewrite needed before P1-04. The core's purity, the offset-free format, the three-pass decoder, ordered duplicate detection, the reserved zero status and the single cross-platform fixture are sound and stay. The model's closed block kinds, text-only runs, copied mark sets and flat block-index edits will not survive unknown content and Phase 2, and are scheduled below. Measured in release mode: typing into a 100,000-character paragraph costs 5 to 8 microseconds per key, so flat run storage stays; building 10,000 blocks one at a time is quadratic (100 ms appended, 400 ms prepended) because each insertion scans for a duplicate ID, and an insertion that is not at the end also shifts the block vector; a whole-document JSON round trip through Wasm costs about 9 ms for 10,000 blocks, too slow to repeat per keystroke on a phone. | AR1-01 to AR1-08 below |
@@ -205,8 +225,8 @@ A joint Fable and Neon review runs after every five completed items, at the end 
 | --- | --- | --- | --- |
 | AR1-01 | A reusable invariant checker for documents (unique valid IDs, normalized runs, sorted unique attributes, value range, key order and depth, total JSON depth), run after every step of every property and after every decode in tests. Spell out the abbreviated decode error kinds (`UnknownAttr`, `InvalidDir`, `InvalidLang`). | P1-04 | Completed |
 | AR1-02 | Split this tracker: decisions to `docs/decisions.md`, completed items to `docs/history/`. Correct ADR-003's rationale and ADR-007's React Native clause, and record three decisions the code had already made (ADR-020 to ADR-022). | Done with the review | Completed |
-| AR1-03 | Block nesting limit of at most 32, so that the deepest document the model can build still fits the JSON parser's 128-container limit (3 + 2 x block depth + 5 + 32 value containers). Limits get their own typed errors. Boundary tests at every limit, and a scale test that would catch quadratic work. | P1-05, P1-06 | Limits, typed errors, boundary and scale tests done in P1-05; block depth arrives with P1-06 |
-| AR1-04 | One breaking model and format change, made once: stored block kinds, inline content that is not only text, child blocks, a plain-text fallback label for unknown blocks and inline nodes, and marks that can carry values (a bit set for plain marks plus a sorted list for the rest, no longer copied). The decoder validates a block after its `kind` is known, whatever the member order. The format says how attributed marks are written and ordered. New properties: member-order and escape invariance, and unknown content surviving edits elsewhere. | P1-06 | Pending |
+| AR1-03 | Block nesting limit of at most 32, so that the deepest document the model can build still fits the JSON parser's 128-container limit (3 + 2 x block depth + 5 + 32 value containers). Limits get their own typed errors. Boundary tests at every limit, and a scale test that would catch quadratic work. | P1-05, P1-06 | Done: limits, typed errors, boundary and scale tests in P1-05; block depth 32 with `BlockTooDeep` in P1-06a |
+| AR1-04 | One breaking model and format change, made once: stored block kinds, inline content that is not only text, child blocks, a plain-text fallback label for unknown blocks and inline nodes, and marks that can carry values (a bit set for plain marks plus a sorted list for the rest, no longer copied). The decoder validates a block after its `kind` is known, whatever the member order. The format says how attributed marks are written and ordered. New properties: member-order and escape invariance, and unknown content surviving edits elsewhere. | P1-06a (names, stored kinds, labels, child blocks, kind-aware validation, the three properties), P1-06b (inline nodes, marks with values, the properties extended to them) | In progress: P1-06a done, P1-06b pending |
 | AR1-05 | The extension registry's "command hooks" cannot exist before commands do. P1-08 covers registration, validation, serialization and fallbacks; command hooks are delivered with P2-02, and the P1-08 checkbox is ticked only then. | P1-08, P2-02 | Pending |
 | AR1-06 | Positions anchored by block ID (text offset, inline slot, before or after an atomic block) replace block-index addressing before transactions are built. The document keeps an index from block ID to location, which removes the duplicate-ID scan; insertion away from the end stays linear while blocks are a flat vector, and block storage is reconsidered with the tree. Transactions produce inverse changes so undo never stores whole documents. The editing engine lives in its own namespace inside the core, depending on the model and never the reverse. | P2-01, P2-02, P2-10 | Pending |
 | AR1-07 | Decide one spelling for a line break inside a paragraph before hard breaks are added (an inline break node, with a raw newline kept for code blocks), so a document has one representation. | Before P2-04 | Pending |
@@ -214,9 +234,9 @@ A joint Fable and Neon review runs after every five completed items, at the end 
 
 Declined from the review, with reasons: renaming `Document.extension` and `Block.extension` to `extension_view` (Blood's naming guide reserves the `get`, `get_view`, `get_cloned` family for `get`; these are noun accessors like `language` and `direction`); moving `PARAGRAPH` and `MAX_VALUE_DEPTH` now (both change shape in P1-06 and P1-05 anyway); deriving `Ord` on `BlockId` and `Language` before anything needs it.
 
-### Questions for the Blood toolchain (not yet raised upstream)
+### Questions for the Blood toolchain (kept local)
 
-Raising them means posting to the Blood project, which needs the project owner's go-ahead.
+The project owner decided on 2026-12-31 not to raise these with the Blood project for now. Keep the list here and add to it; it will be taken up later.
 
 - `std.hot` on `wasm32` refuses the 1,024th live handle; native held more than 20,000. Is the limit intended, and can it be raised?
 - A Wasm trap leaks stack space, and a trap inside a `std.hot` borrow leaves the handle borrowed for good. Is there a supported way to reset an instance after a trap?
@@ -228,14 +248,26 @@ Raising them means posting to the Blood project, which needs the project owner's
 
 Notes from completed items that a later item must pick up. Remove a note when its item is done.
 
-- P1-03: Windows is `Blocked` (no Windows host; cross-linking fails for lack of the Windows SDK libraries). The checkbox stays open until the tests and the desktop proof run on Windows, for example in a GitHub Actions job, which needs the project owner's decision.
+- P1-03: Windows is `Blocked` (no Windows host; cross-linking fails for lack of the Windows SDK libraries). The checkbox stays open until the tests and the desktop proof run on Windows. The project owner decided on 2026-12-31 to build with the devices at hand and take Windows up once everything else is done, so no Windows job is added for now and every Windows row stays `Blocked` until then.
 - P1-04: the checkbox stays open until P2-03 shows that changing a selection changes no document and Phase 4 shows that rendering does not. Both read a document through the read-only access that `proof/run.sh reads-check` inventories.
-- P1-05: the checkbox stays open until P1-06 enforces the block nesting depth of 32 with a typed error and boundary tests (ADR-024).
+- P1-06: the checkbox stays open until P1-06b keeps unrecognized marks and inline nodes.
 - P1-07: a migration must apply `MAX_DOCUMENT_BYTES` to its result, not only to its input.
+- Playground: no test makes `bloodyrichtext_load` return a status that is not a decode status, so the branch of `load()` in `playground/bridge.mjs` that returns a status without an offset is unpinned (K-02 from the P1-06a review). Add a stand-in instance to `playground/check.mjs` with the next item that touches that file.
 - Phase 4: the browser and Android proofs have not been started from a Linux host; Safari has not run the Wasm build; saving through the proof ABI encodes the document twice; the memory a load uses relative to its input has not been measured on Wasm or on a phone.
 
 ## Item details
 
 The item in progress is described here. When it is completed, its section moves to the phase history, or to the [playground history](docs/history/playground.md).
 
-No item is in progress. P1-06 is next.
+### P1-06 — Unknown content preservation: the split
+
+**Requirement.** Keep unrecognized blocks, marks, and attributes intact as inert data with a plain-text fallback label; block edits that would corrupt them.
+
+The item carries AR1-04 (the one breaking model and format change) and the rest of AR1-03 (block depth). It is split by layer, so that each layer of the model and the format changes once and each commit can be reviewed on its own. The checkbox is ticked after P1-06b. P1-06a is completed and described in the [Phase 1 history](docs/history/phase-1.md); P1-06b is next and has not started.
+
+| Order | Sub-item | What it delivers |
+| --- | --- | --- |
+| 1 | P1-06a — Unrecognized block kinds and attributes, child blocks and the block depth limit | One name grammar. Stored block kinds; a block of any well-formed kind is kept with its `label`, attributes, content and `children`. Core attributes the reader does not define are kept. Rules that depend on the kind are checked whatever the member order. Block nesting of at most 32 with `BlockTooDeep` (closes the P1-05 checkbox). Unrecognized blocks are inert. The three new properties, for blocks and attributes. Bridge statuses, the shared fixture and the playground follow. |
+| 2 | P1-06b — Inline nodes, marks that carry values and unrecognized inline content | Content holds text runs and non-text inline nodes. Marks are a bit set for the plain core marks plus a sorted list for the rest, and are no longer copied. The format says how a mark with attributes is written and ordered. Unrecognized marks and inline nodes are kept, with a fallback label on inline nodes. Edit offsets and the edits around inline nodes are defined. The properties are extended to inline content. `UnknownMark` is retired. |
+
+Until P1-06b lands, a mark other than `bold` and `italic` and an inline node without `text` are still refused, in a paragraph and in an unrecognized block alike.

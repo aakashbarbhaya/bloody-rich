@@ -1,0 +1,169 @@
+namespace bloodyrichtext
+
+test "kind and attribute names share byte and segment limits after unescaping" {
+    let alphabet = "abcdefghijklmnopqrstuvwxyz0123456789_-"
+    let full = "a".repeat(64)
+    for name in ["a", "-", "_", "9", alphabet, full.clone(), "a.${"b".repeat(62)}", "a.b-c.d_0"] {
+        let valid = Name.from_str(name)?
+        assert valid.as_str() == name
+        assert valid.is_extension() == name.contains(".")
+        assert (try ExtensionName.from_str(name)).is_ok() == valid.is_extension()
+        let block = "{\"id\":\"x\",\"kind\":\"$name\",\"attrs\":{\"$name\":true}}"
+        let doc = checked_decode(with_blocks(block.replace("\"$name\"", "\"${escaped(name)}\"")))?
+        assert encode(doc) == with_blocks(block)
+        assert doc.blocks()[0].kind().name() == valid
+        assert !doc.blocks()[0].kind().is_recognized()
+        assert doc.blocks()[0].opaque_attribute(valid) is .Some(v) && v.view() is .Bool(true)
+    }
+    for name in ["", "${full}a", "A", ".a", "a.", "a..b", "a b", "é", "app.Ü"] {
+        assert (try Name.from_str(name)).err() == .Some(InvalidName {})
+        assert_schema_error(with_blocks("{\"id\":\"x\",\"kind\":^\"$name\"}"), .InvalidName)?
+        for block in [false, true] {
+            assert_schema_error(with_attrs("{\"$name\":^1.5}", block), .InvalidName)?
+        }
+    }
+    assert_schema_error(with_blocks(r#"{"kind":^"\u0041"}"#), .InvalidName)?
+    let near = with_blocks(r#"{"id":"x","kind":"paragrapx","label":"y","children":[{"id":"z","kind":"paragraph"}]}"#)
+    assert encode(checked_decode(near)?) == near
+}
+
+test "canonical order merges opaque names around defined names and keeps all block members" {
+    let input = r#"{"blocks":[{"children":[{"attrs":{"x":9007199254740991},"kind":"paragraph","id":"c"}],"content":[{"marks":["bold"],"text":"hi"}],"attrs":{"z":null,"lang":"en","f":"é","dir":"rtl","a.b":false,"a":[{}]},"label":"\ud83d\ude00\n\/","kind":"app\u002ecard","id":"a"}],"attrs":{"z":-9007199254740991,"lang":"ar","dir":{"z":false,"a":1}},"version":1,"format":"bloodyrich"}"#
+    let expected = r#"{"format":"bloodyrich","version":1,"attrs":{"dir":{"a":1,"z":false},"lang":"ar","z":-9007199254740991},"blocks":[{"id":"a","kind":"app.card","label":"😀\n/","attrs":{"a":[{}],"a.b":false,"dir":"rtl","f":"é","lang":"en","z":null},"content":[{"text":"hi","marks":["bold"]}],"children":[{"id":"c","kind":"paragraph","attrs":{"x":9007199254740991}}]}]}"#
+    let doc = checked_decode(input)?
+    assert encode(doc) == expected
+    assert checked_decode(expected)? == doc
+    assert_reads(doc)
+    assert_wire_shape(expected, doc)?
+    assert doc.opaque_attributes().len() == 2
+    assert doc.opaque_attribute(Name.from_str("lang")?).is_none()
+    assert doc.blocks()[0].opaque_attributes().len() == 4
+    assert doc.blocks()[0].opaque_attribute(Name.from_str("dir")?).is_none()
+    for block in [false, true] {
+        assert_schema_error(with_attrs(r#"{"x":^9007199254740992}"#, block), .InvalidNumber)?
+        assert_schema_error(with_attrs(r#"{"x":{"y":1,"\u0079":^2}}"#, block), .DuplicateKey)?
+        assert_schema_error(with_attrs(r#"{"x":false,"\u0078":^1.2}"#, block), .DuplicateKey)?
+        assert_schema_error(with_attrs("{\"x\":${"[".repeat(32)}^[]${"]".repeat(32)}}", block), .ValueTooDeep)?
+    }
+}
+
+test "paragraph kind rules follow missing members and use canonical order in every permutation" {
+    let id = r#""id":"p""#
+    let kind = r#""kind":"para\u0067raph""#
+    let label = r#""label": ^"x""#
+    let children = r#""children": [{"id":"c","kind":"note"}]"#
+    for extra in [label.clone(), children.replace("[", "^[")] {
+        for members in ["$extra,$kind,$id", "$extra,$id,$kind", "$id,$extra,$kind",
+                        "$kind,$extra,$id", "$kind,$id,$extra", "$id,$kind,$extra"] {
+            assert_schema_error(with_blocks("{$members}"), .UnexpectedMember)?
+        }
+    }
+    // Insert kind and id at every gap around the two optional members.
+    for reverse in [false, true] {
+        for k in 0..3 {
+            for i in 0..4 {
+                let fields: Vec<str> = [label.clone(), children.clone()]
+                if reverse { fields.reverse() }
+                fields.insert(k, kind.clone())?
+                fields.insert(i, id.clone())?
+                assert_schema_error(with_blocks("{${std.text.join(fields, ",")}}"), .UnexpectedMember)?
+            }
+        }
+    }
+    for required in [id.clone(), kind.clone()] {
+        assert_schema_error(with_blocks("{$required,$children,\"label\":\"é\"^}"), .MissingMember)?
+    }
+}
+
+test "generic block and child errors precede closing brace rules" {
+    let cases: Vec<(str, DecodeError.Kind)> = [
+        (r#""label":^"""#, .EmptyOptional), (r#""label":^1"#, .WrongType),
+        (r#""children":^[]"#, .EmptyOptional), (r#""children":^null"#, .WrongType),
+        (r#""label":"ok","lab\u0065l":^false"#, .DuplicateKey),
+        (r#""children":[{"id":"c","kind":"x"}],"childr\u0065n":^[]"#, .DuplicateKey),
+        (r#""label":"x","extra":^0"#, .UnknownMember),
+        (r#""label":"x","children":[^1]"#, .WrongType),
+        (r#""children":[{"id":^"!"}]"#, .InvalidId),
+        (r#""children":[{"kind":"a","kind":^"b"}]"#, .DuplicateKey),
+        (r#""children":[{"id":"c"^}]"#, .MissingMember),
+        (r#""children":[{"id":"c","label":^"x","kind":"paragraph"}]"#, .UnexpectedMember),
+        (r#""label":"x","content":[{"kind":^"icon"}]"#, .UnknownMember),
+        (r#""content":[{^}]"#, .MissingMember),
+        (r#""content":[{"text":"a","marks":[^"strike"]}]"#, .UnknownMark),
+        (r#""content":[{"text":"a","marks":[^{"kind":"bold"}]}]"#, .WrongType),
+    ]
+    for (members, error) in cases {
+        for kind in ["paragraph", "note", "app.card"] {
+            assert_schema_error(with_blocks("{\"id\":\"p\",\"kind\":\"$kind\",$members}"), error)?
+            assert_schema_error(with_blocks("{$members,\"id\":\"p\",\"kind\":\"$kind\"}"), error)?
+        }
+    }
+}
+
+test "duplicate IDs anywhere in a tree point to the second token read" {
+    let leaf = r#"{"id":"x","kind":"note"}"#
+    let later = r#"{"id":^"\u0078","kind":"paragraph"}"#
+    assert_schema_error(with_blocks("{\"id\":\"x\",\"kind\":\"card\",\"children\":[$later]}"), .DuplicateId)?
+    assert_schema_error(with_blocks("{\"children\":[$leaf],\"id\":^\"x\",\"kind\":\"card\"}"), .DuplicateId)?
+    for (a, b) in [("l", "r"), ("r", "l")] {
+        let left = "{\"id\":\"$a\",\"kind\":\"x\",\"children\":[$leaf]}"
+        let right = "{\"children\":[$later],\"kind\":\"y\",\"id\":\"$b\"}"
+        assert_schema_error(with_blocks("{\"id\":\"root\",\"kind\":\"z\",\"children\":[$left,$right]}"), .DuplicateId)?
+    }
+    assert_schema_error(with_blocks("$leaf,${wrap_tree(later, 31, false)}"), .DuplicateId)?
+    assert_schema_error(with_blocks("${wrap_tree(leaf, 31, true)},$later"), .DuplicateId)?
+}
+
+priv fn wrap_tree(leaf: str, levels: u64, last: bool) -> str {
+    let block = leaf.clone()
+    for i in 0..levels {
+        let members = "\"id\":\"b$i\",\"kind\":\"nest\""
+        block = if last { "{\"children\":[$block],$members}" } else { "{$members,\"children\":[$block]}" }
+    }
+    block
+}
+
+test "level 32 permits a full opaque value and level 33 fails at its opening brace" {
+    assert MAX_BLOCK_DEPTH == 32
+    let value = "${"[".repeat(32)}null${"]".repeat(32)}"
+    let leaf = "{\"id\":\"end\",\"kind\":\"note\",\"attrs\":{\"q\":$value}}"
+    for last in [false, true] {
+        let doc = checked_decode(with_blocks(wrap_tree(leaf, 31, last)))?
+        assert encode(doc) == with_blocks(wrap_tree(leaf, 31, false))
+        assert_schema_error(with_blocks(wrap_tree("^$leaf", 32, last)), .BlockTooDeep)?
+        let id = BlockId.from_str("end")?
+        assert doc.contains_id(id) && doc.block_index(id).is_none()
+        let before = doc.clone()
+        assert (try doc.insert_paragraph(1, id)).err() == .Some(.DuplicateId)
+        assert (try doc.insert_paragraph(2, id)).err() == .Some(.BlockOutOfRange)
+        assert doc == before && encode(doc) == encode(before)
+        doc.remove_block(0)?
+        assert doc == Document.new()
+        assert_valid(doc)
+        for i in 0..32 {
+            let freed = BlockId.from_str(if i == 31 { "end" } else { "b$i" })?
+            assert !doc.contains_id(freed)
+            doc.insert_paragraph(i, freed)?
+            assert_valid(doc)
+        }
+    }
+    // 2 envelope containers plus 63 pairs of block and array.
+    assert_rejected(with_blocks(wrap_tree("^{}", 63, true)), .JsonTooDeep)?
+}
+
+test "a value that is not an object is the wrong type at levels 32 and 33 alike" {
+    for value in ["null", "true", "false", "1", "\"x\"", "[]", "[{}]"] {
+        for parents in [0u64, 31, 32] {
+            for last in [false, true] {
+                assert_schema_error(with_blocks(wrap_tree("^$value", parents, last)), .WrongType)?
+            }
+        }
+    }
+}
+
+test "plain text visits content before children and falls back only at inert leaves" {
+    let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"box","label":"skip","children":[{"id":"c","kind":"quote","label":"skip","content":[{"text":"a\n"},{"text":"b","marks":["bold"]}],"children":[{"id":"d","kind":"image","label":"Photo"},{"id":"e","kind":"app.map"}]},{"id":"f","kind":"paragraph"}]},{"id":"g","kind":"paragraph"}"#))?
+    assert doc.blocks()[1].to_text() == ""
+    assert doc.to_plain_text() == "\na\nb\nPhoto\napp.map\n\n"
+    assert_reads(doc)
+}

@@ -43,7 +43,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
   }
 
   const OK = 1, INVALID_HANDLE = 2, INVALID_UTF8 = 3, INVALID_MARK = 4, SHORT = 5;
-  const MALFORMED = 100, UNSUPPORTED = 109, BAD_BLOCK = 200, INSIDE_SCALAR = 203;
+  const MALFORMED = 100, UNSUPPORTED = 109, BAD_BLOCK = 200, INSIDE_SCALAR = 203, UNRECOGNIZED_BLOCK = 206;
   const BOLD = 1, ITALIC = 2;
 
   scratch(16, result => {
@@ -74,7 +74,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
     try {
       equal(api.bloodyrichtext_insert_text(h, 0n, 5n, 0, 0), OK);
       equal(api.bloodyrichtext_insert_text(h, 0n, 4n, 0, 0), INSIDE_SCALAR);
-      equal(api.bloodyrichtext_add_mark(h, 3n, 0n, 1n, BOLD), BAD_BLOCK);
+      equal(api.bloodyrichtext_add_mark(h, 4n, 0n, 1n, BOLD), BAD_BLOCK);
       equal(api.bloodyrichtext_remove_mark(h, 0n, 0n, 1n, 3), INVALID_MARK);
       input(Uint8Array.of(0xff), (p, n) => {
         equal(api.bloodyrichtext_insert_text(h, 0n, 0n, p, n), INVALID_UTF8);
@@ -97,6 +97,8 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
       input(utf8.encode('中'), (p, n) => equal(api.bloodyrichtext_insert_text(h, 0n, 5n, p, n), OK));
       equal(api.bloodyrichtext_add_mark(h, 0n, 3n, 12n, ITALIC), OK);
       equal(api.bloodyrichtext_remove_mark(h, 0n, 8n, 12n, BOLD), OK);
+
+      input(utf8.encode('中'), (p, n) => equal(api.bloodyrichtext_insert_text(h, 3n, 0n, p, n), UNRECOGNIZED_BLOCK));
 
       const size = expected.length;
       equal(api.bloodyrichtext_save_length(h, result), OK);

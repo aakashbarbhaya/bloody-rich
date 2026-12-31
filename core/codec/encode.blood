@@ -19,14 +19,19 @@ pub fn encode(doc: Document) -> str {
 priv fn write_block(mut writer: std.json.Writer, block: Block) {
     writer.begin_object()
     writer.field_str("id", block.id().as_str())
-    match block.kind().tag {
-        .Paragraph => writer.field_str("kind", "paragraph")
-    }
+    writer.field_str("kind", block.kind().name().as_str())
+    if block.label() is .Some(label) { writer.field_str("label", label) }
     write_attrs(mut writer, block.attrs, block.direction())
     if !block.runs().is_empty() {
         writer.key("content")
         writer.begin_array()
         for run in block.runs() { write_run(mut writer, run) }
+        writer.end_array()
+    }
+    if !block.children().is_empty() {
+        writer.key("children")
+        writer.begin_array()
+        for child in block.children() { write_block(mut writer, child) }
         writer.end_array()
     }
     writer.end_object()
@@ -45,34 +50,34 @@ priv fn write_run(mut writer: std.json.Writer, run: Run) {
     writer.end_object()
 }
 
-// Merge the two core names into the sorted extensions without copying values.
+// Merge the two core names into the sorted opaque attributes without copying values.
 priv fn write_attrs(mut writer: std.json.Writer, attrs: Attributes, dir: Option<Direction>) {
-    if dir.is_none() && attrs.lang.is_none() && attrs.extensions.is_empty() { return }
+    if dir.is_none() && attrs.lang.is_none() && attrs.opaque.is_empty() { return }
     writer.key("attrs")
     writer.begin_object()
     let i: u64 = 0
     if dir is .Some(direction) {
-        while i < attrs.extensions.len() && attrs.extensions[i].0.as_str() < "dir" {
-            write_extension(mut writer, attrs.extensions[i])
+        while i < attrs.opaque.len() && attrs.opaque[i].0.as_str() < "dir" {
+            write_opaque(mut writer, attrs.opaque[i])
             i += 1
         }
         writer.field_str("dir", match direction { .Ltr => "ltr", .Rtl => "rtl" })
     }
     if attrs.lang is .Some(lang) {
-        while i < attrs.extensions.len() && attrs.extensions[i].0.as_str() < "lang" {
-            write_extension(mut writer, attrs.extensions[i])
+        while i < attrs.opaque.len() && attrs.opaque[i].0.as_str() < "lang" {
+            write_opaque(mut writer, attrs.opaque[i])
             i += 1
         }
         writer.field_str("lang", lang.as_str())
     }
-    while i < attrs.extensions.len() {
-        write_extension(mut writer, attrs.extensions[i])
+    while i < attrs.opaque.len() {
+        write_opaque(mut writer, attrs.opaque[i])
         i += 1
     }
     writer.end_object()
 }
 
-priv fn write_extension(mut writer: std.json.Writer, entry: (ExtensionName, Value)) {
+priv fn write_opaque(mut writer: std.json.Writer, entry: (Name, Value)) {
     writer.key(entry.0.as_str())
     write_value(mut writer, entry.1)
 }

@@ -1,6 +1,6 @@
 namespace bloodyrichtext
 
-/// Ordered paragraphs. An empty document has zero blocks.
+/// Ordered top-level blocks. An empty document has zero blocks.
 @derive(Eq)
 pub struct Document {
     priv attrs: Attributes = Attributes {}
@@ -34,6 +34,9 @@ pub fn BlockId.as_str(id: BlockId) -> view str { id.value }
 @derive(Eq)
 pub struct Block {
     priv id: BlockId
+    priv kind: Block.Kind = PARAGRAPH
+    priv label: str = ""
+    priv children: Vec<Block> = []
     priv attrs: Attributes = Attributes {}
     priv dir: Option<Direction> = .None
     priv runs: Vec<Run>
@@ -41,15 +44,16 @@ pub struct Block {
 }
 
 /// Opaque so callers can compare kinds without exhaustively matching future kinds.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Block.Kind {
-    priv tag: BlockTag
+    priv name: Name
 }
 
-@derive(Copy, Eq)
-priv enum BlockTag { Paragraph }
+pub const PARAGRAPH: Block.Kind = Block.Kind { name: Name { value: "paragraph" } }
 
-pub const PARAGRAPH: Block.Kind = Block.Kind { tag: .Paragraph }
+pub fn Block.Kind.name(kind: Block.Kind) -> view Name { kind.name }
+
+pub fn Block.Kind.is_recognized(kind: Block.Kind) -> bool { kind == PARAGRAPH }
 
 @derive(Eq)
 pub struct Run {
@@ -87,14 +91,39 @@ pub fn Document.block_count(doc: Document) -> u64 { doc.blocks.len() }
 
 pub fn Document.blocks(doc: Document) -> [Block] { doc.blocks.view_of() }
 
-/// A linear scan avoids maintaining a second index as blocks shift.
+/// Only top-level blocks have an edit index.
 pub fn Document.block_index(doc: Document, id: BlockId) -> Option<u64> {
     doc.blocks.find_index { block => block.id == id }
 }
 
+/// Includes descendants, whose IDs also cannot be reused on insertion.
+pub fn Document.contains_id(doc: Document, id: BlockId) -> bool {
+    contains_id(doc.blocks(), id)
+}
+
+priv fn contains_id(blocks: [Block], id: BlockId) -> bool {
+    for block in blocks {
+        if block.id == id { return true }
+        if contains_id(block.children(), id) { return true }
+    }
+    false
+}
+
 pub fn Block.id(block: Block) -> view BlockId { block.id }
 
-pub fn Block.kind(block: Block) -> Block.Kind { PARAGRAPH }
+pub fn Block.kind(block: Block) -> view Block.Kind { block.kind }
+
+pub fn Block.label(block: Block) -> Option<view str> from { block } {
+    if block.label.is_empty() { return .None }
+    .Some(block.label)
+}
+
+pub fn Block.fallback_label(block: Block) -> view str {
+    if block.label.is_empty() { return block.kind.name.as_str() }
+    block.label
+}
+
+pub fn Block.children(block: Block) -> [Block] { block.children.view_of() }
 
 pub fn Block.runs(block: Block) -> [Run] { block.runs.view_of() }
 
@@ -112,12 +141,24 @@ pub fn Block.to_text(block: Block) -> str {
     out
 }
 
-/// Joins block texts with a single LF, retaining empty blocks and embedded newlines.
+// Track emitted lines separately because the first one can be empty.
+priv fn append_lines(mut out: str, mut started: bool, blocks: [Block]) {
+    for block in blocks {
+        if !block.runs.is_empty() || block.children.is_empty() {
+            if started { out.push("\n") }
+            started = true
+            if block.runs.is_empty() && !block.kind.is_recognized() {
+                out.push(block.fallback_label())
+            } else { append_text(mut out, block) }
+        }
+        append_lines(mut out, mut started, block.children())
+    }
+}
+
+/// Depth first, with one LF between contributions. Empty paragraphs count.
 pub fn Document.to_plain_text(doc: Document) -> str {
     let out = ""
-    for i in 0..doc.blocks.len() {
-        if i > 0 { out.push("\n") }
-        append_text(mut out, doc.blocks[i])
-    }
+    let started = false
+    append_lines(mut out, mut started, doc.blocks())
     out
 }

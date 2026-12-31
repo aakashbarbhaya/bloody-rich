@@ -25,6 +25,7 @@ test "exports apply the fixture edits" {
         assert insert_text(h, 0, 5, "中") == 1
         assert add_mark(h, 0, 3, 12, 2) == 1
         assert remove_mark(h, 0, 8, 12, 1) == 1
+        assert insert_text(h, 3, 0, "中") == 206
         let n: u64 = 0
         assert save_length(h, mut n) == 1
         assert n == expected.len()
@@ -176,5 +177,20 @@ test "each mark can be added and removed on a later block" {
     assert_saved(h, SAMPLE.replace(gap, both))
     assert remove_mark(h, 1, 0, 3, 2) == OK
     assert_saved(h, SAMPLE.replace(gap, both.replace(r#","italic""#, "")))
+    assert free_document(h) == OK
+}
+
+test "all three edit exports refuse inert blocks without changing the saved bytes" {
+    let h: u64 = 0
+    let offset: u64 = 99
+    assert load_json(MIXED, mut h, mut offset) == OK
+    assert insert_text(h, 2, 0, "x") == 206
+    assert_saved(h, MIXED)
+    assert add_mark(h, 2, 0, std.u64.MAX, 1) == 206
+    assert_saved(h, MIXED)
+    assert remove_mark(h, 2, 1, 0, 2) == 206
+    assert_saved(h, MIXED)
+    assert insert_text(h, 0, 0, "!") == OK
+    assert_saved(h, MIXED.replace("é", "!é"))
     assert free_document(h) == OK
 }

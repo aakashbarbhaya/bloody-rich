@@ -6,10 +6,10 @@ test "attribute edits distinguish absent overrides and explicit null" {
     let name = ExtensionName.from_str("a.b")?
     let lang = Language.from_str("ar")?
     assert doc.language().is_none()
-    assert doc.extensions().is_empty()
+    assert doc.opaque_attributes().is_empty()
     assert doc.blocks()[0].language().is_none()
     assert doc.blocks()[0].direction().is_none()
-    assert doc.blocks()[0].extensions().is_empty()
+    assert doc.blocks()[0].opaque_attributes().is_empty()
     doc.set_language(.Some(lang.clone()))?
     assert_valid(doc)
     doc.set_extension(name, .Some(Value.boolean(true)))?
@@ -21,10 +21,10 @@ test "attribute edits distinguish absent overrides and explicit null" {
     doc.set_block_extension(0, name, .Some(Value.null()))?
     assert_valid(doc)
     assert doc.language() == .Some(lang)
-    assert doc.extension(name) is .Some(v) && v.view() is .Bool(true)
+    assert doc.opaque_attribute(name.as_name()) is .Some(v) && v.view() is .Bool(true)
     assert doc.blocks()[0].language() == .Some(lang)
     assert doc.blocks()[0].direction() == .Some(.Rtl)
-    assert doc.blocks()[0].extension(name) is .Some(v) && v.view() is .Null
+    assert doc.blocks()[0].opaque_attribute(name.as_name()) is .Some(v) && v.view() is .Null
     doc.set_language(.None)?
     assert_valid(doc)
     doc.set_extension(name, .None)?
@@ -103,18 +103,18 @@ test "extension lookup replacement and removal follow canonical order" {
     let names = [ExtensionName.from_str("a.a")?, ExtensionName.from_str("a.b")?, ExtensionName.from_str("z.a")?]
     let order: Vec<u64> = [2, 0, 1]
     for i in order {
-        assert doc.extension(names[i]).is_none()
-        assert doc.blocks()[0].extension(names[i]).is_none()
+        assert doc.opaque_attribute(names[i].as_name()).is_none()
+        assert doc.blocks()[0].opaque_attribute(names[i].as_name()).is_none()
         doc.set_extension(names[i], .Some(Value.integer(i.to_i64())?))?
         assert_valid(doc)
         doc.set_block_extension(0, names[i], .Some(Value.string("$i")))?
         assert_valid(doc)
     }
     for i in 0..3 {
-        assert doc.extensions()[i].0 == names[i]
-        assert doc.blocks()[0].extensions()[i].0 == names[i]
-        assert doc.extension(names[i]) is .Some(v) && v == Value.integer(i.to_i64())?
-        assert doc.blocks()[0].extension(names[i]) is .Some(v) && v == Value.string("$i")
+        assert doc.opaque_attributes()[i].0 == names[i].as_name()
+        assert doc.blocks()[0].opaque_attributes()[i].0 == names[i].as_name()
+        assert doc.opaque_attribute(names[i].as_name()) is .Some(v) && v == Value.integer(i.to_i64())?
+        assert doc.blocks()[0].opaque_attribute(names[i].as_name()) is .Some(v) && v == Value.string("$i")
     }
     let before = doc.clone()
     doc.set_extension(names[1], .Some(Value.integer(1)?))?
@@ -125,19 +125,19 @@ test "extension lookup replacement and removal follow canonical order" {
     doc.set_extension(names[1], .Some(Value.null()))?
     assert_valid(doc)
     assert doc != before
-    assert doc.extension(names[1]) is .Some(v) && v.view() is .Null
+    assert doc.opaque_attribute(names[1].as_name()) is .Some(v) && v.view() is .Null
     doc.set_block_extension(0, names[1], .Some(Value.null()))?
     assert_valid(doc)
-    assert doc.blocks()[0].extension(names[1]) is .Some(v) && v.view() is .Null
+    assert doc.blocks()[0].opaque_attribute(names[1].as_name()) is .Some(v) && v.view() is .Null
     for _ in 0..2 {
         doc.set_extension(names[1], .None)?
         assert_valid(doc)
         doc.set_block_extension(0, names[1], .None)?
         assert_valid(doc)
-        assert doc.extension(names[1]).is_none()
-        assert doc.blocks()[0].extension(names[1]).is_none()
-        assert doc.extensions().len() == 2 && doc.extensions()[1].0 == names[2]
-        assert doc.blocks()[0].extensions().len() == 2 && doc.blocks()[0].extensions()[1].0 == names[2]
+        assert doc.opaque_attribute(names[1].as_name()).is_none()
+        assert doc.blocks()[0].opaque_attribute(names[1].as_name()).is_none()
+        assert doc.opaque_attributes().len() == 2 && doc.opaque_attributes()[1].0 == names[2].as_name()
+        assert doc.blocks()[0].opaque_attributes().len() == 2 && doc.blocks()[0].opaque_attributes()[1].0 == names[2].as_name()
     }
 }
 
@@ -170,7 +170,7 @@ test "effective language is the block's override, else the document's, else none
 priv fn assert_block_attrs(block: Block, name: ExtensionName, dir: Option<Direction>, tag: str, n: i64) needs { std.r#test.Asserts } {
     assert block.direction() == dir
     if block.language() is .Some(lang) { assert lang.as_str() == tag } else { assert tag.is_empty() }
-    if block.extension(name) is .Some(value) {
+    if block.opaque_attribute(name.as_name()) is .Some(value) {
         assert value.view() is .Integer(actual) && actual == n
     } else {
         assert n == 0
@@ -243,7 +243,7 @@ test "nested extensions and overrides stay with their paragraph through every ed
     doc.insert_paragraph(0, BlockId.from_str("new")?)?
     assert_valid(doc)
     assert doc.blocks()[0].language().is_none() && doc.blocks()[0].direction().is_none()
-    assert doc.blocks()[0].extensions().is_empty()
+    assert doc.blocks()[0].opaque_attributes().is_empty()
     assert doc.blocks()[1] == before.blocks()[0]
     doc.insert_text(1, 1, "!")?
     assert_valid(doc)

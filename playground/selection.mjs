@@ -1,25 +1,26 @@
 import { resolveRange } from './boundary.mjs';
 import { toByte } from './offsets.mjs';
 
-// Ranges may end on a span or paragraph boundary as well as inside a text node.
-function paragraph(view, node) {
+// The paragraph or read-only box around a node. Ranges may end on a span or block boundary as
+// well as inside a text node.
+function topBlock(view, node) {
   if (!view.contains(node)) return null;
-  return (node.nodeType === Node.TEXT_NODE ? node.parentElement : node).closest('p');
+  return (node.nodeType === Node.TEXT_NODE ? node.parentElement : node).closest('[data-block]');
 }
 
 // Browsers may put an end on the view itself or on whatever comes before or after it.
 function boundary(view, node, offset) {
-  const p = paragraph(view, node);
-  if (!p) {
+  const block = topBlock(view, node);
+  if (!block) {
     if (node === view) return { gap: offset };
     const contents = document.createRange();
     contents.selectNodeContents(view);
     return { gap: contents.comparePoint(node, offset) < 0 ? 0 : view.children.length };
   }
   const prefix = document.createRange();
-  prefix.setStart(p, 0);
+  prefix.setStart(block, 0);
   prefix.setEnd(node, offset);
-  return { block: Number(p.dataset.block), index: prefix.toString().length };
+  return { block: Number(block.dataset.block), index: prefix.toString().length };
 }
 
 function point(p, index) {
@@ -48,6 +49,11 @@ export function selectionController(view, caret, changed) {
     caret.style.left = x - origin.left + 'px';
     caret.style.top = (line?.top ?? box.top) - origin.top + sheet.scrollTop + 'px';
     caret.style.height = (line?.height || box.height) + 'px';
+  }
+
+  function firstParagraph() {
+    const p = view.querySelector(':scope > p');
+    return p ? { block: Number(p.dataset.block), start: 0, end: 0 } : null;
   }
 
   function update(next) {
@@ -86,13 +92,24 @@ export function selectionController(view, caret, changed) {
     const next = resolveRange(
       boundary(view, current.startContainer, current.startOffset),
       boundary(view, current.endContainer, current.endOffset),
-      Array.from(view.children, p => p.textContent.length),
+      Array.from(view.children, block => block.matches('p') ? block.textContent.length : null),
     );
-    if (next) update(next);
+    if (next) return update(next);
+    // None of a paragraph's text is in the range, though it may end where a paragraph starts. Clear
+    // it only if it lies in the view and on a read-only box, not if it began elsewhere on the page.
+    if (view.contains(current.commonAncestorContainer) &&
+        Array.from(view.children).some(block => block.matches('.readonly') && current.intersectsNode(block))) {
+      selection.removeAllRanges();
+      update(null);
+    }
   }
 
   document.addEventListener('selectionchange', capture);
   view.addEventListener('click', event => {
+    if (event.target.closest('.readonly')) {
+      selection.removeAllRanges();
+      return update(null);
+    }
     if (event.shiftKey || !selection.isCollapsed) return;
     const p = event.target.closest('p');
     if (!p) return;
@@ -112,8 +129,9 @@ export function selectionController(view, caret, changed) {
     }[event.key];
     if (!direction || !view.children.length) return;
     event.preventDefault();
-    if (!paragraph(view, selection.focusNode) || !paragraph(view, selection.anchorNode)) {
-      if (!range) update({ block: 0, start: 0, end: 0 });
+    if (![selection.focusNode, selection.anchorNode].every(node => topBlock(view, node)?.matches('p'))) {
+      if (!range) update(firstParagraph());
+      if (!range) return;
       restore();
     }
     const unit = ['Home', 'End'].includes(event.key) ? 'lineboundary'
@@ -134,9 +152,11 @@ export function selectionController(view, caret, changed) {
   return {
     get current() { return position; },
     reset(next) {
-      if (view.contains(selection.anchorNode)) selection.removeAllRanges();
-      if (!view.children.length) return update(null);
-      const { block, start, end } = next ?? { block: 0, start: 0, end: 0 };
+      // An end left on the replaced content would make the rest of the range select the new document.
+      if ([selection.anchorNode, selection.focusNode].some(node => view.contains(node))) selection.removeAllRanges();
+      const target = next ?? firstParagraph();
+      if (!target) return update(null);
+      const { block, start, end } = target;
       // The text after the caret may be cut from view.
       const shown = view.children[block].textContent.length;
       update({ block, start: Math.min(start, shown), end: Math.min(end, shown) });

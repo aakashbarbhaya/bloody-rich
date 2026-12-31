@@ -3,6 +3,7 @@ namespace bloodyrichtext
 // Reference paragraph: one flag per mark for every byte, and no notion of runs.
 priv struct ModelBlock {
     id: str
+    inert: bool = false
     attrs: ModelAttrs = ModelAttrs {}
     text: str = ""
     bold: Vec<bool> = []
@@ -47,8 +48,9 @@ priv fn assert_matches_model(doc: Document, model: Vec<ModelBlock>) needs { std.
         let block = doc.blocks()[i]
         assert block.id().as_str() == model[i].id
         assert doc.block_index(block.id()) == .Some(i)
+        assert block.kind().is_recognized() == !model[i].inert
         assert block.direction() == model[i].attrs.dir
-        assert_model_attrs(model[i].attrs, block.language(), block.extensions())
+        assert_model_attrs(model[i].attrs, block.language(), block.opaque_attributes())
         assert block.to_text() == model[i].text
         let bold: Vec<bool> = []
         let italic: Vec<bool> = []
@@ -75,6 +77,11 @@ priv fn step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs, mut model
     // Without blocks, insert one or edit the document's own attributes.
     let action: u64 = if n == 0 { [0u64, 0, 17, 19][t.pick(4)] } else { t.pick(22) }
     let index = if action == 0 { t.pick(n + 2) } else if n == 0 || t.pick(16) == 0 { n } else { t.pick(n) }
+    if index < n && model[index].inert && action > 1 && action != 17 && action != 19 {
+        let trial = inert_trial(mut t, index)?
+        assert (try apply_trial(mut doc, trial)).err() == .Some(.UnrecognizedBlock)
+        return false
+    }
     if action >= 16 { return attribute_step(mut t, mut doc, mut root, mut model, index, action)? }
     if action == 0 {
         // The turn suffix guarantees a fresh ID unless we deliberately reuse one.
@@ -150,13 +157,23 @@ test "edit sequences match IDs, text, marks and canonical JSON after each step" 
         model.push(ModelBlock { id })
         model_insert(mut model[i], 0, "aé☕b😀")?
     }
+    if t.bool() {
+        let saved = encode(doc)
+        let card = r#"{"id":"card","kind":"card","attrs":{"x":["kept"]},"content":[{"text":"own"}],"children":[{"id":"nested","kind":"paragraph"}]}"#
+        let comma = if model.is_empty() { "" } else { "," }
+        doc = checked_decode("${saved[..saved.len() - 2]}$comma$card]}")?
+        let item = ModelBlock { id: "card", inert: true }
+        item.attrs.data.insert("x", "kept")
+        model_insert(mut item, 0, "own")?
+        model.push(move item)
+    }
     for turn in 0..24 {
         let before = doc.clone()
         if !step(mut t, mut doc, mut root, mut model, turn)? { assert doc == before }
         assert_valid(doc)
         assert_matches_model(doc, model)
-        assert_model_attrs(root, doc.language(), doc.extensions())
-        assert doc.to_plain_text() == std.text.join([block.text.clone() for block in model], "\n")
+        assert_model_attrs(root, doc.language(), doc.opaque_attributes())
+        assert doc.to_plain_text() == std.text.join([if block.inert { "own\n" } else { block.text.clone() } for block in model], "\n")
         let saved = encode(doc)
         assert_wire_shape(saved, doc)?
         assert_reads(doc)
@@ -174,7 +191,7 @@ priv struct ModelAttrs {
     data: Map<str, str> = []
 }
 
-priv fn assert_model_attrs(expected: ModelAttrs, lang: Option<view Language>, extensions: [(ExtensionName, Value)]) needs { std.r#test.Asserts } {
+priv fn assert_model_attrs(expected: ModelAttrs, lang: Option<view Language>, extensions: [(Name, Value)]) needs { std.r#test.Asserts } {
     if lang is .Some(tag) {
         assert tag.as_str() == expected.lang
     } else {

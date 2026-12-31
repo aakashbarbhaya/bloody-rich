@@ -1,0 +1,48 @@
+namespace bloodyrichtext
+
+test "every block edit refuses an inert first middle or last target before checking its arguments" {
+    let card = r#"{"id":"card","kind":"app.card","label":"Poll","attrs":{"a.b":null,"dir":"rtl","lang":"ar","x":1},"content":[{"text":"éa","marks":["bold"]}],"children":[{"id":"child","kind":"paragraph"}]}"#
+    for i in 0..3 {
+        let blocks: Vec<str> = [r#"{"id":"p","kind":"paragraph","attrs":{"align":"end"}}"#, r#"{"id":"q","kind":"paragraph"}"#]
+        blocks.insert(i, card.clone())?
+        let saved = with_blocks(std.text.join(blocks, ","))
+        let doc = checked_decode(saved)?
+        let before = doc.clone()
+        let name = ExtensionName.from_str("a.b")?
+        let high = std.u64.MAX
+        let edits: Vec<Trial> = [
+            .Insert(i, 0, "x"), .Insert(i, 1, ""), .Insert(i, high, "x"),
+            .Direction(i, .None), .Direction(i, .Some(.Ltr)),
+            .Language(.Some(i), .None), .Language(.Some(i), .Some(Language.from_str("de")?)),
+            .Extension(.Some(i), name.clone(), .None), .Extension(.Some(i), name.clone(), .Some(Value.boolean(true))),
+        ]
+        for (a, b) in [(0u64, 0u64), (0, 2), (1, 2), (high, 0), (0, high), (high, high)] {
+            edits.push(.Range(i, a, b, .Delete))
+            edits.push(.Range(i, a, b, .Set(.Italic, true)))
+            edits.push(.Range(i, a, b, .Set(.Bold, false)))
+        }
+        for edit in edits {
+            assert (try apply_trial(mut doc, edit)).err() == .Some(.UnrecognizedBlock)
+            assert doc == before && encode(doc) == saved
+            assert_valid(doc)
+            assert (try apply_with_limit(mut doc, edit, 0)).err() == .Some(.UnrecognizedBlock)
+            assert doc == before && encode(doc) == saved
+        }
+        for j in 0..3 {
+            if j == i { continue }
+            doc.insert_text(j, 0, "ok")?
+            doc.add_mark(j, 0, 1, .Bold)?
+            doc.set_block_direction(j, .Some(.Rtl))?
+            doc.set_block_extension(j, name, .Some(Value.null()))?
+            doc.set_block_language(j, .Some(Language.from_str("fr")?))?
+            assert encode(doc).contains(card)
+            assert doc.blocks()[i] == before.blocks()[i]
+            assert_valid(doc)
+        }
+        doc.remove_block(i)?
+        assert_valid(doc)
+        assert !doc.contains_id(BlockId.from_str("card")?)
+        assert !doc.contains_id(BlockId.from_str("child")?)
+        assert doc.blocks()[0].opaque_attribute(Name.from_str("align")?) is .Some(v) && v.view() is .String(text) && text == "end"
+    }
+}

@@ -7,8 +7,8 @@ priv fn empty_document_bytes() -> u64 {
     r#"{"format":"bloodyrich","version":1,"blocks":[]}"#.len()
 }
 
-priv fn paragraph_bytes(id: BlockId) -> u64 {
-    r#"{"id":"","kind":"paragraph"}"#.len() + id.value.len()
+priv fn block_bytes(id: BlockId, kind: Block.Kind) -> u64 {
+    r#"{"id":"","kind":""}"#.len() + id.value.len() + kind.name().as_str().len()
 }
 
 // For a nonempty sequence, count the wrapper once and one comma per extra item.
@@ -22,7 +22,7 @@ priv fn language_bytes(lang: Option<Language>) -> u64 {
     if lang is .Some(tag) { r#""lang":"""#.len() + tag.value.len() } else { 0 }
 }
 
-priv fn extension_bytes(name: ExtensionName, value: Value) -> u64 {
+priv fn opaque_bytes(name: Name, value: Value) -> u64 {
     name.value.len() + 3 + value.encoded_len
 }
 
@@ -34,8 +34,8 @@ priv fn attribute_bytes(field: u64, others: bool) -> u64 {
 priv fn attributes_bytes(attrs: Attributes, dir: Option<Direction>) -> u64 {
     let size = attribute_bytes(direction_bytes(dir), false)
     size += attribute_bytes(language_bytes(attrs.lang), size > 0)
-    for (name, value) in attrs.extensions {
-        size += attribute_bytes(extension_bytes(name, value), size > 0)
+    for (name, value) in attrs.opaque {
+        size += attribute_bytes(opaque_bytes(name, value), size > 0)
     }
     size
 }

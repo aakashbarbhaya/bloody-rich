@@ -23,13 +23,11 @@ priv const DECODE_UNSUPPORTED_VERSION: i32 = 109
 priv const DECODE_INVALID_ID: i32 = 110
 priv const DECODE_DUPLICATE_ID: i32 = 111
 priv const DECODE_EMPTY_OPTIONAL: i32 = 112
-priv const DECODE_UNKNOWN_ATTRIBUTE: i32 = 113
 priv const DECODE_INVALID_NAME: i32 = 114
 priv const DECODE_INVALID_DIRECTION: i32 = 115
 priv const DECODE_INVALID_LANGUAGE: i32 = 116
 priv const DECODE_INVALID_NUMBER: i32 = 117
 priv const DECODE_VALUE_TOO_DEEP: i32 = 118
-priv const DECODE_UNKNOWN_BLOCK: i32 = 119
 priv const DECODE_UNKNOWN_MARK: i32 = 120
 priv const DECODE_DUPLICATE_MARK: i32 = 121
 priv const DECODE_MARK_ORDER: i32 = 122
@@ -37,6 +35,8 @@ priv const DECODE_EMPTY_RUN: i32 = 123
 priv const DECODE_ADJACENT_EQUAL_MARKS: i32 = 124
 priv const DECODE_DOCUMENT_TOO_LARGE: i32 = 125
 priv const DECODE_JSON_TOO_DEEP: i32 = 126
+priv const DECODE_BLOCK_TOO_DEEP: i32 = 127
+priv const DECODE_UNEXPECTED_MEMBER: i32 = 128
 
 priv const EDIT_BLOCK_OUT_OF_RANGE: i32 = 200
 priv const EDIT_DUPLICATE_ID: i32 = 201
@@ -44,6 +44,7 @@ priv const EDIT_OFFSET_OUT_OF_RANGE: i32 = 202
 priv const EDIT_NOT_SCALAR_BOUNDARY: i32 = 203
 priv const EDIT_INVERTED_RANGE: i32 = 204
 priv const EDIT_DOCUMENT_TOO_LARGE: i32 = 205
+priv const EDIT_UNRECOGNIZED_BLOCK: i32 = 206
 
 priv const MARK_BOLD: u32 = 1
 priv const MARK_ITALIC: u32 = 2
@@ -63,13 +64,11 @@ priv fn decode_status(kind: bloodyrichtext.DecodeError.Kind) -> i32 {
         .InvalidId => DECODE_INVALID_ID
         .DuplicateId => DECODE_DUPLICATE_ID
         .EmptyOptional => DECODE_EMPTY_OPTIONAL
-        .UnknownAttribute => DECODE_UNKNOWN_ATTRIBUTE
         .InvalidName => DECODE_INVALID_NAME
         .InvalidDirection => DECODE_INVALID_DIRECTION
         .InvalidLanguage => DECODE_INVALID_LANGUAGE
         .InvalidNumber => DECODE_INVALID_NUMBER
         .ValueTooDeep => DECODE_VALUE_TOO_DEEP
-        .UnknownBlock => DECODE_UNKNOWN_BLOCK
         .UnknownMark => DECODE_UNKNOWN_MARK
         .DuplicateMark => DECODE_DUPLICATE_MARK
         .MarkOrder => DECODE_MARK_ORDER
@@ -77,6 +76,8 @@ priv fn decode_status(kind: bloodyrichtext.DecodeError.Kind) -> i32 {
         .AdjacentEqualMarks => DECODE_ADJACENT_EQUAL_MARKS
         .DocumentTooLarge => DECODE_DOCUMENT_TOO_LARGE
         .JsonTooDeep => DECODE_JSON_TOO_DEEP
+        .BlockTooDeep => DECODE_BLOCK_TOO_DEEP
+        .UnexpectedMember => DECODE_UNEXPECTED_MEMBER
     }
 }
 
@@ -88,5 +89,6 @@ priv fn edit_status(error: bloodyrichtext.EditError) -> i32 {
         .NotScalarBoundary => EDIT_NOT_SCALAR_BOUNDARY
         .InvertedRange => EDIT_INVERTED_RANGE
         .DocumentTooLarge => EDIT_DOCUMENT_TOO_LARGE
+        .UnrecognizedBlock => EDIT_UNRECOGNIZED_BLOCK
     }
 }

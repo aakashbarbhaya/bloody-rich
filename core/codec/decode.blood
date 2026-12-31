@@ -1,5 +1,8 @@
 namespace bloodyrichtext
 
+/// A top-level block is at level one.
+pub const MAX_BLOCK_DEPTH: u64 = 32
+
 /// Why decode refused its input. Input text is never retained. offset is a
 /// zero-based byte offset into the input.
 ///
@@ -17,12 +20,13 @@ namespace bloodyrichtext
 /// | WrongFormat | the opening quote of the format value |
 /// | InvalidVersion, UnsupportedVersion | the first byte of the number |
 /// | InvalidId, DuplicateId | the opening quote of the invalid or repeated ID |
-/// | EmptyOptional | the opening brace of attrs or bracket of content or marks |
-/// | UnknownAttribute, InvalidName | the first byte of the attribute's value |
+/// | EmptyOptional | the opening token of empty attrs, content, marks, label or children |
+/// | InvalidName | the kind value or the invalid attribute name’s value |
 /// | InvalidDirection, InvalidLanguage | the opening quote of the attribute's value |
 /// | InvalidNumber | the first byte of the extension number |
 /// | ValueTooDeep | the opening bracket or brace of the first excess container |
-/// | UnknownBlock | the opening quote of the kind value |
+/// | BlockTooDeep | the opening brace of the first block at level 33 |
+/// | UnexpectedMember | the start of the value forbidden by this kind |
 /// | UnknownMark, DuplicateMark, MarkOrder | the opening quote of the offending mark |
 /// | EmptyRun | the opening quote of the empty text |
 /// | AdjacentEqualMarks | the opening brace of the second run |
@@ -47,13 +51,13 @@ pub enum DecodeError.Kind {
     InvalidId
     DuplicateId
     EmptyOptional
-    UnknownAttribute
     InvalidName
     InvalidDirection
     InvalidLanguage
     InvalidNumber
     ValueTooDeep
-    UnknownBlock
+    BlockTooDeep
+    UnexpectedMember
     UnknownMark
     DuplicateMark
     MarkOrder
@@ -80,7 +84,8 @@ pub fn Document.replace_from_bytes(mut doc: Document, bytes: [u8]) fails { Decod
 /// the schema. Within each stage report the first error in reading order.
 /// Check each ID for uniqueness at its value. A missing member is found at its
 /// object's closing brace, and a run is compared with its neighbor once it has
-/// been read, so an error inside that run comes first.
+/// been read, so an error inside that run comes first. Check kind rules at
+/// the closing brace after required members, label before children.
 pub fn decode(bytes: [u8]) -> Document fails { DecodeError } {
     decode_with_limit(bytes, MAX_DOCUMENT_BYTES)?
 }
@@ -196,7 +201,7 @@ priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std
         expect_kind(p, .Array)?
         p.enter_array()?
         while p.next_elem_kind()?.is_some() {
-            blocks.push(read_block(mut p, mut ids)?)
+            blocks.push(read_block(mut p, mut ids, 1)?)
         }
     }
     if !have_blocks { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
@@ -205,14 +210,19 @@ priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std
     Document { blocks, attrs, encoded_len }
 }
 
-priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>) -> Block fails { DecodeError, std.json.Bad } {
+priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>, level: u64) -> Block fails { DecodeError, std.json.Bad } {
     expect_kind(p, .Object)?
+    if level > MAX_BLOCK_DEPTH { fail DecodeError { kind: .BlockTooDeep, offset: p.offset() } }
     p.enter_object()?
     let runs: Vec<Run> = []
     let attrs = Attributes {}
     let have_attrs = false
     let dir: Option<Direction> = .None
-    let have_kind = false
+    let kind: Option<Block.Kind> = .None
+    let label: Option<str> = .None
+    let children: Vec<Block> = []
+    let label_at: u64 = 0
+    let children_at: u64 = 0
     let id: Option<BlockId> = .None
     while p.next_field_key()? is .Some(key) {
         let offset = p.offset()
@@ -226,10 +236,29 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>) -> Block fa
             if !ids.insert(move value) { fail DecodeError { kind: .DuplicateId, offset } }
             id = .Some(valid)
         } else if std.json.key_eq(key, "kind") {
-            if have_kind { fail DecodeError { kind: .DuplicateKey, offset } }
-            have_kind = true
+            if kind.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
             expect_kind(p, .Str)?
-            if !std.json.key_eq(p.read_str_raw()?, "paragraph") { fail DecodeError { kind: .UnknownBlock, offset } }
+            let value = p.read_str()?
+            let name = Name.from_str(value) catch {
+                InvalidName {} => fail DecodeError { kind: .InvalidName, offset }
+            }
+            kind = .Some(Block.Kind { name })
+        } else if std.json.key_eq(key, "label") {
+            if label.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            expect_kind(p, .Str)?
+            let value = p.read_str()?
+            if value.is_empty() { fail DecodeError { kind: .EmptyOptional, offset } }
+            label = .Some(move value)
+            label_at = offset
+        } else if std.json.key_eq(key, "children") {
+            if !children.is_empty() { fail DecodeError { kind: .DuplicateKey, offset } }
+            expect_kind(p, .Array)?
+            p.enter_array()?
+            while p.next_elem_kind()?.is_some() {
+                children.push(read_block(mut p, mut ids, level + 1)?)
+            }
+            if children.is_empty() { fail DecodeError { kind: .EmptyOptional, offset } }
+            children_at = offset
         } else if std.json.key_eq(key, "attrs") {
             if have_attrs { fail DecodeError { kind: .DuplicateKey, offset } }
             have_attrs = true
@@ -252,13 +281,24 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>) -> Block fa
         }
     }
     let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
-    if !have_kind { fail missing }
+    let .Some(block_kind) = move kind else { fail missing }
     let .Some(block_id) = move id else { fail missing }
-    let encoded_len = paragraph_bytes(block_id) + attributes_bytes(attrs, dir)
+    // The kind can come last. Keep the offsets, never revisit a subtree.
+    if block_kind == PARAGRAPH {
+        if label.is_some() { fail DecodeError { kind: .UnexpectedMember, offset: label_at } }
+        if !children.is_empty() { fail DecodeError { kind: .UnexpectedMember, offset: children_at } }
+    }
+    let encoded_len = block_bytes(block_id, block_kind) + attributes_bytes(attrs, dir)
+    let label = label.unwrap_or("")
+    if !label.is_empty() { encoded_len += r#","label":"#.len() + std.json.str_encoded_len(label) }
+    if !children.is_empty() {
+        encoded_len += r#","children":[]"#.len() + separators(children.len())
+        for child in children { encoded_len += child.encoded_len }
+    }
     for i in 0..runs.len() {
         encoded_len += run_bytes(runs[i].marks, i == 0) + text_bytes(runs[i].text)
     }
-    Block { id: block_id, runs, attrs, dir, encoded_len }
+    Block { id: block_id, kind: block_kind, label, children, runs, attrs, dir, encoded_len }
 }
 
 priv fn read_run(mut p: std.json.Pull) -> Run fails { DecodeError, std.json.Bad } {

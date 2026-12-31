@@ -12,8 +12,8 @@ priv fn with_value(value: str, block: bool) -> str {
 test "attribute errors point to values after unescaping at both levels" {
     let cases: Vec<(str, DecodeError.Kind)> = [
         ("^{  }", .EmptyOptional), ("^[]", .WrongType), ("^null", .WrongType),
-        (r#"{"":^null}"#, .UnknownAttribute), (r#"{"Lang":^false}"#, .UnknownAttribute),
-        (r#"{"version":^1}"#, .UnknownAttribute), (r#"{"format":^"other"}"#, .UnknownAttribute),
+        (r#"{"":^null}"#, .InvalidName), (r#"{"Lang":^false}"#, .InvalidName),
+        (r#"{"version":1,"versi\u006fn":^2}"#, .DuplicateKey),
         (r#"{"a.b":true,"lang": ^false}"#, .WrongType),
         (r#"{"lang":^""}"#, .InvalidLanguage), (r#"{"lang":^"en_US"}"#, .InvalidLanguage),
         (r#"{"lang":^"en--us"}"#, .InvalidLanguage), (r#"{"lang":^"A"}"#, .InvalidLanguage),
@@ -31,7 +31,7 @@ test "attribute errors point to values after unescaping at both levels" {
         (r#"{"a.b":{"x":1,"\u0078":^2,"x":3}}"#, .DuplicateKey),
         (r#"{"a.b":{"x":^1e0,"x":2},"bad":0}"#, .InvalidNumber),
         (r#"{"a.b":[false,{"z":^-0,"a":1e2}]}"#, .InvalidNumber),
-        (r#"{"bad":^1.5,"bad":2,"lang":"EN"}"#, .UnknownAttribute),
+        (r#"{"bad":^1.5,"bad":2,"lang":"EN"}"#, .InvalidNumber),
         (r#"{"A.b":^1.5,"A.b":2}"#, .InvalidName),
         (r#"{"lang":^"-a","bad":0}"#, .InvalidLanguage),
     ]
@@ -45,7 +45,7 @@ test "attribute errors point to values after unescaping at both levels" {
     assert_schema_error(with_attrs("{\"lang\":^\"$tag\"}", true), .InvalidLanguage)?
 }
 
-test "only a block accepts direction and only the two lowercase strings" {
+test "only a block interprets direction and only the two lowercase strings" {
     let cases: Vec<(str, DecodeError.Kind)> = [
         (r#"{"dir":^"auto"}"#, .InvalidDirection), (r#"{"dir":^"LTR"}"#, .InvalidDirection),
         (r#"{"dir":^""}"#, .InvalidDirection), (r#"{"dir":^"rtl "}"#, .InvalidDirection),
@@ -54,19 +54,30 @@ test "only a block accepts direction and only the two lowercase strings" {
     ]
     for (marked, kind) in cases {
         assert_schema_error(with_attrs(marked, true), kind)?
-        assert_schema_error(with_attrs(marked, false), .UnknownAttribute)?
+        let doc = checked_decode(with_attrs(marked.replace("^", ""), false))?
+        assert doc.opaque_attribute(Name.from_str("dir")?).is_some()
+        assert_schema_error(with_blocks("{\"id\":\"x\",\"kind\":\"app.card\",\"attrs\":$marked}"), kind)?
     }
-    assert_schema_error(with_attrs(r#"{"dir":^"rtl"}"#, false), .UnknownAttribute)?
+    let saved = with_attrs(r#"{"dir":"rtl"}"#, false)
+    assert encode(checked_decode(saved)?) == saved
     assert_schema_error(with_attrs(r#"{"dir":"ltr","\u0064ir":^null}"#, true), .DuplicateKey)?
     assert checked_decode(with_attrs(r#"{"dir":"ltr"}"#, true))?.blocks()[0].direction() == .Some(.Ltr)
     assert checked_decode(with_attrs(r#"{"dir":"rtl"}"#, true))?.blocks()[0].direction() == .Some(.Rtl)
+}
+
+test "envelope names and undotted names in attributes survive on either owner" {
+    for attrs in [r#"{"cc":1}"#, r#"{"version":1}"#, r#"{"format":"other"}"#] {
+        let saved = with_attrs(attrs, false)
+        assert encode(checked_decode(saved)?) == saved
+        assert encode(checked_decode(with_attrs(attrs, true))?) == with_attrs(attrs, true)
+    }
 }
 
 test "attribute members follow schema order including repeated attrs and unsupported kinds" {
     assert_schema_error(r#"{"attrs":{"lang":"en"},"format":"bloodyrich","version":1,"\u0061ttrs": ^null,"blocks":[]}"#, .DuplicateKey)?
     assert_schema_error(with_blocks(r#"{"attrs":{"dir":"ltr"},"attrs":^{},"kind":"paragraph","id":"b"}"#), .DuplicateKey)?
     assert_schema_error(with_blocks(r#"{"attrs":{"lang":^"EN"},"kind":"app.card"}"#), .InvalidLanguage)?
-    assert_schema_error(with_blocks(r#"{"kind":^"app.card","attrs":{"lang":"EN"}}"#), .UnknownBlock)?
+    assert_schema_error(with_blocks(r#"{"kind":"app.card","attrs":{"lang":^"EN"}}"#), .InvalidLanguage)?
     assert_schema_error(with_blocks(r#"{"id":"b","kind":"paragraph","ext":^{}}"#), .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"id":"b","kind":"paragraph","app.data":^false}"#), .UnknownMember)?
     assert_rejected(with_attrs(r#"{"bad":1,"app.data":{^"\ud800":false}}"#, true), .LoneSurrogate)?

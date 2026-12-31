@@ -4,11 +4,15 @@ export const count = n => n.toLocaleString('en-US');
 
 export function viewModel(saved) {
   const { blocks, attrs } = JSON.parse(saved);
-  return blocks.map(block => ({
+  const read = block => ({
+    kind: block.kind,
+    label: block.label,
+    children: block.children?.map(read) ?? [],
     lang: block.attrs?.lang ?? attrs?.lang ?? '',
     dir: block.attrs?.dir ?? 'auto',
     runs: block.content ?? [],
-  }));
+  });
+  return blocks.map(read);
 }
 
 export function hasMark(runs, start, end, mark) {
@@ -29,33 +33,62 @@ const ELEMENT_COST = 32;
 // Text inserted where the view is cut would land out of sight, so the view extends to the
 // caret, up to twice its usual size in all, elements included.
 export function excerpt(blocks, caret) {
-  const shown = [];
   let left = VIEW_LIMIT;
-  for (const [index, block] of blocks.entries()) {
-    if (left <= 0) return { blocks: shown, complete: false };
-    left -= ELEMENT_COST;
-    const runs = [];
-    let position = 0;
-    for (const run of block.runs) {
-      const room = left - ELEMENT_COST;
-      const needed = caret?.block === index ? Math.min(caret.end - position, room + VIEW_LIMIT) : 0;
-      const text = cut(run.text, Math.max(room, needed, 0));
-      if (text) runs.push({ ...run, text });
-      if (text.length < run.text.length) {
-        if (runs.length) shown.push({ ...block, runs });
-        return { blocks: shown, complete: false, cutParagraph: runs.length > 0 };
+  let complete = true;
+  let cutParagraph = false;
+
+  function take(items, top) {
+    const shown = [];
+    for (const [index, block] of items.entries()) {
+      if (left <= 0) {
+        complete = false;
+        break;
       }
-      left -= ELEMENT_COST + text.length;
-      position += text.length;
+      left -= ELEMENT_COST;
+      const copy = { ...block, runs: [] };
+      const box = block.kind && block.kind !== 'paragraph';
+      if (block.children) copy.children = [];
+      if (box) {
+        left -= ELEMENT_COST + block.kind.length;
+        if (block.label) {
+          left -= ELEMENT_COST;
+          copy.label = cut(block.label, Math.max(left, 0));
+          left -= copy.label.length;
+          if (copy.label.length < block.label.length) complete = false;
+        }
+      }
+      let position = 0;
+      for (const run of block.runs) {
+        const room = left - ELEMENT_COST;
+        const follow = top && caret?.block === index;
+        const needed = follow ? Math.min(caret.end - position, room + VIEW_LIMIT) : 0;
+        const text = cut(run.text, Math.max(room, needed, 0));
+        if (text) copy.runs.push({ ...run, text });
+        if (text.length < run.text.length) {
+          complete = false;
+          cutParagraph = copy.runs.length > 0;
+          break;
+        }
+        left -= ELEMENT_COST + text.length;
+        position += text.length;
+      }
+      if (complete && block.children?.length) copy.children = take(block.children, false);
+      if (box || !block.runs.length || copy.runs.length) shown.push(copy);
+      if (!complete) break;
     }
-    shown.push({ ...block, runs });
+    return shown;
   }
-  return { blocks: shown, complete: true };
+
+  const shown = take(blocks, true);
+  if (complete) return { blocks: shown, complete };
+  return { blocks: shown, complete, cutParagraph, mixed: blocks.some(b => b.kind && b.kind !== 'paragraph') };
 }
 
-export function viewNotice(total, { blocks, complete, cutParagraph }) {
+export function viewNotice(total, { blocks, complete, cutParagraph, mixed }) {
   if (!total) return 'This document has no paragraphs. Load another document to try edits.';
-  if (complete) return '';
+  if (complete) return blocks.some(b => !b.kind || b.kind === 'paragraph') ? ''
+    : 'All blocks are read-only. Load a document with a top-level paragraph to try edits.';
+  if (mixed) return 'Too large to show in full. Only the start is shown. The saved document is complete.';
   const text = cutParagraph && blocks.at(-1).runs.map(run => run.text).join('');
   const end = cutParagraph ? `, the last one cut at byte ${count(toByte(text, text.length))}` : '';
   return `Too large to show in full. Paragraphs shown: ${count(blocks.length)} of ${count(total)}${end}. ` +
@@ -64,21 +97,38 @@ export function viewNotice(total, { blocks, complete, cutParagraph }) {
 
 export function renderDocument(view, blocks) {
   const fragment = document.createDocumentFragment();
-  for (const [index, block] of blocks.entries()) {
-    const p = document.createElement('p');
-    p.dataset.block = index;
-    p.dir = block.dir;
-    if (block.lang) p.lang = block.lang;
+  function render(block, index) {
+    const paragraph = block.kind === 'paragraph';
+    const editable = paragraph && index !== undefined;
+    const element = document.createElement(editable ? 'p' : 'div');
+    if (index !== undefined) element.dataset.block = index;
+    element.dir = block.dir;
+    if (block.lang) element.lang = block.lang;
+    if (!paragraph) {
+      element.className = 'readonly';
+      const info = document.createElement('code');
+      info.textContent = block.kind + ' · Read-only';
+      info.dir = 'ltr';
+      element.append(info);
+      // The line above already shows the fallback for a block without a label.
+      if (block.label) {
+        const label = document.createElement('strong');
+        label.textContent = block.label;
+        element.append(label);
+      }
+    }
     for (const { text, marks = [] } of block.runs) {
       const run = document.createElement('span');
       run.textContent = text;
       if (marks.includes('bold')) run.classList.add('bold');
       if (marks.includes('italic')) run.classList.add('italic');
-      p.append(run);
+      element.append(run);
     }
-    if (!block.runs.length) p.append(document.createElement('br'));
-    fragment.append(p);
+    if (paragraph && !block.runs.length) element.append(document.createElement('br'));
+    for (const child of block.children) element.append(render(child));
+    return element;
   }
+  for (const [index, block] of blocks.entries()) fragment.append(render(block, index));
   view.replaceChildren(fragment);
 }
 

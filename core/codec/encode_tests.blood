@@ -117,7 +117,7 @@ priv fn assert_wire_shape(saved: str, doc: Document) needs { std.r#test.Asserts 
     let parsed = std.json.Doc.parse(saved)?
     let root = parsed.root()
     let members: Vec<str> = ["format", "version"]
-    assert_wire_attrs(root, mut members, .None, doc.language(), doc.extensions())?
+    assert_wire_attrs(root, mut members, .None, doc.language(), doc.opaque_attributes())?
     members.push("blocks")
     assert keys(root) == members
     let .Some(format) = root.get("format") else { fail NotFound {} }
@@ -125,22 +125,33 @@ priv fn assert_wire_shape(saved: str, doc: Document) needs { std.r#test.Asserts 
     let .Some(version) = root.get("version") else { fail NotFound {} }
     assert version.raw_bytes().eq(b"1")
     let .Some(blocks) = root.get("blocks") else { fail NotFound {} }
-    assert blocks.is_array() && blocks.len() == doc.block_count()
-    for i in 0..doc.block_count() {
+    assert_wire_blocks(blocks, doc.blocks())?
+}
+
+priv fn assert_wire_blocks(blocks: std.json.DocNode, items: [Block]) needs { std.r#test.Asserts } fails { NotFound } {
+    assert blocks.is_array() && blocks.len() == items.len()
+    for i in 0..items.len() {
         let .Some(block) = blocks.at(i) else { fail NotFound {} }
-        let expected = doc.blocks()[i]
+        let expected = items[i]
         let .Some(id) = block.get("id") else { fail NotFound {} }
         assert id.as_str_bytes() is .Some(value) && value.eq(expected.id().as_str())
         let .Some(kind) = block.get("kind") else { fail NotFound {} }
-        assert kind.as_str() == .Some("paragraph")
+        assert kind.as_str_bytes() is .Some(name) && name.eq(expected.kind().name().as_str())
         let fields: Vec<str> = ["id", "kind"]
-        assert_wire_attrs(block, mut fields, expected.direction(), expected.language(), expected.extensions())?
-        if expected.runs().is_empty() {
-            assert keys(block) == fields
-            continue
+        if expected.label() is .Some(label) {
+            fields.push("label")
+            let .Some(value) = block.get("label") else { fail NotFound {} }
+            assert value.as_str_bytes() is .Some(bytes) && bytes.eq(label)
         }
-        fields.push("content")
+        assert_wire_attrs(block, mut fields, expected.direction(), expected.language(), expected.opaque_attributes())?
+        if !expected.runs().is_empty() { fields.push("content") }
+        if !expected.children().is_empty() {
+            fields.push("children")
+            let .Some(array) = block.get("children") else { fail NotFound {} }
+            assert_wire_blocks(array, expected.children())?
+        }
         assert keys(block) == fields
+        if expected.runs().is_empty() { continue }
         let .Some(content) = block.get("content") else { fail NotFound {} }
         assert content.is_array() && content.len() == expected.runs().len()
         for j in 0..expected.runs().len() {
@@ -237,7 +248,7 @@ test "long attribute names and map keys retain order across tree splits" {
     let members = std.text.join(fields, ",")
     let input = with_attrs("{$members}", false)
     let doc = checked_decode(input)?
-    assert doc.extensions().len() == 128
+    assert doc.opaque_attributes().len() == 128
     let saved = encode(doc)
     assert_wire_shape(saved, doc)?
     assert checked_decode(saved)? == doc
@@ -248,7 +259,7 @@ test "long attribute names and map keys retain order across tree splits" {
     assert_schema_error(with_value(duplicate, true), .DuplicateKey)?
 }
 
-priv fn assert_wire_attrs(node: std.json.DocNode, mut members: Vec<str>, dir: Option<Direction>, lang: Option<view Language>, extensions: [(ExtensionName, Value)]) needs { std.r#test.Asserts } fails { NotFound } {
+priv fn assert_wire_attrs(node: std.json.DocNode, mut members: Vec<str>, dir: Option<Direction>, lang: Option<view Language>, extensions: [(Name, Value)]) needs { std.r#test.Asserts } fails { NotFound } {
     let names = [name.as_str().to_owned() for (name, _) in extensions]
     if dir.is_some() { names.push("dir") }
     if lang.is_some() { names.push("lang") }

@@ -105,8 +105,24 @@ input { flex: 1; min-width: 0; margin-inline-start: .5rem; }
   position: relative;
   min-height: 1.55em;
 }
-#view p + p { margin-top: .85em; }
-#view p::before {
+#view > * + * { margin-top: .85em; }
+.readonly {
+  position: relative;
+  padding: .7rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  background: var(--bar);
+  font-size: 1.05rem;
+  white-space: pre-wrap;
+  user-select: none;
+  cursor: default;
+}
+.readonly code { display: block; color: var(--muted); }
+.readonly strong { display: block; font-size: 1.15rem; }
+.readonly > div { margin-top: .45rem; }
+.readonly .readonly { background: var(--paper); }
+.readonly .readonly .readonly { padding-inline: 0; border-inline: none; border-radius: 0; }
+#view > [data-block]::before {
   content: attr(data-block);
   position: absolute;
   right: calc(100% + 1rem);
@@ -156,7 +172,7 @@ textarea[aria-invalid="true"] { border-color: var(--error); }
   input { margin: 0; font-size: 1rem; }
   .notice { padding: .625rem .75rem; font-size: .875rem; }
   #view { padding: 1.25rem 1rem 1.25rem 3.25rem; font-size: 1.125rem; }
-  #view p::before { right: calc(100% + .5rem); top: .32rem; font-size: .75rem; }
+  #view > [data-block]::before { right: calc(100% + .5rem); top: .32rem; font-size: .75rem; }
   .strip { padding: .75rem; }
   pre { padding: .75rem; }
   textarea { font-size: 1rem; }

@@ -9,29 +9,52 @@ priv fn assert_reads(doc: Document) needs { std.r#test.Asserts } {
     assert Document.block_count(doc) == doc.blocks.len()
     assert Document.blocks(doc).len() == doc.blocks.len()
     assert_language(Document.language(doc), doc.attrs.lang)
-    assert Document.extensions(doc).len() == doc.attrs.extensions.len()
-    for (name, value) in Document.extensions(doc) {
-        assert ExtensionName.as_str(name) == name.value
-        assert Document.extension(doc, name) is .Some(found) && found == value
+    assert Document.opaque_attributes(doc).len() == doc.attrs.opaque.len()
+    for (name, value) in Document.opaque_attributes(doc) {
+        assert Name.as_str(name) == name.value
+        assert Document.opaque_attribute(doc, name) is .Some(found) && found == value
         assert_value_reads(value)
     }
-    assert Document.extension(doc, unused_name(doc.attrs)).is_none()
-    let plain = ""
-    for i in 0..Document.block_count(doc) {
-        let block = Document.blocks(doc)[i]
+    assert Document.opaque_attribute(doc, unused_name(doc.attrs)).is_none()
+    let lines: Vec<str> = []
+    assert_block_reads(doc, Document.blocks(doc), true, mut lines)
+    assert Document.block_index(doc, unused_id(doc)).is_none()
+    assert !Document.contains_id(doc, unused_id(doc))
+    assert Document.to_plain_text(doc) == std.text.join(lines, "\n")
+    assert bloodyrichtext.encode(doc) == saved
+    assert doc == before
+}
+
+priv fn assert_block_reads(doc: Document, blocks: [Block], top: bool, mut lines: Vec<str>) needs { std.r#test.Asserts } {
+    for i in 0..blocks.len() {
+        let block = blocks[i]
         let id = Block.id(block)
-        assert Block.kind(block) == PARAGRAPH
         assert BlockId.as_str(id) == block.id.value
-        assert Document.block_index(doc, id) == .Some(i)
+        assert Document.contains_id(doc, id)
+        if top { assert Document.block_index(doc, id) == .Some(i) }
+        else { assert Document.block_index(doc, id).is_none() }
+        let kind = Block.kind(block)
+        assert Block.Kind.name(kind) == block.kind.name
+        let paragraph = block.kind.name.value == "paragraph"
+        assert Block.Kind.is_recognized(kind) == paragraph
+        assert (kind == PARAGRAPH) == paragraph
+        assert Name.is_extension(Block.Kind.name(kind)) == block.kind.name.value.contains(".")
+        if !block.label.is_empty() {
+            assert Block.label(block) is .Some(actual) && actual == block.label
+            assert Block.fallback_label(block) == block.label
+        } else {
+            assert Block.label(block).is_none()
+            assert Block.fallback_label(block) == block.kind.name.value
+        }
         assert Block.direction(block) == block.dir
         assert_language(Block.language(block), block.attrs.lang)
-        assert Block.extensions(block).len() == block.attrs.extensions.len()
-        for (name, value) in Block.extensions(block) {
-            assert ExtensionName.as_str(name) == name.value
-            assert Block.extension(block, name) is .Some(found) && found == value
+        assert Block.opaque_attributes(block).len() == block.attrs.opaque.len()
+        for (name, value) in Block.opaque_attributes(block) {
+            assert Name.as_str(name) == name.value
+            assert Block.opaque_attribute(block, name) is .Some(found) && found == value
             assert_value_reads(value)
         }
-        assert Block.extension(block, unused_name(block.attrs)).is_none()
+        assert Block.opaque_attribute(block, unused_name(block.attrs)).is_none()
         let text = ""
         assert Block.runs(block).len() == block.runs.len()
         for run in Block.runs(block) {
@@ -42,29 +65,40 @@ priv fn assert_reads(doc: Document) needs { std.r#test.Asserts } {
             text.push(Run.text(run))
         }
         assert Block.to_text(block) == text
-        if i > 0 { plain.push("\n") }
-        plain.push(text)
+        if paragraph || !text.is_empty() { lines.push(move text) }
+        else if block.children.is_empty() {
+            if !block.label.is_empty() { lines.push(block.label.clone()) }
+            else { lines.push(block.kind.name.value.clone()) }
+        }
+        let children = Block.children(block)
+        assert children.len() == block.children.len()
+        for j in 0..children.len() { assert children[j] == block.children[j] }
+        assert_block_reads(doc, children, false, mut lines)
     }
-    assert Document.block_index(doc, unused_id(doc)).is_none()
-    assert Document.to_plain_text(doc) == plain
-    assert bloodyrichtext.encode(doc) == saved
-    assert doc == before
 }
 
 // Every count gives a different valid name of at most 27 bytes. Each block or
 // extension can rule out only one, so the search ends.
 priv fn unused_id(doc: Document) -> BlockId needs { std.r#test.Asserts } {
     let n: u64 = 0
-    while (doc.blocks.any { block => block.id.value == "absent$n" }) { n += 1 }
+    while stored_id(doc.blocks, "absent$n") { n += 1 }
     let id = BlockId { value: "absent$n" }
     assert valid_id(id.value)
     id
 }
 
-priv fn unused_name(attrs: Attributes) -> ExtensionName needs { std.r#test.Asserts } {
+priv fn stored_id(blocks: Vec<Block>, id: str) -> bool {
+    for block in blocks {
+        if block.id.value == id { return true }
+        if stored_id(block.children, id) { return true }
+    }
+    false
+}
+
+priv fn unused_name(attrs: Attributes) -> Name needs { std.r#test.Asserts } {
     let n: u64 = 0
-    while (attrs.extensions.any { entry => entry.0.value == "absent.$n" }) { n += 1 }
-    let name = ExtensionName { value: "absent.$n" }
+    while (attrs.opaque.any { entry => entry.0.value == "absent.$n" }) { n += 1 }
+    let name = Name { value: "absent.$n" }
     assert valid_name(name.value)
     name
 }
@@ -99,6 +133,9 @@ priv fn assert_value_reads(value: Value) needs { std.r#test.Asserts } {
 }
 
 test "every public read preserves all document fields and canonical bytes" {
+    let extension = ExtensionName.from_str("x.a")?
+    assert ExtensionName.as_str(extension) == "x.a"
+    assert ExtensionName.as_name(extension) == Name.from_str("x.a")?
     let input = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en","x.a":{"key":[true,null,1,"é"]}},"blocks":[{"id":"a","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar","x.b":[{"":false}]},"content":[{"text":"مرحبا","marks":["bold","italic"]},{"text":"!"}]},{"id":"b","kind":"paragraph"}]}"#
     let doc = checked_decode(input)?
     assert encode(doc) == input
