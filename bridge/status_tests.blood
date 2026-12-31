@@ -36,12 +36,15 @@ test "proof ABI 1 pins every status and mark number" {
     assert decode_status(.MarkOrder) == 122
     assert decode_status(.EmptyRun) == 123
     assert decode_status(.AdjacentEqualMarks) == 124
+    assert decode_status(.DocumentTooLarge) == 125
+    assert decode_status(.JsonTooDeep) == 126
 
     assert edit_status(.BlockOutOfRange) == 200
     assert edit_status(.DuplicateId) == 201
     assert edit_status(.OffsetOutOfRange) == 202
     assert edit_status(.NotScalarBoundary) == 203
     assert edit_status(.InvertedRange) == 204
+    assert edit_status(.DocumentTooLarge) == 205
 }
 
 // The test above pins what both mappings return, so none of them yields zero either.
@@ -54,8 +57,9 @@ test "no status shares the number reserved for a call that did not complete" {
         DECODE_EMPTY_OPTIONAL, DECODE_UNKNOWN_ATTRIBUTE, DECODE_INVALID_NAME, DECODE_INVALID_DIRECTION,
         DECODE_INVALID_LANGUAGE, DECODE_INVALID_NUMBER, DECODE_VALUE_TOO_DEEP, DECODE_UNKNOWN_BLOCK,
         DECODE_UNKNOWN_MARK, DECODE_DUPLICATE_MARK, DECODE_MARK_ORDER, DECODE_EMPTY_RUN,
-        DECODE_ADJACENT_EQUAL_MARKS, EDIT_BLOCK_OUT_OF_RANGE, EDIT_DUPLICATE_ID,
-        EDIT_OFFSET_OUT_OF_RANGE, EDIT_NOT_SCALAR_BOUNDARY, EDIT_INVERTED_RANGE,
+        DECODE_ADJACENT_EQUAL_MARKS, DECODE_DOCUMENT_TOO_LARGE, DECODE_JSON_TOO_DEEP,
+        EDIT_BLOCK_OUT_OF_RANGE, EDIT_DUPLICATE_ID,
+        EDIT_OFFSET_OUT_OF_RANGE, EDIT_NOT_SCALAR_BOUNDARY, EDIT_INVERTED_RANGE, EDIT_DOCUMENT_TOO_LARGE,
     ]
     for status in statuses { assert status != CALL_NOT_COMPLETED }
 }
@@ -94,6 +98,8 @@ priv fn runs(items: str) -> str {
 }
 
 test "load returns every decode status and byte offset without publishing a handle" {
+    assert_failure("x".repeat(16_777_217), 125, 16_777_216)
+    assert_failure("[".repeat(129), 126, 128)
     assert_failure("", 100, 0)
     assert_failure(b"{\"x\":\"\xff\"}", 100, 5)
     assert_failure(b"{}\xff", 102, 2)
@@ -123,4 +129,12 @@ test "load returns every decode status and byte offset without publishing a hand
     assert_bad(runs(r#"{"marks":["italic",^"bold"]}"#), 122)?
     assert_bad(runs(r#"{"text":^""}"#), 123)?
     assert_bad(runs(r#"{"text":"é"},^{"text":"x"}"#), 124)?
+}
+
+test "an oversized insertion reports the edit limit and preserves the handle" {
+    let handle = open_sample()
+    // Six output bytes per NUL exceed the limit even though the input fits.
+    assert insert_text(handle, 0, 0, "\0".repeat(2_800_000)) == 205
+    assert_saved(handle, SAMPLE)
+    assert free(handle) == OK
 }

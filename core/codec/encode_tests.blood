@@ -168,7 +168,7 @@ priv fn assert_wire_shape(saved: str, doc: Document) needs { std.r#test.Asserts 
 
 test "format examples preserve a right-to-left paragraph and nested extension data" {
     let doc = paragraph("مرحبا")?
-    doc.set_language(.Some(Language.from_str("ar")?))
+    doc.set_language(.Some(Language.from_str("ar")?))?
     assert_valid(doc)
     doc.set_block_direction(0, .Some(.Rtl))?
     assert_valid(doc)
@@ -179,7 +179,7 @@ test "format examples preserve a right-to-left paragraph and nested extension da
     let nested = Document.new()
     assert_valid(nested)
     let flags = Value.list([Value.boolean(true), Value.null(), Value.map([("z", Value.integer(-2)?), ("a", Value.string(""))])?])?
-    nested.set_extension(ExtensionName.from_str("app.meta")?, .Some(Value.map([("title", Value.string("é")), ("flags", move flags)])?))
+    nested.set_extension(ExtensionName.from_str("app.meta")?, .Some(Value.map([("title", Value.string("é")), ("flags", move flags)])?))?
     assert_valid(nested)
     let example = r#"{"format":"bloodyrich","version":1,"attrs":{"app.meta":{"flags":[true,null,{"a":"","z":-2}],"title":"é"}},"blocks":[]}"#
     assert encode(nested) == example
@@ -214,7 +214,7 @@ test "a block language equal to the document's stays explicit" {
     let doc = paragraph("")?
     doc.insert_paragraph(1, BlockId.from_str("b2")?)?
     assert_valid(doc)
-    doc.set_language(.Some(Language.from_str("en")?))
+    doc.set_language(.Some(Language.from_str("en")?))?
     assert_valid(doc)
     doc.set_block_language(0, .Some(Language.from_str("en")?))?
     assert_valid(doc)
@@ -224,7 +224,7 @@ test "a block language equal to the document's stays explicit" {
     assert restored == doc
     assert encode(restored) == saved
     // Only the block without its own tag follows a change of the document's.
-    restored.set_language(.Some(Language.from_str("de")?))
+    restored.set_language(.Some(Language.from_str("de")?))?
     assert_valid(restored)
     assert restored.blocks()[0].language() is .Some(lang) && lang.as_str() == "en"
     assert restored.blocks()[1].language().is_none()

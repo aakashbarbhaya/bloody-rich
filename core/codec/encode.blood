@@ -10,24 +10,26 @@ pub fn encode(doc: Document) -> str {
     write_attrs(mut writer, doc.attrs, .None)
     writer.key("blocks")
     writer.begin_array()
-    for block in doc.blocks() {
-        writer.begin_object()
-        writer.field_str("id", block.id().as_str())
-        match block.kind().tag {
-            .Paragraph => writer.field_str("kind", "paragraph")
-        }
-        write_attrs(mut writer, block.attrs, block.direction())
-        if !block.runs().is_empty() {
-            writer.key("content")
-            writer.begin_array()
-            for run in block.runs() { write_run(mut writer, run) }
-            writer.end_array()
-        }
-        writer.end_object()
-    }
+    for block in doc.blocks() { write_block(mut writer, block) }
     writer.end_array()
     writer.end_object()
     writer.finish()
+}
+
+priv fn write_block(mut writer: std.json.Writer, block: Block) {
+    writer.begin_object()
+    writer.field_str("id", block.id().as_str())
+    match block.kind().tag {
+        .Paragraph => writer.field_str("kind", "paragraph")
+    }
+    write_attrs(mut writer, block.attrs, block.direction())
+    if !block.runs().is_empty() {
+        writer.key("content")
+        writer.begin_array()
+        for run in block.runs() { write_run(mut writer, run) }
+        writer.end_array()
+    }
+    writer.end_object()
 }
 
 priv fn write_run(mut writer: std.json.Writer, run: Run) {

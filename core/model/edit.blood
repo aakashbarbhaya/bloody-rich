@@ -9,6 +9,7 @@ namespace bloodyrich
 /// 3. InvertedRange when start is past end, wherever the two offsets point
 /// 4. OffsetOutOfRange or NotScalarBoundary for start, or for the sole offset
 /// 5. OffsetOutOfRange or NotScalarBoundary for end
+/// 6. DocumentTooLarge for the resulting canonical encoding
 ///
 /// An offset past the end of the block is OffsetOutOfRange. NotScalarBoundary is
 /// only reported for an offset inside the block.
@@ -19,25 +20,40 @@ pub enum EditError {
     OffsetOutOfRange
     NotScalarBoundary
     InvertedRange
+    DocumentTooLarge
+}
+
+// The last check before committing a change. A block's length excludes
+// its comma, which belongs to the document's array.
+priv fn resize(mut doc: Document, owner: Option<u64>, removed: u64, added: u64, limit: u64) fails { EditError } {
+    let next = doc.encoded_len - removed + added
+    if next > limit { fail .DocumentTooLarge }
+    doc.encoded_len = next
+    if owner is .Some(i) { doc.blocks[i].encoded_len = doc.blocks[i].encoded_len - removed + added }
 }
 
 /// Insert before index, or append at block_count(). Removing a block frees its ID.
 pub fn Document.insert_paragraph(mut doc: Document, index: u64, id: BlockId) fails { EditError } {
-    if index > doc.blocks.len() { fail .BlockOutOfRange }
-    if doc.block_index(id).is_some() { fail .DuplicateId }
-    insert_block(mut doc.blocks, index, id)?
+    insert_paragraph_with_limit(mut doc, index, id, MAX_DOCUMENT_BYTES)?
 }
 
-priv fn insert_block(mut blocks: Vec<Block>, index: u64, id: BlockId) fails { EditError } {
-    blocks.insert(index, Block { id: id.clone(), runs: [] }) catch {
-        NotFound { .. } => fail .BlockOutOfRange
-    }
+priv fn insert_paragraph_with_limit(mut doc: Document, index: u64, id: BlockId, limit: u64) fails { EditError } {
+    if index > doc.blocks.len() { fail .BlockOutOfRange }
+    if doc.block_index(id).is_some() { fail .DuplicateId }
+    let encoded_len = paragraph_bytes(id)
+    let comma: u64 = if doc.blocks.is_empty() { 0 } else { 1 }
+    resize(mut doc, .None, 0, encoded_len + comma, limit)?
+    // The index has already been validated.
+    let inserted = try doc.blocks.insert(index, Block { id: id.clone(), runs: [], encoded_len })
+    assert inserted.is_ok()
 }
 
 pub fn Document.remove_block(mut doc: Document, index: u64) fails { EditError } {
-    let _ = doc.blocks.remove(index) catch {
+    let removed = doc.blocks.remove(index) catch {
         NotFound { .. } => fail .BlockOutOfRange
     }
+    doc.encoded_len -= removed.encoded_len
+    if !doc.blocks.is_empty() { doc.encoded_len -= 1 }
 }
 
 // Resolve a block byte offset to a run and local byte offset. At a shared
@@ -60,13 +76,20 @@ priv fn locate(block: Block, offset: u64) -> (u64, u64) fails { EditError } {
 /// the first run's at offset zero, and none in an empty block. Validate even
 /// an empty insertion, which leaves the document unchanged.
 pub fn Document.insert_text(mut doc: Document, index: u64, offset: u64, text: str) fails { EditError } {
-    if index >= doc.blocks.len() { fail .BlockOutOfRange }
-    insert_text(mut doc.blocks[index], offset, text)?
+    insert_text_with_limit(mut doc, index, offset, text, MAX_DOCUMENT_BYTES)?
 }
 
-priv fn insert_text(mut block: Block, offset: u64, text: str) fails { EditError } {
-    let (i, at) = locate(block, offset)?
+priv fn insert_text_with_limit(mut doc: Document, index: u64, offset: u64, text: str, limit: u64) fails { EditError } {
+    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    let (i, at) = locate(doc.blocks[index], offset)?
     if text.is_empty() { return }
+    let added = text_bytes(text)
+    if doc.blocks[index].runs.is_empty() { added += run_bytes(Marks {}, true) }
+    resize(mut doc, .Some(index), 0, added, limit)?
+    insert_text(mut doc.blocks[index], i, at, text)
+}
+
+priv fn insert_text(mut block: Block, i: u64, at: u64, text: str) {
     if block.runs.is_empty() {
         block.runs.push(Run { text: text.clone(), marks: Marks {} })
         return
@@ -84,28 +107,30 @@ priv fn insert_text(mut block: Block, offset: u64, text: str) fails { EditError 
 
 /// Delete [start, end) in UTF-8 bytes. Valid empty ranges are no-ops for all range edits.
 pub fn Document.delete_text(mut doc: Document, index: u64, start: u64, end: u64) fails { EditError } {
-    edit_range(mut doc, index, start, end, .Delete)?
+    edit_range(mut doc, index, start, end, .Delete, MAX_DOCUMENT_BYTES)?
 }
 
 /// Add a mark to [start, end) in UTF-8 bytes, retaining other marks.
 pub fn Document.add_mark(mut doc: Document, index: u64, start: u64, end: u64, mark: Mark) fails { EditError } {
-    edit_range(mut doc, index, start, end, .Set(mark, true))?
+    edit_range(mut doc, index, start, end, .Set(mark, true), MAX_DOCUMENT_BYTES)?
 }
 
 /// Remove a mark from [start, end) in UTF-8 bytes, retaining other marks.
 pub fn Document.remove_mark(mut doc: Document, index: u64, start: u64, end: u64, mark: Mark) fails { EditError } {
-    edit_range(mut doc, index, start, end, .Set(mark, false))?
+    edit_range(mut doc, index, start, end, .Set(mark, false), MAX_DOCUMENT_BYTES)?
 }
 
 @derive(Copy)
 priv enum Change { Delete, Set(Mark, bool) }
 
-priv fn edit_range(mut doc: Document, index: u64, start: u64, end: u64, change: Change) fails { EditError } {
+priv fn edit_range(mut doc: Document, index: u64, start: u64, end: u64, change: Change, byte_limit: u64) fails { EditError } {
     if index >= doc.blocks.len() { fail .BlockOutOfRange }
     if start > end { fail .InvertedRange }
     let _ = locate(doc.blocks[index], start)?
     if start == end { return }
     let _ = locate(doc.blocks[index], end)?
+    let (removed, added) = range_bytes(doc.blocks[index], start, end, change)
+    resize(mut doc, .Some(index), removed, added, byte_limit)?
 
     // No fallible work after taking ownership. Move whole runs, splitting only
     // at the two validated endpoints. All fragments pass through the same join.
@@ -149,4 +174,39 @@ priv fn append_run(mut runs: Vec<Run>, move run: Run) {
     } else {
         runs.push(move run)
     }
+}
+
+// Compare the old and new run boundaries before moving any text. Mark
+// edits preserve all text bytes. Deletion measures only the discarded text.
+priv fn range_bytes(block: Block, start: u64, end: u64, change: Change) -> (u64, u64) {
+    let removed: u64 = 0
+    let added: u64 = 0
+    let previous: Option<Marks> = .None
+    let base: u64 = 0
+    for run in block.runs {
+        let limit = base + run.text.len()
+        removed += run_bytes(run.marks, base == 0)
+        if base < start { added += boundary_bytes(mut previous, run.marks) }
+        if limit > start && base < end {
+            if change is .Set(mark, present) {
+                let marks = run.marks
+                set_mark(mut marks, mark, present)
+                added += boundary_bytes(mut previous, marks)
+            } else {
+                let left = std.num.max(start, base) - base
+                let right = std.num.min(end, limit) - base
+                removed += text_bytes(run.text[left..right])
+            }
+        }
+        if limit > end { added += boundary_bytes(mut previous, run.marks) }
+        base = limit
+    }
+    (removed, added)
+}
+
+priv fn boundary_bytes(mut previous: Option<Marks>, marks: Marks) -> u64 {
+    if previous == .Some(marks) { return 0 }
+    let size = run_bytes(marks, previous.is_none())
+    previous = .Some(marks)
+    size
 }

@@ -53,7 +53,7 @@ test "replacement loads noncanonical input and a valid zero-block document" {
 }
 
 priv fn draw_prior(mut t: std.Tape) -> Document needs { std.r#test.Asserts }
-    fails { NotFound, InvalidBlockId, InvalidLanguage, InvalidExtensionName, ValueError } {
+    fails { NotFound, InvalidBlockId, InvalidLanguage, InvalidExtensionName, ValueError, EditError } {
     let doc = Document.new()
     assert_valid(doc)
     let root = ModelAttrs {}
@@ -64,7 +64,7 @@ priv fn draw_prior(mut t: std.Tape) -> Document needs { std.r#test.Asserts }
         assert_reads(doc)
     }
     if t.bool() {
-        doc.set_extension(ExtensionName.from_str("app.value")?, .Some(draw_value(mut t, 4)?))
+        doc.set_extension(ExtensionName.from_str("app.value")?, .Some(draw_value(mut t, 4)?))?
         assert_valid(doc)
     }
     assert_reads(doc)
@@ -77,6 +77,7 @@ test "replacement agrees with decode on generated, mutated and arbitrary bytes" 
     let bytes = std.bytes.of_str(encode(doc))
     assert !attempt(mut doc, bytes.view_of()[..t.pick(bytes.len())])
     let _ = attempt(mut doc, t.bytes(256))
+    assert !attempt(mut doc, draw_nested(mut t))
     let _ = attempt(mut doc, mutate(mut t, encode(other)))
     let _ = attempt(mut doc, draw_document(mut t).text)
     assert attempt(mut doc, encode(other))

@@ -158,17 +158,17 @@ test "wrong types and deep junk never become documents" {
     deep.push("]".repeat(10000))
     // Four containers are already open where the run list starts.
     let offset = with_runs("^").find("^")? + std.json.MAX_DEPTH - 4
-    assert_error(with_runs(deep), .MalformedJson, offset)?
+    assert_error(with_runs(deep), .JsonTooDeep, offset)?
 }
 
 test "the nesting limit separates syntax errors from schema errors" {
     let limit = std.json.MAX_DEPTH
     assert limit == 128
     assert_error("${"[".repeat(limit)}${"]".repeat(limit)}", .WrongType, 0)?
-    assert_error("${"[".repeat(limit + 1)}${"]".repeat(limit + 1)}", .MalformedJson, limit)?
+    assert_error("${"[".repeat(limit + 1)}${"]".repeat(limit + 1)}", .JsonTooDeep, limit)?
     let prefix = r#"{"format":"bloodyrich","version":1,"x":"#
     assert_error("$prefix${"[".repeat(limit - 1)}${"]".repeat(limit - 1)}}", .UnknownMember, prefix.len())?
-    assert_error("$prefix${"[".repeat(limit)}${"]".repeat(limit)}}", .MalformedJson, prefix.len() + limit - 1)?
+    assert_error("$prefix${"[".repeat(limit)}${"]".repeat(limit)}}", .JsonTooDeep, prefix.len() + limit - 1)?
 }
 
 test "required members cannot be omitted" {

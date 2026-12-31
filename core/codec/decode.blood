@@ -5,7 +5,9 @@ namespace bloodyrich
 ///
 /// | Kind | offset |
 /// | --- | --- |
-/// | MalformedJson | the byte or token where JSON syntax breaks: the opening quote of a bad string or key, the bracket one level too deep, or the input length when the input ends between tokens |
+/// | DocumentTooLarge | the first excess byte (16,777,216) |
+/// | JsonTooDeep | the opening bracket or brace of the 129th container |
+/// | MalformedJson | the byte or token where JSON syntax breaks: the opening quote of a bad string or key, or the input length when the input ends between tokens |
 /// | LoneSurrogate | the opening quote of the string or key |
 /// | TrailingContent | the first non-whitespace byte after the root value |
 /// | WrongType | the first byte of the value |
@@ -57,6 +59,8 @@ pub enum DecodeError.Kind {
     MarkOrder
     EmptyRun
     AdjacentEqualMarks
+    DocumentTooLarge
+    JsonTooDeep
 }
 
 /// Replace the entire document only after validation succeeds. On failure
@@ -68,10 +72,9 @@ pub fn Document.replace_from_bytes(mut doc: Document, bytes: [u8]) fails { Decod
 /// Read one UTF-8 JSON document. Reject unsupported and non-normalized data
 /// rather than implicitly rewriting it. Member order and JSON whitespace are free.
 ///
-/// Syntax is checked before the document shape. MalformedJson, LoneSurrogate and
-/// TrailingContent are reported exactly when the input is not one RFC 8259 value
-/// in UTF-8 with paired surrogate escapes and at most std.json.MAX_DEPTH nested
-/// containers. Every other kind therefore implies well-formed JSON.
+/// Check the byte limit before syntax. Syntax includes JsonTooDeep at the
+/// first excess container. Only after syntax succeeds is the input known
+/// to be one UTF-8 JSON value with paired surrogate escapes.
 ///
 /// After syntax, check the root object, then format, then version, then
 /// the schema. Within each stage report the first error in reading order.
@@ -79,6 +82,11 @@ pub fn Document.replace_from_bytes(mut doc: Document, bytes: [u8]) fails { Decod
 /// object's closing brace, and a run is compared with its neighbor once it has
 /// been read, so an error inside that run comes first.
 pub fn decode(bytes: [u8]) -> Document fails { DecodeError } {
+    decode_with_limit(bytes, MAX_DOCUMENT_BYTES)?
+}
+
+priv fn decode_with_limit(bytes: [u8], limit: u64) -> Document fails { DecodeError } {
+    if bytes.len() > limit { fail DecodeError { kind: .DocumentTooLarge, offset: limit } }
     check_syntax(bytes)?
     try {
         check_envelope(bytes)?
@@ -96,7 +104,12 @@ pub fn decode(bytes: [u8]) -> Document fails { DecodeError } {
 priv fn check_syntax(bytes: [u8]) fails { DecodeError } {
     let reader = std.json.Pull.with_surrogates(bytes, .Reject)
     reader.skip_value() catch {
-        std.json.Bad { at, .. } => {
+        std.json.Bad { at, expected, .. } => {
+            // Pull uses this expectation only for an excess container. An
+            // opening bracket alone could also indicate missing punctuation.
+            if expected == "at most 128 levels of nesting" {
+                fail DecodeError { kind: .JsonTooDeep, offset: at }
+            }
             // Bad points to the opening quote for malformed strings and keys.
             // Classify only: no replacement text ever enters the document.
             if std.json.scan_string_span(bytes, at, .Reject).is_none()
@@ -187,7 +200,9 @@ priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std
         }
     }
     if !have_blocks { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
-    Document { blocks, attrs }
+    let encoded_len = empty_document_bytes() + attributes_bytes(attrs, .None) + separators(blocks.len())
+    for block in blocks { encoded_len += block.encoded_len }
+    Document { blocks, attrs, encoded_len }
 }
 
 priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>) -> Block fails { DecodeError, std.json.Bad } {
@@ -239,7 +254,11 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>) -> Block fa
     let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
     if !have_kind { fail missing }
     let .Some(block_id) = move id else { fail missing }
-    Block { id: block_id, runs, attrs, dir }
+    let encoded_len = paragraph_bytes(block_id) + attributes_bytes(attrs, dir)
+    for i in 0..runs.len() {
+        encoded_len += run_bytes(runs[i].marks, i == 0) + text_bytes(runs[i].text)
+    }
+    Block { id: block_id, runs, attrs, dir, encoded_len }
 }
 
 priv fn read_run(mut p: std.json.Pull) -> Run fails { DecodeError, std.json.Bad } {

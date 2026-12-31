@@ -92,11 +92,19 @@ Acceptance criteria for pending items are the requirement text. They are refined
 | P1-03 | Platform bridge proof (parent of P1-03a and P1-03b) | P1-02 | Blocked (Windows) | |
 | P1-03a | Bridge ABI, shared fixture, Blood desktop proof on macOS and Wasm proof in Node | P1-02 | Completed | `3170280` |
 | P1-03b | Remaining targets (Linux, Windows, browser, iOS, Android), platform matrix and React Native hosting decision | P1-03a | Completed | `81f895f` |
-| P1-04 | Safe load validation | P1-02 | Completed (checkbox open until P2-03 and Phase 4) | |
-| P1-05 | Schema bounds and load fuzzing | P1-04 | Pending | |
+| P1-04 | Safe load validation | P1-02 | Completed (checkbox open until P2-03 and Phase 4) | `7e1c9a7` |
+| P1-05 | Schema bounds and load fuzzing | P1-04 | Completed (checkbox open until P1-06) | |
 | P1-06 | Unknown content preservation | P1-04 | Pending | |
 | P1-07 | Version and migration handling | P1-06 | Pending | |
 | P1-08 | Extension registry | P1-06, P1-07 | Pending | |
+
+### Playground
+
+Requested by the project owner on 2026-12-31 and not a line in `requirements.md`: an HTML page in the repository that shows the editor's current state in a browser, updated after every work item. It starts with what the core can do through the proof bridge (a rendered read-only preview, controls to insert text and to set bold or italic on a range, a live view of the saved document, and a box that loads any document and shows the exact refusal) and becomes a typing playground when Phase 2 and Phase 4 land. It is published with GitHub Pages from `dist/playground/` by `.github/workflows/playground.yml`, at `https://aakashbarbhaya.github.io/bloody-rich/`, and is brought up to date after every work item.
+
+| ID | Title | Depends on | Status | Commit |
+| --- | --- | --- | --- | --- |
+| PG-01 | Playground page for the current state of the core | P1-05 | Remediation | |
 
 ### Phase 2: Core Editing Engine & Commands
 
@@ -197,7 +205,7 @@ A joint Fable and Neon review runs after every five completed items, at the end 
 | --- | --- | --- | --- |
 | AR1-01 | A reusable invariant checker for documents (unique valid IDs, normalized runs, sorted unique attributes, value range, key order and depth, total JSON depth), run after every step of every property and after every decode in tests. Spell out the abbreviated decode error kinds (`UnknownAttr`, `InvalidDir`, `InvalidLang`). | P1-04 | Completed |
 | AR1-02 | Split this tracker: decisions to `docs/decisions.md`, completed items to `docs/history/`. Correct ADR-003's rationale and ADR-007's React Native clause, and record three decisions the code had already made (ADR-020 to ADR-022). | Done with the review | Completed |
-| AR1-03 | Block nesting limit of at most 32, so that the deepest document the model can build still fits the JSON parser's 128-container limit (3 + 2 x block depth + 5 + 32 value containers). Limits get their own typed errors. Boundary tests at every limit, and a scale test that would catch quadratic work. | P1-05 | Pending |
+| AR1-03 | Block nesting limit of at most 32, so that the deepest document the model can build still fits the JSON parser's 128-container limit (3 + 2 x block depth + 5 + 32 value containers). Limits get their own typed errors. Boundary tests at every limit, and a scale test that would catch quadratic work. | P1-05, P1-06 | Limits, typed errors, boundary and scale tests done in P1-05; block depth arrives with P1-06 |
 | AR1-04 | One breaking model and format change, made once: stored block kinds, inline content that is not only text, child blocks, a plain-text fallback label for unknown blocks and inline nodes, and marks that can carry values (a bit set for plain marks plus a sorted list for the rest, no longer copied). The decoder validates a block after its `kind` is known, whatever the member order. The format says how attributed marks are written and ordered. New properties: member-order and escape invariance, and unknown content surviving edits elsewhere. | P1-06 | Pending |
 | AR1-05 | The extension registry's "command hooks" cannot exist before commands do. P1-08 covers registration, validation, serialization and fallbacks; command hooks are delivered with P2-02, and the P1-08 checkbox is ticked only then. | P1-08, P2-02 | Pending |
 | AR1-06 | Positions anchored by block ID (text offset, inline slot, before or after an atomic block) replace block-index addressing before transactions are built. The document keeps an index from block ID to location, which removes the duplicate-ID scan; insertion away from the end stays linear while blocks are a flat vector, and block storage is reconsidered with the tree. Transactions produce inverse changes so undo never stores whole documents. The editing engine lives in its own namespace inside the core, depending on the model and never the reverse. | P2-01, P2-02, P2-10 | Pending |
@@ -214,6 +222,7 @@ Raising them means posting to the Blood project, which needs the project owner's
 - A Wasm trap leaks stack space, and a trap inside a `std.hot` borrow leaves the handle borrowed for good. Is there a supported way to reset an instance after a trap?
 - There is no `android-x64` target, so the library cannot run on x86-64 Android emulators.
 - The fuzz VM refuses `std.hot` ("host effects require native execution"), so handle code is fuzzed only through its inner functions.
+- `std.json.Bad` gives no structured reason for a refusal, so nesting beyond 128 containers is recognized by the text of its `expected` field ("at most 128 levels of nesting"). Could it carry a kind?
 
 ## Carried forward
 
@@ -221,12 +230,47 @@ Notes from completed items that a later item must pick up. Remove a note when it
 
 - P1-03: Windows is `Blocked` (no Windows host; cross-linking fails for lack of the Windows SDK libraries). The checkbox stays open until the tests and the desktop proof run on Windows, for example in a GitHub Actions job, which needs the project owner's decision.
 - P1-04: the checkbox stays open until P2-03 shows that changing a selection changes no document and Phase 4 shows that rendering does not. Both read a document through the read-only access that `proof/run.sh reads-check` inventories.
-- P1-05: input nested deeper than 128 containers is reported as `MalformedJson` today; decide whether that becomes a limit error.
-- P1-05: the boundary between a malformed token and trailing content follows the standard library's JSON parser and is pinned by a change-detector test, so a toolchain upgrade that moves it fails a test rather than changing behaviour silently.
-- Phase 4: the browser and Android proofs have not been started from a Linux host; Safari has not run the Wasm build; saving through the proof ABI encodes the document twice.
+- P1-05: the checkbox stays open until P1-06 enforces the block nesting depth of 32 with a typed error and boundary tests (ADR-024).
+- P1-07: a migration must apply `MAX_DOCUMENT_BYTES` to its result, not only to its input.
+- Phase 4: the browser and Android proofs have not been started from a Linux host; Safari has not run the Wasm build; saving through the proof ABI encodes the document twice; the memory a load uses relative to its input has not been measured on Wasm or on a phone.
 
 ## Item details
 
 The item in progress is described here. When it is completed, its section moves to the phase history.
 
-No item is in progress.
+
+### PG-01 — Playground page for the current state of the core
+
+**Requirement.** From the project owner on 2026-12-31: an HTML page in this repository, published for anyone to open, that demonstrates the current state of the editor and accepts input, updated after every work item. The owner approved an honest first scope: what the core can do today through the proof bridge, not a simulated editor.
+
+**Acceptance criteria.**
+
+1. A static page under `playground/`, built by `playground/build.sh` into `dist/playground/`, loads the core as WebAssembly through the proof ABI (ADR-018). It has no dependencies, makes no third-party requests, stores nothing, and works from a sub-path and from `/`.
+2. It shows a document as the core saved it: paragraphs, bold and italic, direction and language. Everything shown comes from the bytes the core returns.
+3. A selection inside one paragraph can be made bold or italic or cleared, and text can be inserted at the caret, each through one bridge call whose name, arguments and status are shown. Offsets sent to the core are UTF-8 byte offsets; a position inside a character is refused.
+4. The canonical JSON of the current document is shown and can be copied exactly.
+5. Any JSON can be loaded. A refusal shows the status name and the byte offset, marks the position in the input, and leaves the current document unchanged. Samples cover valid documents and each kind of refusal.
+6. Status names and numbers are generated from `bridge/status.blood`, never typed by hand.
+7. After a WebAssembly trap the page replaces the instance and restores the last saved document (ADR-022).
+8. The page says plainly that the project is pre-alpha and what is not built yet.
+9. It is usable with a keyboard and a screen reader, meets WCAG AA contrast in light and dark, and holds together from 360 px to wide screens and at 200% zoom.
+10. `playground/check.mjs` tests the modules against the built WebAssembly in Node, and a browser check guards interaction, styles and the content security policy.
+
+**Implementation summary.** Astra built the page: `index.html`, `playground.css`, and the modules `main.mjs`, `bridge.mjs`, `selection.mjs`, `offsets.mjs`, `render.mjs` and `samples.mjs` (five valid and five refused samples), with `build.sh`, a loopback server `serve.mjs` and `check.mjs` (230 checks).
+
+**Review outcome.** Round 1 (Neon): `CHANGES REQUIRED`. The build, the 230 checks and the server passed; 17 of 21 injected bugs were caught. In headless Chrome the page loaded from `/` and from `/bloody-rich/` with no failed, third-party or storage access; right-to-left, CJK and emoji offsets were right; hostile text stayed inert; trap recovery worked. Scores ranged from 7 to 9.
+
+| Finding | Severity | Summary | Disposition |
+| --- | --- | --- | --- |
+| F-01 | High | The "Insert text" label nearly vanishes on hover in both themes (1.34:1 and 1.28:1). | Accepted. |
+| F-02 | High | A triple-click on any paragraph, and select-all on a one-paragraph document, are refused as crossing blocks. | Accepted. |
+| F-03 | Medium | No content security policy, and the start-up script is inline. | Accepted. |
+| F-04 | Medium | A 17 MiB refused load blocks the page for about 3 seconds and a valid 16 MiB document for about 4. | Accepted. |
+| F-05 | Medium | `selection.mjs` is untested; the checks miss an unbalanced free, the ABI version check and the empty-input path; a buffer leaks when a call throws without trapping. | Accepted, with a browser-level check added. |
+| F-06 | Low | The Samples control's accessible name does not contain its visible label. | Accepted. |
+| F-07 | Low | A refused edit announces only "No edit made." | Accepted. |
+| F-08 | Low | The loading notice is styled and announced as an error, and shows beside the no-JavaScript notice. | Accepted. |
+| F-09 | Low | The pre-alpha notice understates what is missing. | Accepted. The insert field stays single-line. |
+| F-10 | Suggestion | The empty-document notice looks like document text; four-digit block numbers clip at 360 px. | Accepted. |
+
+Remediation is with Opus.

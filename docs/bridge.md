@@ -114,10 +114,13 @@ Prefix the names below with `BLOODYRICH_` in C. Compare with `OK` rather than te
 | 122 | `DECODE_MARK_ORDER` | `MarkOrder` |
 | 123 | `DECODE_EMPTY_RUN` | `EmptyRun` |
 | 124 | `DECODE_ADJACENT_EQUAL_MARKS` | `AdjacentEqualMarks` |
+| 125 | `DECODE_DOCUMENT_TOO_LARGE` | `DocumentTooLarge` |
+| 126 | `DECODE_JSON_TOO_DEEP` | `JsonTooDeep` |
 | 200 | `EDIT_BLOCK_OUT_OF_RANGE` | `BlockOutOfRange` |
 | 201 | `EDIT_DUPLICATE_ID` | `DuplicateId` |
 | 202 | `EDIT_OFFSET_OUT_OF_RANGE` | `OffsetOutOfRange` |
 | 203 | `EDIT_NOT_SCALAR_BOUNDARY` | `NotScalarBoundary` |
 | 204 | `EDIT_INVERTED_RANGE` | `InvertedRange` |
+| 205 | `EDIT_DOCUMENT_TOO_LARGE` | `DocumentTooLarge` |
 
 Edit status 201 reserves the core's duplicate paragraph ID error. ABI 1 has no paragraph insertion operation.

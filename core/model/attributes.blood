@@ -108,41 +108,70 @@ pub fn Block.extension(block: Block, name: ExtensionName) -> Option<view Value> 
     lookup_extension(block.attrs, name)
 }
 
-pub fn Document.set_language(mut doc: Document, move lang: Option<Language>) {
-    doc.attrs.lang = move lang
+pub fn Document.set_language(mut doc: Document, move lang: Option<Language>) fails { EditError } {
+    set_language_with_limit(mut doc, .None, move lang, MAX_DOCUMENT_BYTES)?
 }
 
 /// None removes the entry. Some(Value.null()) stores an explicit null.
-pub fn Document.set_extension(mut doc: Document, name: ExtensionName, move value: Option<Value>) {
-    set_extension(mut doc.attrs, name, move value)
+pub fn Document.set_extension(mut doc: Document, name: ExtensionName, move value: Option<Value>) fails { EditError } {
+    set_extension_with_limit(mut doc, .None, name, move value, MAX_DOCUMENT_BYTES)?
 }
 
 pub fn Document.set_block_direction(mut doc: Document, index: u64, dir: Option<Direction>) fails { EditError } {
-    if index >= doc.blocks.len() { fail .BlockOutOfRange }
-    set_direction(mut doc.blocks[index], dir)
+    set_direction_with_limit(mut doc, index, dir, MAX_DOCUMENT_BYTES)?
 }
-
-priv fn set_direction(mut block: Block, dir: Option<Direction>) { block.dir = dir }
 
 pub fn Document.set_block_language(mut doc: Document, index: u64, move lang: Option<Language>) fails { EditError } {
-    if index >= doc.blocks.len() { fail .BlockOutOfRange }
-    set_language(mut doc.blocks[index], move lang)
+    set_language_with_limit(mut doc, .Some(index), move lang, MAX_DOCUMENT_BYTES)?
 }
-
-priv fn set_language(mut block: Block, move lang: Option<Language>) { block.attrs.lang = move lang }
 
 pub fn Document.set_block_extension(mut doc: Document, index: u64, name: ExtensionName, move value: Option<Value>) fails { EditError } {
+    set_extension_with_limit(mut doc, .Some(index), name, move value, MAX_DOCUMENT_BYTES)?
+}
+
+priv fn set_direction_with_limit(mut doc: Document, index: u64, dir: Option<Direction>, limit: u64) fails { EditError } {
     if index >= doc.blocks.len() { fail .BlockOutOfRange }
-    set_block_extension(mut doc.blocks[index], name, move value)
+    let block = doc.blocks[index]
+    let others = block.attrs.lang.is_some() || !block.attrs.extensions.is_empty()
+    let old = attribute_bytes(direction_bytes(block.dir), others)
+    resize(mut doc, .Some(index), old, attribute_bytes(direction_bytes(dir), others), limit)?
+    doc.blocks[index].dir = dir
 }
 
-priv fn set_block_extension(mut block: Block, name: ExtensionName, move value: Option<Value>) {
-    set_extension(mut block.attrs, name, move value)
+priv fn owner_attrs(doc: Document, owner: Option<u64>) -> view Attributes from { doc } fails { EditError } {
+    if owner is .Some(i) {
+        if i >= doc.blocks.len() { fail .BlockOutOfRange }
+        return doc.blocks[i].attrs
+    }
+    doc.attrs
 }
 
-priv fn set_extension(mut attrs: Attributes, name: ExtensionName, move value: Option<Value>) {
+priv fn has_direction(doc: Document, owner: Option<u64>) -> bool {
+    owner is .Some(i) && doc.blocks[i].dir.is_some()
+}
+
+priv fn set_language_with_limit(mut doc: Document, owner: Option<u64>, move lang: Option<Language>, limit: u64) fails { EditError } {
+    let attrs = owner_attrs(doc, owner)?
+    let others = has_direction(doc, owner) || !attrs.extensions.is_empty()
+    let old = attribute_bytes(language_bytes(attrs.lang), others)
+    resize(mut doc, owner, old, attribute_bytes(language_bytes(lang), others), limit)?
+    if owner is .Some(i) { doc.blocks[i].attrs.lang = move lang }
+    else { doc.attrs.lang = move lang }
+}
+
+priv fn set_extension_with_limit(mut doc: Document, owner: Option<u64>, name: ExtensionName, move value: Option<Value>, limit: u64) fails { EditError } {
+    let attrs = owner_attrs(doc, owner)?
     let i = extension_index(attrs, name)
     let found = i < attrs.extensions.len() && attrs.extensions[i].0 == name
+    let others = has_direction(doc, owner) || attrs.lang.is_some() || attrs.extensions.len() > (if found { 1 } else { 0 })
+    let old = if found { attribute_bytes(extension_bytes(name, attrs.extensions[i].1), others) } else { 0 }
+    let next = if value is .Some(item) { attribute_bytes(extension_bytes(name, item), others) } else { 0 }
+    resize(mut doc, owner, old, next, limit)?
+    if owner is .Some(index) { set_extension(mut doc.blocks[index].attrs, i, found, name, move value) }
+    else { set_extension(mut doc.attrs, i, found, name, move value) }
+}
+
+priv fn set_extension(mut attrs: Attributes, i: u64, found: bool, name: ExtensionName, move value: Option<Value>) {
     let .Some(item) = move value else {
         if found { let _ = attrs.extensions.try_remove(i) }
         return

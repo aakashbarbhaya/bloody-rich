@@ -1,0 +1,53 @@
+namespace bloodyrich
+
+/// Maximum bytes in either the input or the canonical encoding of a document.
+pub const MAX_DOCUMENT_BYTES: u64 = 16_777_216
+
+priv fn empty_document_bytes() -> u64 {
+    r#"{"format":"bloodyrich","version":1,"blocks":[]}"#.len()
+}
+
+priv fn paragraph_bytes(id: BlockId) -> u64 {
+    r#"{"id":"","kind":"paragraph"}"#.len() + id.value.len()
+}
+
+// For a nonempty sequence, count the wrapper once and one comma per extra item.
+priv fn separators(count: u64) -> u64 { if count == 0 { 0 } else { count - 1 } }
+
+priv fn direction_bytes(dir: Option<Direction>) -> u64 {
+    if dir.is_some() { r#""dir":"ltr""#.len() } else { 0 }
+}
+
+priv fn language_bytes(lang: Option<Language>) -> u64 {
+    if lang is .Some(tag) { r#""lang":"""#.len() + tag.value.len() } else { 0 }
+}
+
+priv fn extension_bytes(name: ExtensionName, value: Value) -> u64 {
+    name.value.len() + 3 + value.encoded_len
+}
+
+// A field carries the entire attrs wrapper if alone, otherwise one comma.
+priv fn attribute_bytes(field: u64, others: bool) -> u64 {
+    if field == 0 { 0 } else if others { field + 1 } else { r#","attrs":{}"#.len() + field }
+}
+
+priv fn attributes_bytes(attrs: Attributes, dir: Option<Direction>) -> u64 {
+    let size = attribute_bytes(direction_bytes(dir), false)
+    size += attribute_bytes(language_bytes(attrs.lang), size > 0)
+    for (name, value) in attrs.extensions {
+        size += attribute_bytes(extension_bytes(name, value), size > 0)
+    }
+    size
+}
+
+// Escaping is additive across scalar boundaries. Exclude the surrounding quotes.
+priv fn text_bytes(text: str) -> u64 { std.json.str_encoded_len(text) - 2 }
+
+priv fn run_bytes(marks: Marks, first: bool) -> u64 {
+    let prefix = if first { r#","content":[]"#.len() } else { 1 }
+    let names = if marks.bold && marks.italic { r#","marks":["bold","italic"]"#.len() }
+        else if marks.bold { r#","marks":["bold"]"#.len() }
+        else if marks.italic { r#","marks":["italic"]"#.len() }
+        else { 0 }
+    prefix + r#"{"text":""}"#.len() + names
+}

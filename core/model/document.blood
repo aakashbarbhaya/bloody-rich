@@ -5,6 +5,7 @@ namespace bloodyrich
 pub struct Document {
     priv attrs: Attributes = Attributes {}
     priv blocks: Vec<Block>
+    priv encoded_len: u64
 }
 
 /// An opaque, case-sensitive identifier unique within one document.
@@ -36,6 +37,7 @@ pub struct Block {
     priv attrs: Attributes = Attributes {}
     priv dir: Option<Direction> = .None
     priv runs: Vec<Run>
+    priv encoded_len: u64
 }
 
 /// Opaque so callers can compare kinds without exhaustively matching future kinds.
@@ -79,7 +81,7 @@ priv fn set_mark(mut marks: Marks, mark: Mark, present: bool) {
     }
 }
 
-pub fn Document.new() -> Document { Document { blocks: [] } }
+pub fn Document.new() -> Document { Document { blocks: [], encoded_len: empty_document_bytes() } }
 
 pub fn Document.block_count(doc: Document) -> u64 { doc.blocks.len() }
 

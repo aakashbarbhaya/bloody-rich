@@ -1,6 +1,6 @@
 namespace bloodyrich
 
-priv fn is_syntax_error(kind: DecodeError.Kind) -> bool { kind is .MalformedJson | .LoneSurrogate | .TrailingContent }
+priv fn is_syntax_error(kind: DecodeError.Kind) -> bool { kind is .MalformedJson | .LoneSurrogate | .TrailingContent | .JsonTooDeep }
 
 // Independent oracle. std.json.Doc builds an index of the whole input with its own
 // parser. The document decoder never uses it.
@@ -49,11 +49,12 @@ priv fn mutate(mut t: std.Tape, bytes: [u8]) -> Vec<u8> {
 
 test "arbitrary bytes and mutated documents decode safely" (seed: u64, mut t: std.Tape) {
     check_input(t.bytes(128))
+    check_input(draw_nested(mut t))
     let doc = paragraph("é☕😀")?
     doc.add_mark(0, 2, 5, .Italic)?
     assert_valid(doc)
     if t.bool() {
-        doc.set_language(.Some(Language.from_str("ar")?))
+        doc.set_language(.Some(Language.from_str("ar")?))?
         assert_valid(doc)
         doc.set_block_extension(0, ExtensionName.from_str("a.b")?, .Some(Value.map([("v", Value.null())])?))?
         assert_valid(doc)
@@ -443,8 +444,48 @@ test "schema errors are reported exactly and only for well-formed JSON" (seed: u
         else { draft.error }
     assert (try checked_decode(draft.text)).err() == expected
     check_input(draft.text)
+    check_load_limit(draft.text, t.pick(draft.text.len() + 1))
     // Break or bend the same input, so syntax errors land before and after schema errors.
     let bytes = mutate(mut t, draft.text)
     check_input(bytes)
     if !bytes.is_empty() { check_input(mutate(mut t, bytes)) }
+}
+
+// Compare the complete result at the boundary and one byte short, including
+// inputs whose compact form would fit but whose presentation is too long.
+priv fn check_load_limit(bytes: [u8], limit: u64) needs { std.r#test.Asserts } {
+    let result = try decode_with_limit(bytes, limit)
+    if bytes.len() > limit {
+        assert result.err() == .Some(DecodeError { kind: .DocumentTooLarge, offset: limit })
+    } else {
+        match try checked_decode(bytes) {
+            .Err(error) => assert result.err() == .Some(error)
+            .Ok(doc) => {
+                assert result is .Ok(actual) && actual == doc
+                assert encode(doc).len() <= bytes.len()
+            }
+        }
+    }
+}
+
+priv fn draw_nested(mut t: std.Tape) -> str {
+    let depth = 127 + t.pick(4)
+    let (open, close) = if t.bool() { ("[", "]") } else { (r#"{"x":"#, "}") }
+    "${open.repeat(depth)}null${close.repeat(depth)}"
+}
+
+test "small load limits count input bytes and canonical encoding never grows" (seed: u64, mut t: std.Tape) {
+    let draft = draw_document(mut t)
+    let arbitrary = t.bytes(256)
+    check_load_limit(arbitrary, t.pick(257))
+    check_load_limit(draft.text, t.pick(300))
+    let pieces = [r#"\u0008\/\u00e9\ud83d\ude00"#, r#"\b/é😀"#, r#"\u0022\u005c\u0000"#, r#"\"\\\u0000"#]
+    let value = "\"${pieces[t.pick(4)]}${pieces[t.pick(4)]}\""
+    let valid = with_value(value, t.bool())
+    let _ = checked_decode(valid)?
+    let inputs = [valid, draft.text.clone(), draw_nested(mut t)]
+    for input in inputs {
+        check_load_limit(input, input.len())
+        check_load_limit(input, input.len() - 1)
+    }
 }

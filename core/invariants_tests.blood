@@ -3,7 +3,7 @@ namespace bloodyrich
 // Locations are zero-based. None denotes document attributes. Within a value
 // each path component selects a list element or a map entry by position.
 @derive(Copy, Eq, Show)
-priv enum ValueFault { InvalidInteger, DuplicateKey, KeyOrder, WrongDepth, TooDeep }
+priv enum ValueFault { InvalidInteger, DuplicateKey, KeyOrder, WrongDepth, TooDeep, WrongSize }
 
 @derive(Eq, Show)
 priv enum Violation {
@@ -19,6 +19,9 @@ priv enum Violation {
     RejectedEncoding(DecodeError)
     ChangedDocument
     ChangedEncoding
+    WrongBlockSize(u64)
+    WrongDocumentSize
+    DocumentTooLarge
 }
 
 // Check the stored strings directly, independently of the constructors.
@@ -90,6 +93,9 @@ priv fn measured_depth(value: Value, mut path: Vec<u64>) -> u64 fails { ValueFau
         }
     }
     if depth != value.depth { fail .WrongDepth }
+    let writer = std.json.Writer.new()
+    write_value(mut writer, value)
+    if value.encoded_len != writer.len() { fail .WrongSize }
     depth
 }
 
@@ -123,7 +129,14 @@ priv fn check_structure(doc: Document) fails { Violation } {
             if run.text.is_empty() { fail .EmptyRun(i, j) }
             if j > 0 && block.runs[j - 1].marks == run.marks { fail .AdjacentEqualMarks(i, j) }
         }
+        if block.encoded_len != written_block_bytes(block) { fail .WrongBlockSize(i) }
     }
+}
+
+priv fn written_block_bytes(block: Block) -> u64 {
+    let writer = std.json.Writer.new()
+    write_block(mut writer, block)
+    writer.len()
 }
 
 // The one terminating decode inside the oracle also checks total JSON depth.
@@ -137,7 +150,10 @@ priv fn check_encoding(doc: Document, saved: str) fails { Violation } {
 
 priv fn check_invariants(doc: Document) fails { Violation } {
     check_structure(doc)?
-    check_encoding(doc, encode(doc))?
+    let saved = encode(doc)
+    if saved.len() > 16_777_216 { fail .DocumentTooLarge }
+    if doc.encoded_len != saved.len() { fail .WrongDocumentSize }
+    check_encoding(doc, saved)?
 }
 
 priv fn assert_valid(doc: Document) needs { std.r#test.Asserts } {
@@ -147,6 +163,7 @@ priv fn assert_valid(doc: Document) needs { std.r#test.Asserts } {
 // All core tests decode through this helper, including expected failures.
 priv fn checked_decode(bytes: [u8]) -> Document needs { std.r#test.Asserts } fails { DecodeError } {
     let doc = decode(bytes)?
+    assert encode(doc).len() <= bytes.len()
     assert_valid(doc)
     doc
 }
@@ -179,7 +196,7 @@ test "invariants accept block IDs, languages and extension names at every limit"
     for tag in ["a", "z", "az-0", "abcdefgh-12345678", full_tag] {
         let lang = Language.from_str(tag)?
         let doc = paragraph("x")?
-        doc.set_language(.Some(lang.clone()))
+        doc.set_language(.Some(lang.clone()))?
         doc.set_block_language(0, .Some(move lang))?
         assert_accepted(doc)?
     }
@@ -190,7 +207,7 @@ test "invariants accept block IDs, languages and extension names at every limit"
     // Ascending byte order puts "-" before ".", digits, "_" and letters.
     for key in ["0.-", "_-.-_", "a.b", "a.b-", "a.b.c", "a.b0", "a.b_", "a.bb", full_name] {
         let name = ExtensionName.from_str(key)?
-        doc.set_extension(name, .Some(Value.null()))
+        doc.set_extension(name, .Some(Value.null()))?
         doc.set_block_extension(0, name, .Some(Value.null()))?
         assert_accepted(doc)?
     }
@@ -215,7 +232,7 @@ test "invariants accept extension values at every limit on both owners" {
     let name = ExtensionName.from_str("a.b")?
     for value in values {
         let doc = paragraph("x")?
-        doc.set_extension(name, .Some(value.clone()))
+        doc.set_extension(name, .Some(value.clone()))?
         doc.set_block_extension(0, name, .Some(value.clone()))?
         assert_accepted(doc)?
     }
@@ -229,6 +246,8 @@ test "invariants accept every change of marks between one-byte runs" {
             let doc = Document.new()
             doc.insert_paragraph(0, BlockId.from_str("a")?)?
             doc.blocks[0].runs = [Run { text: "x", marks: left }, Run { text: "x", marks: right }, Run { text: "x", marks: left }]
+            doc.blocks[0].encoded_len = written_block_bytes(doc.blocks[0])
+            doc.encoded_len = encode(doc).len()
             assert_accepted(doc)?
         }
     }
@@ -266,10 +285,14 @@ test "invariants locate the first invalid block or run" {
     assert (try check_invariants(doc)).err() == .Some(.AdjacentEqualMarks(2, 1))
 }
 
-priv fn corrupt_attrs(attrs: Attributes, block: Option<u64>) -> Document {
-    let doc = Document { blocks: [] }
-    if block is .Some(i) {
-        for j in 0..=i { doc.blocks.push(Block { id: BlockId { value: "b$j" }, runs: [] }) }
+priv fn corrupt_attrs(attrs: Attributes, owner: Option<u64>) -> Document {
+    let doc = Document.new()
+    if owner is .Some(i) {
+        for j in 0..=i {
+            let block = Block { id: BlockId { value: "b$j" }, runs: [], encoded_len: 0 }
+            block.encoded_len = written_block_bytes(block)
+            doc.blocks.push(move block)
+        }
         doc.blocks[i].attrs = attrs.clone()
     } else {
         doc.attrs = attrs.clone()
@@ -310,27 +333,48 @@ priv fn assert_value_fault(move value: Value, path: Vec<u64>, fault: ValueFault)
 
 test "invariants locate nested unsafe integers, duplicate and unordered keys" {
     for n in [-9007199254740992i64, 9007199254740992] {
-        let bad = Value { data: .Integer(n) }
+        let bad = Value { encoded_len: 0, data: .Integer(n) }
         let map = Value.map([("a", Value.null()), ("b", move bad)])?
         assert_value_fault(Value.list([move map])?, [0, 1], .InvalidInteger)
     }
     for key in ["b", "a"] {
-        let map = Value { data: .Map([("b", Value.null()), (key.clone(), Value.null())]), depth: 1 }
+        let map = Value { encoded_len: 0, data: .Map([("b", Value.null()), (key.clone(), Value.null())]), depth: 1 }
         assert_value_fault(Value.list([Value.null(), move map])?, [1, 1], if key == "b" { .DuplicateKey } else { .KeyOrder })
     }
 }
 
 test "invariants measure depth at every node and stop at the first excess container" {
-    let scalar = Value { data: .Null, depth: 1 }
+    let scalar = Value { encoded_len: 0, data: .Null, depth: 1 }
     assert_value_fault(Value.map([("x", move scalar)])?, [0], .WrongDepth)
-    assert_value_fault(Value { data: .List([]) }, [], .WrongDepth)
-    assert_value_fault(Value { data: .Map([]), depth: 2 }, [], .WrongDepth)
+    assert_value_fault(Value { encoded_len: 0, data: .List([]) }, [], .WrongDepth)
+    assert_value_fault(Value { encoded_len: 0, data: .Map([]), depth: 2 }, [], .WrongDepth)
     for parity in 0..2 {
         let value = Value.null()
         for i in 1..=33 {
-            value = if i % 2 == parity { Value { data: .List([move value]), depth: i } }
-                else { Value { data: .Map([("x", move value)]), depth: i } }
+            value = if i % 2 == parity { Value { encoded_len: 0, data: .List([move value]), depth: i } }
+                else { Value { encoded_len: 0, data: .Map([("x", move value)]), depth: i } }
         }
         assert_value_fault(move value, Vec.filled(32, 0), .TooDeep)
     }
+}
+
+test "invariants locate incorrect cached lengths at every level" {
+    let doc = paragraph("x")?
+    doc.encoded_len += 1
+    assert (try check_invariants(doc)).err() == .Some(.WrongDocumentSize)
+    doc.encoded_len -= 1
+    doc.blocks[0].encoded_len += 1
+    assert (try check_invariants(doc)).err() == .Some(.WrongBlockSize(0))
+    let bad = Value.null()
+    bad.encoded_len -= 1
+    assert_value_fault(Value.list([move bad])?, [0], .WrongSize)
+}
+
+test "invariants reject an oversized encoding even with an accurate length" {
+    let doc = paragraph("x")?
+    let extra = 16_777_217 - encode(doc).len()
+    doc.blocks[0].runs[0].text.push("a".repeat(extra))
+    doc.blocks[0].encoded_len += extra
+    doc.encoded_len += extra
+    assert (try check_invariants(doc)).err() == .Some(.DocumentTooLarge)
 }

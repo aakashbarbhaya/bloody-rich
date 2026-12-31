@@ -110,7 +110,11 @@ test "constructed extension values round trip with fixed canonical bytes" (seed:
     }
     let name = ExtensionName.from_str("app.value")?
     let doc = paragraph("x")?
-    doc.set_extension(name, .Some(value.clone()))
+    let trial: Trial = .Extension(.None, name.clone(), .Some(value.clone()))
+    let limit = encode(doc).len() + t.pick(50)
+    let copy = doc.clone()
+    check_trial(mut copy, trial, limit)?
+    doc.set_extension(name, .Some(value.clone()))?
     assert_valid(doc)
     doc.set_block_extension(0, name, .Some(move value))?
     assert_valid(doc)

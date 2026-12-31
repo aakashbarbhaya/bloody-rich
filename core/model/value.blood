@@ -8,11 +8,12 @@ priv const MAX_INTEGER: i64 = 9_007_199_254_740_991
 @derive(Copy, Eq, Show)
 pub enum ValueError { InvalidNumber, DuplicateKey, ValueTooDeep }
 
-/// A validated extension value. Cache depth so wrapping a subtree never walks it.
+/// A validated extension value. Cache depth and encoded size so wrapping a subtree never walks it.
 @derive(Eq)
 pub struct Value {
     priv data: ValueData
     priv depth: u64 = 0
+    priv encoded_len: u64
 }
 
 @derive(Eq)
@@ -59,32 +60,42 @@ pub fn Value.get_view(value: Value, key: str) -> Option<view Value> from { value
 
 pub fn Value.depth(value: Value) -> u64 { value.depth }
 
-pub fn Value.null() -> Value { Value { data: .Null } }
+pub fn Value.null() -> Value { Value { data: .Null, encoded_len: 4 } }
 
-pub fn Value.boolean(flag: bool) -> Value { Value { data: .Bool(flag) } }
+pub fn Value.boolean(flag: bool) -> Value { Value { data: .Bool(flag), encoded_len: if flag { 4 } else { 5 } } }
 
 pub fn Value.integer(n: i64) -> Value fails { ValueError } {
     if n < -MAX_INTEGER || n > MAX_INTEGER { fail .InvalidNumber }
-    Value { data: .Integer(n) }
+    let encoded_len = if n < 0 { 1 + std.text.decimal_len((-n).to_u64()) } else { std.text.decimal_len(n.to_u64()) }
+    Value { data: .Integer(n), encoded_len }
 }
 
-pub fn Value.string(move text: str) -> Value { Value { data: .String(text) } }
+pub fn Value.string(move text: str) -> Value {
+    let encoded_len = std.json.str_encoded_len(text)
+    Value { data: .String(text), encoded_len }
+}
 
 pub fn Value.list(move items: Vec<Value>) -> Value fails { ValueError } {
     let depth: u64 = 1
-    for item in items { depth = std.num.max(depth, 1 + item.depth) }
+    let encoded_len = 2 + separators(items.len())
+    for item in items {
+        depth = std.num.max(depth, 1 + item.depth)
+        encoded_len += item.encoded_len
+    }
     if depth > MAX_VALUE_DEPTH { fail .ValueTooDeep }
-    Value { data: .List(move items), depth }
+    Value { data: .List(move items), depth, encoded_len }
 }
 
 /// Accept keys in any order. Check uniqueness before the depth limit.
 pub fn Value.map(move entries: Vec<(str, Value)>) -> Value fails { ValueError } {
     entries.sort_unstable_by { a, b => a.0.cmp(b.0) }
     let depth: u64 = 1
+    let encoded_len = 2 + separators(entries.len())
     for i in 0..entries.len() {
         if i > 0 && entries[i - 1].0 == entries[i].0 { fail .DuplicateKey }
         depth = std.num.max(depth, 1 + entries[i].1.depth)
+        encoded_len += std.json.str_encoded_len(entries[i].0) + 1 + entries[i].1.encoded_len
     }
     if depth > MAX_VALUE_DEPTH { fail .ValueTooDeep }
-    Value { data: .Map(move entries), depth }
+    Value { data: .Map(move entries), depth, encoded_len }
 }

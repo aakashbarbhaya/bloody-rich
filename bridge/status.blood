@@ -35,12 +35,15 @@ priv const DECODE_DUPLICATE_MARK: i32 = 121
 priv const DECODE_MARK_ORDER: i32 = 122
 priv const DECODE_EMPTY_RUN: i32 = 123
 priv const DECODE_ADJACENT_EQUAL_MARKS: i32 = 124
+priv const DECODE_DOCUMENT_TOO_LARGE: i32 = 125
+priv const DECODE_JSON_TOO_DEEP: i32 = 126
 
 priv const EDIT_BLOCK_OUT_OF_RANGE: i32 = 200
 priv const EDIT_DUPLICATE_ID: i32 = 201
 priv const EDIT_OFFSET_OUT_OF_RANGE: i32 = 202
 priv const EDIT_NOT_SCALAR_BOUNDARY: i32 = 203
 priv const EDIT_INVERTED_RANGE: i32 = 204
+priv const EDIT_DOCUMENT_TOO_LARGE: i32 = 205
 
 priv const MARK_BOLD: u32 = 1
 priv const MARK_ITALIC: u32 = 2
@@ -72,6 +75,8 @@ priv fn decode_status(kind: bloodyrich.DecodeError.Kind) -> i32 {
         .MarkOrder => DECODE_MARK_ORDER
         .EmptyRun => DECODE_EMPTY_RUN
         .AdjacentEqualMarks => DECODE_ADJACENT_EQUAL_MARKS
+        .DocumentTooLarge => DECODE_DOCUMENT_TOO_LARGE
+        .JsonTooDeep => DECODE_JSON_TOO_DEEP
     }
 }
 
@@ -82,5 +87,6 @@ priv fn edit_status(error: bloodyrich.EditError) -> i32 {
         .OffsetOutOfRange => EDIT_OFFSET_OUT_OF_RANGE
         .NotScalarBoundary => EDIT_NOT_SCALAR_BOUNDARY
         .InvertedRange => EDIT_INVERTED_RANGE
+        .DocumentTooLarge => EDIT_DOCUMENT_TOO_LARGE
     }
 }

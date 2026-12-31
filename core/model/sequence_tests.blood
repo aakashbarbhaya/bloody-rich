@@ -70,7 +70,7 @@ priv fn draw_offset(mut t: std.Tape, text: str) -> u64 {
     text.floor_char_boundary(t.pick(text.len() + 1))
 }
 
-priv fn step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs, mut model: Vec<ModelBlock>, turn: u64) -> bool needs { std.r#test.Asserts } fails { NotFound, InvalidBlockId, InvalidLanguage, InvalidExtensionName, ValueError } {
+priv fn step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs, mut model: Vec<ModelBlock>, turn: u64) -> bool needs { std.r#test.Asserts } fails { NotFound, InvalidBlockId, InvalidLanguage, InvalidExtensionName, ValueError, EditError } {
     let n = model.len()
     // Without blocks, insert one or edit the document's own attributes.
     let action: u64 = if n == 0 { [0u64, 0, 17, 19][t.pick(4)] } else { t.pick(22) }
@@ -161,6 +161,9 @@ test "edit sequences match IDs, text, marks and canonical JSON after each step" 
         assert_wire_shape(saved, doc)?
         assert_reads(doc)
     }
+    let trial = draw_trial(mut t, doc, 24)?
+    let limit = encode(doc).len() + t.pick(12)
+    check_trial(mut doc, trial, limit)?
 }
 
 // Independent reference state. Empty language is absent. Each opaque value is
@@ -191,7 +194,7 @@ priv fn assert_model_attrs(expected: ModelAttrs, lang: Option<view Language>, ex
     }
 }
 
-priv fn attribute_step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs, mut model: Vec<ModelBlock>, index: u64, action: u64) -> bool needs { std.r#test.Asserts } fails { InvalidLanguage, InvalidExtensionName, ValueError } {
+priv fn attribute_step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs, mut model: Vec<ModelBlock>, index: u64, action: u64) -> bool needs { std.r#test.Asserts } fails { InvalidLanguage, InvalidExtensionName, ValueError, EditError } {
     let valid = index < model.len()
     if action == 16 {
         let choices: [Option<Direction>; 3] = [.None, .Some(.Ltr), .Some(.Rtl)]
@@ -205,7 +208,7 @@ priv fn attribute_step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs,
         let tag = ["", "en", "ar", "zh-hant", "es-419"][t.pick(5)]
         let lang: Option<Language> = if tag.is_empty() { .None } else { .Some(Language.from_str(tag)?) }
         if action == 17 {
-            doc.set_language(move lang)
+            doc.set_language(move lang)?
             root.lang = tag.clone()
             return true
         }
@@ -220,7 +223,7 @@ priv fn attribute_step(mut t: std.Tape, mut doc: Document, mut root: ModelAttrs,
     let text = t.utf8(8)
     let value: Option<Value> = if remove { .None } else { .Some(Value.list([Value.string(text.clone())])?) }
     if action == 19 {
-        doc.set_extension(name, move value)
+        doc.set_extension(name, move value)?
         if remove { let _ = root.data.remove(key) } else { root.data.insert(key.clone(), move text) }
         return true
     }

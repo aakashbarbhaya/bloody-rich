@@ -15,6 +15,26 @@ A document is one UTF-8 JSON object. Only `attrs` is optional.
 
 The reader resolves `format` and `version` before interpreting `blocks` or any other member. This applies even when the envelope fields come last.
 
+## Limits
+
+These limits are part of the format and fixed across devices. Hosts cannot raise them. Every document the model can build fits the limits and can be saved and loaded again. Standalone values may be larger than a document. The edit that would attach one checks the resulting document size.
+
+| Limit | Inclusive value | Error on load | Error on edit or construction |
+| --- | --- | --- | --- |
+| Input and canonical encoding | 16,777,216 UTF-8 bytes (16 MiB) each | `DocumentTooLarge` | `DocumentTooLarge` |
+| JSON nesting, counting the root | 128 open arrays and objects | `JsonTooDeep` | Unreachable with this schema |
+| Containers on a path in an extension value | 32 | `ValueTooDeep` | `ValueTooDeep` |
+| Block ID length | 1–64 bytes | `InvalidId` | `InvalidBlockId` |
+| Language length | 1–64 bytes | `InvalidLanguage` | `InvalidLanguage` |
+| Language subtag length | 1–8 bytes | `InvalidLanguage` | `InvalidLanguage` |
+| Extension name length | 3–64 bytes | `InvalidName` | `InvalidExtensionName` |
+| Version token | 0–18446744073709551615, only 1 supported | `InvalidVersion` outside the range, `UnsupportedVersion` for other unsigned versions | Encoder always writes 1 |
+| Extension integer | −9007199254740991 through 9007199254740991 | `InvalidNumber` | `InvalidNumber` |
+| Occurrences of a block ID | One per document | `DuplicateId` | `DuplicateId` |
+| Occurrences of an object key | One per object | `DuplicateKey` | `DuplicateKey` for maps, setters replace attributes |
+
+String limits count decoded bytes. Document size counts the complete JSON, including escaping and punctuation. The reader checks the input length before parsing, even if removing whitespace would make the document fit. Edits check the exact resulting canonical size after validating the arguments. A refused edit changes nothing. Even removing a mark can increase the size by splitting a run.
+
 ## Blocks and IDs
 
 Each block is an object. It requires a string `id` and a string `kind`. The only supported kind is `"paragraph"`. It may carry block attributes in `attrs`. Its optional `content` is a nonempty array of inline nodes in reading order. An empty paragraph omits `content`.
@@ -22,6 +42,8 @@ Each block is an object. It requires a string `id` and a string `kind`. The only
 An ID contains 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `_` and `-`. Compare decoded IDs byte for byte, including case. Each ID must be unique within its document. IDs are opaque and imply no order.
 
 The caller supplies an ID when inserting a paragraph. An ID stays with its block through text and mark edits, insertion or removal of other blocks, and save and load. Removing a block frees its ID for reuse.
+
+Blocks occur by value. There are no references between blocks, so cycles cannot be written. Any future reference by ID must be checked for cycles.
 
 ## Attributes
 
@@ -56,6 +78,8 @@ The only inline node is a text run. Each run is an object with a required nonemp
 
 An unmarked run omits `marks`. Otherwise the array contains one or both of the strings `"bold"` and `"italic"`. Names must be unique and in ascending byte order, so `"bold"` comes first when both are present. Adjacent runs in one block must have different mark sets.
 
+Stored spans are runs. The reader rejects empty runs, adjacent runs with equal marks and malformed mark lists. Edit spans are half-open UTF-8 byte ranges within a single block. Inverted ranges give `InvertedRange`, offsets past the end give `OffsetOutOfRange` and offsets inside a scalar give `NotScalarBoundary`.
+
 ## Canonical form
 
 Input may vary in JSON whitespace, object member order and escape spelling of keys and strings. Compare names after decoding escapes. Reject repeated keys, unknown members, unsupported kinds and marks, empty optional members and any other violation of the schema. Never silently discard or repair data.
@@ -74,6 +98,8 @@ In strings, escape quotes and backslashes as `\"` and `\\`. Use `\b`, `\t`, `\n`
 
 Equal documents produce identical bytes. Decoding any accepted input and encoding it produces the canonical form. Repeating that operation leaves those bytes unchanged.
 
+Canonical output is never longer than accepted input. The schema requires the same members and tokens, integer spellings are unique and reordering keys changes no lengths. Whitespace disappears. For each scalar the encoder uses the shortest permitted representation. Raw UTF-8 takes at most four bytes, a Unicode escape takes six and an escaped surrogate pair takes twelve. Where escaping is mandatory, the encoder uses a two-byte escape whenever one exists. This applies equally to keys and string values.
+
 ## Excluded state
 
 The document never stores focus, selection, scroll position, toolbar or feature configuration, composition state or undo history. The host owns document IDs, revisions, timestamps and authorship. None of them appear in the format.
@@ -82,9 +108,10 @@ The document never stores focus, selection, scroll position, toolbar or feature 
 
 The reader returns one error with a zero-based byte offset. See the offset table on [`DecodeError`](../core/codec/decode.blood). Errors never include document text.
 
-1. **Syntax.** Validate the whole input as one RFC 8259 value in UTF-8. Require paired surrogate escapes and at most 128 nested containers, counting the root. Report the first error in reading order. A string or key whose only fault is an unpaired surrogate gives `LoneSurrogate`. Anything but whitespace after the root value gives `TrailingContent`, even invalid UTF-8. Every other fault gives `MalformedJson`, including a leading byte order mark. Only this stage reports these three errors. A number or literal that runs straight into another byte that is not whitespace, as in `1x` or a root `1]`, may be reported as `MalformedJson` at its first byte and not as trailing content. That boundary follows the JSON parser and is not part of the format, so treat the three kinds as one class.
-2. **Envelope.** Check the root object, then `format`, then `version`, regardless of their order. Only members of the root object count. For each field, validate its first value, then report a duplicate at its second occurrence, never at a later one. A different format string gives `WrongFormat`. A non-number version gives `WrongType`. A number with a minus sign (including `-0`), fraction or exponent, or above 18446744073709551615, gives `InvalidVersion`. Every other unsigned integer except 1 gives `UnsupportedVersion` carrying that integer, including 0.
-3. **Schema.** Report the first error in reading order. Check members as they come, without resolving `kind` first. An unknown member gives `UnknownMember` without checking its value. An unsupported kind gives `UnknownBlock`, an unsupported mark `UnknownMark` and an empty `text` `EmptyRun`. Check an ID at its value. An invalid string gives `InvalidId` and a repeated ID gives `DuplicateId` at the second occurrence. Empty `attrs`, `content` or `marks` gives `EmptyOptional` at the opening brace or bracket. Check each mark in turn: first its name, then whether it repeats an earlier mark (`DuplicateMark`), then whether it is out of order (`MarkOrder`). Compare adjacent runs only after validating the second run. Equal mark sets give `AdjacentEqualMarks`.
+1. **Size.** More than 16,777,216 input bytes gives `DocumentTooLarge` at offset 16,777,216, the first excess byte. This check precedes even invalid UTF-8.
+2. **Syntax.** Validate the whole input as one RFC 8259 value in UTF-8. Require paired surrogate escapes and at most 128 nested containers, counting the root. Report the first error in reading order. The opening bracket or brace of container 129 gives `JsonTooDeep`, even in an unknown member. A string or key whose only fault is an unpaired surrogate gives `LoneSurrogate`. Anything but whitespace after the root value gives `TrailingContent`, even invalid UTF-8. Every other fault gives `MalformedJson`, including a leading byte order mark. Only this stage reports these four errors. A number or literal that runs straight into another byte that is not whitespace, as in `1x` or a root `1]`, may be reported as `MalformedJson` at its first byte and not as trailing content. That boundary follows the JSON parser and is not part of the format, so treat both as invalid syntax.
+3. **Envelope.** Check the root object, then `format`, then `version`, regardless of their order. Only members of the root object count. For each field, validate its first value, then report a duplicate at its second occurrence, never at a later one. A different format string gives `WrongFormat`. A non-number version gives `WrongType`. A number with a minus sign (including `-0`), fraction or exponent, or above 18446744073709551615, gives `InvalidVersion`. Every other unsigned integer except 1 gives `UnsupportedVersion` carrying that integer, including 0.
+4. **Schema.** Report the first error in reading order. Check members as they come, without resolving `kind` first. An unknown member gives `UnknownMember` without checking its value. An unsupported kind gives `UnknownBlock`, an unsupported mark `UnknownMark` and an empty `text` `EmptyRun`. Check an ID at its value. An invalid string gives `InvalidId` and a repeated ID gives `DuplicateId` at the second occurrence. Empty `attrs`, `content` or `marks` gives `EmptyOptional` at the opening brace or bracket. Check each mark in turn: first its name, then whether it repeats an earlier mark (`DuplicateMark`), then whether it is out of order (`MarkOrder`). Compare adjacent runs only after validating the second run. Equal mark sets give `AdjacentEqualMarks`.
 
 Within `attrs`, check each name first, then uniqueness, then its value. An unknown or misplaced core name (including `dir` on the document) gives `UnknownAttribute`. A malformed dotted name gives `InvalidName`. Both point at the first byte of the member's value. An invalid direction or language string gives `InvalidDirection` or `InvalidLanguage` at its opening quote.
 
@@ -100,7 +127,7 @@ The value of every future attribute, core or extension, must be one of the [exte
 
 ## Examples
 
-An empty document
+An empty document (47 bytes). A leading space counts toward the input limit but disappears on save.
 
 ```json
 {"format":"bloodyrich","version":1,"blocks":[]}

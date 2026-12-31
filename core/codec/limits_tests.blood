@@ -1,0 +1,112 @@
+namespace bloodyrich
+
+test "JSON depth is a syntax limit only at an excess value opener" {
+    let prefix = r#" {"format":"other","unknown":"#
+    let objects = r#"{"x":"#.repeat(127)
+    let at = prefix.len() + objects.len()
+    for next in ["{", "["] {
+        assert_error("$prefix$objects$next", .JsonTooDeep, at)?
+        // A missing comma at exactly the same depth wins over the bracket.
+        assert_error("${prefix}${objects}null $next", .MalformedJson, at + 5)?
+    }
+    assert_error("$prefix${objects}null${"}".repeat(128)}", .WrongFormat, 11)?
+    assert_error("[]${"[".repeat(129)}", .TrailingContent, 2)?
+}
+
+test "a value past both depth limits reports the JSON limit only when the syntax does not fit" {
+    let open = r#"{"format":"bloodyrich","version":1,"attrs":{"app.data":"#
+    let close = r#"},"blocks":[]}"#
+    // The envelope and attrs are two containers, so 126 more still parse.
+    let parsed = "${"[".repeat(126)}${"]".repeat(126)}"
+    assert_error("$open$parsed$close", .ValueTooDeep, open.len() + 32)?
+    let excess = "${"[".repeat(127)}${"]".repeat(127)}"
+    assert_error("$open$excess$close", .JsonTooDeep, open.len() + 126)?
+    // Brackets inside a string are text.
+    let saved = with_runs("{\"text\":\"${"[".repeat(200)}\"}")
+    assert encode(checked_decode(saved)?) == saved
+}
+
+// Minimal blocks give the highest block count the limit allows for IDs of
+// this width, so work that grows faster than the block count stalls here.
+test "a document of minimal blocks near the limit loads and encodes unchanged" {
+    let bytes = std.bytes.Bytes.with_capacity(MAX_DOCUMENT_BYTES)
+    bytes.push_str(r#"{"format":"bloodyrich","version":1,"blocks":["#)
+    let prefix = r#"{"id":""#
+    let suffix = r#"","kind":"paragraph"}"#
+    let count = (MAX_DOCUMENT_BYTES - bytes.len() - 2) / (prefix.len() + 6 + suffix.len() + 1)
+    assert count > 450_000
+    for i in 0..count {
+        if i > 0 { bytes.push_byte(',') }
+        bytes.push_str(prefix)
+        bytes.push_u64(100_000 + i)
+        bytes.push_str(suffix)
+    }
+    bytes.push_str("]}")
+    assert bytes.len() <= MAX_DOCUMENT_BYTES
+    let doc = checked_decode(bytes)?
+    assert doc.block_count() == count
+    assert bytes.view_of().eq(encode(doc))
+}
+
+// Equal-width IDs let a single changed byte duplicate the final ID. Fill
+// the remainder with text in the final paragraph, without a bulk edit loop.
+test "many small blocks fill the document limit and expose a final duplicate" {
+    let limit: u64 = 16_777_216
+    assert MAX_DOCUMENT_BYTES == limit
+    let bytes = std.bytes.Bytes.with_capacity(limit + 1)
+    bytes.push_str(r#"{"format":"bloodyrich","version":1,"blocks":["#)
+    let prefix = r#"{"id":""#
+    let middle = r#"","kind":"paragraph","content":[{"text":""#
+    let suffix = r#"","marks":["bold"]}]}"#
+    let text = "a".repeat(512)
+    let width = prefix.len() + 6 + middle.len() + text.len() + suffix.len() + 1
+    let count = (limit - bytes.len() - 1) / width
+    assert count > 25_000
+    for i in 0..count - 1 {
+        bytes.push_str(prefix)
+        bytes.push_u64(100_000 + i)
+        bytes.push_str(middle)
+        bytes.push_str(text)
+        bytes.push_str(suffix)
+        bytes.push_byte(',')
+    }
+    bytes.push_str(prefix)
+    let offset = bytes.len() - 1
+    bytes.push_str("200000")
+    bytes.push_str(middle)
+    bytes.push_str("z".repeat(limit - bytes.len() - suffix.len() - 2))
+    bytes.push_str(suffix)
+    bytes.push_str("]}")
+    assert bytes.len() == limit
+    let doc = checked_decode(bytes)?
+    assert doc.block_count() == count
+    assert bytes.view_of().eq(encode(doc))
+    let name = ExtensionName.from_str("a.b")?
+    let lang = Language.from_str("en")?
+    let before = doc.clone()
+    assert (try doc.insert_paragraph(count, BlockId.from_str("new")?)).err() == .Some(.DocumentTooLarge)
+    assert (try doc.insert_text(0, 0, "x")).err() == .Some(.DocumentTooLarge)
+    assert (try doc.add_mark(0, 1, 2, .Italic)).err() == .Some(.DocumentTooLarge)
+    assert (try doc.remove_mark(0, 1, 2, .Bold)).err() == .Some(.DocumentTooLarge)
+    assert (try doc.set_language(.Some(lang.clone()))).err() == .Some(.DocumentTooLarge)
+    assert (try doc.set_extension(name, .Some(Value.null()))).err() == .Some(.DocumentTooLarge)
+    assert (try doc.set_block_direction(0, .Some(.Ltr))).err() == .Some(.DocumentTooLarge)
+    assert (try doc.set_block_language(0, .Some(move lang))).err() == .Some(.DocumentTooLarge)
+    assert (try doc.set_block_extension(0, name, .Some(Value.null()))).err() == .Some(.DocumentTooLarge)
+    assert doc == before
+    assert bytes.view_of().eq(encode(doc))
+    doc.delete_text(0, 0, 1)?
+    doc.insert_text(0, 0, "a")?
+    assert doc.encoded_len == limit
+    assert bytes.view_of().eq(encode(doc))
+    bytes.push_byte(' ')
+    assert_error(bytes, .DocumentTooLarge, limit)?
+    let input = std.bytes.Bytes.into_vec(move bytes)
+    let _ = input.pop()?
+    let end_of_text = limit - suffix.len() - 2
+    input.insert(end_of_text, 'z')?
+    assert_error(input, .DocumentTooLarge, limit)?
+    let _ = input.remove(end_of_text)?
+    input[offset + 1] = '1'
+    assert_error(input, .DuplicateId, offset)?
+}

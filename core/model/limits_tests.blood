@@ -1,0 +1,228 @@
+namespace bloodyrich
+
+// Generate valid edits. The public operation on a copy supplies the result
+// to encode independently of the small-limit decision.
+priv enum Trial {
+    Paragraph(u64, BlockId)
+    Insert(u64, u64, str)
+    Range(u64, u64, u64, Change)
+    Language(Option<u64>, Option<Language>)
+    Extension(Option<u64>, ExtensionName, Option<Value>)
+    Direction(u64, Option<Direction>)
+    Remove(u64)
+}
+
+priv fn apply_trial(mut doc: Document, edit: Trial) fails { EditError } {
+    match edit {
+        .Paragraph(i, id) => doc.insert_paragraph(i, id)?
+        .Insert(i, at, text) => doc.insert_text(i, at, text)?
+        .Range(i, a, b, change) => match change {
+            .Delete => doc.delete_text(i, a, b)?
+            .Set(mark, true) => doc.add_mark(i, a, b, mark)?
+            .Set(mark, false) => doc.remove_mark(i, a, b, mark)?
+        }
+        .Language(owner, lang) => if owner is .Some(i) {
+            doc.set_block_language(i, lang.clone())?
+        } else { doc.set_language(lang.clone())? }
+        .Extension(owner, name, value) => if owner is .Some(i) {
+            doc.set_block_extension(i, name, value.clone())?
+        } else { doc.set_extension(name, value.clone())? }
+        .Direction(i, dir) => doc.set_block_direction(i, dir)?
+        .Remove(i) => doc.remove_block(i)?
+    }
+}
+
+priv fn apply_with_limit(mut doc: Document, edit: Trial, limit: u64) fails { EditError } {
+    match edit {
+        .Paragraph(i, id) => insert_paragraph_with_limit(mut doc, i, id, limit)?
+        .Insert(i, at, text) => insert_text_with_limit(mut doc, i, at, text, limit)?
+        .Range(i, a, b, change) => edit_range(mut doc, i, a, b, change, limit)?
+        .Language(owner, lang) => set_language_with_limit(mut doc, owner, lang.clone(), limit)?
+        .Extension(owner, name, value) => set_extension_with_limit(mut doc, owner, name, value.clone(), limit)?
+        .Direction(i, dir) => set_direction_with_limit(mut doc, i, dir, limit)?
+        .Remove(i) => doc.remove_block(i)?
+    }
+}
+
+priv fn check_trial(mut doc: Document, edit: Trial, limit: u64) needs { std.r#test.Asserts } fails { EditError } {
+    let before = doc.clone()
+    let saved = encode(doc)
+    assert saved.len() <= limit
+    let expected = doc.clone()
+    apply_trial(mut expected, edit)?
+    assert_valid(expected)
+    let bytes = encode(expected)
+    let result = try apply_with_limit(mut doc, edit, limit)
+    if bytes.len() > limit {
+        assert result.err() == .Some(.DocumentTooLarge)
+        assert doc == before
+        assert encode(doc) == saved
+    } else {
+        assert result.is_ok()
+        assert doc == expected
+        assert encode(doc) == bytes
+    }
+    assert_valid(doc)
+}
+
+test "every growing edit fits exactly and fails atomically one byte short" {
+    let doc = paragraph("abc")?
+    doc.add_mark(0, 0, 3, .Bold)?
+    let edits: Vec<Trial> = [
+        .Paragraph(1, BlockId.from_str("b2")?),
+        .Insert(0, 1, "\0\"\\☕"),
+        .Range(0, 1, 2, .Set(.Italic, true)),
+        .Range(0, 1, 2, .Set(.Bold, false)),
+        .Language(.None, .Some(Language.from_str("en")?)),
+        .Language(.Some(0), .Some(Language.from_str("ar")?)),
+        .Extension(.None, ExtensionName.from_str("a.b")?, .Some(Value.null())),
+        .Extension(.Some(0), ExtensionName.from_str("a.b")?, .Some(Value.string("\n"))),
+        .Direction(0, .Some(.Rtl)),
+    ]
+    for edit in edits {
+        let copy = doc.clone()
+        apply_trial(mut copy, edit)?
+        let size = encode(copy).len()
+        assert size > encode(doc).len()
+        let trial = doc.clone()
+        check_trial(mut trial, edit, size - 1)?
+        check_trial(mut trial, edit, size)?
+    }
+}
+
+// The small-limit tests cannot see which limit a public operation passes on.
+// Fill a second paragraph until each edit lands one byte past the real limit,
+// then exactly on it.
+test "every public growing edit stops at the real document limit" {
+    let limit: u64 = 16_777_216
+    let doc = paragraph("abc")?
+    doc.add_mark(0, 0, 3, .Bold)?
+    doc.insert_paragraph(1, BlockId.from_str("fill")?)?
+    doc.insert_text(1, 0, "x")?
+    let edits: Vec<Trial> = [
+        .Paragraph(1, BlockId.from_str("b2")?),
+        .Insert(0, 1, "\0\"\\☕"),
+        .Range(0, 1, 2, .Set(.Italic, true)),
+        .Range(0, 1, 2, .Set(.Bold, false)),
+        .Language(.None, .Some(Language.from_str("en")?)),
+        .Language(.Some(0), .Some(Language.from_str("ar")?)),
+        .Extension(.None, ExtensionName.from_str("a.b")?, .Some(Value.null())),
+        .Extension(.Some(0), ExtensionName.from_str("a.b")?, .Some(Value.string("\n"))),
+        .Direction(0, .Some(.Rtl)),
+    ]
+    for edit in edits {
+        let copy = doc.clone()
+        apply_trial(mut copy, edit)?
+        let growth = copy.encoded_len - doc.encoded_len
+        assert growth > 0
+        let trial = doc.clone()
+        trial.insert_text(1, 0, "x".repeat(limit - growth + 1 - trial.encoded_len))?
+        assert trial.encoded_len == limit - growth + 1
+        let blocks = trial.block_count()
+        assert (try apply_trial(mut trial, edit)).err() == .Some(.DocumentTooLarge)
+        assert trial.encoded_len == limit - growth + 1 && trial.block_count() == blocks
+        trial.delete_text(1, 0, 1)?
+        apply_trial(mut trial, edit)?
+        assert trial.encoded_len == limit
+        assert encode(trial).len() == limit
+    }
+}
+
+test "edits that shrink or keep the size succeed at the exact limit" {
+    let name = ExtensionName.from_str("a.b")?
+    let doc = paragraph("abc")?
+    doc.add_mark(0, 0, 1, .Bold)?
+    doc.set_extension(name, .Some(Value.string("long")))?
+    doc.set_language(.Some(Language.from_str("en-us")?))?
+    let limit = encode(doc).len()
+    let edits: Vec<Trial> = [
+        .Extension(.None, name.clone(), .Some(Value.string("same"))),
+        .Extension(.None, name.clone(), .Some(Value.null())),
+        .Extension(.None, name.clone(), .None),
+        .Language(.None, .Some(Language.from_str("en-gb")?)),
+        .Language(.None, .Some(Language.from_str("en")?)),
+        .Language(.None, .None),
+        // Each of these joins the two runs into one.
+        .Range(0, 0, 1, .Set(.Bold, false)),
+        .Range(0, 1, 3, .Set(.Bold, true)),
+        .Range(0, 0, 3, .Delete),
+        .Remove(0),
+    ]
+    for edit in edits {
+        let trial = doc.clone()
+        check_trial(mut trial, edit, limit)?
+        assert trial != doc
+        assert encode(trial).len() <= limit
+    }
+}
+
+priv fn draw_trial(mut t: std.Tape, doc: Document, turn: u64) -> Trial needs { std.r#test.Asserts }
+    fails { InvalidBlockId, InvalidLanguage, InvalidExtensionName, ValueError } {
+    let count = doc.block_count()
+    if count == 0 || t.pick(10) == 0 { return .Paragraph(t.pick(count + 1), BlockId.from_str("new$turn")?) }
+    let i = t.pick(count)
+    let owner: Option<u64> = if t.bool() { .None } else { .Some(i) }
+    let text = doc.blocks()[i].to_text()
+    let a = text.floor_char_boundary(t.pick(text.len() + 1))
+    let b = text.floor_char_boundary(t.pick(text.len() + 1))
+    match t.pick(12) {
+        0 => .Remove(i)
+        1 => .Direction(i, if t.bool() { .None } else { .Some(.Ltr) })
+        2 | 3 => .Language(owner, if t.bool() { .None } else { .Some(Language.from_str(["a", "en-us"][t.pick(2)])?) })
+        4 | 5 => .Extension(owner, ExtensionName.from_str("a.${t.pick(2)}")?, if t.bool() { .None } else { .Some(draw_value(mut t, 2)?) })
+        6 => .Range(i, std.num.min(a, b), std.num.max(a, b), .Delete)
+        7 | 8 | 9 => .Range(i, std.num.min(a, b), std.num.max(a, b), .Set(if t.bool() { .Bold } else { .Italic }, t.bool()))
+        _ => .Insert(i, a, if t.bool() { t.utf8(12) } else { "x\n\0é" })
+    }
+}
+
+test "small limits accept exactly the edits whose canonical bytes fit" (seed: u64, mut t: std.Tape) {
+    let doc = paragraph("abcde\n☕xyz")?
+    doc.add_mark(0, 0, 5, .Bold)?
+    let limit = encode(doc).len() + t.pick(48)
+    for turn in 0..20 {
+        let edit = draw_trial(mut t, doc, turn)?
+        check_trial(mut doc, edit, limit)?
+    }
+}
+
+test "extreme indexes and byte ranges fail atomically before arithmetic" {
+    let maximum = std.u64.MAX
+    let doc = paragraph("ab☕")?
+    let before = doc.clone()
+    let saved = encode(doc)
+    let id = BlockId.from_str("fresh")?
+    let name = ExtensionName.from_str("a.b")?
+    let indices: Vec<u64> = [0, maximum - 1, maximum]
+    for i in indices {
+        let target = if i == 0 { Document.new() } else { before.clone() }
+        let original = target.clone()
+        if i > 0 { assert (try target.insert_paragraph(i, id)).err() == .Some(.BlockOutOfRange) }
+        assert (try target.remove_block(i)).err() == .Some(.BlockOutOfRange)
+        assert (try target.insert_text(i, maximum, "x")).err() == .Some(.BlockOutOfRange)
+        assert (try target.delete_text(i, maximum, 0)).err() == .Some(.BlockOutOfRange)
+        assert (try target.add_mark(i, maximum, 0, .Bold)).err() == .Some(.BlockOutOfRange)
+        assert (try target.remove_mark(i, maximum, 0, .Bold)).err() == .Some(.BlockOutOfRange)
+        assert (try target.set_block_language(i, .None)).err() == .Some(.BlockOutOfRange)
+        assert (try target.set_block_direction(i, .None)).err() == .Some(.BlockOutOfRange)
+        assert (try target.set_block_extension(i, name, .None)).err() == .Some(.BlockOutOfRange)
+        assert target == original
+        assert encode(target) == encode(original)
+    }
+    for high in [maximum - 1, maximum] {
+        assert (try doc.insert_text(0, high, "abc")).err() == .Some(.OffsetOutOfRange)
+        let ranges: Vec<(u64, u64, EditError)> = [
+            (0, high, .OffsetOutOfRange), (2, high, .OffsetOutOfRange),
+            (high, high, .OffsetOutOfRange), (high, maximum, .OffsetOutOfRange),
+            (high, 0, .InvertedRange), (maximum, maximum - 1, .InvertedRange),
+            (3, high, .NotScalarBoundary),
+        ]
+        for (a, b, error) in ranges {
+            assert (try doc.delete_text(0, a, b)).err() == .Some(error)
+            assert (try doc.add_mark(0, a, b, .Bold)).err() == .Some(error)
+            assert (try doc.remove_mark(0, a, b, .Italic)).err() == .Some(error)
+            assert doc == before
+            assert encode(doc) == saved
+        }
+    }
+}
