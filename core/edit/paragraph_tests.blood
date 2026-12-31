@@ -282,6 +282,10 @@ test "paragraph mapping carries both biases through split join removal and later
             assert joined.mapping.map(pos, bias) == .Some(pos.clone())
         }
     }
+    let chain = doc.clone()
+    let split_twice = chain.apply(steps_of([cut.clone(), Step.split_block(b, 1, BlockId.from_str("e")?)]), registry)?
+    assert split_twice.mapping.map(Position.text(a, 3), .Before) == .Some(Position.text(b, 1))
+    assert split_twice.mapping.map(Position.text(a, 3), .After) == .Some(Position.text(BlockId.from_str("e")?, 0))
     let gone = doc.clone()
     let removed = gone.apply(steps_of([cut.clone(), Step.remove_block(b), Step.insert_paragraph(b, .None)]), registry)?
     assert_valid(gone)
@@ -308,4 +312,14 @@ test "paragraph mapping takes a caret after a split and restores it on undo" {
     let _ = state.apply(split.inverse, registry)?
     assert_state_valid(state)
     assert same_content(state, saved)
+}
+
+test "paragraph steps refuse a registered atomic target even when its attributes are editable" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let doc = checked_decode(with_blocks(r#"{"id":"p","kind":"x.b"},{"id":"q","kind":"paragraph"}"#))?
+    let registry = editing_registry()?
+    for step in [Step.split_block(p, 0, BlockId.from_str("new")?), Step.join_block(p, q)] {
+        assert_registered_refusal(doc, single_step(step.clone()), .Step(0, .UnrecognizedBlock), registry)
+    }
 }

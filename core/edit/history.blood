@@ -22,6 +22,7 @@ priv struct HistoryEntry {
     after: Option<Selection>
     weight: u64
     // A group appends single-step inverses in the order the keys arrived.
+    // Playback merges them, so the entry it leaves holds one step.
     chronological: bool = false
 }
 
@@ -147,7 +148,10 @@ priv fn replay(mut state: EditorState, registry: Registry, redo: bool) -> Option
     state.close_history_group()
     let item = if redo { pop_entry(mut state.history.redo) } else { pop_entry(mut state.history.undo) }
     let .Some(entry) = move item else { return .None }
-    if entry.chronological { entry.steps.reverse() }
+    if entry.chronological {
+        if merge_group(entry.steps) is .Some(step) { entry.steps = [move step] }
+        else { entry.steps.reverse() }
+    }
     let selection = if redo { entry.after.clone() } else { entry.before.clone() }
     let tx = Transaction { steps: move entry.steps, clear_selection: selection.is_none(), selection }
     let applied = apply_to_state(mut state, tx, registry, .None) catch {
@@ -162,6 +166,47 @@ priv fn replay(mut state: EditorState, registry: Registry, redo: bool) -> Option
     else { push_entry(mut state.history.redo, move reverse) }
     trim_history(mut state.history)
     .Some(move applied.mapping)
+}
+
+// A run of keys in one block undoes as one step. Typing left deletions that
+// each start where the last ended. Deleting left slices to restore, and those
+// go back in document order. None when the steps do not touch.
+priv fn merge_group(steps: [Step]) -> Option<Step> {
+    let .Edit(id, first) = steps[0].data else { return .None }
+    let edit = match first {
+        .Range(start, _, _) => merge_deletions(steps, id, start)?
+        .RestoreContent(at, _) => merge_restores(steps, id, at)?
+        _ => return .None
+    }
+    .Some(Step { data: .Edit(id.clone(), move edit), inverse: true })
+}
+
+priv fn merge_deletions(steps: [Step], id: BlockId, start: u64) -> Option<BlockEdit> {
+    let end = start
+    for step in steps {
+        let .Edit(block, .Range(a, b, .Delete)) = step.data else { return .None }
+        if block != id || a != end { return .None }
+        end = b
+    }
+    .Some(.Range(start, end, .Delete))
+}
+
+// Delete keeps one offset, so its slices are already in document order.
+// Backspace moves left, so its slices are read from the last to the first.
+priv fn merge_restores(steps: [Step], id: BlockId, first: u64) -> Option<BlockEdit> {
+    let n = steps.len()
+    let .Edit(_, .RestoreContent(last, _)) = steps[n - 1].data else { return .None }
+    let forward = first == last
+    let next = last
+    let items: Vec<Inline> = []
+    for i in 0..n {
+        let .Edit(block, .RestoreContent(at, slice)) = steps[if forward { i } else { n - 1 - i }].data else { return .None }
+        if block != id || at != next { return .None }
+        let size = slice_len(slice)
+        append_slice(mut items, slice, 0, size)
+        if !forward { next += size }
+    }
+    .Some(.RestoreContent(last, move items))
 }
 
 // Only inverses reach the stacks. A stored slice counts raw run text and

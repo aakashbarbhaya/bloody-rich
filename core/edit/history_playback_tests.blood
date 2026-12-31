@@ -1,0 +1,195 @@
+namespace bloodyrichtext
+
+// Mapping takes any offset, so try every byte around the change, the ends of
+// the range among them, and one on another block.
+priv fn assert_same_mapping(mapping: Mapping, parts: [Mapping], id: BlockId, len: u64)
+    needs { std.r#test.Asserts } {
+    let places: Vec<Position> = [Position.text(id, std.u64.MAX), Position.text(BlockId { value: "z" }, 1), Position.before(id)]
+    for at in 0..=len + 2 { places.push(Position.text(id, at)) }
+    for place in places {
+        for bias in [Bias.Before, Bias.After] {
+            let expected: Option<Position> = .Some(place.clone())
+            for part in parts {
+                if expected is .Some(from) { expected = part.map(from, bias) }
+            }
+            assert mapping.map(place, bias) == expected
+        }
+    }
+}
+
+// Apply the steps last first, each as an edit of its own. Return the maps in
+// the order applied and the inverses in the same order.
+priv fn apply_by_key(mut state: EditorState, steps: [Step], selection: Option<Selection>) -> (Vec<Mapping>, Vec<Step>)
+    needs { std.r#test.Asserts } fails { TransactionError } {
+    let maps: Vec<Mapping> = []
+    let inverses: Vec<Step> = []
+    for i in 0..steps.len() {
+        let tx = single_step(steps[steps.len() - 1 - i].clone())
+        if i + 1 == steps.len() { tx.set_selection(selection.clone()) }
+        let done = state.apply(tx, Registry.new())?
+        assert_state_valid(state)
+        inverses.push(done.inverse.steps[0].clone())
+        maps.push(move done.mapping)
+    }
+    (move maps, move inverses)
+}
+
+priv fn same_result(state: EditorState, twin: EditorState) -> bool {
+    encode(state.document()) == encode(twin.document()) && same_content(state, twin)
+}
+
+// Play the newest entry back and forth beside a twin that goes key by key.
+// The entry left on the other stack holds the given number of steps.
+priv fn compare_group(mut state: EditorState, id: BlockId, left: u64)
+    needs { std.r#test.Asserts } fails { HistoryError, NotFound, TransactionError } {
+    let .Some(entry) = state.history.undo.entries.back() else { fail NotFound {} }
+    let steps = entry.steps.clone()
+    let before = entry.before.clone()
+    let after = entry.after.clone()
+    let registry = Registry.new()
+    let twin = state.clone()
+    let len = encode(state.document()).len()
+    let (backs, inverses) = apply_by_key(mut twin, steps, before)?
+    let .Some(back) = state.undo(registry)? else { fail NotFound {} }
+    assert_state_valid(state)
+    assert same_result(state, twin)
+    assert_same_mapping(back, backs, id, len)
+    assert state.history.redo.entries.back() is .Some(e) && e.steps.len() == left
+    let undone = encode(state.document())
+    let (aheads, _) = apply_by_key(mut twin, inverses, after)?
+    let .Some(ahead) = state.redo(registry)? else { fail NotFound {} }
+    assert_state_valid(state)
+    assert same_result(state, twin)
+    assert_same_mapping(ahead, aheads, id, undone.len())
+    assert state.history.undo.entries.back() is .Some(e) && e.steps.len() == left
+    let .Some(again) = state.undo(registry)? else { fail NotFound {} }
+    assert_state_valid(state)
+    assert encode(state.document()) == undone && state.selection == before
+    assert_same_mapping(again, backs, id, len)
+}
+
+test "history plays a typing group back as one step equal to its keys" {
+    let p = BlockId.from_str("b1")?
+    let rich = r#"{"text":"ab","marks":["bold"]},{"kind":"break"},{"text":"cd","marks":["x.m"]}"#
+    let cases: Vec<(str, u64, Vec<str>)> = [
+        (r#"{"text":"ab"}"#, 1, ["x", "y", "z"]), (r#"{"text":"ab"}"#, 0, ["x", " ", " "]),
+        (r#"{"text":"éé"}"#, 2, ["é", "は", "👨‍👩‍👧‍👦"]), (r#"{"text":"ab"}"#, 2, ["e", "\u{301}", "\u{323}", "x"]),
+        (rich.clone(), 1, ["x", "y"]), (rich.clone(), 2, ["x", "y"]), (rich.clone(), 5, ["x", "é"]), (rich, 6, ["x", "y"])]
+    for (runs, at, keys) in cases {
+        let input = with_runs(runs)
+        let state = EditorState.new(checked_decode(input)?)
+        state.select(.Some(span(p, at, at)))?
+        for key in keys { history_key(mut state, Command.insert_text(key))? }
+        assert_depths(state, 1, 0)
+        assert state.history.undo.weight == 64 + 64 * keys.len()
+        compare_group(mut state, p, 1)?
+        assert encode(state.document()) == input
+        assert state.history.redo.weight == 128 + std.text.join(keys, "").len()
+    }
+}
+
+test "history plays typing into an empty paragraph back to the empty paragraph" {
+    let p = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("")?)
+    state.select(.Some(span(p, 0, 0)))?
+    for key in ["a", "é", "b"] { history_key(mut state, Command.insert_text(key))? }
+    compare_group(mut state, p, 1)?
+    assert encode(state.document()) == with_blocks(r#"{"id":"b1","kind":"paragraph"}"#)
+}
+
+test "history plays Backspace and Delete groups back as one step equal to their keys" {
+    let p = BlockId.from_str("b1")?
+    let mixed = r#"{"text":"ab","marks":["bold"]},{"kind":"break"},{"text":"cé"},{"kind":"n","label":"Z"},{"text":"👨‍👩‍👧‍👦d","marks":["italic","x.m"]}"#
+    // Runs, the caret for Backspace, the caret for Delete, and the keys.
+    let cases: Vec<(str, u64, u64, u64)> = [
+        (r#"{"text":"abcdef"}"#, 4, 1, 3), (r#"{"text":"aéは☕z"}"#, 9, 1, 3),
+        ("{\"text\":\"xe\u{301}👨‍👩‍👧‍👦y\"}", 29, 1, 2), (r#"{"text":"ab"}"#, 2, 0, 2),
+        (r#"{"text":"ab"},{"kind":"n"},{"kind":"break"},{"text":"cd"}"#, 9, 1, 4),
+        (r#"{"text":"ab"},{"text":"cd","marks":["bold"]},{"text":"ef"}"#, 5, 1, 4),
+        (mixed.clone(), 11, 1, 5), (mixed, 37, 0, 8)]
+    for (runs, end, start, n) in cases {
+        let input = with_runs(runs)
+        for backward in [true, false] {
+            let state = EditorState.new(checked_decode(input)?)
+            let at = if backward { end } else { start }
+            state.select(.Some(span(p, at, at)))?
+            for _ in 0..n {
+                history_key(mut state, if backward { Command.delete_backward() } else { Command.delete_forward() })?
+            }
+            assert_depths(state, 1, 0)
+            compare_group(mut state, p, 1)?
+            assert encode(state.document()) == input
+            assert state.history.redo.weight == 128
+        }
+    }
+}
+
+priv fn restore_text(id: BlockId, at: u64, text: str) -> Step {
+    let items: Vec<Inline> = [text_item(Run { text: text.clone() })]
+    Step { data: .Edit(id.clone(), .RestoreContent(at, move items)), inverse: true }
+}
+
+test "history merges a deletion group into one restored slice with equal runs joined" {
+    let p = BlockId.from_str("p")?
+    for (first, second) in [(1u64, 0u64), (1, 1)] {
+        let .Some(step) = merge_group([restore_text(p, first, "b"), restore_text(p, second, "a")]) else { fail NotFound {} }
+        let text = if first == second { "ba" } else { "ab" }
+        assert step == restore_text(p, second, text) && step.inverse
+    }
+}
+
+test "history plays an entry whose steps do not touch back one step at a time" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let doc = checked_decode(with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"abcdef"}]},{"id":"q","kind":"paragraph","content":[{"text":"uvwxyz"}]}"#))?
+    // In the order recorded. Undo starts from the last of each list.
+    let cases: Vec<Vec<Step>> = [
+        [Step.delete_text(p, 0, 1), Step.delete_text(p, 2, 3)],
+        [Step.delete_text(p, 1, 3), Step.delete_text(p, 2, 4)],
+        [Step.delete_text(p, 0, 1), Step.delete_text(q, 1, 2)],
+        [Step.delete_text(p, 0, 1), restore_text(p, 1, "X")],
+        [Step.delete_text(p, 0, 1), Step.add_mark(p, 1, 2, .Bold)],
+        [restore_text(p, 0, "X"), Step.delete_text(p, 0, 1)],
+        [restore_text(p, 0, "X"), Step.delete_text(p, 0, 1), restore_text(p, 0, "Y")],
+        [restore_text(p, 0, "X"), restore_text(q, 0, "Y")],
+        [restore_text(p, 1, "X"), restore_text(q, 0, "Y")],
+        [restore_text(p, 1, "X"), restore_text(q, 1, "Y"), restore_text(p, 1, "Z")],
+        [restore_text(p, 4, "X"), restore_text(p, 1, "Y")],
+        [restore_text(p, 1, "X"), restore_text(p, 4, "Y")],
+        [restore_text(p, 2, "X"), restore_text(p, 1, "Y"), restore_text(p, 2, "Z")],
+        [Step.add_mark(p, 0, 1, .Bold), Step.add_mark(p, 1, 2, .Bold)],
+        [Step.insert_text(p, 0, "X"), Step.insert_text(p, 1, "Y")],
+        [Step.set_language(.None), Step.delete_text(p, 0, 1)]]
+    for steps in cases {
+        let state = EditorState.new(doc.clone())
+        let n = steps.len()
+        let weight = 64 + step_weight(steps)
+        push_entry(mut state.history.undo, HistoryEntry { steps: steps.clone(), before: .Some(span(p, 1, 0)),
+            after: .Some(span(q, 2, 2)), weight, chronological: true })
+        compare_group(mut state, p, n)?
+    }
+}
+
+test "history refuses a damaged group whole and forgets both stacks" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    for command in [Command.insert_text("x"), Command.delete_backward(), Command.delete_forward()] {
+        let state = EditorState.new(paragraph("abcdef")?)
+        state.select(.Some(span(p, 3, 3)))?
+        history_key(mut state, Command.insert_break())?
+        for _ in 0..2 { history_key(mut state, command)? }
+        assert_depths(state, 2, 0)
+        // Only code inside the core can swap the document under its history.
+        state.document = paragraph("")?
+        state.selection = .None
+        assert (try state.undo(registry)).err() == .Some(.Refused(.Step(0, .OffsetOutOfRange)))
+        assert_depths(state, 0, 0)
+        assert state.document() == paragraph("")? && state.selection().is_none()
+    }
+    let state = EditorState.new(paragraph("ab")?)
+    push_entry(mut state.history.undo, HistoryEntry { steps: [Step.delete_text(p, 0, 9), Step.delete_text(p, 1, 2)],
+        before: .None, after: .None, weight: 192, chronological: true })
+    assert (try state.undo(registry)).err() == .Some(.Refused(.Step(1, .OffsetOutOfRange)))
+    assert_depths(state, 0, 0)
+    assert state.document() == paragraph("ab")?
+}

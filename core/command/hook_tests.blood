@@ -70,11 +70,14 @@ test "command hooks veto Enter hard breaks and a selection only Backspace" {
     state.select(.Some(Selection.caret(Position.after(u))))?
     let watch = ExtensionName.from_str("app.guard")?
     let other = ExtensionName.from_str("app.other")?
-    for cmd in [Command.split_block(), Command.insert_break(), Command.delete_backward()] {
+    let cases: Vec<(Command, Command.Id)> = [(Command.split_block(), .SplitBlock),
+        (Command.insert_break(), .InsertBreak), (Command.delete_backward(), .DeleteBackward)]
+    for (cmd, id) in cases {
+        assert cmd.id() == id
         let registry = Registry.new()
         registry.register_hook(CommandHook { name: other.clone(), command: .DeleteForward, check: { _, _ => .Veto } })?
         assert cmd.is_available(state, registry)
-        registry.register_hook(CommandHook { name: watch.clone(), command: cmd.id(), check: { _, _ => .Veto } })?
+        registry.register_hook(CommandHook { name: watch.clone(), command: id, check: { _, _ => .Veto } })?
         assert_unavailable(state, cmd, .Vetoed(watch.clone()), registry)
     }
 }

@@ -113,3 +113,28 @@ test "history weighs saved nodes shells blocks and attribute values by canonical
         assert_depths(state, 0, 0)
     }
 }
+
+test "history weighs document language and extension values on both stacks" {
+    let name = ExtensionName.from_str("x.a")?
+    let registry = Registry.new()
+    registry.register_document_attribute(AttributeSpec { name: name.clone(), shape: .Boolean })?
+    let doc = checked_decode(r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"hi","x.a":false},"blocks":[]}"#)?
+    let state = EditorState.new(doc.clone())
+    let tx = steps_of([Step.set_language(.None), Step.set_extension(name, .None)])
+    let _ = state.apply(tx, registry)?
+    assert state.history.undo.weight == 64 + 128 + 4 + 5
+    assert state.undo(registry)?.is_some()
+    assert state.document() == doc && state.history.redo.weight == 64 + 128
+    assert state.redo(registry)?.is_some()
+    state.set_history_limits(HistoryLimits { bytes: 200 })
+    assert_depths(state, 0, 0)
+}
+
+test "history counts a structural inverse without a payload at the base weight" {
+    let state = EditorState.new(Document.new())
+    state.set_history_limits(HistoryLimits { bytes: 128 })
+    let id = BlockId.from_str("p")?
+    let _ = state.apply(single_step(Step.insert_paragraph(id, .None)), Registry.new())?
+    assert state.history.undo.weight == 128
+    assert_depths(state, 1, 0)
+}

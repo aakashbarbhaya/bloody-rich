@@ -61,7 +61,7 @@ test "history groups multiple scalars as one key and uses Unicode white space at
 test "history closes on each real selection change even after returning to the same caret" {
     let p = BlockId.from_str("b1")?
     let registry = Registry.new()
-    for event in ["select", "move", "all", "transaction", "close", "undo", "redo", "unchanged"] {
+    for event in ["select", "move", "all", "transaction", "close", "empty redo", "undo", "redo", "unchanged"] {
         let state = EditorState.new(paragraph("!")?)
         state.select(.Some(span(p, 1, 1)))?
         history_key(mut state, Command.insert_text("a"))?
@@ -76,6 +76,7 @@ test "history closes on each real selection change even after returning to the s
                 assert_depths(state, 1, 0)
             }
             "close" => state.close_history_group()
+            "empty redo" => assert state.redo(registry)?.is_none()
             "undo" => {
                 history_key(mut state, Command.insert_break())?
                 assert state.undo(registry)?.is_some()
@@ -124,6 +125,7 @@ test "history isolates breaks splits joins replacements pastes line terminators 
             let _ = state.apply(tx, registry)?
         } else { history_key(mut state, command)? }
         assert_depths(state, 2, 0)
+        assert state.history.group == .Isolated
         history_key(mut state, Command.insert_text("b"))?
         assert_depths(state, 3, 0)
         for i in 1..=3 {
@@ -188,11 +190,12 @@ test "history groups an accepted cluster with typing and isolates a longer commi
     }
 }
 
-test "history keeps separate deletion maps and slices across a typing group and skips untouched clusters" {
+test "history merges a typing group unless an untouched accent separates its keys" {
     let p = BlockId.from_str("b1")?
     let registry = Registry.new()
     // The first key combines with an existing accent. The second key
     // advances past it, leaving a gap between the two inverse deletes.
+    // Those play back one by one. Without the accent they are one step.
     for accent in ["", "\u{301}"] {
         let state = EditorState.new(paragraph("${accent}! ")?)
         state.select(.Some(span(p, 0, 0)))?
@@ -204,10 +207,11 @@ test "history keeps separate deletion maps and slices across a typing group and 
         assert_word(state, p, "${accent}! ", 0, 0, 1)
         assert back.map(Position.text(p, n + 1), .Before) == .Some(Position.text(p, n))
         assert back.map(Position.text(p, n + 3), .After) == .Some(Position.text(p, n + 1))
-        assert state.history.redo.weight == 194
+        let steps: u64 = if accent.is_empty() { 1 } else { 2 }
+        assert state.history.redo.weight == 64 + 64 * steps + 2
         let .Some(ahead) = state.redo(registry)? else { fail NotFound {} }
         assert_word(state, p, "e${accent}x! ", n + 2, 1, 0)
         assert ahead.map(Position.text(p, n), .After) == .Some(Position.text(p, n + 2))
-        assert state.history.undo.weight == 192
+        assert state.history.undo.weight == 64 + 64 * steps
     }
 }

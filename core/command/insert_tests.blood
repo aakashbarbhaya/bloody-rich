@@ -89,7 +89,7 @@ test "replacement text turns line terminators into individual three byte breaks"
     let a = r#"{"text":"a"}"#
     let b = r#"{"text":"é"}"#
     let cases: Vec<(str, str, u64, u64)> = [
-        ("\r", br.clone(), 3, 1), ("\n", br.clone(), 3, 1), ("\r\n", br.clone(), 3, 1),
+        ("\n\n", "$br,$br", 6, 2), ("\r", br.clone(), 3, 1), ("\n", br.clone(), 3, 1), ("\r\n", br.clone(), 3, 1),
         ("\u{2028}", br.clone(), 3, 1), ("\u{2029}", br.clone(), 3, 1),
         ("\na\ré\r\n", "$br,$a,$br,$b,$br", 12, 5),
         ("a\u{2028}\u{2029}é", "$a,$br,$br,$b", 9, 4),

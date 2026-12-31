@@ -102,3 +102,10 @@ test "word navigation borrows a single run across both scans" {
     let doc = paragraph("abcdefghijklmnopqrstuvwxyz012345")?
     assert single_run_word(doc.blocks()[0])? == (.Some(32), .Some(0))
 }
+
+test "word navigation keeps a one letter word at the caret and scans the first run before a break" {
+    let doc = checked_decode(with_runs(r#"{"text":" a b"},{"kind":"break"}"#))?
+    let block = doc.blocks()[0]
+    assert block.next_word_end(1)? == .Some(2)
+    assert block.prev_word_start(7)? == .Some(3)
+}

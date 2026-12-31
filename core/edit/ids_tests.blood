@@ -4,6 +4,7 @@ test "block IDs skip existing candidates on construction seeding and direct appl
     let input = with_blocks(r#"{"id":"b-0","kind":"paragraph"},{"id":"b-3","kind":"card","children":[{"id":"b-1","kind":"box"},{"id":"A_9--0","kind":"box"}]}"#)
     let state = EditorState.new(checked_decode(input)?)
     assert state.next_block_id().as_str() == "b-2"
+    assert state.ids.next == 2
     let ids = free_ids(state.document(), state.ids, 3)
     assert ids == [BlockId.from_str("b-2")?, BlockId.from_str("b-4")?, BlockId.from_str("b-5")?]
     let registry = Registry.new()
@@ -43,6 +44,12 @@ test "block IDs count only canonical decimal suffixes of the exact prefix" {
         blocks.push(paragraph_json(id, ""))
     }
     let state = EditorState.new(checked_decode(with_blocks(std.text.join(blocks, ",")))?)
+    assert state.ids.next == 1
     assert state.next_block_id().as_str() == "b-1"
     assert_state_valid(state)
+}
+
+test "block IDs stop at the end of a fully occupied candidate range" {
+    let state = EditorState.new(checked_decode(with_blocks(r#"{"id":"b-0","kind":"paragraph"},{"id":"b-1","kind":"paragraph"}"#))?)
+    assert state.ids.next == 2 && state.next_block_id().as_str() == "b-2"
 }
