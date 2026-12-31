@@ -63,6 +63,15 @@ test "selection validation and state mapping preserve order and restore the prev
     let set = state.apply(only, registry)?
     assert_state_valid(state)
     assert state.selection() is .Some(s) && s == span(p, 1, 1)
+    // An explicit None cancels an inverse's request to restore no selection.
+    let map = set.inverse.clone()
+    map.set_selection(.None)
+    map.push(Step.insert_text(p, 1, "!"))
+    let mapped = state.apply(map, registry)?
+    assert_state_valid(state)
+    assert state.selection() is .Some(s) && s == span(p, 2, 2)
+    let _ = state.apply(mapped.inverse, registry)?
+    assert_state_valid(state)
     let _ = state.apply(set.inverse, registry)?
     assert_state_valid(state)
     assert state.selection().is_none()
@@ -85,7 +94,7 @@ test "mapping tables cover both biases every boundary identity changes and order
     let q = BlockId.from_str("q")?
     let card = BlockId.from_str("c")?
     let leaf = BlockId.from_str("z")?
-    let first = r#"{"id":"p","kind":"paragraph","content":[{"text":"abcdef"}]},{"id":"q","kind":"paragraph"}"#
+    let first = r#"{"id":"p","kind":"paragraph","content":[{"text":"abcdef"}]},{"id":"q","kind":"paragraph","content":[{"text":"other"}]}"#
     let original = checked_decode(with_blocks("$first,$DEEP_CARD"))?
     let insert = single_step(Step.insert_text(p, 2, "xy"))
     let delete = single_step(Step.delete_text(p, 2, 4))
@@ -110,9 +119,17 @@ test "mapping tables cover both biases every boundary identity changes and order
             assert result.mapping.map(pos, .Before) == .Some(Position.text(p, left[i]))
             assert result.mapping.map(pos, .After) == .Some(Position.text(p, right[i]))
         }
-        for pos in [Position.text(q, 0), Position.before(card), Position.after(card)] {
+        for pos in [Position.text(q, 0), Position.text(q, 5), Position.before(card), Position.after(card)] {
             for bias in [Bias.Before, Bias.After] { assert result.mapping.map(pos, bias) == .Some(pos.clone()) }
         }
+    }
+    // A caller can supply an unvalidated offset. Only the overflow is refused.
+    let doc = original.clone()
+    let applied = doc.apply(single_step(Step.insert_text(p, 2, "xy")), Registry.new())?
+    assert_valid(doc)
+    for bias in [Bias.Before, Bias.After] {
+        assert applied.mapping.map(Position.text(p, std.u64.MAX - 2), bias) == .Some(Position.text(p, std.u64.MAX))
+        assert applied.mapping.map(Position.text(p, std.u64.MAX - 1), bias).is_none()
     }
     for reuse in [true, false] {
         let tx = single_step(Step.remove_block(card))

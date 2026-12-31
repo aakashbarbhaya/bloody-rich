@@ -121,6 +121,7 @@ test "transaction inverse stores the deleted slice alone and revalidates stale r
     assert_refusal(paragraph("x")?, marks.inverse, .Step(0, .OffsetOutOfRange))
     assert_refusal(paragraph("☕")?, marks.inverse, .Step(0, .NotScalarBoundary))
     let stale = assert_round_trip(paragraph("ab")?, marks.inverse, with_runs(r#"{"text":"é"}"#))?
+    assert stale.mapping.map(Position.text(id, 1), .Before) == .Some(Position.text(id, 0))
     assert stale.mapping.map(Position.text(id, 1), .After) == .Some(Position.text(id, 2))
     let card = BlockId.from_str("c")?
     let sibling = r#"{"id":"p","kind":"paragraph"}"#
@@ -137,6 +138,16 @@ test "transaction structural replay follows the current successor through remova
     let b = BlockId.from_str("b")?
     let c = BlockId.from_str("c")?
     let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"paragraph"},{"id":"c","kind":"paragraph"}"#))?
+    let x = BlockId.from_str("x")?
+    let inserted = single_step(Step.insert_paragraph(x, .Some(b.clone())))
+    inserted.push(Step.remove_block(a))
+    let _ = assert_round_trip(doc, inserted, with_blocks(r#"{"id":"x","kind":"paragraph"},{"id":"b","kind":"paragraph"},{"id":"c","kind":"paragraph"}"#))?
+    let farther = single_step(Step.insert_paragraph(x, .Some(c.clone())))
+    farther.push(Step.remove_block(a))
+    let _ = assert_round_trip(doc, farther, with_blocks(r#"{"id":"b","kind":"paragraph"},{"id":"x","kind":"paragraph"},{"id":"c","kind":"paragraph"}"#))?
+    let removed = single_step(Step.remove_block(b))
+    removed.push(Step.remove_block(a))
+    let _ = assert_round_trip(doc, removed, with_blocks(r#"{"id":"c","kind":"paragraph"}"#))?
     let tx = Transaction.new()
     tx.push(Step.insert_text(a, 0, "old"))
     tx.push(Step.remove_block(b))

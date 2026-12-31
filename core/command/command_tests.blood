@@ -108,6 +108,9 @@ test "commands refuse in order and availability matches preparation and run" {
     expect_unavailable(state, Command.toggle_mark(.Bold), .NothingToChange)
     expect_unavailable(state, Command.insert_text(""), .NothingToChange)
     expect_unavailable(state, Command.insert_text("x".repeat(16_777_216)), .Refused(.Step(1, .DocumentTooLarge)))
+    let text = EditorState.new(paragraph("ab")?)
+    text.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
+    expect_unavailable(text, Command.toggle_mark(.Bold), .NothingToChange)
 }
 
 test "coverage skips nodes uses the typing side and widens interior offsets" {

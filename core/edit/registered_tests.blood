@@ -234,6 +234,9 @@ test "registered step refusals check targets then names labels duplicates attrib
         cases.push((Step.clear_mark(id, start, end, name), cause))
     }
     for (edit, cause) in cases { assert_registered_refusal(doc, single_step(edit.clone()), .Step(0, cause), registry) }
+    let split = checked_decode(with_runs(r#"{"text":"a"},{"text":"b","marks":["bold"]}"#))?
+    let at_split = Step.set_node_extension(BlockId.from_str("b1")?, 1, a, .None)
+    assert_registered_refusal(split, single_step(move at_split), .Step(0, .NotANode), registry)
     let valid = single_step(Step.insert_block(x, k, .None, both.clone(), .None))
     let _ = doc.apply(valid, registry)?
     assert_valid(doc)
@@ -330,6 +333,13 @@ test "registered edits check canonical growth last including mark splits and rep
     for (step, cause) in cases {
         assert (try make_draft(doc, single_step(step.clone()), registry, if cause == .DocumentTooLarge { 300 } else { 0 })).err() == .Some(.Step(0, cause))
     }
+    // One copy fits but two cannot. Stop before rebuilding the working block,
+    // even though its final size check would also refuse the edit.
+    let mark = registered_mark(registry, m, .Some([(big.clone(), Value.string("x".repeat(200)))]))?
+    let block = doc.blocks[0].clone()
+    let total = doc.encoded_len
+    assert (try change_marks(mut block, mut total, 0, 7, m.as_name(), mark, 300)).err() == .Some(.DocumentTooLarge)
+    assert block == doc.blocks[0] && total == doc.encoded_len
 }
 
 test "registered draft edits use current owners and stale node inverses still check structure" {
@@ -362,6 +372,8 @@ test "registered draft edits use current owners and stale node inverses still ch
 
 test "registered required attributes refuse removal and can be restored under conflicting rules" {
     let registry = required_registry()?
+    let language = Step.set_language(.Some(Language.from_str("en")?))
+    assert_registered_refusal(Document.new(), single_step(language.clone()), .Step(0, .MissingAttribute), registry)
     let p = BlockId.from_str("p")?
     let a = ExtensionName.from_str("x.a")?
     let n = ExtensionName.from_str("x.n")?
@@ -375,9 +387,12 @@ test "registered required attributes refuse removal and can be restored under co
     let before = doc.clone()
     let tx = Transaction.new()
     tx.push(Step.set_extension(a, .Some(Value.boolean(true))))
+    tx.push(move language)
     tx.push(Step.set_node_extension(p, 0, a, .Some(Value.boolean(false))))
     let result = doc.apply(tx, registry)?
     assert_valid(doc)
+    assert doc.opaque_attribute(a.as_name()) is .Some(value) && value == Value.boolean(true)
+    assert doc.language() is .Some(lang) && lang.as_str() == "en"
     registry.validate(doc)?
     let other = Registry.new()
     let rule = AttributeSpec { name: a.clone(), shape: .String }
