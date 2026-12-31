@@ -185,7 +185,7 @@ priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std
     let blocks: Vec<Block> = []
     // One O(log n) insertion per bounded ID. Report a repeat immediately,
     // before any later member, without hashing untrusted keys.
-    let ids = std.BTreeSet.new<str>()
+    let ids = std.BTreeMap.new<str, Location>()
     let attrs = Attributes {}
     let lang: Option<Language> = .None
     let have_attrs = false
@@ -208,18 +208,21 @@ priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std
         expect_kind(p, .Array)?
         p.enter_array()?
         while p.next_elem_kind()?.is_some() {
-            blocks.push(read_block(mut p, mut ids, 1)?)
+            let loc = top_location(blocks.len())
+            blocks.push(read_block(mut p, mut ids, mut loc)?)
         }
     }
     if !have_blocks { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
     let encoded_len = empty_document_bytes() + attributes_bytes(attrs, lang, .None) + separators(blocks.len())
     for block in blocks { encoded_len += block.encoded_len }
-    Document { blocks, attrs, lang, encoded_len }
+    let index = Vec.with_capacity<Location>(ids.len())
+    ids.for_each { _, loc => index.push(loc.clone()) }
+    Document { blocks, index, attrs, lang, encoded_len }
 }
 
-priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>, level: u64) -> Block fails { DecodeError, std.json.Bad } {
+priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeMap<str, Location>, mut loc: Location) -> Block fails { DecodeError, std.json.Bad } {
     expect_kind(p, .Object)?
-    if level > MAX_BLOCK_DEPTH { fail DecodeError { kind: .BlockTooDeep, offset: p.offset() } }
+    if loc.rest.len() >= MAX_BLOCK_DEPTH { fail DecodeError { kind: .BlockTooDeep, offset: p.offset() } }
     p.enter_object()?
     let content: Vec<Inline> = []
     let attrs = Attributes {}
@@ -241,7 +244,7 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>, level: u64)
             let valid = BlockId.from_str(value) catch {
                 InvalidBlockId {} => fail DecodeError { kind: .InvalidId, offset }
             }
-            if !ids.insert(move value) { fail DecodeError { kind: .DuplicateId, offset } }
+            if ids.replace(move value, loc.clone()).is_some() { fail DecodeError { kind: .DuplicateId, offset } }
             id = .Some(valid)
         } else if std.json.key_eq(key, "kind") {
             if kind.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
@@ -255,7 +258,11 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>, level: u64)
             expect_kind(p, .Array)?
             p.enter_array()?
             while p.next_elem_kind()?.is_some() {
-                children.push(read_block(mut p, mut ids, level + 1)?)
+                // Restore the parent's path even when its ID comes last.
+                let depth = loc.rest.len()
+                loc.rest.push(children.len().to_u32())
+                children.push(read_block(mut p, mut ids, mut loc)?)
+                loc.rest.truncate(depth)
             }
             if children.is_empty() { fail DecodeError { kind: .EmptyOptional, offset } }
             children_at = offset

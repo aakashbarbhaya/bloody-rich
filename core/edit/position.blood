@@ -1,0 +1,53 @@
+namespace bloodyrichtext
+
+/// A place in a document, named by block ID so that it survives changes to other blocks.
+@derive(Eq)
+pub struct Position {
+    pub block: BlockId
+    pub at: Position.At
+}
+
+/// Offset counts UTF-8 bytes in a text block. Before and After flank an atomic block.
+@derive(Copy, Eq, Show)
+pub enum Position.At { Offset(u64), Before, After }
+
+/// Why a position does not exist in a document.
+@derive(Copy, Eq, Show)
+pub enum PositionError { UnknownBlock, InertAncestor, NotText, NotAtomic, OffsetOutOfRange, NotScalarBoundary }
+
+pub fn Position.text(block: BlockId, offset: u64) -> Position {
+    Position { block: block.clone(), at: .Offset(offset) }
+}
+
+pub fn Position.before(block: BlockId) -> Position {
+    Position { block: block.clone(), at: .Before }
+}
+
+pub fn Position.after(block: BlockId) -> Position {
+    Position { block: block.clone(), at: .After }
+}
+
+/// Whether the position exists in this document. A read.
+pub fn Document.check_position(doc: Document, position: Position) fails { PositionError } {
+    let .Some(loc) = find_location(doc, position.block).1 else { fail .UnknownBlock }
+    check_place(doc.blocks[loc.top.to_u64()], loc.rest, position.at)?
+}
+
+priv fn check_place(block: Block, rest: [u32], at: Position.At) fails { PositionError } {
+    let recognized = block.kind.is_recognized()
+    if !rest.is_empty() {
+        if !recognized { fail .InertAncestor }
+        return check_place(block.children[rest[0].to_u64()], rest[1..], at)?
+    }
+    match at {
+        .Before | .After => if recognized { fail .NotAtomic }
+        .Offset(n) => {
+            if !recognized { fail .NotText }
+            // The model's locator checks both range and scalar boundaries in one pass.
+            let _ = locate(block, n) catch {
+                EditError.NotScalarBoundary => fail PositionError.NotScalarBoundary
+                _ => fail PositionError.OffsetOutOfRange
+            }
+        }
+    }
+}

@@ -17,7 +17,10 @@ priv fn assert_reads(doc: Document) needs { std.r#test.Asserts } {
     }
     assert Document.opaque_attribute(doc, unused_name(doc.attrs)).is_none()
     let lines: Vec<str> = []
-    assert_block_reads(doc, Document.blocks(doc), true, mut lines)
+    let path: Vec<u64> = []
+    assert_block_reads(doc, Document.blocks(doc), mut path, mut lines)
+    assert Document.block(doc, unused_id(doc)).is_none()
+    assert Document.block_path(doc, unused_id(doc)).is_none()
     assert Document.block_index(doc, unused_id(doc)).is_none()
     assert !Document.contains_id(doc, unused_id(doc))
     assert Document.to_plain_text(doc) == std.text.join(lines, "\n")
@@ -25,12 +28,16 @@ priv fn assert_reads(doc: Document) needs { std.r#test.Asserts } {
     assert doc == before
 }
 
-priv fn assert_block_reads(doc: Document, blocks: [Block], top: bool, mut lines: Vec<str>) needs { std.r#test.Asserts } {
+priv fn assert_block_reads(doc: Document, blocks: [Block], mut path: Vec<u64>, mut lines: Vec<str>) needs { std.r#test.Asserts } {
     for i in 0..blocks.len() {
+        let top = path.is_empty()
+        path.push(i)
         let block = blocks[i]
         let id = Block.id(block)
         assert BlockId.as_str(id) == block.id.value
         assert Document.contains_id(doc, id)
+        assert Document.block(doc, id) is .Some(found) && found == block
+        assert Document.block_path(doc, id) == .Some(path.clone())
         if top { assert Document.block_index(doc, id) == .Some(i) }
         else { assert Document.block_index(doc, id).is_none() }
         let kind = Block.kind(block)
@@ -88,6 +95,10 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], top: bool, mut lines:
             }
         }
         assert Block.to_text(block) == text
+        assert Block.text_len(block) == text.len()
+        assert (try Document.check_position(doc, Position.text(id, text.len()))).is_ok() == (top && paragraph)
+        assert (try Document.check_position(doc, Position.before(id))).is_ok() == (top && !paragraph)
+        assert (try Document.check_position(doc, Position.after(id))).is_ok() == (top && !paragraph)
         if paragraph || !text.is_empty() { lines.push(move plain) }
         else if block.children.is_empty() {
             if !block.label.is_empty() { lines.push(block.label.clone()) }
@@ -96,7 +107,8 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], top: bool, mut lines:
         let children = Block.children(block)
         assert children.len() == block.children.len()
         for j in 0..children.len() { assert children[j] == block.children[j] }
-        assert_block_reads(doc, children, false, mut lines)
+        assert_block_reads(doc, children, mut path, mut lines)
+        path.truncate(path.len() - 1)
     }
 }
 

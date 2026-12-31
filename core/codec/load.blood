@@ -54,9 +54,9 @@ pub enum MigrationError.Cause { Input(DecodeError), ResultTooLarge, Result(Decod
 // Each step borrows one version and writes the next into an empty buffer.
 // Its position in the list determines the version it reads.
 @derive(Copy)
-priv struct Step { apply: fn([u8], mut str) -> Option<DecodeError> }
+priv struct Migration { apply: fn([u8], mut str) -> Option<DecodeError> }
 
-priv fn migrations() -> Vec<Step> { [] }
+priv fn migrations() -> Vec<Migration> { [] }
 
 /// Open stored bytes, migrating a readable older version on separate storage.
 /// The caller retains the original bytes even if a migration fails.
@@ -64,7 +64,8 @@ pub fn load(bytes: [u8]) -> Loaded fails { LoadError } {
     load_with(bytes, migrations(), FORMAT_VERSION, MAX_DOCUMENT_BYTES)?
 }
 
-priv fn load_with(bytes: [u8], steps: [Step], current: u64, limit: u64) -> Loaded fails { LoadError } {
+priv fn load_with(bytes: [u8], steps: [Migration], current: u64, limit: u64) -> Loaded fails { LoadError } {
+    assert steps.len() <= current
     let oldest = current - steps.len()
     let source_version = inspect(bytes, oldest, current, limit) catch { e => fail LoadError.Decode(e) }
     if source_version == current {
@@ -99,7 +100,7 @@ pub fn Document.replace_from_bytes(mut doc: Document, bytes: [u8]) -> u64 fails 
     replace_with(mut doc, bytes, migrations(), FORMAT_VERSION, MAX_DOCUMENT_BYTES)?
 }
 
-priv fn replace_with(mut doc: Document, bytes: [u8], steps: [Step], current: u64, limit: u64) -> u64 fails { LoadError } {
+priv fn replace_with(mut doc: Document, bytes: [u8], steps: [Migration], current: u64, limit: u64) -> u64 fails { LoadError } {
     let loaded = load_with(bytes, steps, current, limit)?
     doc = move loaded.document
     loaded.source_version

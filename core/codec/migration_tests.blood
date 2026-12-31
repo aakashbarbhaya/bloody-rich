@@ -61,7 +61,7 @@ priv fn oversized_step(input: [u8], mut out: str) -> Option<DecodeError> {
 
 // Exercise both entry paths with snapshots of the input and a nonempty
 // held document. Even on success the original bytes must survive.
-priv fn assert_chain(input: str, steps: [Step], current: u64, limit: u64, expected: Result<Loaded, LoadError>)
+priv fn assert_chain(input: str, steps: [Migration], current: u64, limit: u64, expected: Result<Loaded, LoadError>)
     needs { std.r#test.Asserts } fails { InvalidBlockId, EditError } {
     let copy = input.clone()
     let before = paragraph("retain é")?
@@ -89,7 +89,7 @@ priv fn assert_chain(input: str, steps: [Step], current: u64, limit: u64, expect
 }
 
 test "migration starts at the source version and chains only the remaining steps" {
-    let steps: Vec<Step> = [Step { apply: add_block }, Step { apply: advance }, Step { apply: add_block }]
+    let steps: Vec<Migration> = [Migration { apply: add_block }, Migration { apply: advance }, Migration { apply: add_block }]
     let doc = paragraph("keep")?
     for version in 1..=6 {
         let input = versioned(doc, version)
@@ -116,7 +116,7 @@ test "migration starts at the source version and chains only the remaining steps
     let error = DecodeError { kind: .DuplicateKey, offset: 45 }
     assert (try classify(duplicate, 2, 5)) == .Err(error)
     assert_chain(duplicate, steps, 5, 512, .Err(.Decode(error)))?
-    let never = [Step { apply: forbidden_step }]
+    let never = [Migration { apply: forbidden_step }]
     assert_chain(versioned(doc, 5), never, 5, 512, .Ok(Loaded { document: doc.clone(), source_version: 5 }))?
     assert_chain(r#"{"format":"bloodyrich","version":5}"#, never, 5, 512,
         .Err(.Decode(DecodeError { kind: .MissingMember, offset: 34 })))?
@@ -124,25 +124,25 @@ test "migration starts at the source version and chains only the remaining steps
 }
 
 test "migration attributes failures to the producing step and stops before the next" {
-    let cases: Vec<(Step, MigrationError.Cause)> = [
-        (Step { apply: refuse_step }, .Input(DecodeError { kind: .InvalidId, offset: 17 })),
+    let cases: Vec<(Migration, MigrationError.Cause)> = [
+        (Migration { apply: refuse_step }, .Input(DecodeError { kind: .InvalidId, offset: 17 })),
         // A refusal wins even if the partial output already exceeds the 128-byte limit.
-        (Step { apply: { _, out =>
+        (Migration { apply: { _, out =>
             out.push("!".repeat(129))
             .Some(DecodeError { kind: .InvalidName, offset: 23 })
         } }, .Input(DecodeError { kind: .InvalidName, offset: 23 })),
-        (Step { apply: malformed_step }, .Result(DecodeError { kind: .MalformedJson, offset: 1 })),
-        (Step { apply: unchanged_step }, .Result(DecodeError { kind: .OlderVersion(3), offset: 33 })),
-        (Step { apply: oversized_step }, .ResultTooLarge),
-        (Step { apply: { _, out =>
+        (Migration { apply: malformed_step }, .Result(DecodeError { kind: .MalformedJson, offset: 1 })),
+        (Migration { apply: unchanged_step }, .Result(DecodeError { kind: .OlderVersion(3), offset: 33 })),
+        (Migration { apply: oversized_step }, .ResultTooLarge),
+        (Migration { apply: { _, out =>
             out.push(r#"{"format":"other","version":4}"#)
             .None
         } }, .Result(DecodeError { kind: .WrongFormat, offset: 10 })),
-        (Step { apply: { _, out =>
+        (Migration { apply: { _, out =>
             out.push(r#"{"format":"bloodyrich","version":5}"#)
             .None
         } }, .Result(DecodeError { kind: .NewerVersion(5), offset: 33 })),
-        (Step { apply: { _, out =>
+        (Migration { apply: { _, out =>
             out.push(r#"{"format":"bloodyrich","version":4,"version":4}"#)
             .None
         } }, .Result(DecodeError { kind: .DuplicateKey, offset: 45 })),
@@ -150,26 +150,26 @@ test "migration attributes failures to the producing step and stops before the n
     for (step, cause) in cases {
         let error = LoadError.Migration(MigrationError { from: 3, cause })
         // The same fault as a middle result and as a final result.
-        let steps = [Step { apply: advance }, step, Step { apply: forbidden_step }]
+        let steps = [Migration { apply: advance }, step, Migration { apply: forbidden_step }]
         assert_chain(versioned(Document.new(), 2), steps, 5, 128, .Err(error))?
         assert_chain(versioned(Document.new(), 3), [step], 4, 128, .Err(error))?
     }
     let input = versioned(Document.new(), 1)
-    let three = [Step { apply: advance }, Step { apply: advance }, Step { apply: refuse_step }]
+    let three = [Migration { apply: advance }, Migration { apply: advance }, Migration { apply: refuse_step }]
     assert_chain(input, three, 4, 128, .Err(.Migration(MigrationError {
         from: 3, cause: .Input(DecodeError { kind: .InvalidId, offset: 17 })
     })))?
-    let invalid = [Step { apply: advance }, Step { apply: bad_shape }]
+    let invalid = [Migration { apply: advance }, Migration { apply: bad_shape }]
     assert_chain(input, invalid, 3, 128, .Err(.Migration(MigrationError {
         from: 2, cause: .Result(DecodeError { kind: .UnknownMember, offset: 41 })
     })))?
     // A non-final result needs only the next envelope, even without blocks.
     let repair = [
-        Step { apply: { _, out =>
+        Migration { apply: { _, out =>
             out.push(r#"{"format":"bloodyrich","version":2}"#)
             .None
         } },
-        Step { apply: { input, out =>
+        Migration { apply: { input, out =>
             assert input.eq(r#"{"format":"bloodyrich","version":2}"#)
             out.push(r#"{"format":"bloodyrich","version":3,"blocks":[]}"#)
             .None
@@ -187,40 +187,40 @@ priv fn pad_step(input: [u8], mut out: str, size: u64) -> Option<DecodeError> {
 
 test "migration enforces small and real limits on input, intermediate and final bytes" {
     for limit in [64u64, 16_777_216] {
-        let at = if limit == 64 { Step { apply: { input, out => pad_step(input, mut out, 64) } } }
-            else { Step { apply: { input, out => pad_step(input, mut out, 16_777_216) } } }
-        let over = if limit == 64 { Step { apply: { input, out => pad_step(input, mut out, 65) } } }
-            else { Step { apply: { input, out => pad_step(input, mut out, 16_777_217) } } }
+        let at = if limit == 64 { Migration { apply: { input, out => pad_step(input, mut out, 64) } } }
+            else { Migration { apply: { input, out => pad_step(input, mut out, 16_777_216) } } }
+        let over = if limit == 64 { Migration { apply: { input, out => pad_step(input, mut out, 65) } } }
+            else { Migration { apply: { input, out => pad_step(input, mut out, 16_777_217) } } }
         let small = with_blocks("")
         let exact = "$small${" ".repeat(limit - 47)}"
         let expected = Loaded { document: Document.new(), source_version: 1 }
         assert_chain(exact, [at], 2, limit, .Ok(expected.clone()))?
-        assert_chain("$exact!", [Step { apply: forbidden_step }], 2, limit,
+        assert_chain("$exact!", [Migration { apply: forbidden_step }], 2, limit,
             .Err(.Decode(DecodeError { kind: .DocumentTooLarge, offset: limit })))?
         let error = LoadError.Migration(MigrationError { from: 1, cause: .ResultTooLarge })
         assert_chain(small, [over], 2, limit, .Err(error))?
-        let finish = Step { apply: { input, out =>
+        let finish = Migration { apply: { input, out =>
             assert input.len() == 64 || input.len() == 16_777_216
             out.push(r#"{"format":"bloodyrich","version":3,"blocks":[]}"#)
             .None
         } }
         assert_chain(small, [at, finish], 3, limit, .Ok(expected))?
-        assert_chain(small, [over, Step { apply: forbidden_step }], 3, limit, .Err(error))?
+        assert_chain(small, [over, Migration { apply: forbidden_step }], 3, limit, .Err(error))?
     }
 }
 
 @derive(Copy, Show)
 priv enum Action { Keep, Append, Refuse, Malformed, Stale, Invalid, Oversized }
 
-priv fn test_step(action: Action) -> Step {
+priv fn test_step(action: Action) -> Migration {
     match action {
-        .Keep => Step { apply: advance }
-        .Append => Step { apply: add_block }
-        .Refuse => Step { apply: refuse_step }
-        .Malformed => Step { apply: malformed_step }
-        .Stale => Step { apply: unchanged_step }
-        .Invalid => Step { apply: bad_shape }
-        .Oversized => Step { apply: oversized_step }
+        .Keep => Migration { apply: advance }
+        .Append => Migration { apply: add_block }
+        .Refuse => Migration { apply: refuse_step }
+        .Malformed => Migration { apply: malformed_step }
+        .Stale => Migration { apply: unchanged_step }
+        .Invalid => Migration { apply: bad_shape }
+        .Oversized => Migration { apply: oversized_step }
     }
 }
 
@@ -263,7 +263,7 @@ test "a migration chain yields what its steps describe or changes nothing" (seed
     let source = 1 + t.pick(count + 1)
     let input = versioned(document, source)
     let actions: Vec<Action> = []
-    let steps: Vec<Step> = []
+    let steps: Vec<Migration> = []
     let choices: Vec<Action> = [.Keep, .Append, .Refuse, .Malformed, .Stale, .Invalid, .Oversized]
     for _ in 0..count {
         let action = choices[t.pick(choices.len())]

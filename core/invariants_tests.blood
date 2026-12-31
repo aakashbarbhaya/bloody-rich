@@ -24,6 +24,8 @@ priv enum Violation {
     DefinedName(Option<u64>, u64)
     InvalidId(u64)
     DuplicateId(u64)
+    WrongIndexLength
+    WrongLocation(u64)
     EmptyRun(u64, u64)
     AdjacentEqualMarks(u64, u64)
     InvalidLanguage(Option<u64>)
@@ -166,6 +168,31 @@ priv fn check_structure(doc: Document) fails { Violation } {
     let ids = std.BTreeSet.new<str>()
     let next: u64 = 0
     check_blocks(doc.blocks, mut ids, mut next, 1)?
+    if doc.index.len() != next { fail .WrongIndexLength }
+
+    // Sort actual IDs and full paths independently of both index builders.
+    // Never follow a possibly corrupt location, even to compare IDs.
+    let listing = Vec.with_capacity<(str, Vec<u64>)>(next)
+    let path: Vec<u64> = []
+    list_paths(doc.blocks, mut path, mut listing)
+    listing.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    for i in 0..listing.len() {
+        let expected = listing[i].1
+        let loc = doc.index[i]
+        if loc.top != expected[0] || loc.rest.len() + 1 != expected.len() { fail .WrongLocation(i) }
+        for j in 0..loc.rest.len() {
+            if loc.rest[j] != expected[j + 1] { fail .WrongLocation(i) }
+        }
+    }
+}
+
+priv fn list_paths(blocks: [Block], mut path: Vec<u64>, mut listing: Vec<(str, Vec<u64>)>) {
+    for i in 0..blocks.len() {
+        path.push(i)
+        listing.push((blocks[i].id.value.clone(), path.clone()))
+        list_paths(blocks[i].children, mut path, mut listing)
+        path.truncate(path.len() - 1)
+    }
 }
 
 priv fn check_blocks(blocks: Vec<Block>, mut ids: std.BTreeSet<str>, mut next: u64, level: u64) fails { Violation } {
@@ -543,4 +570,23 @@ test "inline invariants locate forged node and mark data and every cached length
             expect_node_fault(doc, node, expected)
         }
     }
+}
+
+test "invariants detect missing, extra, misplaced and unsorted block locations" {
+    let doc = checked_decode(with_blocks(r#"{"id":"m","kind":"box","children":[{"id":"z","kind":"paragraph"},{"id":"a","kind":"paragraph"}]},{"id":"b","kind":"paragraph"}"#))?
+    let bad = doc.clone()
+    bad.index.truncate(3)
+    assert (try check_invariants(bad)).err() == .Some(.WrongIndexLength)
+    bad = doc.clone()
+    bad.index.push(Location { top: 1 })
+    assert (try check_invariants(bad)).err() == .Some(.WrongIndexLength)
+    bad = doc.clone()
+    bad.index[0].rest[0] = 0
+    assert (try check_invariants(bad)).err() == .Some(.WrongLocation(0))
+    bad = doc.clone()
+    bad.index.swap(1, 2)
+    assert (try check_invariants(bad)).err() == .Some(.WrongLocation(1))
+    bad = doc.clone()
+    bad.index[3].rest = []
+    assert (try check_invariants(bad)).err() == .Some(.WrongLocation(3))
 }

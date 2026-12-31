@@ -1,0 +1,58 @@
+namespace bloodyrichtext
+
+// One per block, ordered by the ID at this path. Only top changes when
+// another top-level block is inserted or removed.
+@derive(Eq)
+priv struct Location {
+    top: u32
+    rest: Vec<u32> = []
+}
+
+priv fn top_location(index: u64) -> Location {
+    // A 16 MiB document cannot hold 2^32 blocks, even counting descendants.
+    Location { top: index.to_u32() }
+}
+
+priv fn descend(block: Block, rest: [u32], depth: u64) -> view Block from { block } {
+    if depth == rest.len() { return block }
+    descend(block.children[rest[depth].to_u64()], rest, depth + 1)
+}
+
+priv fn block_at(doc: Document, loc: Location) -> view Block from { doc } {
+    descend(doc.blocks[loc.top.to_u64()], loc.rest, 0)
+}
+
+// Find the insertion slot while the tree and the index still agree.
+priv fn find_location(doc: Document, id: BlockId) -> (u64, Option<view Location>) from { doc } {
+    let slot = doc.index.view_of().partition_point { loc => block_at(doc, loc).id < id }
+    if slot < doc.index.len() && block_at(doc, doc.index[slot]).id == id {
+        return (slot, .Some(doc.index[slot]))
+    }
+    (slot, .None)
+}
+
+// Both indexes have been checked and the new block fits.
+priv fn insert_indexed_block(mut doc: Document, index: u64, slot: u64, move block: Block) {
+    if index < doc.blocks.len() {
+        for loc in mut doc.index {
+            if loc.top >= index { loc.top += 1 }
+        }
+    }
+    let inserted = try doc.blocks.insert(index, move block)
+    assert inserted.is_ok()
+    let indexed = try doc.index.insert(slot, top_location(index))
+    assert indexed.is_ok()
+}
+
+// Compact survivors in ID order, dropping the entire subtree in one pass.
+priv fn remove_locations(mut locations: Vec<Location>, index: u64) {
+    let kept: u64 = 0
+    for i in 0..locations.len() {
+        let top = locations[i].top
+        if top == index { continue }
+        if top > index { locations[i].top -= 1 }
+        if kept != i { locations.swap(kept, i) }
+        kept += 1
+    }
+    locations.truncate(kept)
+}

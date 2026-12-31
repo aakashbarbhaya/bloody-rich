@@ -1,0 +1,69 @@
+namespace bloodyrichtext
+
+test "positions accept text boundaries and atomic carets and report the first refusal" {
+    // Text offsets are 0 | a | 1 | é | 3 | node | 6 | 😀 | 10.
+    let doc = checked_decode(with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"aé"},{"kind":"icon","label":"wide"},{"text":"😀"}]},{"id":"empty","kind":"paragraph"},{"id":"card","kind":"app.card","content":[{"text":"é"}],"children":[{"id":"child","kind":"paragraph","content":[{"text":"é"}]},{"id":"box","kind":"box","children":[{"id":"leaf","kind":"paragraph"}]}]}"#))?
+    let before = doc.clone()
+    let cases: Vec<(str, Position.At, Option<PositionError>)> = [
+        ("p", .Offset(0), .None), ("p", .Offset(1), .None),
+        ("p", .Offset(3), .None), ("p", .Offset(6), .None), ("p", .Offset(10), .None),
+        ("empty", .Offset(0), .None),
+        ("card", .Before, .None), ("card", .After, .None),
+        // The next ID after this absent one belongs to an inert subtree.
+        ("a", .Offset(1), .Some(.UnknownBlock)),
+        ("missing", .Before, .Some(.UnknownBlock)), ("missing", .After, .Some(.UnknownBlock)),
+        ("missing", .Offset(std.u64.MAX), .Some(.UnknownBlock)),
+        ("child", .Offset(0), .Some(.InertAncestor)), ("child", .Offset(1), .Some(.InertAncestor)),
+        ("child", .Before, .Some(.InertAncestor)), ("child", .After, .Some(.InertAncestor)),
+        ("box", .Offset(99), .Some(.InertAncestor)), ("box", .Before, .Some(.InertAncestor)),
+        ("box", .After, .Some(.InertAncestor)), ("leaf", .Offset(0), .Some(.InertAncestor)),
+        ("card", .Offset(0), .Some(.NotText)), ("card", .Offset(1), .Some(.NotText)),
+        ("card", .Offset(std.u64.MAX), .Some(.NotText)),
+        ("p", .Before, .Some(.NotAtomic)), ("p", .After, .Some(.NotAtomic)),
+        ("empty", .Offset(1), .Some(.OffsetOutOfRange)), ("p", .Offset(11), .Some(.OffsetOutOfRange)),
+        ("p", .Offset(std.u64.MAX), .Some(.OffsetOutOfRange)),
+        ("p", .Offset(2), .Some(.NotScalarBoundary)),
+        ("p", .Offset(4), .Some(.NotScalarBoundary)), ("p", .Offset(5), .Some(.NotScalarBoundary)),
+        ("p", .Offset(7), .Some(.NotScalarBoundary)), ("p", .Offset(8), .Some(.NotScalarBoundary)),
+        ("p", .Offset(9), .Some(.NotScalarBoundary)),
+    ]
+    for (name, at, expected) in cases {
+        let id = BlockId.from_str(name)?
+        let position = match at {
+            .Offset(n) => Position.text(id, n)
+            .Before => Position.before(id)
+            .After => Position.after(id)
+        }
+        assert position == Position { block: id, at }
+        assert (try doc.check_position(position)).err() == expected
+    }
+    assert doc == before
+}
+
+test "positions follow the ID through shifts, subtree removal and reuse" {
+    let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"box","children":[{"id":"p","kind":"paragraph"}]}"#))?
+    let offset = Position.text(BlockId.from_str("p")?, 1)
+    let caret = Position.after(BlockId.from_str("a")?)
+    doc.check_position(caret)?
+    assert (try doc.check_position(offset)).err() == .Some(.InertAncestor)
+    doc.insert_paragraph(0, BlockId.from_str("b")?)?
+    assert_valid(doc)
+    doc.check_position(caret)?
+    assert (try doc.check_position(offset)).err() == .Some(.InertAncestor)
+    doc.remove_block(1)?
+    assert_valid(doc)
+    assert (try doc.check_position(caret)).err() == .Some(.UnknownBlock)
+    assert (try doc.check_position(offset)).err() == .Some(.UnknownBlock)
+    doc.insert_paragraph(1, offset.block)?
+    assert_valid(doc)
+    assert (try doc.check_position(offset)).err() == .Some(.OffsetOutOfRange)
+    doc.insert_text(1, 0, "é")?
+    assert_valid(doc)
+    assert (try doc.check_position(offset)).err() == .Some(.NotScalarBoundary)
+    doc.insert_text(1, 0, "x")?
+    assert_valid(doc)
+    doc.check_position(offset)?
+    doc.remove_block(0)?
+    assert_valid(doc)
+    doc.check_position(offset)?
+}

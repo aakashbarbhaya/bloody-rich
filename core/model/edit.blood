@@ -46,29 +46,29 @@ pub fn Document.insert_paragraph(mut doc: Document, index: u64, id: BlockId) fai
 
 priv fn insert_paragraph_with_limit(mut doc: Document, index: u64, id: BlockId, limit: u64) fails { EditError } {
     if index > doc.blocks.len() { fail .BlockOutOfRange }
-    if doc.contains_id(id) { fail .DuplicateId }
+    let (slot, found) = find_location(doc, id)
+    if found.is_some() { fail .DuplicateId }
     let encoded_len = block_bytes(id, PARAGRAPH)
     let comma: u64 = if doc.blocks.is_empty() { 0 } else { 1 }
     resize(mut doc, .None, 0, encoded_len + comma, limit)?
-    // The index has already been validated.
-    let inserted = try doc.blocks.insert(index, Block { id: id.clone(), content: [], encoded_len })
-    assert inserted.is_ok()
+    insert_indexed_block(mut doc, index, slot, Block { id: id.clone(), content: [], encoded_len })
 }
 
 pub fn Document.remove_block(mut doc: Document, index: u64) fails { EditError } {
-    let removed = doc.blocks.remove(index) catch {
-        NotFound { .. } => fail .BlockOutOfRange
-    }
-    doc.encoded_len -= removed.encoded_len
+    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    remove_locations(mut doc.index, index)
+    doc.encoded_len -= doc.blocks[index].encoded_len
+    let removed = try doc.blocks.remove(index)
+    assert removed.is_ok()
     if !doc.blocks.is_empty() { doc.encoded_len -= 1 }
 }
 
 // A shared boundary belongs to the run on the left, then the one on
 // the right. A gap has no adjacent text and needs a new run.
 @derive(Copy)
-priv enum Position { Run(u64, u64), Gap(u64) }
+priv enum Spot { Run(u64, u64), Gap(u64) }
 
-priv fn locate(block: Block, offset: u64) -> Position fails { EditError } {
+priv fn locate(block: Block, offset: u64) -> Spot fails { EditError } {
     let remaining = offset
     for i in 0..block.content.len() {
         match block.content[i].view() {

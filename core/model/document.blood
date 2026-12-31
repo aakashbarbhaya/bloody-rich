@@ -6,11 +6,12 @@ pub struct Document {
     priv attrs: Attributes = Attributes {}
     priv lang: Option<Language> = .None
     priv blocks: Vec<Block>
+    priv index: Vec<Location>
     priv encoded_len: u64
 }
 
 /// An opaque, case-sensitive identifier unique within one document.
-@derive(Eq)
+@derive(Eq, Ord)
 pub struct BlockId {
     priv value: str
 }
@@ -57,28 +58,36 @@ pub fn Block.Kind.name(kind: Block.Kind) -> view Name { kind.name }
 
 pub fn Block.Kind.is_recognized(kind: Block.Kind) -> bool { kind == PARAGRAPH }
 
-pub fn Document.new() -> Document { Document { blocks: [], encoded_len: empty_document_bytes() } }
+pub fn Document.new() -> Document { Document { blocks: [], index: [], encoded_len: empty_document_bytes() } }
 
 pub fn Document.block_count(doc: Document) -> u64 { doc.blocks.len() }
 
 pub fn Document.blocks(doc: Document) -> [Block] { doc.blocks.view_of() }
 
+/// The block with this ID, at any depth.
+pub fn Document.block(doc: Document, id: BlockId) -> Option<view Block> from { doc } {
+    let loc = find_location(doc, id).1?
+    .Some(block_at(doc, loc))
+}
+
+/// The block's index path from the top level, at any depth.
+pub fn Document.block_path(doc: Document, id: BlockId) -> Option<Vec<u64>> {
+    let loc = find_location(doc, id).1?
+    let path = Vec.with_capacity<u64>(1 + loc.rest.len())
+    path.push(loc.top.to_u64())
+    for child in loc.rest { path.push(child.to_u64()) }
+    .Some(move path)
+}
+
 /// Only top-level blocks have an edit index.
 pub fn Document.block_index(doc: Document, id: BlockId) -> Option<u64> {
-    doc.blocks.find_index { block => block.id == id }
+    let loc = find_location(doc, id).1?
+    if loc.rest.is_empty() { .Some(loc.top.to_u64()) } else { .None }
 }
 
 /// Includes descendants, whose IDs also cannot be reused on insertion.
 pub fn Document.contains_id(doc: Document, id: BlockId) -> bool {
-    contains_id(doc.blocks(), id)
-}
-
-priv fn contains_id(blocks: [Block], id: BlockId) -> bool {
-    for block in blocks {
-        if block.id == id { return true }
-        if contains_id(block.children(), id) { return true }
-    }
-    false
+    find_location(doc, id).1.is_some()
 }
 
 pub fn Block.id(block: Block) -> view BlockId { block.id }
@@ -109,4 +118,16 @@ pub fn Block.to_text(block: Block) -> str {
         }
     }
     out
+}
+
+/// The UTF-8 byte length of Block.to_text without building the text.
+pub fn Block.text_len(block: Block) -> u64 {
+    let len: u64 = 0
+    for item in block.content {
+        len += match item.view() {
+            .Text(run) => run.text.len()
+            .Node(_) => INLINE_OBJECT.len()
+        }
+    }
+    len
 }
