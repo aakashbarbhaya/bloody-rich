@@ -294,7 +294,7 @@ equal([collide.blocks[0].runs[0].text.length, collide.blocks[1].children, collid
 const handle = load((await read('../proof/fixture/input.json')).toString());
 const before = save(handle);
 const refusals = [
-  codes.DECODE_MALFORMED_JSON, codes.DECODE_UNSUPPORTED_VERSION, codes.DECODE_DUPLICATE_ID,
+  codes.DECODE_MALFORMED_JSON, codes.DECODE_NEWER_VERSION, codes.DECODE_DUPLICATE_ID,
   codes.DECODE_UNEXPECTED_MEMBER, codes.DECODE_BLOCK_TOO_DEEP, codes.DECODE_JSON_TOO_DEEP,
 ];
 equal(invalid.length, refusals.length);

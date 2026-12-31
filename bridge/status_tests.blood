@@ -20,7 +20,6 @@ test "proof ABI 1 pins every status and mark number" {
     assert decode_status(.DuplicateKey) == 106
     assert decode_status(.WrongFormat) == 107
     assert decode_status(.InvalidVersion) == 108
-    assert decode_status(.UnsupportedVersion(42)) == 109
     assert decode_status(.InvalidId) == 110
     assert decode_status(.DuplicateId) == 111
     assert decode_status(.EmptyOptional) == 112
@@ -38,6 +37,8 @@ test "proof ABI 1 pins every status and mark number" {
 
     assert decode_status(.BlockTooDeep) == 127
     assert decode_status(.UnexpectedMember) == 128
+    assert decode_status(.NewerVersion(42)) == 129
+    assert decode_status(.OlderVersion(0)) == 130
     assert edit_status(.UnrecognizedBlock) == 206
     assert edit_status(.BlockOutOfRange) == 200
     assert edit_status(.DuplicateId) == 201
@@ -53,18 +54,19 @@ test "no status shares the number reserved for a call that did not complete" {
         OK, INVALID_HANDLE, INVALID_UTF8, INVALID_MARK, BUFFER_TOO_SMALL, HANDLE_UNAVAILABLE,
         DECODE_MALFORMED_JSON, DECODE_LONE_SURROGATE, DECODE_TRAILING_CONTENT, DECODE_WRONG_TYPE,
         DECODE_MISSING_MEMBER, DECODE_UNKNOWN_MEMBER, DECODE_DUPLICATE_KEY, DECODE_WRONG_FORMAT,
-        DECODE_INVALID_VERSION, DECODE_UNSUPPORTED_VERSION, DECODE_INVALID_ID, DECODE_DUPLICATE_ID,
+        DECODE_INVALID_VERSION, DECODE_INVALID_ID, DECODE_DUPLICATE_ID,
         DECODE_EMPTY_OPTIONAL, DECODE_INVALID_NAME, DECODE_INVALID_DIRECTION,
         DECODE_INVALID_LANGUAGE, DECODE_INVALID_NUMBER, DECODE_VALUE_TOO_DEEP,
         DECODE_DUPLICATE_MARK, DECODE_MARK_ORDER, DECODE_EMPTY_RUN,
         DECODE_ADJACENT_EQUAL_MARKS, DECODE_DOCUMENT_TOO_LARGE, DECODE_JSON_TOO_DEEP,
-        DECODE_BLOCK_TOO_DEEP, DECODE_UNEXPECTED_MEMBER, EDIT_UNRECOGNIZED_BLOCK,
+        DECODE_BLOCK_TOO_DEEP, DECODE_UNEXPECTED_MEMBER, DECODE_NEWER_VERSION, DECODE_OLDER_VERSION,
+        EDIT_UNRECOGNIZED_BLOCK,
         EDIT_BLOCK_OUT_OF_RANGE, EDIT_DUPLICATE_ID,
         EDIT_OFFSET_OUT_OF_RANGE, EDIT_NOT_SCALAR_BOUNDARY, EDIT_INVERTED_RANGE, EDIT_DOCUMENT_TOO_LARGE,
     ]
     for status in statuses {
         assert status != CALL_NOT_COMPLETED
-        assert status != 113 && status != 119 && status != 120
+        assert status != 109 && status != 113 && status != 119 && status != 120
     }
 }
 
@@ -121,7 +123,8 @@ test "load returns every decode status and byte offset without publishing a hand
     assert_bad(r#"{"format":"bloodyrich","format":^0}"#, 106)?
     assert_bad(r#"{"format":^"other"}"#, 107)?
     assert_bad(r#"{"format":"bloodyrich","version":^-1}"#, 108)?
-    assert_bad(r#"{"format":"bloodyrich","version":^2}"#, 109)?
+    assert_bad(r#"{"format":"bloodyrich","version":^2}"#, 129)?
+    assert_bad(r#"{"format":"bloodyrich","version":^0}"#, 130)?
     assert_bad(blocks(r#"{"id":^""}"#), 110)?
     assert_bad(blocks(r#"{"id":"a","kind":"paragraph"},{"id":^"a"}"#), 111)?
     assert_bad(blocks(r#"{"attrs":^{}}"#), 112)?
@@ -147,12 +150,14 @@ test "an oversized insertion reports the edit limit and preserves the handle" {
     assert free(handle) == OK
 }
 
-test "exported load locates depth and kind errors and keeps the old handle" {
+test "exported load locates version, depth and kind errors and keeps the old handle" {
     let h = open_sample()
     let original = h
     let deep = r#"{"children":["#.repeat(32)
     let close = "]}".repeat(32)
     let cases: Vec<(str, i32)> = [
+        (r#"{"format":"bloodyrich","version":^2}"#, 129),
+        (r#"{"format":"bloodyrich","version":^0}"#, 130),
         (blocks("$deep^{}$close"), 127),
         (blocks(r#"{"label":^"é","kind":"paragraph","id":"x"}"#), 128),
     ]

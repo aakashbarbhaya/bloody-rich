@@ -104,7 +104,8 @@ int main(int argc, char **argv) {
     CHECK(version == 1);
     reject("{\"é\":", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 6);
     reject("\xff", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 0);
-    reject("{\"version\":2,\"format\":\"bloodyrich\"}", BLOODYRICHTEXT_DECODE_UNSUPPORTED_VERSION, 11);
+    reject("{\"version\":2,\"format\":\"bloodyrich\"}", BLOODYRICHTEXT_DECODE_NEWER_VERSION, 11);
+    reject("{\"version\":0,\"format\":\"bloodyrich\"}", BLOODYRICHTEXT_DECODE_OLDER_VERSION, 11);
 
     EXPECT(bloodyrichtext_free(0), BLOODYRICHTEXT_INVALID_HANDLE);
     EXPECT(bloodyrichtext_free(UINT64_MAX), BLOODYRICHTEXT_INVALID_HANDLE);

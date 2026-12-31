@@ -43,7 +43,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
   }
 
   const OK = 1, INVALID_HANDLE = 2, INVALID_UTF8 = 3, INVALID_MARK = 4, SHORT = 5;
-  const MALFORMED = 100, UNSUPPORTED = 109, BAD_BLOCK = 200, INSIDE_SCALAR = 203, UNRECOGNIZED_BLOCK = 206;
+  const MALFORMED = 100, NEWER = 129, OLDER = 130, BAD_BLOCK = 200, INSIDE_SCALAR = 203, UNRECOGNIZED_BLOCK = 206;
   const BOLD = 1, ITALIC = 2;
 
   scratch(16, result => {
@@ -60,7 +60,8 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
     }
     reject(utf8.encode('{"é":'), MALFORMED, 6n);
     reject(Uint8Array.of(0xff), MALFORMED, 0n);
-    reject(utf8.encode('{"version":2,"format":"bloodyrich"}'), UNSUPPORTED, 11n);
+    reject(utf8.encode('{"version":2,"format":"bloodyrich"}'), NEWER, 11n);
+    reject(utf8.encode('{"version":0,"format":"bloodyrich"}'), OLDER, 11n);
 
     equal(api.bloodyrichtext_free(0n), INVALID_HANDLE);
     equal(api.bloodyrichtext_free(0xffff_ffff_ffff_ffffn), INVALID_HANDLE);

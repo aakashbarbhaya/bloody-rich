@@ -6,15 +6,20 @@ priv fn unmark(marked: str) -> (str, u64) fails { NotFound } {
     ("${marked[..at]}${marked[at + 1..]}", at)
 }
 
-// Run the complete rejection corpus through both entry points. Even rare
+// Run the complete rejection corpus through all entry points. Even rare
 // schema failures must preserve a live document and the exact error offset.
 priv fn assert_error(input: [u8], kind: DecodeError.Kind, offset: u64)
     needs { std.r#test.Asserts } fails { InvalidBlockId, EditError } {
+    let copy = input.to_vec()
     let error = DecodeError { kind, offset }
     assert (try checked_decode(input)).err() == .Some(error)
+    assert (try load(input)).err() == .Some(.Decode(error))
+    assert_classification(input, error)
     let original = paragraph("keep")?
     let doc = original.clone()
-    assert (try doc.replace_from_bytes(input)).err() == .Some(error)
+    assert (try doc.replace_from_bytes(input)).err() == .Some(.Decode(error))
+    assert input.eq(copy)
+    assert_valid(doc)
     assert doc == original
     assert encode(doc) == encode(original)
 }
@@ -195,11 +200,11 @@ test "format precedes version and both precede schema errors" {
     assert_schema_error(r#"{"version":2,"format":^false,"blocks":[]}"#, .WrongType)?
     assert_schema_error(r#"{"version":2,"extra":1 ^}"#, .MissingMember)?
     assert_schema_error(r#"{"blocks":false,"format":"bloodyrich"^}"#, .MissingMember)?
-    assert_schema_error(r#"{"format":"bloodyrich","blocks":[{"new":true},0],"extra":1,"version": ^2}"#, .UnsupportedVersion(2))?
+    assert_schema_error(r#"{"format":"bloodyrich","blocks":[{"new":true},0],"extra":1,"version": ^2}"#, .NewerVersion(2))?
     assert_schema_error(r#"{"blocks":false,"format":"bloodyrich","version": ^"1"}"#, .WrongType)?
     assert_schema_error(r#"{"version":1,"version":0,"format":"bloodyrich","format":^1}"#, .DuplicateKey)?
     assert_schema_error(r#"{"format":^"bad","format":"bloodyrich","version":1}"#, .WrongFormat)?
-    assert_schema_error(r#"{"version":^2,"version":1,"format":"bloodyrich"}"#, .UnsupportedVersion(2))?
+    assert_schema_error(r#"{"version":^2,"version":1,"format":"bloodyrich"}"#, .NewerVersion(2))?
     assert_schema_error(r#"{"format":"bloodyrich","version":1,"version":^1,"version":2}"#, .DuplicateKey)?
     assert_schema_error(r#"{"format":"bloodyrich","format":^"bloodyrich","format":"other","version":1}"#, .DuplicateKey)?
     assert_schema_error(r#"{"format":"bloodyrich","extra":1,"version":1,"version":^2,"blocks":[]}"#, .DuplicateKey)?
@@ -227,7 +232,7 @@ test "every envelope error wins over schema errors on either side" {
         (r#""version":1,"format":"bloodyrich","format":^"bloodyrich""#, .DuplicateKey),
         (r#""format":"bloodyrich","version":^"1""#, .WrongType),
         (r#""format":"bloodyrich","version":^1.0"#, .InvalidVersion),
-        (r#""format":"bloodyrich","version":^2"#, .UnsupportedVersion(2)),
+        (r#""format":"bloodyrich","version":^2"#, .NewerVersion(2)),
         (r#""format":"bloodyrich","version":1,"version":^1"#, .DuplicateKey),
     ]
     let incomplete: Vec<str> = [r#""version":1"#, r#""format":"bloodyrich""#]
@@ -277,8 +282,8 @@ test "version accepts only unsigned integer tokens and preserves unsupported val
         assert_schema_error("{\"format\":\"bloodyrich\",\"version\":^$token,\"blocks\":[]}", .InvalidVersion)?
     }
     assert_schema_error(r#"{"format":"bloodyrich","version":^"1","blocks":[]}"#, .WrongType)?
-    assert_schema_error(r#"{"format":"bloodyrich","version":^0,"blocks":[]}"#, .UnsupportedVersion(0))?
-    assert_schema_error(r#"{"format":"bloodyrich","version":^18446744073709551615,"blocks":[]}"#, .UnsupportedVersion(std.u64.MAX))?
+    assert_schema_error(r#"{"format":"bloodyrich","version":^0,"blocks":[]}"#, .OlderVersion(0))?
+    assert_schema_error(r#"{"format":"bloodyrich","version":^18446744073709551615,"blocks":[]}"#, .NewerVersion(std.u64.MAX))?
     assert_schema_error(r#"{"format":"bloodyrich","version":^null,"blocks":[]}"#, .WrongType)?
 }
 

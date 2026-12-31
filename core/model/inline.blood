@@ -36,7 +36,7 @@ pub fn Run.marks(run: Run) -> view Marks { run.marks }
 @derive(Eq)
 pub struct InlineNode {
     priv kind: Name
-    priv label: Option<str>
+    priv label: str = ""
     priv attrs: Attributes
     priv marks: Marks
     priv encoded_len: u64
@@ -45,13 +45,13 @@ pub struct InlineNode {
 pub fn InlineNode.kind(node: InlineNode) -> view Name { node.kind }
 
 pub fn InlineNode.label(node: InlineNode) -> Option<view str> from { node } {
-    if node.label is .Some(label) { return .Some(label) }
-    .None
+    if node.label.is_empty() { return .None }
+    .Some(node.label)
 }
 
 pub fn InlineNode.fallback_label(node: InlineNode) -> view str {
-    if node.label is .Some(label) { return label }
-    node.kind.as_str()
+    if node.label.is_empty() { return node.kind.as_str() }
+    node.label
 }
 
 pub fn InlineNode.opaque_attributes(node: InlineNode) -> [(Name, Value)] { node.attrs.opaque.view_of() }

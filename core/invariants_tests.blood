@@ -8,14 +8,12 @@ priv enum ValueFault { InvalidInteger, DuplicateKey, KeyOrder, WrongDepth, TooDe
 @derive(Eq, Show)
 priv enum Violation {
     InvalidNodeKind(u64, u64)
-    EmptyNodeLabel(u64, u64)
     WrongNodeSize(u64, u64)
     InvalidMark(u64, u64, u64)
     DefinedMark(u64, u64, u64)
     UnsortedMarks(u64, u64, u64)
     WrongMarkSize(u64, u64, u64)
     WrongMarksSize(u64, u64)
-    InlineLanguage(u64, u64, Option<u64>)
     InvalidInlineName(u64, u64, Option<u64>, u64)
     UnsortedInlineAttrs(u64, u64, Option<u64>, u64)
     InvalidInlineValue(u64, u64, Option<u64>, u64, Vec<u64>, ValueFault)
@@ -115,8 +113,8 @@ priv fn measured_depth(value: Value, mut path: Vec<u64>) -> u64 fails { ValueFau
     depth
 }
 
-priv fn check_attrs(attrs: Attributes, block: Option<u64>) fails { Violation } {
-    if attrs.lang is .Some(lang) && !valid_language(lang.value) { fail .InvalidLanguage(block) }
+priv fn check_attrs(attrs: Attributes, language: Option<Language>, block: Option<u64>) fails { Violation } {
+    if language is .Some(lang) && !valid_language(lang.value) { fail .InvalidLanguage(block) }
     for i in 0..attrs.opaque.len() {
         let name = attrs.opaque[i].0.value
         if name == "lang" || block.is_some() && name == "dir" { fail .DefinedName(block, i) }
@@ -135,7 +133,6 @@ priv fn check_attrs(attrs: Attributes, block: Option<u64>) fails { Violation } {
 
 // None identifies a node attribute. Some(k) identifies the kth opaque mark.
 priv fn check_inline_attrs(attrs: Attributes, i: u64, j: u64, k: Option<u64>) fails { Violation } {
-    if attrs.lang.is_some() { fail .InlineLanguage(i, j, k) }
     for a in 0..attrs.opaque.len() {
         let name = attrs.opaque[a].0.value
         if !valid_name(name) { fail .InvalidInlineName(i, j, k, a) }
@@ -165,7 +162,7 @@ priv fn check_marks(marks: Marks, i: u64, j: u64) fails { Violation } {
 }
 
 priv fn check_structure(doc: Document) fails { Violation } {
-    check_attrs(doc.attrs, .None)?
+    check_attrs(doc.attrs, doc.lang, .None)?
     let ids = std.BTreeSet.new<str>()
     let next: u64 = 0
     check_blocks(doc.blocks, mut ids, mut next, 1)?
@@ -181,7 +178,7 @@ priv fn check_blocks(blocks: Vec<Block>, mut ids: std.BTreeSet<str>, mut next: u
         if name == "paragraph" && !block.label.is_empty() { fail .ForbiddenLabel(i) }
         if !valid_id(block.id.value) { fail .InvalidId(i) }
         if !ids.insert(block.id.value.clone()) { fail .DuplicateId(i) }
-        check_attrs(block.attrs, .Some(i))?
+        check_attrs(block.attrs, block.lang, .Some(i))?
         for j in 0..block.content.len() {
             match block.content[j].view() {
                 .Text(run) => {
@@ -193,7 +190,6 @@ priv fn check_blocks(blocks: Vec<Block>, mut ids: std.BTreeSet<str>, mut next: u
                 }
                 .Node(node) => {
                     if !valid_name(node.kind.value) { fail .InvalidNodeKind(i, j) }
-                    if node.label is .Some(label) && label.is_empty() { fail .EmptyNodeLabel(i, j) }
                     check_inline_attrs(node.attrs, i, j, .None)?
                     check_marks(node.marks, i, j)?
                     let writer = std.json.Writer.new()
@@ -378,8 +374,11 @@ test "invariants locate malformed languages and extension names on both owners" 
     let owners: Vec<Option<u64>> = [.None, .Some(1)]
     for owner in owners {
         for tag in ["", "A", "a1", "en-", "-en", "en--us", "en-123456789", "aa${"-abcdefgh".repeat(7)}", "`", "{", "a-/", "a-:"] {
-            let attrs = Attributes { lang: .Some(Language { value: tag.clone() }) }
-            assert (try check_invariants(corrupt_attrs(attrs, owner))).err() == .Some(.InvalidLanguage(owner))
+            let doc = corrupt_attrs(Attributes {}, owner)
+            let bad = Language { value: tag.clone() }
+            if owner is .Some(i) { doc.blocks[i].lang = .Some(move bad) }
+            else { doc.lang = .Some(move bad) }
+            assert (try check_invariants(doc)).err() == .Some(.InvalidLanguage(owner))
         }
         let attrs = Attributes { opaque: [(Name { value: "b.b" }, Value.null())] }
         attrs.opaque.push((Name { value: "c.c" }, Value.null()))
@@ -507,9 +506,6 @@ test "inline invariants locate forged node and mark data and every cached length
     node.kind.value = "X"
     expect_node_fault(doc, node, .InvalidNodeKind(1, 1))
     node = good.clone()
-    node.label = .Some("")
-    expect_node_fault(doc, node, .EmptyNodeLabel(1, 1))
-    node = good.clone()
     node.encoded_len += 1
     expect_node_fault(doc, node, .WrongNodeSize(1, 1))
     node = good.clone()
@@ -530,13 +526,10 @@ test "inline invariants locate forged node and mark data and every cached length
     }
     for mark in [false, true] {
         let owner: Option<u64> = if mark { .Some(1) } else { .None }
-        for fault in ["lang", "bad.", "c", "a", "value"] {
+        for fault in ["bad.", "c", "a", "value"] {
             node = good.clone()
             let attrs = good.attrs.clone()
-            let expected: Violation = if fault == "lang" {
-                attrs.lang = .Some(Language.from_str("en")?)
-                .InlineLanguage(1, 1, owner)
-            } else if fault == "value" {
+            let expected: Violation = if fault == "value" {
                 attrs.opaque[1].1 = Value.list([Value.null()])?
                 attrs.opaque[1].1.encoded_len += 1
                 .InvalidInlineValue(1, 1, owner, 1, [], .WrongSize)

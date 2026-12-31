@@ -4,6 +4,7 @@ namespace bloodyrichtext
 @derive(Eq)
 pub struct Document {
     priv attrs: Attributes = Attributes {}
+    priv lang: Option<Language> = .None
     priv blocks: Vec<Block>
     priv encoded_len: u64
 }
@@ -38,6 +39,7 @@ pub struct Block {
     priv label: str = ""
     priv children: Vec<Block> = []
     priv attrs: Attributes = Attributes {}
+    priv lang: Option<Language> = .None
     priv dir: Option<Direction> = .None
     priv content: Vec<Inline>
     priv encoded_len: u64

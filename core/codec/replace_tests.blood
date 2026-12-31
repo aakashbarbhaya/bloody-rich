@@ -4,18 +4,21 @@ namespace bloodyrichtext
 // entry points silently accept them. Compare the whole error, including offset
 // and the version payload, before inspecting the surviving document.
 priv fn attempt(mut doc: Document, bytes: [u8]) -> bool needs { std.r#test.Asserts } {
+    let copy = bytes.to_vec()
     let before = doc.clone()
     let saved = encode(doc)
     let expected = try checked_decode(bytes)
+    assert_agreement(bytes, expected)
     let result = try doc.replace_from_bytes(bytes)
+    assert bytes.eq(copy)
     match expected {
         .Err(error) => {
-            assert result.err() == .Some(error)
+            assert result.err() == .Some(.Decode(error))
             assert doc == before
             assert encode(doc) == saved
         }
         .Ok(replacement) => {
-            assert result.is_ok()
+            assert result == .Ok(1)
             assert doc == replacement
             assert encode(doc) == encode(replacement)
         }

@@ -1139,9 +1139,9 @@ async function refusals() {
   equal(await text('#view-notice'), 'This document has no paragraphs. Load another document to try edits.');
   await pickSample('Plain text');
   const before = await text('#json');
-  await pickSample('Unsupported version');
-  equal(await text('#call'), 'load(60 bytes) → DECODE_UNSUPPORTED_VERSION');
-  equal(await text('#problem'), 'DECODE_UNSUPPORTED_VERSION at byte 41. The current document is unchanged.');
+  await pickSample('Newer version');
+  equal(await text('#call'), 'load(60 bytes) → DECODE_NEWER_VERSION');
+  equal(await text('#problem'), 'DECODE_NEWER_VERSION at byte 41. The current document is unchanged.');
   equal(await text('#json'), before);
 
   for (const [sample, status, token] of [

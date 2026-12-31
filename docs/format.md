@@ -1,6 +1,6 @@
 # Bloody Rich Text document format, version 1
 
-This format stores the content, formatting and block identities needed to reopen and edit a document across devices. Version 1 is unreleased. Its vocabulary may grow until the first public release. Later changes will follow the compatibility rules to be defined before release.
+This format stores the content, formatting and block identities needed to reopen and edit a document across devices. Version 1 is unreleased. Its vocabulary may grow until the first public release.
 
 ## Envelope
 
@@ -14,6 +14,23 @@ A document is one UTF-8 JSON object. Only `attrs` is optional.
 | `blocks` | An array of blocks in document order. The empty document has zero blocks. |
 
 The reader resolves `format` and `version` before interpreting `blocks` or any other member. This applies even when the envelope fields come last.
+
+## Versions
+
+`FORMAT_VERSION` is the version this reader writes. `OLDEST_READABLE_VERSION` is the earliest version it can open. Both are 1 today. There are no production migrations. A new name in version 1 stays in the document as inert data. A different version can change the structure itself.
+
+`compatibility(bytes)` checks the byte limit, JSON syntax and envelope. It builds no document and makes no claim about the shape of the content. For example, a version 1 envelope with `"blocks":false` is `Current`. A full read still fails.
+
+| Class | Meaning | Action |
+| --- | --- | --- |
+| `Current` | The version is `FORMAT_VERSION` | Read and validate the document directly. |
+| `Migratable(n)` | The version is at least `OLDEST_READABLE_VERSION` and below `FORMAT_VERSION` | Use `load` to convert each version to its successor, then validate the current document. |
+| `TooOld(n)` | The version is below `OLDEST_READABLE_VERSION` | Refuse the load. Keep the original for a reader that supports it. |
+| `TooNew(n)` | The version exceeds `FORMAT_VERSION` | Refuse the load. Ask the user to update the application and never save over the original. |
+
+`decode` accepts exactly `FORMAT_VERSION`. `load` accepts the whole readable range and reports the source version on success. Above the accepted range the reader reports `NewerVersion(n)`, below it `OlderVersion(n)`. Both point to the first byte of the number. These errors replace the retired `UnsupportedVersion`. They take precedence over a second `version` and every shape error, after syntax and `format` have passed. A repeated readable version fails before any migration starts.
+
+A migration never changes its input bytes. Each step writes separate bytes, subject to the same size limit. Its result must be one well-formed JSON value with the next version’s envelope. The final result must pass the full reader. Keep the original bytes until a successful save. A failed replacement preserves the held document.
 
 ## Limits
 
@@ -30,7 +47,7 @@ These limits are part of the format and fixed across devices. Hosts cannot raise
 | Language length | 1–64 bytes | `InvalidLanguage` | `InvalidLanguage` |
 | Language subtag length | 1–8 bytes | `InvalidLanguage` | `InvalidLanguage` |
 | Extension name length | 3–64 bytes | `InvalidName` | `InvalidExtensionName` |
-| Version token | 0–18446744073709551615, only 1 supported | `InvalidVersion` outside the range, `UnsupportedVersion` for other unsigned versions | Encoder always writes 1 |
+| Version token | 0–18446744073709551615, only 1 readable today | `InvalidVersion` for other number spellings or overflow, `OlderVersion` below the readable range, `NewerVersion` above it | Encoder writes `FORMAT_VERSION` |
 | Extension integer | −9007199254740991 through 9007199254740991 | `InvalidNumber` | `InvalidNumber` |
 | Occurrences of a block ID | One per document | `DuplicateId` | `DuplicateId` |
 | Occurrences of an object key | One per object | `DuplicateKey` | `DuplicateKey` for maps, setters replace attributes |
@@ -147,7 +164,7 @@ The reader returns one error with a zero-based byte offset. See the offset table
 
 1. **Size.** More than 16,777,216 input bytes gives `DocumentTooLarge` at offset 16,777,216, the first excess byte. This check precedes even invalid UTF-8.
 2. **Syntax.** Validate the whole input as one RFC 8259 value in UTF-8. Require paired surrogate escapes and at most 128 nested containers, counting the root. Report the first error in reading order. The opening bracket or brace of container 129 gives `JsonTooDeep`, even in an unknown member. A string or key whose only fault is an unpaired surrogate gives `LoneSurrogate`. Anything but whitespace after the root value gives `TrailingContent`, even invalid UTF-8. Every other fault gives `MalformedJson`, including a leading byte order mark. Only this stage reports these four errors. A number or literal that runs straight into another byte that is not whitespace, as in `1x` or a root `1]`, may be reported as `MalformedJson` at its first byte and not as trailing content. That boundary follows the JSON parser and is not part of the format, so treat both as invalid syntax.
-3. **Envelope.** Check the root object, then `format`, then `version`, regardless of their order. Only members of the root object count. For each field, validate its first value, then report a duplicate at its second occurrence, never at a later one. A different format string gives `WrongFormat`. A non-number version gives `WrongType`. A number with a minus sign (including `-0`), fraction or exponent, or above 18446744073709551615, gives `InvalidVersion`. Every other unsigned integer except 1 gives `UnsupportedVersion` carrying that integer, including 0.
+3. **Envelope.** Check the root object, then `format`, then `version`, regardless of their order. Only members of the root object count. For each field, validate its first value, then report a duplicate at its second occurrence, never at a later one. A different format string gives `WrongFormat`. A non-number version gives `WrongType`. A number with a minus sign (including `-0`), fraction or exponent, or above 18446744073709551615, gives `InvalidVersion`. Compare the first unsigned value to the accepted range. Report `NewerVersion(n)` above it or `OlderVersion(n)` below it, including `OlderVersion(0)` today. Only for a readable value does a repeated `version` give `DuplicateKey` at the second value.
 4. **Schema.** Report the first error in reading order. Check members as they come, without resolving `kind` first. An unknown member gives `UnknownMember` at the start of its value without checking that value. A malformed kind gives `InvalidName` at the opening quote. A block at level 33 gives `BlockTooDeep` at its opening brace. Empty `text` gives `EmptyRun` at its opening quote. Check an ID at its value. An invalid string gives `InvalidId` and a repeated ID gives `DuplicateId` at the second occurrence. Empty `attrs`, `content`, `marks`, `label` or `children` gives `EmptyOptional` at the opening brace, bracket or quote.
 
 Within a content element, check each member in reading order, including the contents of `attrs` and `marks`. A non-object element gives `WrongType` at its first byte. At the closing brace, if `text` was present, report `UnexpectedMember` at the first byte of the value of `kind` if present, otherwise `label` if present, otherwise `attrs` if present. Without `text` require `kind`, giving `MissingMember` at the closing brace. Compare neighboring text runs only after the second element is valid. Equal marks give `AdjacentEqualMarks` at the second opening brace.
@@ -180,6 +197,12 @@ An empty document (47 bytes). A leading space counts toward the input limit but 
 
 ```json
 {"format":"bloodyrich","version":1,"blocks":[]}
+```
+
+A refused newer document. Despite the unfamiliar member, the reader reports `NewerVersion(2)` at byte 11. The compatibility probe returns `TooNew(2)`.
+
+```json
+{"version":2,"format":"bloodyrich","future":[]}
 ```
 
 One empty paragraph

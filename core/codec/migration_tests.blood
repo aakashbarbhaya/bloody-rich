@@ -1,0 +1,271 @@
+namespace bloodyrichtext
+
+// Test documents have the canonical prefix and a one-digit version. The
+// runner knows neither convention. Only test steps interpret these bytes.
+priv fn versioned(doc: Document, version: u64) -> str {
+    let text = encode(doc)
+    "${text[..33]}$version${text[34..]}"
+}
+
+priv fn advance(input: [u8], mut out: str) -> Option<DecodeError> {
+    assert out.is_empty()
+    let text = input.to_str() ?? ""
+    let version = text.byte(33).to_u64() - '0'
+    out.push("${text[..33]}${version + 1}${text[34..]}")
+    .None
+}
+
+priv fn add_block(input: [u8], mut out: str) -> Option<DecodeError> {
+    assert out.is_empty()
+    let text = input.to_str() ?? ""
+    let version = text.byte(33).to_u64() - '0'
+    let end = text.len() - 2
+    let comma = if text.byte(end - 1) == '[' { "" } else { "," }
+    out.push("${text[..33]}${version + 1}${text[34..end]}$comma")
+    out.push("{\"id\":\"m$version\",\"kind\":\"paragraph\"}]}")
+    .None
+}
+
+priv fn refuse_step(input: [u8], mut out: str) -> Option<DecodeError> {
+    assert out.is_empty()
+    out.push("partial result")
+    .Some(DecodeError { kind: .InvalidId, offset: 17 })
+}
+
+priv fn forbidden_step(input: [u8], mut out: str) -> Option<DecodeError> {
+    assert false
+    .None
+}
+
+priv fn bad_shape(input: [u8], mut out: str) -> Option<DecodeError> {
+    let text = input.to_str() ?? ""
+    let version = text.byte(33).to_u64() - '0'
+    out.push("${text[..33]}${version + 1},\"bad\":0${text[34..]}")
+    .None
+}
+
+priv fn malformed_step(input: [u8], mut out: str) -> Option<DecodeError> {
+    out.push("{")
+    .None
+}
+
+priv fn unchanged_step(input: [u8], mut out: str) -> Option<DecodeError> {
+    out.push(input.to_str() ?? "")
+    .None
+}
+
+priv fn oversized_step(input: [u8], mut out: str) -> Option<DecodeError> {
+    out.push("!".repeat(input.len() + 512))
+    .None
+}
+
+// Exercise both entry paths with snapshots of the input and a nonempty
+// held document. Even on success the original bytes must survive.
+priv fn assert_chain(input: str, steps: [Step], current: u64, limit: u64, expected: Result<Loaded, LoadError>)
+    needs { std.r#test.Asserts } fails { InvalidBlockId, EditError } {
+    let copy = input.clone()
+    let before = paragraph("retain é")?
+    let doc = before.clone()
+    let saved = encode(doc)
+    let result = try load_with(input, steps, current, limit)
+    assert input == copy
+    if result is .Ok(actual) { assert_valid(actual.document) }
+    assert result == expected
+    let replaced = try replace_with(mut doc, input, steps, current, limit)
+    assert input == copy
+    assert_valid(doc)
+    match expected {
+        .Ok(loaded) => {
+            assert replaced == .Ok(loaded.source_version)
+            assert doc == loaded.document
+            assert encode(doc) == encode(loaded.document)
+        }
+        .Err(error) => {
+            assert replaced == .Err(error)
+            assert doc == before
+            assert encode(doc) == saved
+        }
+    }
+}
+
+test "migration starts at the source version and chains only the remaining steps" {
+    let steps: Vec<Step> = [Step { apply: add_block }, Step { apply: advance }, Step { apply: add_block }]
+    let doc = paragraph("keep")?
+    for version in 1..=6 {
+        let input = versioned(doc, version)
+        let class = classify(input, 2, 5)?
+        if version == 1 || version == 6 {
+            assert class == (if version == 1 { .TooOld(1) } else { .TooNew(6) })
+            let kind: DecodeError.Kind = if version == 1 { .OlderVersion(1) } else { .NewerVersion(6) }
+            assert_chain(input, steps, 5, 512, .Err(.Decode(DecodeError { kind, offset: 33 })))?
+            continue
+        }
+        assert class == (if version == 5 { .Current } else { .Migratable(version) })
+        let document = doc.clone()
+        if version == 2 {
+            document.insert_paragraph(1, BlockId.from_str("m2")?)?
+            assert_valid(document)
+        }
+        if version <= 4 {
+            document.insert_paragraph(document.block_count(), BlockId.from_str("m4")?)?
+            assert_valid(document)
+        }
+        assert_chain(input, steps, 5, 512, .Ok(Loaded { document, source_version: version }))?
+    }
+    let duplicate = r#"{"format":"bloodyrich","version":2,"version":5}"#
+    let error = DecodeError { kind: .DuplicateKey, offset: 45 }
+    assert (try classify(duplicate, 2, 5)) == .Err(error)
+    assert_chain(duplicate, steps, 5, 512, .Err(.Decode(error)))?
+    let never = [Step { apply: forbidden_step }]
+    assert_chain(versioned(doc, 5), never, 5, 512, .Ok(Loaded { document: doc.clone(), source_version: 5 }))?
+    assert_chain(r#"{"format":"bloodyrich","version":5}"#, never, 5, 512,
+        .Err(.Decode(DecodeError { kind: .MissingMember, offset: 34 })))?
+    assert_chain("{", never, 5, 512, .Err(.Decode(DecodeError { kind: .MalformedJson, offset: 1 })))?
+}
+
+test "migration attributes failures to the producing step and stops before the next" {
+    let cases: Vec<(Step, MigrationError.Cause)> = [
+        (Step { apply: refuse_step }, .Input(DecodeError { kind: .InvalidId, offset: 17 })),
+        (Step { apply: malformed_step }, .Result(DecodeError { kind: .MalformedJson, offset: 1 })),
+        (Step { apply: unchanged_step }, .Result(DecodeError { kind: .OlderVersion(3), offset: 33 })),
+        (Step { apply: oversized_step }, .ResultTooLarge),
+        (Step { apply: { _, out =>
+            out.push(r#"{"format":"other","version":4}"#)
+            .None
+        } }, .Result(DecodeError { kind: .WrongFormat, offset: 10 })),
+        (Step { apply: { _, out =>
+            out.push(r#"{"format":"bloodyrich","version":5}"#)
+            .None
+        } }, .Result(DecodeError { kind: .NewerVersion(5), offset: 33 })),
+        (Step { apply: { _, out =>
+            out.push(r#"{"format":"bloodyrich","version":4,"version":4}"#)
+            .None
+        } }, .Result(DecodeError { kind: .DuplicateKey, offset: 45 })),
+    ]
+    for (step, cause) in cases {
+        let error = LoadError.Migration(MigrationError { from: 3, cause })
+        // The same fault as a middle result and as a final result.
+        let steps = [Step { apply: advance }, step, Step { apply: forbidden_step }]
+        assert_chain(versioned(Document.new(), 2), steps, 5, 128, .Err(error))?
+        assert_chain(versioned(Document.new(), 3), [step], 4, 128, .Err(error))?
+    }
+    let input = versioned(Document.new(), 1)
+    let three = [Step { apply: advance }, Step { apply: advance }, Step { apply: refuse_step }]
+    assert_chain(input, three, 4, 128, .Err(.Migration(MigrationError {
+        from: 3, cause: .Input(DecodeError { kind: .InvalidId, offset: 17 })
+    })))?
+    let invalid = [Step { apply: advance }, Step { apply: bad_shape }]
+    assert_chain(input, invalid, 3, 128, .Err(.Migration(MigrationError {
+        from: 2, cause: .Result(DecodeError { kind: .UnknownMember, offset: 41 })
+    })))?
+    // A non-final result needs only the next envelope, even without blocks.
+    let repair = [
+        Step { apply: { _, out =>
+            out.push(r#"{"format":"bloodyrich","version":2}"#)
+            .None
+        } },
+        Step { apply: { input, out =>
+            assert input.eq(r#"{"format":"bloodyrich","version":2}"#)
+            out.push(r#"{"format":"bloodyrich","version":3,"blocks":[]}"#)
+            .None
+        } },
+    ]
+    assert_chain(input, repair, 3, 128, .Ok(Loaded { document: Document.new(), source_version: 1 }))?
+}
+
+priv fn pad_step(input: [u8], mut out: str, size: u64) -> Option<DecodeError> {
+    out.push(r#"{"format":"bloodyrich","version":2,"blocks":[]}"#)
+    out.push(" ".repeat(size - 47))
+    assert out.len() == size
+    .None
+}
+
+test "migration enforces small and real limits on input, intermediate and final bytes" {
+    for limit in [64u64, 16_777_216] {
+        let at = if limit == 64 { Step { apply: { input, out => pad_step(input, mut out, 64) } } }
+            else { Step { apply: { input, out => pad_step(input, mut out, 16_777_216) } } }
+        let over = if limit == 64 { Step { apply: { input, out => pad_step(input, mut out, 65) } } }
+            else { Step { apply: { input, out => pad_step(input, mut out, 16_777_217) } } }
+        let small = with_blocks("")
+        let exact = "$small${" ".repeat(limit - 47)}"
+        let expected = Loaded { document: Document.new(), source_version: 1 }
+        assert_chain(exact, [at], 2, limit, .Ok(expected.clone()))?
+        assert_chain("$exact!", [Step { apply: forbidden_step }], 2, limit,
+            .Err(.Decode(DecodeError { kind: .DocumentTooLarge, offset: limit })))?
+        let error = LoadError.Migration(MigrationError { from: 1, cause: .ResultTooLarge })
+        assert_chain(small, [over], 2, limit, .Err(error))?
+        let finish = Step { apply: { input, out =>
+            assert input.len() == 64 || input.len() == 16_777_216
+            out.push(r#"{"format":"bloodyrich","version":3,"blocks":[]}"#)
+            .None
+        } }
+        assert_chain(small, [at, finish], 3, limit, .Ok(expected))?
+        assert_chain(small, [over, Step { apply: forbidden_step }], 3, limit, .Err(error))?
+    }
+}
+
+@derive(Copy, Show)
+priv enum Action { Keep, Append, Refuse, Malformed, Stale, Invalid, Oversized }
+
+priv fn test_step(action: Action) -> Step {
+    match action {
+        .Keep => Step { apply: advance }
+        .Append => Step { apply: add_block }
+        .Refuse => Step { apply: refuse_step }
+        .Malformed => Step { apply: malformed_step }
+        .Stale => Step { apply: unchanged_step }
+        .Invalid => Step { apply: bad_shape }
+        .Oversized => Step { apply: oversized_step }
+    }
+}
+
+// Predict edits to the model, without calling a step or parsing its output.
+// A bad member survives later appends but only fails the final shape read.
+priv fn predict_chain(move document: Document, actions: [Action], source_version: u64) -> Result<Loaded, LoadError>
+    needs { std.r#test.Asserts } fails { EditError, InvalidBlockId } {
+    let invalid = false
+    for i in source_version - 1..actions.len() {
+        let from = i + 1
+        let failure: Option<MigrationError.Cause> = match actions[i] {
+            .Keep => .None
+            .Append => {
+                let id = BlockId.from_str("m$from")?
+                document.insert_paragraph(document.block_count(), id)?
+                .None
+            }
+            .Invalid => {
+                invalid = true
+                .None
+            }
+            .Refuse => .Some(.Input(DecodeError { kind: .InvalidId, offset: 17 }))
+            .Malformed => .Some(.Result(DecodeError { kind: .MalformedJson, offset: 1 }))
+            .Stale => .Some(.Result(DecodeError { kind: .OlderVersion(from), offset: 33 }))
+            .Oversized => .Some(.ResultTooLarge)
+        }
+        assert_valid(document)
+        if failure is .Some(cause) { return .Err(.Migration(MigrationError { from, cause })) }
+    }
+    if invalid {
+        let cause = MigrationError.Cause.Result(DecodeError { kind: .UnknownMember, offset: 41 })
+        return .Err(.Migration(MigrationError { from: actions.len(), cause }))
+    }
+    .Ok(Loaded { document, source_version })
+}
+
+test "a migration chain yields what its steps describe or changes nothing" (seed: u64, mut t: std.Tape) {
+    let document = draw_prior(mut t)?
+    let count = t.pick(8)
+    let source = 1 + t.pick(count + 1)
+    let input = versioned(document, source)
+    let actions: Vec<Action> = []
+    let steps: Vec<Step> = []
+    let choices: Vec<Action> = [.Keep, .Append, .Refuse, .Malformed, .Stale, .Invalid, .Oversized]
+    for _ in 0..count {
+        let action = choices[t.pick(choices.len())]
+        actions.push(action)
+        steps.push(test_step(action))
+    }
+    let expected = predict_chain(move document, actions, source)?
+    // Seven appends grow by less than 400 bytes. Oversized adds at least 512.
+    assert_chain(input, steps, count + 1, input.len() + 400, expected)?
+}

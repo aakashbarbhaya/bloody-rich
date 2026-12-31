@@ -8,7 +8,7 @@ priv fn assert_reads(doc: Document) needs { std.r#test.Asserts } {
     let saved = bloodyrichtext.encode(doc)
     assert Document.block_count(doc) == doc.blocks.len()
     assert Document.blocks(doc).len() == doc.blocks.len()
-    assert_language(Document.language(doc), doc.attrs.lang)
+    assert_language(Document.language(doc), doc.lang)
     assert Document.opaque_attributes(doc).len() == doc.attrs.opaque.len()
     for (name, value) in Document.opaque_attributes(doc) {
         assert Name.as_str(name) == name.value
@@ -47,7 +47,7 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], top: bool, mut lines:
             assert Block.fallback_label(block) == block.kind.name.value
         }
         assert Block.direction(block) == block.dir
-        assert_language(Block.language(block), block.attrs.lang)
+        assert_language(Block.language(block), block.lang)
         assert Block.opaque_attributes(block).len() == block.attrs.opaque.len()
         for (name, value) in Block.opaque_attributes(block) {
             assert Name.as_str(name) == name.value
@@ -68,9 +68,9 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], top: bool, mut lines:
                 }
                 .Node(node) => {
                     assert InlineNode.kind(node) == node.kind
-                    if node.label is .Some(label) {
-                        assert InlineNode.label(node) is .Some(actual) && actual == label
-                        assert InlineNode.fallback_label(node) == label
+                    if !node.label.is_empty() {
+                        assert InlineNode.label(node) is .Some(actual) && actual == node.label
+                        assert InlineNode.fallback_label(node) == node.label
                     } else {
                         assert InlineNode.label(node).is_none()
                         assert InlineNode.fallback_label(node) == node.kind.value
@@ -162,6 +162,12 @@ test "every public read preserves all document fields and canonical bytes" {
     let input = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en","x.a":{"key":[true,null,1,"é"]}},"blocks":[{"id":"a","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar","x.b":[{"":false}]},"content":[{"text":"مرحبا","marks":["bold","italic"]},{"text":"!"}]},{"id":"b","kind":"paragraph"}]}"#
     let doc = checked_decode(input)?
     assert encode(doc) == input
+    let copy = input.clone()
+    assert bloodyrichtext.compatibility(input)? == .Current
+    let loaded = bloodyrichtext.load(input)?
+    assert_valid(loaded.document)
+    assert loaded.source_version == 1 && loaded.document == doc
+    assert input == copy
     assert_reads(doc)
 }
 

@@ -1,0 +1,136 @@
+namespace bloodyrichtext
+
+@budget(max_heap_allocs: 0)
+priv fn probe_version(bytes: [u8]) -> Compatibility fails { DecodeError } {
+    compatibility(bytes)?
+}
+
+// WrongType, MissingMember and DuplicateKey can be envelope or shape faults.
+// Use the independent indexed parser to tell which one the probe should see.
+priv fn current_envelope(bytes: [u8]) -> bool {
+    let doc = std.json.Doc.parse_bytes(bytes) catch { std.json.Bad { .. } => return false }
+    let root = doc.root()
+    let fields = root.fields()
+    let format = false
+    let version = false
+    while fields.next(root) is .Some(field) {
+        if field.key_eq("format") {
+            if format || field.value.as_str() != .Some("bloodyrich") { return false }
+            format = true
+        }
+        if field.key_eq("version") {
+            if version || field.value.as_u64() != .Some(1) { return false }
+            version = true
+        }
+    }
+    format && version
+}
+
+priv fn assert_classification(bytes: [u8], error: DecodeError) needs { std.r#test.Asserts } {
+    // Blood 0.0.26 formats the depth ceiling into a heap string on this
+    // parser error alone (std.json_bad_depth_at). Check the full diagnostic.
+    if error.kind is .JsonTooDeep {
+        assert (try compatibility(bytes)) == .Err(error)
+        return
+    }
+    let result = try probe_version(bytes)
+    match error.kind {
+        .NewerVersion(n) => assert result == .Ok(.TooNew(n))
+        .OlderVersion(n) => assert result == .Ok(.TooOld(n))
+        .MalformedJson | .LoneSurrogate | .TrailingContent | .DocumentTooLarge
+        | .WrongFormat | .InvalidVersion => assert result == .Err(error)
+        .WrongType | .MissingMember | .DuplicateKey => {
+            if current_envelope(bytes) { assert result == .Ok(.Current) }
+            else { assert result == .Err(error) }
+        }
+        _ => assert result == .Ok(.Current)
+    }
+}
+
+priv fn assert_agreement(bytes: [u8], decoded: Result<Document, DecodeError>) needs { std.r#test.Asserts } {
+    let copy = bytes.to_vec()
+    let result = try load(bytes)
+    match decoded {
+        .Err(error) => {
+            assert result.err() == .Some(.Decode(error))
+            assert_classification(bytes, error)
+        }
+        .Ok(doc) => {
+            assert (try probe_version(bytes)) == .Ok(.Current)
+            assert result is .Ok(loaded) && loaded.source_version == 1 && loaded.document == doc
+            if result is .Ok(loaded) { assert_valid(loaded.document) }
+        }
+    }
+    assert bytes.eq(copy)
+}
+
+test "version bounds match the production steps and canonical encoding" {
+    assert FORMAT_VERSION == 1
+    assert OLDEST_READABLE_VERSION == 1
+    assert OLDEST_READABLE_VERSION == FORMAT_VERSION - migrations().len()
+    assert encode(Document.new()) == r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
+    assert empty_document_bytes() == 47
+}
+
+test "version 1 keeps unfamiliar names while a different version refuses the same content" {
+    let input = r#"{"format":"bloodyrich","version":1,"attrs":{"future":true},"blocks":[{"id":"q","kind":"poll","attrs":{"app.votes":42},"content":[{"kind":"app.user","attrs":{"lang":0},"marks":["app.pin",{"kind":"link","attrs":{"href":"é"}}]}]}]}"#
+    let loaded = load(input)?
+    assert_valid(loaded.document)
+    assert loaded.source_version == 1
+    assert encode(loaded.document) == input
+    assert probe_version(input)? == .Current
+    assert_error(input.replace("version\":1", "version\":2"), .NewerVersion(2), 33)?
+    assert_error(input.replace("version\":1", "version\":0"), .OlderVersion(0), 33)?
+}
+
+test "version classification stops at the envelope within a zero allocation budget" {
+    let faults: Vec<(str, DecodeError.Kind)> = [
+        ("  ^[]", .WrongType),
+        (r#"{"version":2^}"#, .MissingMember),
+        (r#"{"format":"bloodyrich"^}"#, .MissingMember),
+        (r#"{"version":0,"format":^[]}"#, .WrongType),
+        (r#"{"version":2,"format":^"other","format":1}"#, .WrongFormat),
+        (r#"{"version":0,"format":"bloodyrich","format":^0}"#, .DuplicateKey),
+        (r#"{"version":^null,"format":"bloodyrich","version":1}"#, .WrongType),
+        (r#"{"version":1,"format":"bloodyrich","ver\u0073ion":^0,"version":2}"#, .DuplicateKey),
+        (r#"{"format":"bloodyrich","version":1,"version":^null,"blocks":false}"#, .DuplicateKey),
+        (r#"{"format":"bloodyrich","version":2,"x":^tru}"#, .MalformedJson),
+    ]
+    for (marked, kind) in faults {
+        let (input, offset) = unmark(marked)?
+        assert_error(input, kind, offset)?
+        assert (try probe_version(input)) == .Err(DecodeError { kind, offset })
+    }
+    for token in ["-0", "-1", "1.0", "1e0", "18446744073709551616"] {
+        assert_schema_error("{\"version\":^$token,\"blocks\":false,\"format\":\"bloodyrich\"}", .InvalidVersion)?
+    }
+    let versions: Vec<(str, DecodeError.Kind)> = [
+        ("0", .OlderVersion(0)), ("2", .NewerVersion(2)), ("18446744073709551615", .NewerVersion(std.u64.MAX)),
+    ]
+    for (token, kind) in versions {
+        let fields = "\"version\": ^$token,\"version\":1"
+        let rest = r#""extra":"é","blocks":false,"format":"bloodyrich""#
+        assert_schema_error("{$fields,$rest}", kind)?
+        assert_schema_error("{$rest,$fields}", kind)?
+    }
+    let bad_shapes = [
+        r#"{"format":"bloodyrich","version":1}"#,
+        r#"{"blocks":false,"version":1,"format":"bloodyrich"}"#,
+        r#"{"blocks":[],"version":1,"blocks":[],"format":"bloodyrich"}"#,
+        r#"{"very-long-unknown-key-of-more-than-23-bytes":"value also longer than 23 bytes","vers\u0069on":1,"format":"bloodyrich"}"#,
+    ]
+    for input in bad_shapes {
+        assert probe_version(input)? == .Current
+        assert (try checked_decode(input)).is_err()
+    }
+}
+
+test "public load and compatibility count the caller's bytes at the real document limit" {
+    let bytes = with_blocks("")
+    bytes.push(" ".repeat(16_777_216 - 47))
+    let doc = paragraph("held")?
+    assert attempt(mut doc, bytes)
+    assert doc == Document.new()
+    bytes.push("x")
+    assert_error(bytes, .DocumentTooLarge, 16_777_216)?
+}

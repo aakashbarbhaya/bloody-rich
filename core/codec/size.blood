@@ -4,7 +4,7 @@ namespace bloodyrichtext
 pub const MAX_DOCUMENT_BYTES: u64 = 16_777_216
 
 priv fn empty_document_bytes() -> u64 {
-    r#"{"format":"bloodyrich","version":1,"blocks":[]}"#.len()
+    r#"{"format":"bloodyrich","version":,"blocks":[]}"#.len() + std.text.decimal_len(FORMAT_VERSION)
 }
 
 priv fn block_bytes(id: BlockId, kind: Block.Kind) -> u64 {
@@ -31,9 +31,9 @@ priv fn attribute_bytes(field: u64, others: bool) -> u64 {
     if field == 0 { 0 } else if others { field + 1 } else { r#","attrs":{}"#.len() + field }
 }
 
-priv fn attributes_bytes(attrs: Attributes, dir: Option<Direction>) -> u64 {
+priv fn attributes_bytes(attrs: Attributes, lang: Option<Language>, dir: Option<Direction>) -> u64 {
     let size = attribute_bytes(direction_bytes(dir), false)
-    size += attribute_bytes(language_bytes(attrs.lang), size > 0)
+    size += attribute_bytes(language_bytes(lang), size > 0)
     for (name, value) in attrs.opaque {
         size += attribute_bytes(opaque_bytes(name, value), size > 0)
     }
@@ -53,7 +53,7 @@ priv fn label_bytes(label: str) -> u64 {
 
 priv fn opaque_mark_bytes(name: Name, attrs: Attributes) -> u64 {
     if attrs.opaque.is_empty() { return name.value.len() + 2 }
-    r#"{"kind":""}"#.len() + name.value.len() + attributes_bytes(attrs, .None)
+    r#"{"kind":""}"#.len() + name.value.len() + attributes_bytes(attrs, .None, .None)
 }
 
 // The editable bits can differ from the stored ones during size preflight.

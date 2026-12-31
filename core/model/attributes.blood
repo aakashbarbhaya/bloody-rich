@@ -85,18 +85,17 @@ pub fn ExtensionName.as_str(name: ExtensionName) -> view str { name.name.as_str(
 
 @derive(Eq)
 priv struct Attributes {
-    lang: Option<Language> = .None
     opaque: Vec<(Name, Value)> = []
 }
 
-pub fn Document.language(doc: Document) -> Option<view Language> from { doc } { language_of(doc.attrs) }
+pub fn Document.language(doc: Document) -> Option<view Language> from { doc } { language_of(doc.lang) }
 
 /// The explicit override. None inherits the document language.
-pub fn Block.language(block: Block) -> Option<view Language> from { block } { language_of(block.attrs) }
+pub fn Block.language(block: Block) -> Option<view Language> from { block } { language_of(block.lang) }
 
 // Lend the tag, not the option that stores it, so callers can pass it on.
-priv fn language_of(attrs: Attributes) -> Option<view Language> from { attrs } {
-    match attrs.lang {
+priv fn language_of(tag: Option<Language>) -> Option<view Language> from { tag } {
+    match tag {
         .Some(lang) => .Some(lang)
         .None => .None
     }
@@ -153,7 +152,7 @@ pub fn Document.set_block_extension(mut doc: Document, index: u64, name: Extensi
 priv fn set_direction_with_limit(mut doc: Document, index: u64, dir: Option<Direction>, limit: u64) fails { EditError } {
     require_editable(doc, index)?
     let block = doc.blocks[index]
-    let others = block.attrs.lang.is_some() || !block.attrs.opaque.is_empty()
+    let others = block.lang.is_some() || !block.attrs.opaque.is_empty()
     let old = attribute_bytes(direction_bytes(block.dir), others)
     resize(mut doc, .Some(index), old, attribute_bytes(direction_bytes(dir), others), limit)?
     doc.blocks[index].dir = dir
@@ -167,6 +166,12 @@ priv fn owner_attrs(doc: Document, owner: Option<u64>) -> view Attributes from {
     doc.attrs
 }
 
+// owner_attrs has already checked the index and block kind.
+priv fn owner_language(doc: Document, owner: Option<u64>) -> view Option<Language> from { doc } {
+    if owner is .Some(i) { return doc.blocks[i].lang }
+    doc.lang
+}
+
 priv fn has_direction(doc: Document, owner: Option<u64>) -> bool {
     owner is .Some(i) && doc.blocks[i].dir.is_some()
 }
@@ -174,17 +179,17 @@ priv fn has_direction(doc: Document, owner: Option<u64>) -> bool {
 priv fn set_language_with_limit(mut doc: Document, owner: Option<u64>, move lang: Option<Language>, limit: u64) fails { EditError } {
     let attrs = owner_attrs(doc, owner)?
     let others = has_direction(doc, owner) || !attrs.opaque.is_empty()
-    let old = attribute_bytes(language_bytes(attrs.lang), others)
+    let old = attribute_bytes(language_bytes(owner_language(doc, owner)), others)
     resize(mut doc, owner, old, attribute_bytes(language_bytes(lang), others), limit)?
-    if owner is .Some(i) { doc.blocks[i].attrs.lang = move lang }
-    else { doc.attrs.lang = move lang }
+    if owner is .Some(i) { doc.blocks[i].lang = move lang }
+    else { doc.lang = move lang }
 }
 
 priv fn set_extension_with_limit(mut doc: Document, owner: Option<u64>, name: ExtensionName, move value: Option<Value>, limit: u64) fails { EditError } {
     let attrs = owner_attrs(doc, owner)?
     let i = opaque_index(attrs, name.as_name())
     let found = i < attrs.opaque.len() && attrs.opaque[i].0 == name.as_name()
-    let others = has_direction(doc, owner) || attrs.lang.is_some() || attrs.opaque.len() > (if found { 1 } else { 0 })
+    let others = has_direction(doc, owner) || owner_language(doc, owner).is_some() || attrs.opaque.len() > (if found { 1 } else { 0 })
     let old = if found { attribute_bytes(opaque_bytes(name.as_name(), attrs.opaque[i].1), others) } else { 0 }
     let next = if value is .Some(item) { attribute_bytes(opaque_bytes(name.as_name(), item), others) } else { 0 }
     resize(mut doc, owner, old, next, limit)?

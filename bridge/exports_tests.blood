@@ -62,6 +62,15 @@ priv fn assert_saved(h: u64, expected: str) needs { std.r#test.Asserts } {
     assert out == std.bytes.of_str(expected)
 }
 
+test "exports distinguish newer and older versions before reading the shape" {
+    let h: u64 = 0
+    let offset: u64 = 99
+    assert load_json(r#"{"version":2,"format":"bloodyrich"}"#, mut h, mut offset) == 129
+    assert h == 0 && offset == 11
+    assert load_json(r#"{"format":"bloodyrich","version":0,"blocks":false}"#, mut h, mut offset) == 130
+    assert h == 0 && offset == 33
+}
+
 test "exports validate even empty edits and reject errors atomically" {
     let h = open_sample()
     assert insert_text(h, 0, 2, "") == OK

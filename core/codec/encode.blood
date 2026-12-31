@@ -1,13 +1,13 @@
 namespace bloodyrichtext
 
-/// Write canonical version 1 JSON. Preserve block and content order, omit empty
+/// Write canonical JSON at FORMAT_VERSION. Preserve block and content order, omit empty
 /// optional members and emit attribute and mark names in ascending byte order.
 pub fn encode(doc: Document) -> str {
     let writer = std.json.Writer.new()
     writer.begin_object()
     writer.field_str("format", "bloodyrich")
-    writer.field_u64("version", 1)
-    write_attrs(mut writer, doc.attrs, .None)
+    writer.field_u64("version", FORMAT_VERSION)
+    write_attrs(mut writer, doc.attrs, doc.lang, .None)
     writer.key("blocks")
     writer.begin_array()
     for block in doc.blocks() { write_block(mut writer, block) }
@@ -21,7 +21,7 @@ priv fn write_block(mut writer: std.json.Writer, block: Block) {
     writer.field_str("id", block.id().as_str())
     writer.field_str("kind", block.kind().name().as_str())
     if block.label() is .Some(label) { writer.field_str("label", label) }
-    write_attrs(mut writer, block.attrs, block.direction())
+    write_attrs(mut writer, block.attrs, block.lang, block.direction())
     if !block.content().is_empty() {
         writer.key("content")
         writer.begin_array()
@@ -47,7 +47,7 @@ priv fn write_inline(mut writer: std.json.Writer, item: Inline) {
         .Node(node) => {
             writer.field_str("kind", node.kind().as_str())
             if node.label() is .Some(label) { writer.field_str("label", label) }
-            write_attrs(mut writer, node.attrs, .None)
+            write_attrs(mut writer, node.attrs, .None, .None)
             write_marks(mut writer, node.marks())
         }
     }
@@ -82,14 +82,14 @@ priv fn write_opaque_mark(mut writer: std.json.Writer, mark: OpaqueMark) {
     } else {
         writer.begin_object()
         writer.field_str("kind", mark.name.value)
-        write_attrs(mut writer, mark.attrs, .None)
+        write_attrs(mut writer, mark.attrs, .None, .None)
         writer.end_object()
     }
 }
 
 // Merge the two core names into the sorted opaque attributes without copying values.
-priv fn write_attrs(mut writer: std.json.Writer, attrs: Attributes, dir: Option<Direction>) {
-    if dir.is_none() && attrs.lang.is_none() && attrs.opaque.is_empty() { return }
+priv fn write_attrs(mut writer: std.json.Writer, attrs: Attributes, language: Option<Language>, dir: Option<Direction>) {
+    if dir.is_none() && language.is_none() && attrs.opaque.is_empty() { return }
     writer.key("attrs")
     writer.begin_object()
     let i: u64 = 0
@@ -100,7 +100,7 @@ priv fn write_attrs(mut writer: std.json.Writer, attrs: Attributes, dir: Option<
         }
         writer.field_str("dir", match direction { .Ltr => "ltr", .Rtl => "rtl" })
     }
-    if attrs.lang is .Some(lang) {
+    if language is .Some(lang) {
         while i < attrs.opaque.len() && attrs.opaque[i].0.as_str() < "lang" {
             write_opaque(mut writer, attrs.opaque[i])
             i += 1

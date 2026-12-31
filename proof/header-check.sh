@@ -54,10 +54,10 @@ refuse 'priv const OK: i32 = 1' "$guard_open" "$guard_close" "$guard_close"
 
 # Check the real table as well, including any newly added declarations.
 header "$(cat bridge/status.blood)" "$guard_open" "$guard_close" > "$out/combined.h"
-for pair in 'DECODE_BLOCK_TOO_DEEP 127' 'DECODE_UNEXPECTED_MEMBER 128' 'EDIT_UNRECOGNIZED_BLOCK 206'; do
+for pair in 'DECODE_BLOCK_TOO_DEEP 127' 'DECODE_UNEXPECTED_MEMBER 128' 'DECODE_NEWER_VERSION 129' 'DECODE_OLDER_VERSION 130' 'EDIT_UNRECOGNIZED_BLOCK 206'; do
     grep -Fxq "#define BLOODYRICHTEXT_$pair" "$out/combined.h"
 done
-if grep -E '^#define BLOODYRICHTEXT_([^ ]+ (113|119|120)$|DECODE_UNKNOWN_(BLOCK|ATTRIBUTE|MARK) )' "$out/combined.h"; then
+if grep -E '^#define BLOODYRICHTEXT_([^ ]+ (109|113|119|120)$|DECODE_UNSUPPORTED_VERSION |DECODE_UNKNOWN_(BLOCK|ATTRIBUTE|MARK) )' "$out/combined.h"; then
     echo 'Retired status in generated header' >&2
     exit 1
 fi

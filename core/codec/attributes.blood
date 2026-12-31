@@ -3,31 +3,36 @@ namespace bloodyrichtext
 @derive(Copy)
 priv enum AttrOwner { Document, Block, Inline }
 
-priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes) -> Option<Direction> fails { DecodeError, std.json.Bad } {
+priv struct CoreAttrs {
+    lang: Option<Language> = .None
+    dir: Option<Direction> = .None
+}
+
+priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes) -> CoreAttrs fails { DecodeError, std.json.Bad } {
     let start = p.offset()
     expect_kind(p, .Object)?
     p.enter_object()?
-    let dir: Option<Direction> = .None
+    let core = CoreAttrs {}
     let names = std.BTreeSet.new<Name>()
     while p.next_field_key()? is .Some(raw) {
         let offset = p.offset()
         let key = std.json.key_str(raw)?
         if key == "lang" && !(owner is .Inline) {
-            if attrs.lang.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            if core.lang.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
             expect_kind(p, .Str)?
             let text = p.read_str()?
             let lang = Language.from_str(text) catch {
                 InvalidLanguage {} => fail DecodeError { kind: .InvalidLanguage, offset }
             }
-            attrs.lang = .Some(lang)
+            core.lang = .Some(lang)
         } else if key == "dir" && owner is .Block {
-            if dir.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            if core.dir.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
             expect_kind(p, .Str)?
             let text = p.read_str_raw()?
             if std.json.key_eq(text, "ltr") {
-                dir = .Some(.Ltr)
+                core.dir = .Some(.Ltr)
             } else if std.json.key_eq(text, "rtl") {
-                dir = .Some(.Rtl)
+                core.dir = .Some(.Rtl)
             } else {
                 fail DecodeError { kind: .InvalidDirection, offset }
             }
@@ -39,11 +44,11 @@ priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes
             attrs.opaque.push((name, read_value(mut p, 0)?))
         }
     }
-    if dir.is_none() && attrs.lang.is_none() && attrs.opaque.is_empty() {
+    if core.dir.is_none() && core.lang.is_none() && attrs.opaque.is_empty() {
         fail DecodeError { kind: .EmptyOptional, offset: start }
     }
     attrs.opaque.sort_unstable_by { a, b => a.0.cmp(b.0) }
-    dir
+    core
 }
 
 priv fn read_number(mut p: std.json.Pull) -> Value fails { DecodeError, std.json.Bad } {

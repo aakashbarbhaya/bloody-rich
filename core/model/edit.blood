@@ -247,7 +247,7 @@ priv struct Boundaries {
 
 priv fn count_run(mut result: Boundaries, block: Block, i: u64, marks: Marks, core: CoreMarks) {
     if result.previous is .Some((j, bits)) && bits == core
-        && block.content[j].view() is .Text(last) && last.marks.opaque == marks.opaque { return }
+        && (j == i || block.content[j].view() is .Text(last) && last.marks.opaque == marks.opaque) { return }
     result.added += run_bytes(marks, core, result.added == 0)
     result.previous = .Some((i, core))
 }

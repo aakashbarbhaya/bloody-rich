@@ -20,7 +20,7 @@ priv fn read_inline(mut p: std.json.Pull) -> Inline fails { DecodeError, std.jso
     p.enter_object()?
     let text: Option<str> = .None
     let kind: Option<Name> = .None
-    let label: Option<str> = .None
+    let label = ""
     let attrs = Attributes {}
     let marks: Option<Marks> = .None
     // Member values inside an object always start beyond byte zero.
@@ -42,7 +42,7 @@ priv fn read_inline(mut p: std.json.Pull) -> Inline fails { DecodeError, std.jso
         } else if std.json.key_eq(key, "label") {
             if label_at != 0 { fail DecodeError { kind: .DuplicateKey, offset } }
             label_at = offset
-            label = .Some(read_label(mut p)?)
+            label = read_label(mut p)?
         } else if std.json.key_eq(key, "attrs") {
             if attrs_at != 0 { fail DecodeError { kind: .DuplicateKey, offset } }
             attrs_at = offset
@@ -63,8 +63,8 @@ priv fn read_inline(mut p: std.json.Pull) -> Inline fails { DecodeError, std.jso
     }
     let .Some(name) = move kind else { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
     let encoded_len = r#"{"kind":""}"#.len() + name.value.len()
-        + attributes_bytes(attrs, .None) + marks_bytes(marks, marks.core)
-    if label is .Some(value) { encoded_len += label_bytes(value) }
+        + attributes_bytes(attrs, .None, .None) + marks_bytes(marks, marks.core)
+        + label_bytes(label)
     Inline { data: .Node(InlineNode { kind: name, label, attrs, marks, encoded_len }) }
 }
 

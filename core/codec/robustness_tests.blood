@@ -11,7 +11,9 @@ priv fn is_json(bytes: [u8], surrogates: std.json.Surrogates) -> bool {
 
 priv fn check_input(bytes: [u8]) needs { std.r#test.Asserts } {
     let well_formed = is_json(bytes, .Reject)
-    match try checked_decode(bytes) {
+    let decoded = try checked_decode(bytes)
+    assert_agreement(bytes, decoded)
+    match decoded {
         .Err(error) => {
             assert error.offset <= bytes.len()
             assert is_syntax_error(error.kind) == !well_formed
@@ -429,7 +431,7 @@ priv fn put_version(mut t: std.Tape, mut d: Draft) {
         }
         2 => {
             let value = [0u64, 2, 99, std.u64.MAX][t.pick(4)]
-            note_root_error(mut d, "version", .UnsupportedVersion(value))
+            note_root_error(mut d, "version", if value == 0 { .OlderVersion(0) } else { .NewerVersion(value) })
             put_token(mut t, mut d, "$value")
         }
         _ => put_token(mut t, mut d, "1")
@@ -496,7 +498,7 @@ test "schema errors are reported exactly and only for well-formed JSON" (seed: u
 // Compare the complete result at the boundary and one byte short, including
 // inputs whose compact form would fit but whose presentation is too long.
 priv fn check_load_limit(bytes: [u8], limit: u64) needs { std.r#test.Asserts } {
-    let result = try decode_with_limit(bytes, limit)
+    let result = try decode_with_limit(bytes, 1, limit)
     if bytes.len() > limit {
         assert result.err() == .Some(DecodeError { kind: .DocumentTooLarge, offset: limit })
     } else {
@@ -504,6 +506,7 @@ priv fn check_load_limit(bytes: [u8], limit: u64) needs { std.r#test.Asserts } {
             .Err(error) => assert result.err() == .Some(error)
             .Ok(doc) => {
                 assert result is .Ok(actual) && actual == doc
+                if result is .Ok(actual) { assert_valid(actual) }
                 assert encode(doc).len() <= bytes.len()
             }
         }

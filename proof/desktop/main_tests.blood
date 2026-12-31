@@ -74,6 +74,10 @@ test "every failure exits 1 and leaves the output alone" {
     assert_refused(["missing.json", "out.json"], valid, "Cannot read input")?
     assert_refused(["in.json", "out.json"], "{\"format\":", "Cannot decode input at byte 10")?
     assert_refused(["in.json", "out.json"], future, "Cannot decode input at byte 33")?
+    let old = r#"{"version":0,"format":"bloodyrich","blocks":[]}"#
+    assert_refused(["in.json", "out.json"], old, "Cannot decode input at byte 11")?
+    assert (try bloodyrichtext.decode(future)).err() == .Some(bloodyrichtext.DecodeError { kind: .NewerVersion(2), offset: 33 })
+    assert (try bloodyrichtext.decode(old)).err() == .Some(bloodyrichtext.DecodeError { kind: .OlderVersion(0), offset: 11 })
     assert_refused(["in.json", "out.json"], short, "Cannot apply fixture edits")?
     assert_refused(["in.json", "out.json"], partial, "Cannot apply fixture edits")?
     assert_refused(["in.json", "out.json"], missing, "Expected a node boundary refusal")?
@@ -94,9 +98,34 @@ priv fn first_label(block: bloodyrichtext.Block) -> view str from { block } {
     }
 }
 
+priv fn node_label(node: bloodyrichtext.InlineNode) -> Option<view str> from { node } { node.label() }
+
+priv fn node_attribute(node: bloodyrichtext.InlineNode, name: bloodyrichtext.Name) -> Option<view bloodyrichtext.Value> from { node } {
+    node.opaque_attribute(name)
+}
+
+priv fn node_marks(node: bloodyrichtext.InlineNode) -> view bloodyrichtext.Marks { node.marks() }
+
+priv fn run_marks(run: bloodyrichtext.Run) -> view bloodyrichtext.Marks { run.marks() }
+
+priv fn mark_attribute(mark: bloodyrichtext.OpaqueMark, name: bloodyrichtext.Name) -> Option<view bloodyrichtext.Value> from { mark } {
+    mark.attribute(name)
+}
+
 test "inline views lend across the package boundary" {
-    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"text"}]},{"id":"b","kind":"paragraph","content":[{"kind":"x","label":"node"}]}]}"#
+    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"text","marks":["bold"]}]},{"id":"b","kind":"paragraph","content":[{"kind":"x","label":"node","attrs":{"a":true},"marks":[{"kind":"link","attrs":{"a":false}}]}]}]}"#
     let doc = bloodyrichtext.decode(input)?
     assert first_label(doc.blocks()[0]) == "text"
     assert first_label(doc.blocks()[1]) == "node"
+    let .Text(run) = doc.blocks()[0].content()[0].view() else { fail NotFound {} }
+    let .Node(node) = doc.blocks()[1].content()[0].view() else { fail NotFound {} }
+    let key = bloodyrichtext.Name.from_str("a")?
+    assert run_marks(run).contains(.Bold)
+    assert node_label(node) is .Some(label) && label == "node"
+    assert node_attribute(node, key) is .Some(value) && value.view() is .Bool(true)
+    let marks = node_marks(node).opaque()
+    assert mark_attribute(marks[0], key) is .Some(value) && value.view() is .Bool(false)
+    let loaded = bloodyrichtext.load(input)?
+    let moved = move loaded.document
+    assert loaded.source_version == 1 && moved == doc
 }

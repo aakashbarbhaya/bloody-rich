@@ -53,7 +53,7 @@ Each call returns an `int32_t` status. All pointers belong to the caller and are
 
 Handles, block indices and positions use `uint64_t`. Block indices are zero-based and address top-level blocks only. The core refuses edits inside an unrecognized block before validating offsets or ranges. Positions are UTF-8 byte offsets on scalar boundaries within that block. Count each inline node as the three UTF-8 bytes of U+FFFC, regardless of the label length. A position inside one gives status 203. Mark IDs use `uint32_t`, with `BLOODYRICHTEXT_MARK_BOLD` = 1 and `BLOODYRICHTEXT_MARK_ITALIC` = 2. Input pairs are `const uint8_t *` and `size_t`. The output pair is `uint8_t *` and `size_t`.
 
-Check the handle first, then text encoding or mark ID, then [core edit rules](../core/model/edit.blood). Failed edits leave the document unchanged. Load follows [decoder precedence](format.md#error-precedence), including malformed JSON for invalid UTF-8 within a string and trailing content for junk after a complete value. The [decoder](../core/codec/decode.blood) specifies offsets. An unsupported version returns its status and offset only.
+Check the handle first, then text encoding or mark ID, then [core edit rules](../core/model/edit.blood). Failed edits leave the document unchanged. Load follows [decoder precedence](format.md#error-precedence), including malformed JSON for invalid UTF-8 within a string and trailing content for junk after a complete value. The [decoder](../core/codec/decode.blood) specifies offsets. The proof bridge calls strict `decode`. A newer version returns 129 and an older one returns 130, each with the offset of the first digit. Neither publishes a handle. Keep the original bytes and offer an application update for a newer document.
 
 Query the length, allocate that many bytes and call save without editing between calls. Each call encodes the current document independently. After status 5, query again. There is no retained snapshot or buffer to release.
 
@@ -98,7 +98,6 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 106 | `DECODE_DUPLICATE_KEY` | `DuplicateKey` |
 | 107 | `DECODE_WRONG_FORMAT` | `WrongFormat` |
 | 108 | `DECODE_INVALID_VERSION` | `InvalidVersion` |
-| 109 | `DECODE_UNSUPPORTED_VERSION` | `UnsupportedVersion` |
 | 110 | `DECODE_INVALID_ID` | `InvalidId` |
 | 111 | `DECODE_DUPLICATE_ID` | `DuplicateId` |
 | 112 | `DECODE_EMPTY_OPTIONAL` | `EmptyOptional` |
@@ -115,6 +114,8 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 126 | `DECODE_JSON_TOO_DEEP` | `JsonTooDeep` |
 | 127 | `DECODE_BLOCK_TOO_DEEP` | `BlockTooDeep` |
 | 128 | `DECODE_UNEXPECTED_MEMBER` | `UnexpectedMember` |
+| 129 | `DECODE_NEWER_VERSION` | `NewerVersion` |
+| 130 | `DECODE_OLDER_VERSION` | `OlderVersion` |
 | 200 | `EDIT_BLOCK_OUT_OF_RANGE` | `BlockOutOfRange` |
 | 201 | `EDIT_DUPLICATE_ID` | `DuplicateId` |
 | 202 | `EDIT_OFFSET_OUT_OF_RANGE` | `OffsetOutOfRange` |
@@ -123,6 +124,6 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 205 | `EDIT_DOCUMENT_TOO_LARGE` | `DocumentTooLarge` |
 | 206 | `EDIT_UNRECOGNIZED_BLOCK` | `UnrecognizedBlock` |
 
-Statuses 113 (`DECODE_UNKNOWN_ATTRIBUTE`), 119 (`DECODE_UNKNOWN_BLOCK`) and 120 (`DECODE_UNKNOWN_MARK`) are retired and will never be reused. The reader now keeps well-formed names it does not define.
+Statuses 109 (`DECODE_UNSUPPORTED_VERSION`), 113 (`DECODE_UNKNOWN_ATTRIBUTE`), 119 (`DECODE_UNKNOWN_BLOCK`) and 120 (`DECODE_UNKNOWN_MARK`) are retired and will never be reused. The reader now keeps well-formed names it does not define.
 
 Edit status 201 reserves the core's duplicate paragraph ID error. ABI 1 has no paragraph insertion operation.

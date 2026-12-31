@@ -18,7 +18,7 @@ pub const MAX_BLOCK_DEPTH: u64 = 32
 /// | UnknownMember | the first byte of the member's value |
 /// | DuplicateKey | the first byte of the repeated member's value |
 /// | WrongFormat | the opening quote of the format value |
-/// | InvalidVersion, UnsupportedVersion | the first byte of the number |
+/// | InvalidVersion, NewerVersion, OlderVersion | the first byte of the number |
 /// | InvalidId, DuplicateId | the opening quote of the invalid or repeated ID |
 /// | EmptyOptional | the opening token of empty attrs, content, marks, label or children |
 /// | InvalidName | the kind or mark name, or the invalid attribute name’s value |
@@ -47,7 +47,8 @@ pub enum DecodeError.Kind {
     DuplicateKey
     WrongFormat
     InvalidVersion
-    UnsupportedVersion(u64)
+    NewerVersion(u64)
+    OlderVersion(u64)
     InvalidId
     DuplicateId
     EmptyOptional
@@ -66,14 +67,8 @@ pub enum DecodeError.Kind {
     JsonTooDeep
 }
 
-/// Replace the entire document only after validation succeeds. On failure
-/// propagate the exact decode error and leave the previous document untouched.
-pub fn Document.replace_from_bytes(mut doc: Document, bytes: [u8]) fails { DecodeError } {
-    doc = decode(bytes)?
-}
-
-/// Read one UTF-8 JSON document. Reject unsupported and non-normalized data
-/// rather than implicitly rewriting it. Member order and JSON whitespace are free.
+/// Read exactly FORMAT_VERSION. Use load to open stored documents that may
+/// need migration. Reject non-normalized data. Member order and whitespace are free.
 ///
 /// Check the byte limit before syntax. Syntax includes JsonTooDeep at the
 /// first excess container. Only after syntax succeeds is the input known
@@ -86,17 +81,26 @@ pub fn Document.replace_from_bytes(mut doc: Document, bytes: [u8]) fails { Decod
 /// been read, so an error inside that run comes first. Check kind rules at
 /// the closing brace after required members, label before children.
 pub fn decode(bytes: [u8]) -> Document fails { DecodeError } {
-    decode_with_limit(bytes, MAX_DOCUMENT_BYTES)?
+    decode_with_limit(bytes, FORMAT_VERSION, MAX_DOCUMENT_BYTES)?
 }
 
-priv fn decode_with_limit(bytes: [u8], limit: u64) -> Document fails { DecodeError } {
+priv fn decode_with_limit(bytes: [u8], version: u64, limit: u64) -> Document fails { DecodeError } {
+    let _ = inspect(bytes, version, version, limit)?
+    read_shape(bytes)?
+}
+
+priv fn inspect(bytes: [u8], oldest: u64, newest: u64, limit: u64) -> u64 fails { DecodeError } {
     if bytes.len() > limit { fail DecodeError { kind: .DocumentTooLarge, offset: limit } }
     check_syntax(bytes)?
-    try {
-        check_envelope(bytes)?
-        let shape = std.json.Pull.with_surrogates(bytes, .Reject)
-        read_document(mut shape)?
-    } catch {
+    check_envelope(bytes, oldest, newest) catch {
+        std.json.Bad { at, .. } => fail DecodeError { kind: .MalformedJson, offset: at }
+        _ => ?
+    }
+}
+
+priv fn read_shape(bytes: [u8]) -> Document fails { DecodeError } {
+    let shape = std.json.Pull.with_surrogates(bytes, .Reject)
+    read_document(mut shape) catch {
         // check_syntax already accepted every token with the same parser. Should
         // the two ever disagree, refuse the input.
         std.json.Bad { at, .. } => fail DecodeError { kind: .MalformedJson, offset: at }
@@ -104,7 +108,7 @@ priv fn decode_with_limit(bytes: [u8], limit: u64) -> Document fails { DecodeErr
     }
 }
 
-// Allocation-free. The parser tracks nesting without recursion.
+// The parser tracks nesting without recursion. Only its excess-depth diagnostic allocates.
 priv fn check_syntax(bytes: [u8]) fails { DecodeError } {
     let reader = std.json.Pull.with_surrogates(bytes, .Reject)
     reader.skip_value() catch {
@@ -134,7 +138,7 @@ priv fn expect_kind(p: std.json.Pull, kind: std.json.Kind) fails { DecodeError, 
 
 // Scan root members. Bookmark the first version value by byte range so
 // even a later format error wins. No schema data is built on this pass.
-priv fn check_envelope(bytes: [u8]) fails { DecodeError, std.json.Bad } {
+priv fn check_envelope(bytes: [u8], oldest: u64, newest: u64) -> u64 fails { DecodeError, std.json.Bad } {
     let p = std.json.Pull.with_surrogates(bytes, .Reject)
     let _ = p.next_doc()?
     expect_kind(p, .Object)?
@@ -168,8 +172,10 @@ priv fn check_envelope(bytes: [u8]) fails { DecodeError, std.json.Bad } {
     let found = number.read_u64() catch {
         std.json.Bad { .. } => fail DecodeError { kind: .InvalidVersion, offset }
     }
-    if found != 1 { fail DecodeError { kind: .UnsupportedVersion(found), offset } }
+    if found > newest { fail DecodeError { kind: .NewerVersion(found), offset } }
+    if found < oldest { fail DecodeError { kind: .OlderVersion(found), offset } }
     if repeated is .Some(at) { fail DecodeError { kind: .DuplicateKey, offset: at } }
+    found
 }
 
 priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std.json.Bad } {
@@ -181,6 +187,7 @@ priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std
     // before any later member, without hashing untrusted keys.
     let ids = std.BTreeSet.new<str>()
     let attrs = Attributes {}
+    let lang: Option<Language> = .None
     let have_attrs = false
     let have_blocks = false
     while p.next_field_key()? is .Some(key) {
@@ -191,7 +198,8 @@ priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std
         if std.json.key_eq(key, "attrs") {
             if have_attrs { fail DecodeError { kind: .DuplicateKey, offset: p.offset() } }
             have_attrs = true
-            let _ = read_attrs(mut p, .Document, mut attrs)?
+            let core = read_attrs(mut p, .Document, mut attrs)?
+            lang = move core.lang
             continue
         }
         if !std.json.key_eq(key, "blocks") { fail DecodeError { kind: .UnknownMember, offset: p.offset() } }
@@ -204,9 +212,9 @@ priv fn read_document(mut p: std.json.Pull) -> Document fails { DecodeError, std
         }
     }
     if !have_blocks { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
-    let encoded_len = empty_document_bytes() + attributes_bytes(attrs, .None) + separators(blocks.len())
+    let encoded_len = empty_document_bytes() + attributes_bytes(attrs, lang, .None) + separators(blocks.len())
     for block in blocks { encoded_len += block.encoded_len }
-    Document { blocks, attrs, encoded_len }
+    Document { blocks, attrs, lang, encoded_len }
 }
 
 priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>, level: u64) -> Block fails { DecodeError, std.json.Bad } {
@@ -215,6 +223,7 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>, level: u64)
     p.enter_object()?
     let content: Vec<Inline> = []
     let attrs = Attributes {}
+    let lang: Option<Language> = .None
     let have_attrs = false
     let dir: Option<Direction> = .None
     let kind: Option<Block.Kind> = .None
@@ -253,7 +262,9 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>, level: u64)
         } else if std.json.key_eq(key, "attrs") {
             if have_attrs { fail DecodeError { kind: .DuplicateKey, offset } }
             have_attrs = true
-            dir = read_attrs(mut p, .Block, mut attrs)?
+            let core = read_attrs(mut p, .Block, mut attrs)?
+            lang = move core.lang
+            dir = core.dir
         } else if std.json.key_eq(key, "content") {
             if !content.is_empty() { fail DecodeError { kind: .DuplicateKey, offset } }
             expect_kind(p, .Array)?
@@ -280,7 +291,7 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>, level: u64)
         if label.is_some() { fail DecodeError { kind: .UnexpectedMember, offset: label_at } }
         if !children.is_empty() { fail DecodeError { kind: .UnexpectedMember, offset: children_at } }
     }
-    let encoded_len = block_bytes(block_id, block_kind) + attributes_bytes(attrs, dir)
+    let encoded_len = block_bytes(block_id, block_kind) + attributes_bytes(attrs, lang, dir)
     let label = label.unwrap_or("")
     encoded_len += label_bytes(label)
     if !children.is_empty() {
@@ -293,5 +304,5 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeSet<str>, level: u64)
             .Node(node) => content_prefix(i == 0) + node.encoded_len
         }
     }
-    Block { id: block_id, kind: block_kind, label, children, content, attrs, dir, encoded_len }
+    Block { id: block_id, kind: block_kind, label, children, content, attrs, lang, dir, encoded_len }
 }

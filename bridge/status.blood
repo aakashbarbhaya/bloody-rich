@@ -19,7 +19,6 @@ priv const DECODE_UNKNOWN_MEMBER: i32 = 105
 priv const DECODE_DUPLICATE_KEY: i32 = 106
 priv const DECODE_WRONG_FORMAT: i32 = 107
 priv const DECODE_INVALID_VERSION: i32 = 108
-priv const DECODE_UNSUPPORTED_VERSION: i32 = 109
 priv const DECODE_INVALID_ID: i32 = 110
 priv const DECODE_DUPLICATE_ID: i32 = 111
 priv const DECODE_EMPTY_OPTIONAL: i32 = 112
@@ -36,6 +35,8 @@ priv const DECODE_DOCUMENT_TOO_LARGE: i32 = 125
 priv const DECODE_JSON_TOO_DEEP: i32 = 126
 priv const DECODE_BLOCK_TOO_DEEP: i32 = 127
 priv const DECODE_UNEXPECTED_MEMBER: i32 = 128
+priv const DECODE_NEWER_VERSION: i32 = 129
+priv const DECODE_OLDER_VERSION: i32 = 130
 
 priv const EDIT_BLOCK_OUT_OF_RANGE: i32 = 200
 priv const EDIT_DUPLICATE_ID: i32 = 201
@@ -59,7 +60,8 @@ priv fn decode_status(kind: bloodyrichtext.DecodeError.Kind) -> i32 {
         .DuplicateKey => DECODE_DUPLICATE_KEY
         .WrongFormat => DECODE_WRONG_FORMAT
         .InvalidVersion => DECODE_INVALID_VERSION
-        .UnsupportedVersion(_) => DECODE_UNSUPPORTED_VERSION
+        .NewerVersion(_) => DECODE_NEWER_VERSION
+        .OlderVersion(_) => DECODE_OLDER_VERSION
         .InvalidId => DECODE_INVALID_ID
         .DuplicateId => DECODE_DUPLICATE_ID
         .EmptyOptional => DECODE_EMPTY_OPTIONAL

@@ -67,7 +67,7 @@ for (let i = 0; i < 32; i++) deep = { id: String(i), kind: 'group', children: [d
 
 export const invalid = [
   { name: 'Malformed JSON', source: '{"format":"bloodyrich","version":1,"blocks":[}' },
-  sample('Unsupported version', [], undefined, 2),
+  sample('Newer version', [], undefined, 2),
   sample('Duplicate ID', [paragraph('note', 'Café 🌍'), paragraph('note', 'A second note.')]),
   sample('Paragraph with children', [{ ...paragraph('parent'), children: [paragraph('child')] }]),
   sample('Blocks too deep', [deep]),

@@ -1,0 +1,106 @@
+namespace bloodyrichtext
+
+/// The version written by encode and accepted by strict decode.
+pub const FORMAT_VERSION: u64 = 1
+
+/// The oldest version load can read, counting all available migration steps.
+pub const OLDEST_READABLE_VERSION: u64 = 1
+
+/// The envelope's version relative to this reader. A readable envelope does
+/// not guarantee a valid document.
+@derive(Copy, Eq, Show)
+pub enum Compatibility { Current, Migratable(u64), TooOld(u64), TooNew(u64) }
+
+/// Check size, JSON syntax and the envelope without building a document.
+/// Only the parser's excess-depth diagnostic allocates on Blood 0.0.26.
+/// Error offsets count bytes from the start of the supplied input.
+pub fn compatibility(bytes: [u8]) -> Compatibility fails { DecodeError } {
+    classify(bytes, OLDEST_READABLE_VERSION, FORMAT_VERSION)?
+}
+
+priv fn classify(bytes: [u8], oldest: u64, current: u64) -> Compatibility fails { DecodeError } {
+    let version = inspect(bytes, oldest, current, MAX_DOCUMENT_BYTES) catch {
+        DecodeError { kind: .NewerVersion(n), .. } => return .TooNew(n)
+        DecodeError { kind: .OlderVersion(n), .. } => return .TooOld(n)
+        e => fail e
+    }
+    if version == current { .Current } else { .Migratable(version) }
+}
+
+/// What load returns. source_version is the version the bytes were written in.
+@derive(Eq)
+pub struct Loaded {
+    pub document: Document
+    pub source_version: u64
+}
+
+/// Decode offsets refer to the caller's bytes. Migration offsets are local
+/// to the failed step.
+@derive(Copy, Eq, Show)
+pub enum LoadError { Decode(DecodeError), Migration(MigrationError) }
+
+/// The failed step starts at the version named by from and advances by one.
+@derive(Copy, Eq, Show)
+pub struct MigrationError {
+    pub from: u64
+    pub cause: MigrationError.Cause
+}
+
+/// Input offsets count bytes in the step's input (the caller's bytes only
+/// for the first step). Result offsets count bytes in that step's output.
+@derive(Copy, Eq, Show)
+pub enum MigrationError.Cause { Input(DecodeError), ResultTooLarge, Result(DecodeError) }
+
+// Each step borrows one version and writes the next into an empty buffer.
+// Its position in the list determines the version it reads.
+@derive(Copy)
+priv struct Step { apply: fn([u8], mut str) -> Option<DecodeError> }
+
+priv fn migrations() -> Vec<Step> { [] }
+
+/// Open stored bytes, migrating a readable older version on separate storage.
+/// The caller retains the original bytes even if a migration fails.
+pub fn load(bytes: [u8]) -> Loaded fails { LoadError } {
+    load_with(bytes, migrations(), FORMAT_VERSION, MAX_DOCUMENT_BYTES)?
+}
+
+priv fn load_with(bytes: [u8], steps: [Step], current: u64, limit: u64) -> Loaded fails { LoadError } {
+    let oldest = current - steps.len()
+    let source_version = inspect(bytes, oldest, current, limit) catch { e => fail LoadError.Decode(e) }
+    if source_version == current {
+        let document = read_shape(bytes) catch { e => fail LoadError.Decode(e) }
+        return Loaded { document, source_version }
+    }
+
+    let data = ""
+    for from in source_version..current {
+        // A fresh empty string is inline. Clearing a reused one prevents VM execution.
+        let next = ""
+        let apply = steps[from - oldest].apply
+        let refusal = if from == source_version { apply(bytes, mut next) } else { apply(data, mut next) }
+        if refusal is .Some(e) { fail .Migration(MigrationError { from, cause: .Input(e) }) }
+        if next.len() > limit { fail .Migration(MigrationError { from, cause: .ResultTooLarge }) }
+        if from + 1 < current {
+            let _ = inspect(next, from + 1, from + 1, limit) catch {
+                e => fail LoadError.Migration(MigrationError { from, cause: .Result(e) })
+            }
+        }
+        data = move next
+    }
+    let document = decode_with_limit(data, current, limit) catch {
+        e => fail LoadError.Migration(MigrationError { from: current - 1, cause: .Result(e) })
+    }
+    Loaded { document, source_version }
+}
+
+/// Replace the document only after a successful load. Return the version of
+/// the caller's bytes. On failure the previous document remains intact.
+pub fn Document.replace_from_bytes(mut doc: Document, bytes: [u8]) -> u64 fails { LoadError } {
+    replace_with(mut doc, bytes, migrations(), FORMAT_VERSION, MAX_DOCUMENT_BYTES)?
+}
+
+priv fn replace_with(mut doc: Document, bytes: [u8], steps: [Step], current: u64, limit: u64) -> u64 fails { LoadError } {
+    let loaded = load_with(bytes, steps, current, limit)?
+    doc = move loaded.document
+    loaded.source_version
+}
