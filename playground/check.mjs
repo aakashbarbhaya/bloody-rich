@@ -5,7 +5,7 @@ import { resolveRange } from '../dist/playground/boundary.mjs';
 import { createBridge, statusName } from '../dist/playground/bridge.mjs';
 import { cut, toIndex } from '../dist/playground/offsets.mjs';
 import {
-  excerpt, hasMark, preview, pretty, viewModel, viewNotice, PREVIEW_LIMIT, VIEW_LIMIT,
+  excerpt, hasMark, preview, pretty, renderDocument, viewModel, viewNotice, PREVIEW_LIMIT, VIEW_LIMIT,
 } from '../dist/playground/render.mjs';
 import { samples, invalid } from '../dist/playground/samples.mjs';
 
@@ -238,6 +238,41 @@ for (const { source } of samples) {
       'kind' in item ? { text: '\ufffc', kind: item.kind, label: item.label } : item));
     equal(blocks[i].dir, block.attrs?.dir ?? 'auto');
     equal(blocks[i].lang, block.attrs?.lang ?? document.attrs?.lang ?? '');
+  }
+  equal(bridge.free(handle), OK);
+}
+
+// Exercise the real renderer with just the DOM operations these unmarked runs use.
+{
+  const content = [{ kind: 'break' }, { text: 'é' }, { kind: 'break', label: 'ignored' },
+    { kind: 'break' }, { text: '中' }, { kind: 'break' }];
+  const large = excerpt([{ runs: [{ text: '\ufffc', kind: 'break', label: 'x'.repeat(VIEW_LIMIT) }, { text: 'after' }] }]);
+  equal(large.complete, true);
+  const handle = load(JSON.stringify({ format: 'bloodyrich', version: 1,
+    blocks: [{ id: 'p', kind: 'paragraph', content }] }));
+  const saved = save(handle);
+  equal(JSON.parse(saved).blocks[0].content, content);
+  const element = () => ({
+    dataset: {}, children: [],
+    append(child) { this.children.push(child); },
+    setAttribute(name, value) { this[name] = value; },
+  });
+  let runs;
+  globalThis.document = { createElement: element, createDocumentFragment: element };
+  try {
+    renderDocument({ replaceChildren(fragment) { runs = fragment.children[0].children; } }, excerpt(viewModel(saved)).blocks);
+  } finally {
+    delete globalThis.document;
+  }
+  equal(runs.map(run => run.textContent).join(''), '\ufffcé\ufffc\ufffc中\ufffc');
+  for (const i of [0, 2, 3, 5]) {
+    equal(runs[i].className, 'chip hard-break');
+    equal(runs[i].dataset.label, '↵');
+    equal(runs[i]['aria-label'], 'Line break');
+  }
+  for (const [index, byte] of [0, 3, 5, 8, 11, 14, 17].entries()) {
+    equal(bridge.byteOffset(handle, 0, index, codes.UNIT_UTF16), success(byte));
+    equal(bridge.hostOffset(handle, 0, byte, codes.UNIT_UTF16), success(index));
   }
   equal(bridge.free(handle), OK);
 }

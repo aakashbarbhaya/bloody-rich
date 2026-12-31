@@ -970,6 +970,28 @@ async function readOnlyLabels() {
 }
 
 async function inlineChips() {
+  await pickSample('Line breaks');
+  equal(JSON.parse(await text('#json')).blocks[0].content[1], { kind: 'break' });
+  equal(await text('#view p'), 'Café du Pont\ufffc12 rue des Lilas');
+  equal(await evaluate(() => {
+    const [first, second] = document.querySelectorAll('#view p');
+    const top = node => node.getBoundingClientRect().top;
+    const [before, , after] = first.children;
+    const [above, , blank, below] = second.children;
+    return [top(after) > top(before), top(blank) > top(above), top(below) > top(blank)];
+  }), [true, true, true], 'one break starts a line and two leave a blank line');
+  await evaluate(() => selected([0, 12], [0, 13]));
+  equal(await text('#position'), at(0, 13, 16), 'a hard break occupies three bytes after accented text');
+
+  await loadSource(documentOf(editable('raw', [{ text: 'a\r\nb\u2028c\u2029d' }, { kind: 'break', label: 'hidden' }, { text: 'e' }])));
+  equal(await text('#view p'), 'a  b c d\ufffce');
+  equal(await evaluate(() => {
+    const [from, , to] = document.querySelector('#view p').children;
+    return to.getBoundingClientRect().top > from.getBoundingClientRect().top;
+  }), true, 'a labelled break still ends the line');
+  await evaluate(() => selected([0, 8], [0, 10]));
+  equal(await text('#position'), at(0, 12, 16));
+
   await pickSample('Hard clusters');
   equal(await evaluate(() => [...document.querySelectorAll('#view p')].map(p => p.textContent)),
     ['Family 👨‍👩‍👧‍👦', 'Flags 🇮🇳🇯🇵🇺', 'Cafe\u0301\u0323 · क्षि', '\ufffc\u0301 beside a chip']);

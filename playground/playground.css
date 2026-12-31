@@ -126,6 +126,10 @@ input { flex: 1; min-width: 0; margin-inline-start: .5rem; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Keep the return mark and the forced newline outside the selectable text. */
+.hard-break { display: inline; white-space: pre; }
+.hard-break::before { background: none; padding: 0 .2em; vertical-align: bottom; }
+.hard-break::after { content: "\A"; }
 .readonly {
   position: relative;
   padding: .7rem 1rem;

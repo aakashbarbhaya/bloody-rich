@@ -80,7 +80,7 @@ export function excerpt(blocks, caret) {
           left -= ELEMENT_COST + text.length;
           const shownRun = { ...run, text };
           // Charge the label after the chip’s single U+FFFC. Only the marker counts toward the caret.
-          if (run.label) shownRun.label = takeLabel(run.label);
+          if (run.kind !== 'break' && run.label) shownRun.label = takeLabel(run.label);
           copy.runs.push(shownRun);
         }
         if (text.length < run.text.length) {
@@ -137,8 +137,13 @@ export function renderDocument(view, blocks) {
     }
     for (const { text, marks = [], kind, label } of block.runs) {
       const run = document.createElement('span');
-      run.textContent = text;
-      if (kind) {
+      // One space per raw terminator preserves the browser's UTF-16 indexes.
+      run.textContent = paragraph ? text.replace(/[\r\n\u2028\u2029]/g, ' ') : text;
+      if (kind === 'break') {
+        run.className = 'chip hard-break';
+        run.dataset.label = '↵';
+        run.setAttribute('aria-label', 'Line break');
+      } else if (kind) {
         run.className = 'chip';
         run.dataset.label = label || kind;
         run.setAttribute('aria-label', run.dataset.label);

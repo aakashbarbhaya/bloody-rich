@@ -59,6 +59,12 @@ export const samples = [
       { text: ' at noon.' },
     ]),
   ]),
+  sample('Line breaks', [
+    paragraph('cafe', [{ text: 'Café du Pont' }, { kind: 'break' }, { text: '12 rue des Lilas' }]),
+    paragraph('city', [
+      { text: '75019 Paris' }, { kind: 'break' }, { kind: 'break' }, { text: 'France' }, { kind: 'break' },
+    ]),
+  ]),
   sample('Hard clusters', [
     paragraph('family', 'Family 👨‍👩‍👧‍👦'),
     paragraph('flags', 'Flags 🇮🇳🇯🇵🇺'),
