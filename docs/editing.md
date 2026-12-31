@@ -66,7 +66,7 @@ The conversions are inverses at scalar boundaries, including ones inside a clust
 
 ## Steps and transactions
 
-A [step](../core/edit/step.blood) describes one change. Build a [transaction](../core/edit/transaction.blood) with `Transaction.new()` and append steps with `push`. Each step sees the result of the preceding steps. For example, you can insert a paragraph and immediately address it by ID. These two examples form one sequence in a Blood test or a function that propagates the errors.
+A [step](../core/edit/step.blood) describes one change. Build a [transaction](../core/edit/transaction.blood) with `Transaction.new()` and append steps with `push`. Each step sees the result of the preceding steps. For example, you can insert a paragraph and immediately address it by ID. The examples on this page form one sequence in a Blood test or a function that propagates the errors.
 
 ```blood
 let id = bloodyrichtext.BlockId.from_str("p")?
@@ -144,6 +144,14 @@ if command.is_available(state, registry) {
 
 `tx.set_selection(.Some(selection))` sets the selection in the result, even for a transaction with zero steps. Otherwise `state.apply` maps both ends with `After` and clears the selection if either disappears. Its inverse restores the previous selection, including absence. A refused transaction preserves the whole state. `doc.apply` only validates the supplied selection and returns an inverse without one.
 
+### Block IDs
+
+The [ID source](../core/edit/ids.blood) belongs to the state. It starts with prefix `b` and a decimal counter at zero. `state.next_block_id()` returns the first free candidate from the current counter, for example `b-0`, `b-1` or `b-2`. It skips IDs anywhere in the tree, even inside atomic blocks. Reading or preparing twice reserves nothing. Creation, seeding and every successful application advance past taken IDs. Applying an inverse can free an ID without winding back the counter. If the last possible `u64` suffix is taken, the search continues at zero and still skips occupied IDs.
+
+`state.seed_block_ids(prefix)` restarts the search at zero with a host-supplied prefix. Use distinct prefixes for different devices. The prefix must be 1 to 43 ASCII letters, digits, underscores or hyphens. This leaves room for a hyphen and all 20 digits of the counter. A bad prefix gives `InvalidBlockId` and leaves the state unchanged. Registered block insertion still takes a caller-supplied ID.
+
+`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `next_block_id()`.
+
 ## Selection and movement
 
 `doc.position_order(a, b)` checks the two positions in argument order and returns `Less`, `Equal` or `Greater`. Compare block paths by the first differing index. When one path is a prefix of the other, the shorter comes first. Within a block, `Before` precedes ascending offsets and `After` comes last. `doc.selection_range(selection)` checks the anchor then the head and returns a `SelectionRange` with ordered `start` and `end`. Its `backward` flag is true only when the head precedes the anchor. A caret has equal ends. `state.selection_range()` returns `None` without a selection.
@@ -166,24 +174,97 @@ Pass a `Motion` with `unit`, `way` and optional `extend` to `state.moved_selecti
 
 `Selection.block(id)` spans an atomic block from `Before` to `After`. `Selection.node(id, n)` spans three bytes starting at offset `n`. Both just construct values. `select` validates their endpoints. In either direction `state.selected_object()` returns `SelectedObject.Block(id)` or `SelectedObject.Node(id, n)` only for an exact object selection. A break, a literal U+FFFC, any other text or a wider range gives `None`.
 
+### Select all and delete everything
+
+`state.select_all()` sets the anchor to the first position and the head to the last. It returns true only if the selection changed. Like movement, it changes only the selection. In one empty paragraph the result is a caret at 0, so `delete_selection()` gives `NothingToChange`.
+
+Deleting everything leaves a caret at 0 in one empty paragraph. Keep the first block when it takes text, otherwise the last if it takes text. A surviving paragraph keeps its ID and attributes. With two atomic ends, use a fresh paragraph even if there were paragraphs between them. A new one saves as `{"id":"b-0","kind":"paragraph"}` with its assigned ID. There is no content or placeholder text. The host can draw a placeholder.
+
+A document with zero blocks is valid and saves with `"blocks":[]`. It has no position, `select_all()` returns false and every command gives `NoSelection`. To start editing, apply a transaction with `Step.insert_paragraph` and a selection at offset 0 in that paragraph.
+
 ## Commands and queries
 
 Every [command](../core/command/command.blood) has a stable `Command.Id`. Call `command.prepare(state, registry)` to obtain a transaction checked against that state. `command.is_available(state, registry)` reports whether preparation would succeed. `state.run(command, registry)` builds and applies directly. A caller can run a command without checking first.
 
 Commands read a caret inside a cluster at its end and widen a nonempty range outward to cluster boundaries. This keeps combining sequences, conjuncts and emoji together even across mark boundaries. Each inline node counts as one cluster.
 
-| Command | Action and resulting selection |
-| --- | --- |
-| `insert_text(text)` | Delete a selected range first, then insert. Leave a caret just past the new text. Empty input is refused. |
-| `delete_selection()` | Delete a nonempty range and leave the caret at its start. |
-| `delete_backward()`, `delete_forward()` | Delete a selected range as above. At a caret delete one preceding or following cluster and leave the caret at the deletion start. Refuse at the corresponding block edge. |
-| `toggle_mark(mark)` | Remove the mark when active throughout, otherwise add it throughout. Keep the widened range in its original direction. A caret or a range containing only nodes is refused. |
-| `set_mark(name, attributes)` | Set or replace a registered mark on selected text. Keep the widened range in its original direction. Refuse a caret or a range of nodes only. |
-| `clear_mark(name)` | Clear a registered mark and keep the widened range in its original direction. Refuse a caret or inactive coverage. |
-| `insert_node(kind, label, attributes)` | Replace the range with one registered node. Leave the caret just after it. |
-| `insert_block(id, kind, label, attributes)` | Insert a registered leaf after the selected top-level block, including an atomic block. Preserve the exact selection. |
+### Replacing a range
 
-The first `CommandError` wins in this order. `NoSelection` means there is no selection. `SelectionSpansBlocks` means the ends name different blocks. `NotText` means an atomic block for a command that needs text. `NothingToChange` covers the command-specific refusals above. `Vetoed(name)` identifies the first [command hook](extensions.md#allow-or-veto-a-command) to refuse the request. `Refused` carries the transaction error. A refusal changes neither the document nor the selection.
+The [range builder](../core/command/range.blood) orders the selection and builds the deletion once for all replacements. Write `T(p,s)` for byte offset `s` in a text block, `B(x)` for `Before` and `A(x)` for `After` an atomic block. A caret removes nothing. In one block, `T(p,s)..T(p,e)` deletes the bytes from `s` up to `e` and leaves `T(p,s)`. Selecting `B(x)..A(x)` removes the whole block and leaves the gap described below.
+
+Across blocks, take the first block's part, then remove each intervening block in document order, including its entire subtree. Take the last block's part next. Finally, if both ends take text, join the last onto the first.
+
+| Start | First block |
+| --- | --- |
+| `T(p,s)` | Delete from `s` to the end if any bytes remain. |
+| `B(p)` | Remove `p`. |
+| `A(p)` | Keep `p`. |
+
+| End | Last block |
+| --- | --- |
+| `T(q,e)` | Delete from 0 to `e` if `e > 0`. |
+| `A(q)` | Remove `q`. |
+| `B(q)` | Keep `q`. |
+
+Use the first applicable site for the result.
+
+1. A text start leaves `T(p,s)`.
+2. A text end leaves `T(q,0)`.
+3. A surviving first atomic block leaves `A(p)`.
+4. A surviving last atomic block leaves `B(q)`.
+5. When both ends are gone, use the first position after the gap, otherwise the last position before it. If neither exists the document is empty.
+
+With no block between, `A(p)..B(q)`, `T(p,len)..B(q)` and `A(p)..T(q,0)` cover nothing. A deletion gives `NothingToChange`. An insertion still uses the site. By contrast, `T(p,len)..T(q,0)` covers the paragraph boundary and joins the blocks.
+
+### Commands
+
+An insertion at an atomic site first makes a paragraph with the next free ID. At `B(x)` it goes before `x`, at `A(x)` before the next surviving block or at the end. An empty document after deletion takes a paragraph at the end. A command that creates a bare paragraph can fail with `Refused(Step(i, MissingAttribute))` if the registry requires an attribute on every block.
+
+| Command | Steps | Selection afterwards |
+| --- | --- | --- |
+| `insert_text(text)` | Replace the range with text pieces and hard breaks. Empty input gives `NothingToChange` even over a range. | Caret after all pieces and breaks. |
+| `insert_node(kind, label, attributes)` | Replace the range with an unmarked registered node. | Caret three bytes after the insertion point. |
+| `insert_break()` (Shift+Enter) | Replace the range with one bare hard break. | Caret three bytes after the insertion point. |
+| `split_block()` (Enter) | Delete the range and split at the text site. At any other site create one paragraph. | Caret at 0 in the new block. |
+| `delete_selection()` | Delete the range. Refuse if no steps result. Create a paragraph if no block survives. | Caret at the site or at 0 in the new paragraph. |
+| `delete_backward()`, `delete_forward()` | Delete a range as above. At a caret use the table below. | As above or as in the table. |
+| `toggle_mark(mark)` | Remove an active mark, otherwise add it throughout. Refuse a caret or a range with only nodes. | Widened range in the original direction. |
+| `set_mark(name, attributes)` | Set or replace a registered mark. Refuse a caret or a range with only nodes. | Widened range in the original direction. |
+| `clear_mark(name)` | Remove a registered mark. Refuse a caret or inactive coverage. | Widened range in the original direction. |
+| `insert_block(id, kind, label, attributes)` | Insert a registered leaf after the selected top-level block, including an atomic one. | Exact original selection. |
+
+`Command.insert_text` converts CR LF together, a lone LF or CR, U+2028 and U+2029 into one `insert_break` step each. Only nonempty pieces between them produce `insert_text` steps. Count the UTF-8 bytes of those pieces plus three per break for the caret. `Step.insert_text` itself preserves raw scalars.
+
+```blood
+state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(id, 1))))?
+state.seed_block_ids("desk")?
+let next = state.next_block_id()
+assert next.as_str() == "desk-0"
+let _ = state.run(bloodyrichtext.Command.split_block(), registry)?
+assert state.document().to_plain_text() == "a\nb"
+assert state.select_all()
+let _ = state.run(bloodyrichtext.Command.insert_text("x\r\ny"), registry)?
+assert state.document().to_plain_text() == "x\ny"
+let _ = state.run(bloodyrichtext.Command.insert_break(), registry)?
+assert state.selection() is .Some(s) && s.head.at == .Offset(8)
+```
+
+### Backspace and Delete at a caret
+
+Read each column at the edge named for that key. “Stop” means `NothingToChange`. Selecting a block leaves `Selection.block(x)` with zero steps. This is an available command, calls hooks and leaves the object ready for removal on a second press.
+
+| Caret or neighbour | Backspace | Delete |
+| --- | --- | --- |
+| Cluster or node in that direction | Remove the preceding unit and move to its start. | Remove the following unit and stay. |
+| At the start / end of paragraph `p`, no neighbour | Stop. | Stop. |
+| Text neighbour `q` | If `q` is empty, remove it and stay at `T(p,0)`. Otherwise join `p` onto `q` and use the old end of `q`. | If `p` is empty, remove it and use `T(q,0)`. Otherwise join `q` onto `p` and stay at the old end of `p`. |
+| Atomic neighbour `x` | If `p` is empty, remove it and use `A(x)`. Otherwise select `x`. | If `p` is empty, remove it and use `B(x)`. Otherwise select `x`. |
+| `A(x)` | Select `x`. | Select the next atomic block if adjacent. Remove an adjacent empty paragraph and stay. Otherwise stop. |
+| `B(x)` | Select the previous atomic block if adjacent. Remove an adjacent empty paragraph and stay. Otherwise stop. | Select `x`. |
+
+### Refusals and coverage
+
+The first `CommandError` wins. Check `NoSelection` first. Marks and registered block insertion require one block (`SelectionSpansBlocks`), and marks require text (`NotText`). Then check `NothingToChange`, the first [hook](extensions.md#allow-or-veto-a-command) giving `Vetoed(name)`, and finally `Refused` carrying the transaction error. A refusal preserves the whole state.
 
 [EditorState.mark_coverage](../core/command/query.blood) uses the same widened range. It reports `Active` for all text marked, `Mixed` for some, and `Inactive` for none. It skips nodes. A caret reports the marks typing would take, preferring the run ending there and then the run starting there. With no adjacent text, no selection, only nodes, an atomic block or a selection across blocks, the answer is `Inactive`.
 

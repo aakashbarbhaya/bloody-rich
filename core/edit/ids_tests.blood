@@ -1,0 +1,48 @@
+namespace bloodyrichtext
+
+test "block IDs skip existing candidates on construction seeding and direct application" {
+    let input = with_blocks(r#"{"id":"b-0","kind":"paragraph"},{"id":"b-3","kind":"card","children":[{"id":"b-1","kind":"box"},{"id":"A_9--0","kind":"box"}]}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    assert state.next_block_id().as_str() == "b-2"
+    let ids = free_ids(state.document(), state.ids, 3)
+    assert ids == [BlockId.from_str("b-2")?, BlockId.from_str("b-4")?, BlockId.from_str("b-5")?]
+    let registry = Registry.new()
+    let direct = state.apply(single_step(Step.insert_paragraph(ids[0], .None)), registry)?
+    assert_state_valid(state)
+    assert state.next_block_id().as_str() == "b-4"
+    let _ = state.apply(direct.inverse, registry)?
+    assert_state_valid(state)
+    assert state.next_block_id().as_str() == "b-4"
+    state.seed_block_ids("A_9-")?
+    assert state.next_block_id().as_str() == "A_9--1"
+    state.seed_block_ids("b")?
+    assert state.next_block_id().as_str() == "b-2"
+    // A stale cursor is also safe to read.
+    state.ids.next = 0
+    assert state.next_block_id().as_str() == "b-2" && state.ids.next == 0
+}
+
+test "block IDs reject invalid prefixes atomically and fit the largest decimal suffix" {
+    let state = EditorState.new(paragraph("a")?)
+    assert state.select_all()
+    state.seed_block_ids("A".repeat(43))?
+    let before = state.clone()
+    for bad in ["", "b".repeat(44), "a.b", "é", "a b", "\u{0}"] {
+        assert (try state.seed_block_ids(bad)).err() == .Some(InvalidBlockId {})
+        assert same_state(state, before)
+    }
+    state.ids.next = std.u64.MAX
+    let id = state.next_block_id()
+    assert id.as_str() == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-18446744073709551615"
+    assert BlockId.from_str(id.as_str().to_owned())? == id
+}
+
+test "block IDs count only canonical decimal suffixes of the exact prefix" {
+    let blocks: Vec<str> = []
+    for id in ["b-0", "b-01", "b-1a", "b-", "b-18446744073709551616", "b--1", "B-1", "b-18446744073709551615"] {
+        blocks.push(paragraph_json(id, ""))
+    }
+    let state = EditorState.new(checked_decode(with_blocks(std.text.join(blocks, ",")))?)
+    assert state.next_block_id().as_str() == "b-1"
+    assert_state_valid(state)
+}

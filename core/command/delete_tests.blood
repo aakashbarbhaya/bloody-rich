@@ -1,0 +1,131 @@
+namespace bloodyrichtext
+
+test "caret deletion joins marked neighbours and removes an empty left paragraph" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let a = paragraph_json("p", r#"{"text":"a","marks":["bold"]}"#)
+    let b = r#"{"id":"q","kind":"paragraph","attrs":{"lang":"fr"},"content":[{"text":"b","marks":["bold"]}]}"#
+    let ab = paragraph_json("p", r#"{"text":"ab","marks":["bold"]}"#)
+    let empty = r#"{"id":"p","kind":"paragraph","attrs":{"dir":"rtl"}}"#
+    let blank = paragraph_json("q", "")
+    let cases: Vec<(str, u64, str, Selection)> = [
+        ("$a,$b", 1, ab, span(p, 1, 1)), ("$empty,$b", 0, b, span(q, 0, 0)),
+        ("$a,$blank", 1, a, span(p, 1, 1)), ("$empty,$blank", 0, blank, span(q, 0, 0))]
+    for (input, at, expected, caret) in cases {
+        let state = EditorState.new(checked_decode(with_blocks(input))?)
+        state.select(.Some(span(p, at, at)))?
+        assert_command_result(state, Command.delete_forward(), Registry.new(), with_blocks(expected), caret)?
+        state.select(.Some(span(q, 0, 0)))?
+        assert_command_result(state, Command.delete_backward(), Registry.new(), with_blocks(expected), caret)?
+    }
+}
+
+test "caret deletion removes an empty text neighbour from either side and stops at content or document edges" {
+    let u = BlockId.from_str("u")?
+    let p = BlockId.from_str("p")?
+    let empty = paragraph_json("p", "")
+    let a = paragraph_json("p", r#"{"text":"a"}"#)
+    let start = Position.text(p, 0)
+    let before = Position.before(u)
+    let after = Position.after(u)
+    let registry = Registry.new()
+    let back = Command.delete_backward()
+    let forward = Command.delete_forward()
+    for (input, at, cmd, caret) in [
+        ("$empty,$BOX_U", start.clone(), forward.clone(), before.clone()),
+        ("$empty,$BOX_U", before.clone(), back.clone(), before.clone()),
+        ("$BOX_U,$empty", start.clone(), back.clone(), after.clone()),
+        ("$BOX_U,$empty", after.clone(), forward.clone(), after.clone())] {
+        let state = EditorState.new(checked_decode(with_blocks(input))?)
+        state.select(.Some(Selection.caret(at)))?
+        assert_command_result(state, cmd, registry, with_blocks(BOX_U), Selection.caret(caret))?
+    }
+    for (input, at, cmd) in [
+        ("$a,$BOX_U", before.clone(), back.clone()), ("$BOX_U,$a", after.clone(), forward.clone()),
+        (BOX_U, before, back.clone()), (BOX_U, after, forward.clone()),
+        (empty.clone(), start.clone(), back.clone()), (empty, start.clone(), forward.clone()),
+        (a.clone(), start, back), (a, Position.text(p, 1), forward)] {
+        let state = EditorState.new(checked_decode(with_blocks(input))?)
+        state.select(.Some(Selection.caret(at)))?
+        expect_unavailable(state, cmd, .NothingToChange)
+    }
+}
+
+test "caret deletion selects an atomic block without a step and the next press removes it" {
+    let u = BlockId.from_str("u")?
+    let v = BlockId.from_str("v")?
+    let p = BlockId.from_str("p")?
+    let fresh = BlockId.from_str("b-0")?
+    let a = paragraph_json("p", r#"{"text":"a"}"#)
+    let registry = Registry.new()
+    let back = Command.delete_backward()
+    let forward = Command.delete_forward()
+    for (input, at, cmd, left, caret) in [
+        ("$BOX_U,$a", Position.text(p, 0), back.clone(), a.clone(), Position.text(p, 0)),
+        ("$a,$BOX_U", Position.text(p, 1), forward.clone(), a, Position.text(p, 1)),
+        ("$BOX_V,$BOX_U", Position.after(v), forward.clone(), BOX_V, Position.after(v)),
+        ("$BOX_U,$BOX_V", Position.before(v), back.clone(), BOX_V, Position.before(v)),
+        (BOX_U, Position.after(u), back, BLANK, Position.text(fresh, 0)),
+        (BOX_U, Position.before(u), forward, BLANK, Position.text(fresh, 0))] {
+        let state = EditorState.new(checked_decode(with_blocks(input))?)
+        state.select(.Some(Selection.caret(at)))?
+        assert cmd.prepare(state, registry)?.is_empty()
+        assert_command_result(state, cmd, registry, with_blocks(input), Selection.block(u))?
+        let _ = state.run(cmd, registry)?
+        assert_state_valid(state)
+        assert state.selected_object() == .Some(.Block(u.clone()))
+        assert_command_result(state, cmd, registry, with_blocks(left), Selection.caret(caret))?
+    }
+}
+
+test "select all keeps the first text end else the last else creates a paragraph without placeholder text" {
+    let u = BlockId.from_str("u")?
+    let v = BlockId.from_str("v")?
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let fresh = BlockId.from_str("b-0")?
+    let a = r#"{"id":"p","kind":"paragraph","attrs":{"lang":"fr"},"content":[{"text":"a"}]}"#
+    let b = r#"{"id":"q","kind":"paragraph","attrs":{"dir":"rtl"},"content":[{"text":"b"}]}"#
+    let first = r#"{"id":"p","kind":"paragraph","attrs":{"lang":"fr"}}"#
+    let last = r#"{"id":"q","kind":"paragraph","attrs":{"dir":"rtl"}}"#
+    for (blocks, anchor, head, bytes, id) in [
+        ("$a,$DEEP_CARD,$b", Position.text(p, 0), Position.text(q, 1), first.clone(), p.clone()),
+        ("$a,$BOX_U", Position.text(p, 0), Position.after(u), first, p),
+        ("$BOX_U,$DEEP_CARD,$b", Position.before(u), Position.text(q, 1), last, q),
+        ("$BOX_U,$DEEP_CARD,$BOX_V", Position.before(u), Position.after(v), BLANK, fresh.clone()),
+        ("$BOX_U,$a,$BOX_V", Position.before(u), Position.after(v), BLANK, fresh)] {
+        let state = EditorState.new(checked_decode(with_blocks(blocks))?)
+        state.select(.Some(Selection { anchor: head.clone(), head: anchor.clone() }))?
+        assert state.select_all()
+        assert state.selection() is .Some(s) && s.anchor == anchor && s.head == head
+        assert !state.select_all()
+        for cmd in [Command.delete_selection(), Command.delete_backward(), Command.delete_forward()] {
+            assert_command_result(state, cmd, Registry.new(), with_blocks(bytes), span(id, 0, 0))?
+        }
+    }
+}
+
+test "select all distinguishes no blocks from a first empty paragraph" {
+    let state = EditorState.new(checked_decode(with_blocks(""))?)
+    assert state.document() == Document.new() && encode(state.document()) == with_blocks("")
+    assert !state.select_all() && state.selection().is_none()
+    let id = BlockId.from_str("b-0")?
+    let name = ExtensionName.from_str("x.n")?
+    for cmd in [Command.insert_text("x"), Command.insert_node(name, .None, []), Command.split_block(),
+        Command.insert_break(), Command.delete_selection(), Command.delete_forward(), Command.delete_backward(),
+        Command.toggle_mark(.Bold), Command.clear_mark(name), Command.set_mark(name, []), Command.insert_block(id, name, .None, [])] {
+        expect_unavailable(state, cmd, .NoSelection)
+    }
+    let tx = single_step(Step.insert_paragraph(id, .None))
+    tx.set_selection(.Some(span(id, 0, 0)))
+    let result = state.apply(tx, Registry.new())?
+    assert_state_valid(state)
+    assert encode(state.document()) == with_blocks(BLANK)
+    assert !state.select_all()
+    state.select(.None)?
+    assert state.select_all() && state.selection() is .Some(s) && s == span(id, 0, 0)
+    expect_unavailable(state, Command.delete_selection(), .NothingToChange)
+    let _ = state.apply(result.inverse, Registry.new())?
+    assert_state_valid(state)
+    assert state.document() == Document.new() && state.selection().is_none()
+}

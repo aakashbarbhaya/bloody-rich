@@ -13,19 +13,20 @@ priv fn assert_command_result(original: EditorState, command: Command, registry:
     let state = original.clone()
     assert command.is_available(state, registry)
     let tx = command.prepare(state, registry)?
-    assert state == original
+    assert tx == command.prepare(state, registry)?
+    assert same_state(state, original)
     assert tx.selection() is .Some(s) && s == selection
     let prepared = state.clone()
     let _ = prepared.apply(tx, registry)?
     assert_state_valid(prepared)
     let applied = state.run(command, registry)?
     assert_state_valid(state)
-    assert state == prepared
+    assert same_state(state, prepared)
     assert encode(state.document()) == expected
     assert state.selection() is .Some(s) && s == selection
     let _ = state.apply(applied.inverse, registry)?
     assert_state_valid(state)
-    assert state == original && encode(state.document()) == encode(original.document())
+    assert same_content(state, original) && encode(state.document()) == encode(original.document())
 }
 
 priv fn expect_unavailable(state: EditorState, command: Command, error: CommandError) needs { std.r#test.Asserts } {
@@ -37,9 +38,9 @@ priv fn assert_unavailable(state: EditorState, command: Command, error: CommandE
     let copy = state.clone()
     assert !command.is_available(copy, registry)
     assert (try command.prepare(copy, registry)).err() == .Some(error.clone())
-    assert copy == state
+    assert same_state(copy, state)
     assert (try copy.run(command, registry)).err() == .Some(error.clone())
-    assert copy == state && encode(copy.document()) == encode(state.document())
+    assert same_state(copy, state) && encode(copy.document()) == encode(state.document())
     assert_state_valid(copy)
 }
 
@@ -96,12 +97,14 @@ test "commands refuse in order and availability matches preparation and run" {
         assert command.id() == id
         state.select(.None)?
         expect_unavailable(state, command, .NoSelection)
-        state.select(.Some(Selection { anchor: Position.before(a), head: Position.text(p, 0) }))?
-        expect_unavailable(state, command, .SelectionSpansBlocks)
-        state.select(.Some(Selection.caret(Position.after(a))))?
-        expect_unavailable(state, command, .NotText)
-        let at: u64 = if id == .DeleteForward { 3 } else { 0 }
-        state.select(.Some(span(p, at, at)))?
+        if id == .ToggleMark {
+            state.select(.Some(Selection { anchor: Position.before(a), head: Position.text(p, 0) }))?
+            expect_unavailable(state, command, .SelectionSpansBlocks)
+            state.select(.Some(Selection.caret(Position.after(a))))?
+            expect_unavailable(state, command, .NotText)
+        }
+        if id == .DeleteForward { state.select(.Some(Selection.caret(Position.after(a))))? }
+        else { state.select(.Some(span(p, 0, 0)))? }
         expect_unavailable(state, command, .NothingToChange)
     }
     state.select(.Some(span(p, 0, 3)))?
@@ -133,5 +136,28 @@ test "coverage skips nodes uses the typing side and widens interior offsets" {
         Selection { anchor: Position.text(p, 0), head: Position.text(q, 0) }] {
         state.select(.Some(s.clone()))?
         assert state.mark_coverage(.Bold) == .Inactive
+    }
+}
+
+test "block IDs are reserved by application alone and stay advanced after undo" {
+    let state = EditorState.new(paragraph("ab")?)
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    for prefix in ["b", "host"] {
+        if prefix != "b" { state.seed_block_ids(prefix)? }
+        state.select(.Some(span(p, 1, 1)))?
+        let before = state.clone()
+        let enter = Command.split_block()
+        let tx = enter.prepare(state, registry)?
+        assert tx == enter.prepare(state, registry)?
+        assert same_state(state, before) && state.next_block_id().as_str() == "$prefix-0"
+        let result = state.run(enter, registry)?
+        assert_state_valid(state)
+        assert state.document().blocks()[1].id().as_str() == "$prefix-0"
+        assert state.next_block_id().as_str() == "$prefix-1"
+        let _ = state.apply(result.inverse, registry)?
+        assert_state_valid(state)
+        assert same_content(state, before)
+        assert state.next_block_id().as_str() == "$prefix-1"
     }
 }

@@ -307,5 +307,5 @@ test "paragraph mapping takes a caret after a split and restores it on undo" {
     assert state.selection() is .Some(s) && s == span(q, 0, 0)
     let _ = state.apply(split.inverse, registry)?
     assert_state_valid(state)
-    assert state == saved
+    assert same_content(state, saved)
 }

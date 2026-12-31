@@ -14,7 +14,7 @@ test "transaction restores an absent selection after setting a caret on a new bl
     assert state.selection() is .Some(s) && s == Selection.caret(Position.text(id, 1))
     let _ = state.apply(applied.inverse, registry)?
     assert_valid(state.document())
-    assert state == EditorState.new(Document.new())
+    assert same_content(state, EditorState.new(Document.new()))
 }
 
 test "transaction refusal at every prefix and final selection preserves bytes and index" {

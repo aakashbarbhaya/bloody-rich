@@ -1,0 +1,64 @@
+namespace bloodyrichtext
+
+@derive(Eq)
+priv struct IdSource { prefix: str, next: u64 = 0 }
+
+// Among n blocks the first free suffix is at most n. When zero is
+// taken, mark that bounded set in one pass, including nested blocks.
+// Lexical ID order alone cannot find the first missing decimal number.
+priv fn initial_ids(doc: Document, move prefix: str) -> IdSource {
+    let stem = "$prefix-"
+    let ids = IdSource { prefix }
+    if !doc.contains_id(BlockId { value: "${stem}0" }) { return ids }
+    let taken = Vec.filled(doc.index.len(), false)
+    for loc in doc.index {
+        let value = block_at(doc, loc).id.as_str()
+        if !value.starts_with(stem) { continue }
+        let digits = value[stem.len()..]
+        if digits.len() > 1 && digits.byte(0) == '0' { continue }
+        let n = std.num.parse_u64(digits) ?? taken.len()
+        if n < taken.len() { taken[n] = true }
+    }
+    while ids.next < taken.len() && taken[ids.next] { ids.next += 1 }
+    ids
+}
+
+// The document's byte limit bounds the number of consecutive collisions.
+// Even at the machine limit keep searching for a free ID without trapping.
+priv fn free_id(doc: Document, ids: IdSource, start: u64) -> (u64, BlockId) {
+    let n = start
+    loop {
+        let id = BlockId { value: "${ids.prefix}-$n" }
+        if !doc.contains_id(id) { return (n, move id) }
+        n = n.wrapping_add(1)
+    }
+}
+
+priv fn advance_ids(mut ids: IdSource, doc: Document) {
+    ids.next = free_id(doc, ids, ids.next).0
+}
+
+// For a transaction that creates several blocks, scan once on a local cursor.
+priv fn free_ids(doc: Document, ids: IdSource, count: u64) -> Vec<BlockId> {
+    let result: Vec<BlockId> = []
+    let start = ids.next
+    for _ in 0..count {
+        let (n, id) = free_id(doc, ids, start)
+        result.push(move id)
+        start = n.wrapping_add(1)
+    }
+    result
+}
+
+/// Reset the counter to the first free ID with this prefix. Leave room for
+/// the hyphen and all twenty decimal digits of a u64.
+pub fn EditorState.seed_block_ids(mut state: EditorState, prefix: str) fails { InvalidBlockId } {
+    if prefix.len() > 43 { fail InvalidBlockId {} }
+    let checked = BlockId.from_str(prefix)?
+    state.ids = initial_ids(state.document, move checked.value)
+}
+
+/// The next free block ID, without reserving it.
+pub fn EditorState.next_block_id(state: EditorState) -> BlockId {
+    free_id(state.document, state.ids, state.ids.next).1
+}

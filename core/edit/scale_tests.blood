@@ -18,7 +18,7 @@ test "editing at scale checks types and toggles amid text and inline nodes" {
             let tx = cmd.prepare(state, registry)?
             assert tx.len() == 1
             tx.check(state.document(), registry)?
-            assert state == before
+            assert same_state(state, before)
             let applied = state.apply(tx, registry)?
             assert_state_valid(state)
             let block = state.document().blocks()[0]
@@ -38,7 +38,7 @@ test "editing at scale checks types and toggles amid text and inline nodes" {
             assert state.mark_coverage(.Bold) == .Inactive
             let _ = state.apply(applied.inverse, registry)?
             assert_state_valid(state)
-            assert state == before
+            assert same_content(state, before)
         }
     }
 }

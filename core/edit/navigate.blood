@@ -64,6 +64,15 @@ priv fn neighbour(doc: Document, from_id: Option<view BlockId>, way: Motion.Way)
     doc.blocks.get_view(i)
 }
 
+// A contiguous walk between two distinct blocks in document order.
+priv fn blocks_between(doc: Document, first: BlockId, last: BlockId) -> [Block] from { doc } {
+    let blocks = doc.blocks()
+    let start = doc.block_index(first) ?? blocks.len()
+    let end = doc.block_index(last) ?? 0
+    if start >= end { return blocks[..0] }
+    blocks[start + 1..end]
+}
+
 priv fn block_edge(block: Block, way: Motion.Way) -> Position {
     if is_text_block(block) {
         return Position.text(block.id(), if way == .Forward { block.text_len() } else { 0 })
@@ -171,5 +180,15 @@ pub fn EditorState.move_selection(mut state: EditorState, motion: Motion) -> boo
     let next = state.moved_selection(motion)
     if next == state.selection { return false }
     state.selection = move next
+    true
+}
+
+/// Select from the first position to the last and say whether the selection changed.
+pub fn EditorState.select_all(mut state: EditorState) -> bool {
+    let .Some(anchor) = state.document.first_position() else { return false }
+    let .Some(head) = state.document.last_position() else { return false }
+    let next = Selection { anchor, head }
+    if state.selection() is .Some(current) && current == next { return false }
+    state.selection = .Some(move next)
     true
 }

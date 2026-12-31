@@ -4,8 +4,17 @@ priv fn span(id: BlockId, anchor: u64, head: u64) -> Selection {
     Selection { anchor: Position.text(id, anchor), head: Position.text(id, head) }
 }
 
+priv fn same_content(a: EditorState, b: EditorState) -> bool {
+    a.document == b.document && a.selection == b.selection
+}
+
+priv fn same_state(a: EditorState, b: EditorState) -> bool {
+    same_content(a, b) && a.ids == b.ids
+}
+
 priv fn assert_state_valid(state: EditorState) needs { std.r#test.Asserts } {
     assert_valid(state.document())
+    assert !state.document().contains_id(BlockId { value: "${state.ids.prefix}-${state.ids.next}" })
     if state.selection() is .Some(s) {
         assert (try state.document().check_position(s.anchor)).is_ok()
         assert (try state.document().check_position(s.head)).is_ok()
@@ -30,13 +39,13 @@ test "selection validation and state mapping preserve order and restore the prev
     for (bad, error) in errors {
         let invalid = Selection { anchor: bad.clone(), head: Position.before(other) }
         assert (try state.select(.Some(invalid.clone()))).err() == .Some(error)
-        assert state == before
+        assert same_state(state, before)
         assert (try state.select(.Some(Selection { anchor: Position.before(card), head: bad.clone() }))).err() == .Some(error)
-        assert state == before
+        assert same_state(state, before)
         let tx = Transaction.new()
         tx.set_selection(.Some(invalid.clone()))
         assert (try state.apply(tx, registry)).err() == .Some(.Selection(error))
-        assert state == before
+        assert same_state(state, before)
     }
     let tx = single_step(Step.insert_text(p, 1, "xyz"))
     let applied = state.apply(tx, registry)?
@@ -44,17 +53,17 @@ test "selection validation and state mapping preserve order and restore the prev
     assert state.selection() is .Some(s) && s == span(p, 7, 4) && !s.is_collapsed()
     let _ = state.apply(applied.inverse, registry)?
     assert_state_valid(state)
-    assert state == before
+    assert same_content(state, before)
     tx.set_selection(.Some(span(p, 7, 7)))
     let explicit = state.apply(tx, registry)?
     assert_state_valid(state)
     assert state.selection() is .Some(s) && s == span(p, 7, 7)
     let _ = state.apply(explicit.inverse, registry)?
     assert_state_valid(state)
-    assert state == before
+    assert same_content(state, before)
     let invalid = single_step(Step.delete_text(p, 0, 2))
     assert (try state.apply(invalid, registry)).err() == .Some(.Step(0, .NotScalarBoundary))
-    assert state == before
+    assert same_state(state, before)
     state.select(.None)?
     assert state.selection().is_none()
     let only = Transaction.new()
@@ -85,7 +94,7 @@ test "selection validation and state mapping preserve order and restore the prev
         assert state.selection().is_none()
         let _ = state.apply(drop.inverse, registry)?
         assert_state_valid(state)
-        assert state == saved
+        assert same_content(state, saved)
     }
 }
 

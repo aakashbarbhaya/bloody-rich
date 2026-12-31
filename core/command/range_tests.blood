@@ -1,0 +1,120 @@
+namespace bloodyrichtext
+
+priv const BOX_U: str = r#"{"id":"u","kind":"box"}"#
+priv const BOX_V: str = r#"{"id":"v","kind":"box"}"#
+priv const BLANK: str = r#"{"id":"b-0","kind":"paragraph"}"#
+
+priv fn check_deletion(blocks: str, start: Position, end: Position, expected: str, caret: Position)
+    needs { std.r#test.Asserts } fails { DecodeError, PositionError, CommandError, TransactionError } {
+    let state = EditorState.new(checked_decode(with_blocks(blocks))?)
+    for selection in [Selection { anchor: start.clone(), head: end.clone() }, Selection { anchor: end.clone(), head: start.clone() }] {
+        state.select(.Some(selection.clone()))?
+        for cmd in [Command.delete_selection(), Command.delete_backward(), Command.delete_forward()] {
+            if expected.is_empty() { expect_unavailable(state, cmd, .NothingToChange) }
+            else { assert_command_result(state, cmd, Registry.new(), with_blocks(expected), Selection.caret(caret))? }
+        }
+    }
+}
+
+test "range deletion covers every pair of ends with adjacent text and opaque interiors" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let u = BlockId.from_str("u")?
+    let v = BlockId.from_str("v")?
+    let fresh = BlockId.from_str("b-0")?
+    let ab = paragraph_json("p", r#"{"text":"ab"}"#)
+    let cd = paragraph_json("q", r#"{"text":"cd"}"#)
+    let a = paragraph_json("p", r#"{"text":"a"}"#)
+    let d = paragraph_json("q", r#"{"text":"d"}"#)
+    let ad = paragraph_json("p", r#"{"text":"ad"}"#)
+    let mid = r#"{"id":"i","kind":"paragraph","content":[{"text":"middle"}]},{"id":"j","kind":"paragraph"},"#
+    let left = Position.text(p, 1)
+    let right = Position.text(q, 1)
+    let zero = Position.text(q, 0)
+    let before = Position.before(u)
+    let after = Position.after(u)
+    let keep = Position.before(v)
+    let drop = Position.after(v)
+    for between in ["", mid, "$DEEP_CARD,"] {
+        check_deletion("$ab,$between$cd", left, right, ad, left)?
+        check_deletion("$ab,$between$BOX_V", left, drop, a, left)?
+        check_deletion("$ab,$between$BOX_V", left, keep, "$a,$BOX_V", left)?
+        check_deletion("$BOX_U,$between$cd", before, right, d, zero)?
+        check_deletion("$BOX_U,$between$BOX_V", before, drop, BLANK, Position.text(fresh, 0))?
+        check_deletion("$BOX_U,$between$BOX_V", before, keep, BOX_V, keep)?
+        check_deletion("$BOX_U,$between$cd", after, right, "$BOX_U,$d", zero)?
+        check_deletion("$BOX_U,$between$BOX_V", after, drop, BOX_U, after)?
+        let expected = if between.is_empty() { "" } else { "$BOX_U,$BOX_V" }
+        check_deletion("$BOX_U,$between$BOX_V", after, keep, expected, after)?
+    }
+    check_deletion("$ab,$BOX_V", Position.text(p, 2), keep, "", left)?
+    check_deletion("$BOX_U,$cd", after, zero, "", after)?
+    check_deletion("$ab,$cd", Position.text(p, 2), zero, paragraph_json("p", r#"{"text":"abcd"}"#), Position.text(p, 2))?
+    check_deletion(ab, left, Position.text(p, 2), a, left)?
+    let marked = paragraph_json("p", r#"{"text":"ae"},{"text":"́","marks":["bold"]}"#)
+    let flag = paragraph_json("q", r#"{"text":"🇮🇳d"}"#)
+    check_deletion("$marked,$DEEP_CARD,$flag", Position.text(p, 2), Position.text(q, 4), ad, left)?
+}
+
+test "range deletion fills a gap from the following block then preceding then fresh" {
+    let u = BlockId.from_str("u")?
+    let v = BlockId.from_str("v")?
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let fresh = BlockId.from_str("b-0")?
+    let ab = paragraph_json("p", r#"{"text":"ab"}"#)
+    let cd = paragraph_json("q", r#"{"text":"cd"}"#)
+    let start = Position.before(u)
+    for (blocks, end) in [(BOX_U, Position.after(u)), ("$BOX_U,$DEEP_CARD,$BOX_V", Position.after(v))] {
+        check_deletion("$ab,$blocks,$cd", start, end, "$ab,$cd", Position.text(q, 0))?
+        check_deletion("$ab,$blocks", start, end, ab, Position.text(p, 2))?
+        check_deletion(blocks, start, end, BLANK, Position.text(fresh, 0))?
+    }
+    check_deletion("$BOX_U,$BOX_V", start, Position.after(u), BOX_V, Position.before(v))?
+    check_deletion("$BOX_U,$BOX_V", Position.before(v), Position.after(v), BOX_U, Position.after(u))?
+}
+
+test "range replacement prepares the tail then whole blocks then head join and insertion" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let u = BlockId.from_str("u")?
+    let c = BlockId.from_str("c")?
+    let ab = paragraph_json("p", r#"{"text":"ab"}"#)
+    let cd = paragraph_json("q", r#"{"text":"cd"}"#)
+    let state = EditorState.new(checked_decode(with_blocks("$ab,$DEEP_CARD,$BOX_U,$cd"))?)
+    state.select(.Some(Selection { anchor: Position.text(q, 1), head: Position.text(p, 1) }))?
+    let cmd = Command.insert_text("x\r\ny")
+    let expected = steps_of([Step.delete_text(p, 1, 2), Step.remove_block(c), Step.remove_block(u),
+        Step.delete_text(q, 0, 1), Step.join_block(p, q), Step.insert_text(p, 1, "x"),
+        Step.insert_break(p, 2), Step.insert_text(p, 5, "y")])
+    expected.set_selection(.Some(span(p, 6, 6)))
+    assert cmd.prepare(state, Registry.new())? == expected
+    let bytes = with_blocks(paragraph_json("p", r#"{"text":"ax"},{"kind":"break"},{"text":"yd"}"#))
+    assert_command_result(state, cmd, Registry.new(), bytes, span(p, 6, 6))?
+}
+
+test "range replacement reuses the text position beside a removed object" {
+    let p = BlockId.from_str("p")?
+    let u = BlockId.from_str("u")?
+    let a = paragraph_json("p", r#"{"text":"a"}"#)
+    let fresh = BlockId.from_str("b-0")?
+    let b = paragraph_json("b-0", r#"{"text":"a"}"#)
+    let empty = paragraph_json("p", "")
+    let registry = editing_registry()?
+    let cmds = replacements()?
+    for (input, results) in [
+        ("$BOX_U,$a", [(paragraph_json("p", r#"{"text":"éa"}"#), span(p, 2, 2)),
+            (paragraph_json("p", r#"{"kind":"x.n"},{"text":"a"}"#), span(p, 3, 3)),
+            (paragraph_json("p", r#"{"kind":"break"},{"text":"a"}"#), span(p, 3, 3)),
+            ("$empty,$b", span(fresh, 0, 0))]),
+        ("$a,$BOX_U", [(paragraph_json("p", r#"{"text":"aé"}"#), span(p, 3, 3)),
+            (paragraph_json("p", r#"{"text":"a"},{"kind":"x.n"}"#), span(p, 4, 4)),
+            (paragraph_json("p", r#"{"text":"a"},{"kind":"break"}"#), span(p, 4, 4)),
+            ("$a,$BLANK", span(fresh, 0, 0))])] {
+        let state = EditorState.new(checked_decode(with_blocks(input))?)
+        state.select(.Some(Selection.block(u)))?
+        for i in 0..cmds.len() {
+            assert_command_result(state, cmds[i], registry, with_blocks(results[i].0), results[i].1)?
+        }
+    }
+}

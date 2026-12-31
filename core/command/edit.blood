@@ -1,0 +1,111 @@
+namespace bloodyrichtext
+
+priv fn build_edit(data: EditCommand, doc: Document, range: SelectionRange, ids: IdSource,
+    mut tx: Transaction) -> Selection fails { CommandError } {
+    if data is .InsertText(text) && text.is_empty() { fail .NothingToChange }
+    let site = delete_range(doc, range, mut tx)?
+    if data is .DeleteBackward | .DeleteForward | .DeleteSelection {
+        if range.start == range.end {
+            if data is .DeleteSelection { fail .NothingToChange }
+            let way: Motion.Way = if data is .DeleteBackward { .Backward } else { .Forward }
+            return delete_at(doc, range.start, way, mut tx)?
+        }
+        if tx.is_empty() { fail .NothingToChange }
+        if site.caret is .Some(pos) { return Selection.caret(pos) }
+    }
+    if site.caret is .Some(pos) && pos.at is .Offset(at) {
+        if data is .SplitBlock {
+            let fresh = free_id(doc, ids, ids.next).1
+            tx.push(Step.split_block(pos.block, at, fresh))
+            return Selection.caret(Position.text(fresh, 0))
+        }
+        return insert_at(data, pos.block, at, mut tx)
+    }
+    let fresh = free_id(doc, ids, ids.next).1
+    tx.push(Step.insert_paragraph(fresh, site.before))
+    insert_at(data, fresh, 0, mut tx)
+}
+
+priv fn insert_at(data: EditCommand, id: BlockId, at: u64, mut tx: Transaction) -> Selection {
+    let end = match data {
+        .InsertText(text) => insert_lines(id, at, text, mut tx)
+        .InsertNode(kind, label, attributes) => {
+            tx.push(Step.insert_node(id, at, kind, label, attributes.clone()))
+            at + INLINE_OBJECT.len()
+        }
+        .InsertBreak => {
+            tx.push(Step.insert_break(id, at))
+            at + INLINE_OBJECT.len()
+        }
+        // Creating a paragraph already completed Enter or deletion.
+        .SplitBlock | .DeleteBackward | .DeleteForward | .DeleteSelection => at
+    }
+    Selection.caret(Position.text(id, end))
+}
+
+priv fn push_piece(mut tx: Transaction, id: BlockId, offset: u64, piece: str) {
+    tx.push(Step.insert_text(id, offset, piece))
+}
+
+priv fn insert_lines(id: BlockId, at: u64, text: str, mut tx: Transaction) -> u64 {
+    let offset = at
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let scalar = std.text.decode_char(text, i)
+        let c = scalar.c
+        if c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 {
+            if start < i {
+                push_piece(mut tx, id, offset, text[start..i])
+                offset += i - start
+            }
+            tx.push(Step.insert_break(id, offset))
+            offset += INLINE_OBJECT.len()
+            if c == '\r' && i + 1 < text.len() && text.byte(i + 1) == '\n' { i += 1 }
+            start = i + scalar.len
+        }
+        i += scalar.len
+    }
+    if start < i {
+        push_piece(mut tx, id, offset, text[start..i])
+    }
+    offset + (i - start)
+}
+
+priv fn delete_at(doc: Document, pos: Position, way: Motion.Way, mut tx: Transaction) -> Selection fails { CommandError } {
+    let forward = way == .Forward
+    let .Some(block) = doc.block(pos.block) else { fail .NotText }
+    if pos.at is .Offset(at) {
+        let other = if forward { block.next_cluster(at) ?? .None } else { block.prev_cluster(at) ?? .None }
+        if other is .Some(n) {
+            let start = std.num.min(at, n)
+            tx.push(Step.delete_text(pos.block, start, std.num.max(at, n)))
+            return Selection.caret(Position.text(pos.block, start))
+        }
+    } else if (forward && pos.at == .Before) || (!forward && pos.at == .After) {
+        return Selection.block(pos.block)
+    }
+
+    let .Some(other) = neighbour(doc, .Some(pos.block), way) else { fail .NothingToChange }
+    if !is_text_block(block) {
+        if !is_text_block(other) { return Selection.block(other.id()) }
+        if other.text_len() > 0 { fail .NothingToChange }
+        tx.push(Step.remove_block(other.id()))
+        return Selection.caret(pos)
+    }
+    if !is_text_block(other) {
+        if block.text_len() > 0 { return Selection.block(other.id()) }
+        tx.push(Step.remove_block(pos.block))
+        return Selection.caret(block_edge(other, if forward { .Backward } else { .Forward }))
+    }
+    // Only an empty left paragraph would cost the right one its identity.
+    let left = if forward { block } else { other }
+    let right = if forward { other } else { block }
+    let length = left.text_len()
+    if length == 0 {
+        tx.push(Step.remove_block(left.id()))
+        return Selection.caret(Position.text(right.id(), 0))
+    }
+    tx.push(Step.join_block(left.id(), right.id()))
+    Selection.caret(Position.text(left.id(), length))
+}

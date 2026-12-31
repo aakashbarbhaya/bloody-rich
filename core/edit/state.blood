@@ -16,14 +16,17 @@ pub fn Selection.caret(position: Position) -> Selection {
 pub fn Selection.is_collapsed(selection: Selection) -> bool { selection.anchor == selection.head }
 
 /// A document with an optional validated selection. Only apply and run edit the document.
-@derive(Eq)
 pub struct EditorState {
+    priv ids: IdSource
     priv document: Document
     priv selection: Option<Selection> = .None
 }
 
 /// Take ownership of a document with no selection.
-pub fn EditorState.new(move document: Document) -> EditorState { EditorState { document } }
+pub fn EditorState.new(move document: Document) -> EditorState {
+    let ids = initial_ids(document, "b")
+    EditorState { document, ids }
+}
 
 /// Borrow the current document.
 pub fn EditorState.document(state: EditorState) -> view Document { state.document }
@@ -60,6 +63,7 @@ priv fn map_selection(mapping: Mapping, selection: Option<Selection>) -> Option<
 /// The inverse restores both the previous document and the previous selection.
 pub fn EditorState.apply(mut state: EditorState, transaction: Transaction, registry: Registry) -> Applied fails { TransactionError } {
     let applied = state.document.apply(transaction, registry)?
+    advance_ids(mut state.ids, state.document)
     let next = if transaction.selection.is_some() || transaction.clear_selection {
         transaction.selection.clone()
     } else { map_selection(applied.mapping, state.selection) }

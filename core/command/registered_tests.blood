@@ -47,9 +47,11 @@ test "registered commands agree on selection refusals and report the exact faili
         state.select(.None)?
         expect_unavailable(state, command, .NoSelection)
         state.select(.Some(Selection { anchor: Position.before(a), head: Position.text(p, 0) }))?
-        expect_unavailable(state, command, .SelectionSpansBlocks)
+        if id == .InsertNode { expect_unavailable(state, command, .Refused(.Step(1, .Unregistered))) }
+        else { expect_unavailable(state, command, .SelectionSpansBlocks) }
         state.select(.Some(Selection.caret(Position.after(a))))?
-        if id != .InsertBlock { expect_unavailable(state, command, .NotText) }
+        if id == .InsertNode { expect_unavailable(state, command, .Refused(.Step(1, .Unregistered))) }
+        else if id != .InsertBlock { expect_unavailable(state, command, .NotText) }
         if id == .SetMark || id == .ClearMark {
             for range in [span(p, 1, 1), span(p, 1, 4)] {
                 state.select(.Some(range.clone()))?

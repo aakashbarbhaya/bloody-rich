@@ -1,0 +1,107 @@
+namespace bloodyrichtext
+
+priv fn replacements() -> Vec<Command> fails { InvalidExtensionName } {
+    [Command.insert_text("é"), Command.insert_node(ExtensionName.from_str("x.n")?, .None, []),
+        Command.insert_break(), Command.split_block()]
+}
+
+test "replacement commands insert in text over a range a node and across blocks" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let fresh = BlockId.from_str("b-0")?
+    let ab = paragraph_json("p", r#"{"text":"ab"}"#)
+    let axb = paragraph_json("p", r#"{"text":"axb"}"#)
+    let node = paragraph_json("p", r#"{"text":"a"},{"kind":"unknown"},{"text":"b"}"#)
+    let ax = paragraph_json("p", r#"{"text":"ax"}"#)
+    let yb = paragraph_json("q", r#"{"text":"yb"}"#)
+    let a = paragraph_json("p", r#"{"text":"a"}"#)
+    let b = paragraph_json("b-0", r#"{"text":"b"}"#)
+    let cases: Vec<(str, Selection)> = [
+        (ab, span(p, 1, 1)), (axb, span(p, 2, 1)), (node, Selection.node(p, 1)),
+        ("$ax,$DEEP_CARD,$yb", Selection { anchor: Position.text(q, 1), head: Position.text(p, 1) })]
+    let results = [
+        (paragraph_json("p", r#"{"text":"aéb"}"#), span(p, 3, 3)),
+        (paragraph_json("p", r#"{"text":"a"},{"kind":"x.n"},{"text":"b"}"#), span(p, 4, 4)),
+        (paragraph_json("p", r#"{"text":"a"},{"kind":"break"},{"text":"b"}"#), span(p, 4, 4)),
+        ("$a,$b", span(fresh, 0, 0))]
+    let commands = replacements()?
+    let registry = editing_registry()?
+    for (blocks, selection) in cases {
+        let state = EditorState.new(checked_decode(with_blocks(blocks))?)
+        state.select(.Some(selection.clone()))?
+        for i in 0..commands.len() {
+            assert_command_result(state, commands[i], registry, with_blocks(results[i].0), results[i].1)?
+        }
+    }
+}
+
+test "replacement commands anchor a new paragraph by the surviving atomic neighbours" {
+    let u = BlockId.from_str("u")?
+    let v = BlockId.from_str("v")?
+    let fresh = BlockId.from_str("b-0")?
+    let p = paragraph_json("p", r#"{"text":"tail"}"#)
+    let before = Selection.caret(Position.before(u))
+    let after = Selection.caret(Position.after(u))
+    let all = Selection { anchor: Position.before(u), head: Position.after(v) }
+    let across = Selection { anchor: Position.after(u), head: Position.before(v) }
+    let cases: Vec<(str, Selection, str, str)> = [
+        (BOX_U, before, "", ",$BOX_U"), (BOX_U, after.clone(), "$BOX_U,", ""),
+        ("$BOX_U,$p", after, "$BOX_U,", ",$p"),
+        ("$BOX_U,$BOX_V", Selection.block(u), "", ",$BOX_V"),
+        ("$BOX_U,$BOX_V", Selection.block(v), "$BOX_U,", ""),
+        ("$BOX_U,$DEEP_CARD,$BOX_V", all, "", ""),
+        ("$BOX_U,$BOX_V", across.clone(), "$BOX_U,", ",$BOX_V"),
+        ("$BOX_U,$DEEP_CARD,$BOX_V", across, "$BOX_U,", ",$BOX_V"),
+        ("$BOX_U,$DEEP_CARD,$BOX_V,$p", Selection { anchor: Position.after(u), head: Position.after(v) }, "$BOX_U,", ",$p")]
+    let results: Vec<(str, u64)> = [
+        (paragraph_json("b-0", r#"{"text":"é"}"#), 2),
+        (paragraph_json("b-0", r#"{"kind":"x.n"}"#), 3),
+        (paragraph_json("b-0", r#"{"kind":"break"}"#), 3), (BLANK, 0)]
+    let commands = replacements()?
+    let registry = editing_registry()?
+    for (input, selection, left, right) in cases {
+        let state = EditorState.new(checked_decode(with_blocks(input))?)
+        state.select(.Some(selection.clone()))?
+        for i in 0..commands.len() {
+            let (made, at) = results[i]
+            assert_command_result(state, commands[i], registry, with_blocks("$left$made$right"), span(fresh, at, at))?
+        }
+        expect_unavailable(state, Command.insert_text(""), .NothingToChange)
+    }
+}
+
+test "replacement commands respect required attributes on a new paragraph" {
+    let registry = block_rules()?
+    registry.register_inline(InlineSpec { kind: ExtensionName.from_str("x.n")? })?
+    let u = BlockId.from_str("u")?
+    let state = EditorState.new(checked_decode(with_blocks(BOX_U))?)
+    for command in replacements()? {
+        state.select(.Some(Selection.caret(Position.before(u))))?
+        assert_unavailable(state, command, .Refused(.Step(0, .MissingAttribute)), registry)
+        state.select(.Some(Selection.block(u)))?
+        assert_unavailable(state, command, .Refused(.Step(1, .MissingAttribute)), registry)
+    }
+    assert_unavailable(state, Command.delete_selection(), .Refused(.Step(1, .MissingAttribute)), registry)
+}
+
+test "replacement text turns line terminators into individual three byte breaks" {
+    let br = r#"{"kind":"break"}"#
+    let a = r#"{"text":"a"}"#
+    let b = r#"{"text":"é"}"#
+    let cases: Vec<(str, str, u64, u64)> = [
+        ("\r", br.clone(), 3, 1), ("\n", br.clone(), 3, 1), ("\r\n", br.clone(), 3, 1),
+        ("\u{2028}", br.clone(), 3, 1), ("\u{2029}", br.clone(), 3, 1),
+        ("\na\ré\r\n", "$br,$a,$br,$b,$br", 12, 5),
+        ("a\u{2028}\u{2029}é", "$a,$br,$br,$b", 9, 4),
+        ("\r\r\n\n\u{2028}\u{2029}", "$br,$br,$br,$br,$br", 15, 5)]
+    let id = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("")?)
+    state.select(.Some(span(id, 0, 0)))?
+    for (text, items, at, count) in cases {
+        let cmd = Command.insert_text(text)
+        assert cmd.prepare(state, Registry.new())?.len() == count
+        assert_command_result(state, cmd, Registry.new(), with_runs(items), span(id, at, at))?
+    }
+    expect_command(with_runs(r#"{"text":"ab"}"#), 1, 1, Command.insert_text("\r\né\n"),
+        with_runs("$a,$br,$b,$br,{\"text\":\"b\"}"), 9, 9)?
+}

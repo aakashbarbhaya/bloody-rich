@@ -322,8 +322,11 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     assert Command.clear_mark(lang).id() == .ClearMark
     assert Command.insert_node(lang, .None, []).id() == .InsertNode
     assert Command.insert_block(id, lang, .None, []).id() == .InsertBlock
+    assert EditorState.next_block_id(state).as_str() == "b-0"
+    assert Command.split_block().id() == .SplitBlock
+    assert Command.insert_break().id() == .InsertBreak
     assert command.data == saved_command.data
-    assert state == saved && same_registrations(registry, saved_registry) && doc == before
+    assert same_state(state, saved) && same_registrations(registry, saved_registry) && doc == before
     assert id == saved_id && lang == saved_name && pos == saved_pos && selection == saved_selection && mark == .Bold
 }
 
@@ -402,5 +405,9 @@ test "navigation reads and selection changes preserve opaque content canonical b
     state.select(.None)?
     unchanged_document(state, before, bytes)
     assert !state.move_selection(Motion { unit: .Cluster, way: .Forward })
+    unchanged_document(state, before, bytes)
+    assert state.select_all()
+    unchanged_document(state, before, bytes)
+    assert !state.select_all()
     unchanged_document(state, before, bytes)
 }

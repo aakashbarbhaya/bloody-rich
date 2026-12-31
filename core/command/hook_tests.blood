@@ -63,3 +63,18 @@ test "command hooks take the first veto by name after selection refusals before 
         assert_unavailable(state, command, .Vetoed(first.clone()), registry)
     }
 }
+
+test "command hooks veto Enter hard breaks and a selection only Backspace" {
+    let state = EditorState.new(checked_decode(with_blocks(BOX_U))?)
+    let u = BlockId.from_str("u")?
+    state.select(.Some(Selection.caret(Position.after(u))))?
+    let watch = ExtensionName.from_str("app.guard")?
+    let other = ExtensionName.from_str("app.other")?
+    for cmd in [Command.split_block(), Command.insert_break(), Command.delete_backward()] {
+        let registry = Registry.new()
+        registry.register_hook(CommandHook { name: other.clone(), command: .DeleteForward, check: { _, _ => .Veto } })?
+        assert cmd.is_available(state, registry)
+        registry.register_hook(CommandHook { name: watch.clone(), command: cmd.id(), check: { _, _ => .Veto } })?
+        assert_unavailable(state, cmd, .Vetoed(watch.clone()), registry)
+    }
+}

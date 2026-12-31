@@ -199,7 +199,7 @@ priv fn forward_selection(state: bloodyrichtext.EditorState) -> Option<view bloo
 }
 
 priv fn edit_from_application(id: bloodyrichtext.BlockId)
-    needs { std.r#test.Asserts } fails { bloodyrichtext.TransactionError, bloodyrichtext.CommandError, bloodyrichtext.PositionError } {
+    needs { std.r#test.Asserts } fails { bloodyrichtext.TransactionError, bloodyrichtext.CommandError, bloodyrichtext.PositionError, bloodyrichtext.InvalidBlockId } {
     let registry = bloodyrichtext.Registry.new()
     let tx = bloodyrichtext.Transaction.new()
     tx.push(bloodyrichtext.Step.insert_paragraph(id, .None))
@@ -220,6 +220,29 @@ priv fn edit_from_application(id: bloodyrichtext.BlockId)
     assert state.document().to_plain_text() == "a"
     let _ = state.apply(result.inverse, registry)?
     assert state.document() == doc
+    state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(id, 1))))?
+    state.seed_block_ids("desk")?
+    let next = state.next_block_id()
+    assert next.as_str() == "desk-0"
+    let _ = state.run(bloodyrichtext.Command.split_block(), registry)?
+    assert state.document().to_plain_text() == "a\nb"
+    assert state.selection() is .Some(s) && s.is_collapsed() && s.head == bloodyrichtext.Position.text(next, 0)
+    let across = bloodyrichtext.Selection {
+        anchor: bloodyrichtext.Position.text(id, 1), head: bloodyrichtext.Position.text(next, 1)
+    }
+    state.select(.Some(across.clone()))?
+    let typed = state.run(bloodyrichtext.Command.insert_text("c"), registry)?
+    assert state.document().to_plain_text() == "ac" && state.document().block_count() == 1
+    let _ = state.apply(typed.inverse, registry)?
+    assert state.selection() is .Some(s) && s == across
+    let _ = state.run(bloodyrichtext.Command.delete_selection(), registry)?
+    assert state.document().to_plain_text() == "a" && state.document().block_count() == 1
+    assert state.selection() is .Some(s) && s.is_collapsed() && s.head == bloodyrichtext.Position.text(id, 1)
+    assert state.select_all()
+    let _ = state.run(bloodyrichtext.Command.insert_text("x\r\ny"), registry)?
+    assert state.document().to_plain_text() == "x\ny"
+    let _ = state.run(bloodyrichtext.Command.insert_break(), registry)?
+    assert state.selection() is .Some(s) && s.head.at == .Offset(8)
     let _ = doc.apply(inverse, registry)?
     assert doc == bloodyrichtext.Document.new()
 }

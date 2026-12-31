@@ -1,0 +1,45 @@
+namespace bloodyrichtext
+
+test "select all scale skips taken IDs deletes all paragraphs and restores every byte" {
+    let times: Vec<(u64, u64)> = []
+    let creation: Vec<u64> = []
+    let first = BlockId.from_str("b-0")?
+    let registry = Registry.new()
+    for n in [2500u64, 5000, 10000] {
+        let paragraphs = [paragraph_json("b-$i", r#"{"text":"ab"}"#) for i in 0..n]
+        let bytes = with_blocks(std.text.join(paragraphs, ","))
+        let doc = checked_decode(bytes)?
+        let last = BlockId.from_str("b-${n - 1}")?
+        let expected = Selection { anchor: Position.text(first, 0), head: Position.text(last, 2) }
+        let create = std.u64.MAX
+        let delete = std.u64.MAX
+        let undo = std.u64.MAX
+        for _ in 0..3 {
+            let input = doc.clone()
+            let begin = std.perf.now_ns()
+            let state = EditorState.new(move input)
+            let id = state.next_block_id()
+            create = std.num.min(create, std.perf.now_ns() - begin)
+            assert id.as_str() == "b-$n"
+            let start = std.perf.now_ns()
+            assert state.select_all()
+            let result = state.run(Command.delete_selection(), registry)?
+            delete = std.num.min(delete, std.perf.now_ns() - start)
+            assert_state_valid(state)
+            assert result.inverse.len() == n + 1
+            assert encode(state.document()) == with_blocks(BLANK)
+            assert state.selection() is .Some(s) && s == span(first, 0, 0)
+            let middle = std.perf.now_ns()
+            let _ = state.apply(result.inverse, registry)?
+            undo = std.num.min(undo, std.perf.now_ns() - middle)
+            assert_state_valid(state)
+            assert state.document() == doc && encode(state.document()) == bytes
+            assert state.selection() is .Some(s) && s == expected
+            assert state.next_block_id() == id
+        }
+        times.push((delete, undo))
+        creation.push(create)
+    }
+    check_paragraph_growth(times)
+    for elapsed in creation { assert elapsed > 0 && elapsed < 10 * creation[0] }
+}
