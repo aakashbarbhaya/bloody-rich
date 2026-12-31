@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 /// Maximum bytes in either the input or the canonical encoding of a document.
 pub const MAX_DOCUMENT_BYTES: u64 = 16_777_216

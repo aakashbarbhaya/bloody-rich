@@ -1,4 +1,4 @@
-## Bloody Rich
+## Bloody Rich Text
 
 Read the [README](README.md) for the editor's goals and current scope. For Blood code, manifests or diagnostics, use the [Blood skill](.agents/skills/blood/SKILL.md). Run `blood test` while editing, then `blood check` and `blood lint` before review.
 

@@ -10,7 +10,7 @@ Completed work items of Phase 1, in the order they were done: what each had to s
 
 **Acceptance criteria.**
 
-1. The root is a workspace that pins `0.0.26`. The core package `bloodyrich` lives in `core/` with `caps: []`, `test_caps: []`, no `deps` and no `ffi`.
+1. The root is a workspace that pins `0.0.26`. The core package `bloodyrichtext` lives in `core/` with `caps: []`, `test_caps: []`, no `deps` and no `ffi`.
 2. A caller can create an empty document and build content through the public API alone.
 3. A caller can inspect block count, each block's runs and marks, each block's text, and the document's plain text without mutating anything.
 4. Edits cover inserting and removing paragraphs, inserting text, deleting a text range, and adding or removing a mark over a range. Every edit validates first, returns a typed error on invalid input, and leaves the document unchanged when it fails.
@@ -219,7 +219,7 @@ Fable applied F-09 after approval as a documentation-only change.
 8. One command per target reproduces each proof from a clean checkout and exits non-zero on any mismatch. Build artifacts are not committed.
 9. Bridge unit tests cover every export and every status. `blood test`, `blood test --release`, `blood check` and `blood lint` pass for the whole workspace, and `docs/` describes the ABI.
 
-**Implementation summary.** Astra implemented the item with no change to the core. `bridge/` (package `bloodyrich_bridge`, `caps: []`) exports eight functions: version query, load, insert text, add mark, remove mark, save length, save and free. Documents live in shared `std.hot` boxes behind `u64` handles. `bridge/status.blood` is the one source of the status table (1 for success and 2 to 6 for the bridge, with 0 reserved, 100 to 124 for decode kinds, 200 to 204 for edit errors), mapped through exhaustive matches. `proof/desktop/` is a Blood program that loads, edits and saves a file through the core. `proof/fixture/` holds the shared input, expected output and edit script. `proof/wasm.mjs` and `proof/native.c` are the host harnesses, and `proof/run.sh <target>` builds into the ignored `dist/` and runs each proof.
+**Implementation summary.** Astra implemented the item with no change to the core. `bridge/` (package `bloodyrichtext_bridge`, `caps: []`) exports eight functions: version query, load, insert text, add mark, remove mark, save length, save and free. Documents live in shared `std.hot` boxes behind `u64` handles. `bridge/status.blood` is the one source of the status table (1 for success and 2 to 6 for the bridge, with 0 reserved, 100 to 124 for decode kinds, 200 to 204 for edit errors), mapped through exhaustive matches. `proof/desktop/` is a Blood program that loads, edits and saves a file through the core. `proof/fixture/` holds the shared input, expected output and edit script. `proof/wasm.mjs` and `proof/native.c` are the host harnesses, and `proof/run.sh <target>` builds into the ignored `dist/` and runs each proof.
 
 **Testing and verification.** Fable's final run on 2026-12-31 (macOS arm64, Blood 0.0.26, Xcode clang, Homebrew LLD 23.1.8, Node 26.13.0, Bun 1.4.4), every command with exit code 0:
 

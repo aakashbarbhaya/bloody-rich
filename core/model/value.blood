@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 /// Maximum number of containers on any path through one extension value.
 pub const MAX_VALUE_DEPTH: u64 = 32

@@ -1,11 +1,11 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 // Call every public read by its qualified name, as in Document.blocks(doc) or
-// bloodyrich.encode(doc). proof/run.sh reads-check compares these calls with
+// bloodyrichtext.encode(doc). proof/run.sh reads-check compares these calls with
 // the public API. Keep the document borrowed throughout.
 priv fn assert_reads(doc: Document) needs { std.r#test.Asserts } {
     let before = doc.clone()
-    let saved = bloodyrich.encode(doc)
+    let saved = bloodyrichtext.encode(doc)
     assert Document.block_count(doc) == doc.blocks.len()
     assert Document.blocks(doc).len() == doc.blocks.len()
     assert_language(Document.language(doc), doc.attrs.lang)
@@ -47,7 +47,7 @@ priv fn assert_reads(doc: Document) needs { std.r#test.Asserts } {
     }
     assert Document.block_index(doc, unused_id(doc)).is_none()
     assert Document.to_plain_text(doc) == plain
-    assert bloodyrich.encode(doc) == saved
+    assert bloodyrichtext.encode(doc) == saved
     assert doc == before
 }
 

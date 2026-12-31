@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 /// Write canonical version 1 JSON. Preserve block and run order, omit empty
 /// optional members and emit attribute and mark names in ascending byte order.

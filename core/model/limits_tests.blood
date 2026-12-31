@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 // Generate valid edits. The public operation on a copy supplies the result
 // to encode independently of the small-limit decision.

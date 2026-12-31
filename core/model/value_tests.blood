@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 test "values expose every payload and compare by ordered contents" {
     let items = Value.list([Value.null(), Value.boolean(true), Value.integer(-4)?, Value.string("")])?

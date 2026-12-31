@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 test "attribute edits distinguish absent overrides and explicit null" {
     let doc = paragraph("abc")?

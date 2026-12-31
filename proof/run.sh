@@ -74,7 +74,7 @@ case "$target" in
             flags+=(--target macos-x64)
             run=(arch -x86_64 "$out/desktop")
         fi
-        blood build bloodyrich_desktop.main "${flags[@]}" -o "$out/desktop"
+        blood build bloodyrichtext_desktop.main "${flags[@]}" -o "$out/desktop"
         if [[ "$target" == desktop-x64 ]]; then require_x86_64 "$out/desktop"; fi
         rm -f "$out/saved.json"
         "${run[@]}" "$input" "$out/saved.json"
@@ -95,12 +95,12 @@ case "$target" in
         if [[ -z "${BLOOD_WASM_LD:-}" && -x "$homebrew_ld" ]]; then
             export BLOOD_WASM_LD="$homebrew_ld"
         fi
-        blood build bloodyrich_bridge --offline --release --target wasm32-unknown-unknown \
-            --emit cdylib -o "$out/bloodyrich.wasm"
+        blood build bloodyrichtext_bridge --offline --release --target wasm32-unknown-unknown \
+            --emit cdylib -o "$out/bloodyrichtext.wasm"
         if [[ "$target" == chrome || "$target" == firefox ]]; then
-            forward_signals node proof/browser.mjs "$target" "$out/bloodyrich.wasm"
+            forward_signals node proof/browser.mjs "$target" "$out/bloodyrichtext.wasm"
         else
-            "$target" proof/cli.mjs "$out/bloodyrich.wasm"
+            "$target" proof/cli.mjs "$out/bloodyrichtext.wasm"
         fi
         ;;
     native|native-asan|native-x64|ios-sim|android)

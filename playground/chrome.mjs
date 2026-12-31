@@ -11,7 +11,7 @@ const installed = process.platform === 'darwin'
 // closes, so a killed check leaves no browser behind.
 export async function openChrome() {
   const executable = process.env.CHROME_BIN || installed;
-  const profile = mkdtempSync(join(tmpdir(), 'bloodyrich-playground-'));
+  const profile = mkdtempSync(join(tmpdir(), 'bloodyrichtext-playground-'));
   const child = spawn(executable, [
     '--headless', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--disable-sync', '--proxy-server=127.0.0.1:1',

@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 test "JSON depth is a syntax limit only at an excess value opener" {
     let prefix = r#" {"format":"other","unknown":"#

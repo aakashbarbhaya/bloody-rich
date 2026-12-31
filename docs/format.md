@@ -1,4 +1,4 @@
-# Bloody Rich document format, version 1
+# Bloody Rich Text document format, version 1
 
 This format stores the content, formatting and block identities needed to reopen and edit a document across devices. Version 1 is unreleased. Its vocabulary may grow until the first public release. Later changes will follow the compatibility rules to be defined before release.
 
@@ -8,7 +8,7 @@ A document is one UTF-8 JSON object. Only `attrs` is optional.
 
 | Member | Value |
 | --- | --- |
-| `format` | The string `"bloodyrich"` |
+| `format` | The string `"bloodyrich"` (unchanged for version 1 documents) |
 | `version` | The integer token `1` |
 | `attrs` | Document attributes, when present |
 | `blocks` | An array of blocks in document order. The empty document has zero blocks. |

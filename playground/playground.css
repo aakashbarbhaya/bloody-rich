@@ -44,7 +44,7 @@ h1, h2, p, pre { margin: 0; }
 .row, .strip { justify-content: space-between; flex-wrap: wrap; }
 header { border-bottom: 1px solid var(--line); padding-block-end: 1.4rem; margin-block-end: 1.5rem; }
 h1 { font: bold clamp(1.35rem, 3vw, 2rem)/1.25 Georgia, serif; letter-spacing: -.035em; }
-h1 span:first-child { color: var(--accent); margin-right: .12em; }
+h1 img { width: 1em; height: 1em; vertical-align: -.12em; }
 h1 span:last-child { font-weight: 400; }
 h2 { font-size: 1.125rem; font-weight: 650; letter-spacing: -.02em; }
 a, button, input, select, label, header p, #hint { font: inherit; font-size: .9375rem; }

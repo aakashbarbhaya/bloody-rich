@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 priv fn with_attrs(attrs: str, block: bool) -> str {
     if block { return with_blocks("{\"id\":\"b1\",\"kind\":\"paragraph\",\"attrs\":$attrs}") }

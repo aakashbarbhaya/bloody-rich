@@ -8,8 +8,8 @@ homebrew_ld=/opt/homebrew/opt/lld/bin/wasm-ld
 if [[ -z "${BLOOD_WASM_LD:-}" && -x "$homebrew_ld" ]]; then
     export BLOOD_WASM_LD="$homebrew_ld"
 fi
-blood build bloodyrich_bridge --offline --release --target wasm32-unknown-unknown \
-    --emit cdylib -o "$out/bloodyrich.wasm"
+blood build bloodyrichtext_bridge --offline --release --target wasm32-unknown-unknown \
+    --emit cdylib -o "$out/bloodyrichtext.wasm"
 
 node --input-type=module <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -27,5 +27,5 @@ if (!constants.OK) throw new Error('Missing bridge constants');
 writeFileSync('dist/playground/status.mjs', 'export default ' + JSON.stringify(constants, null, 2) + ';\n');
 JS
 
-cp playground/{index.html,playground.css,boot.mjs,main.mjs,boundary.mjs,bridge.mjs,offsets.mjs,render.mjs,selection.mjs,samples.mjs} "$out/"
+cp playground/{index.html,icon.svg,playground.css,boot.mjs,main.mjs,boundary.mjs,bridge.mjs,offsets.mjs,render.mjs,selection.mjs,samples.mjs} "$out/"
 echo "Built $out/"

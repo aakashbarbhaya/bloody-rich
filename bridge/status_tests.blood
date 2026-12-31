@@ -1,4 +1,4 @@
-namespace bloodyrich_bridge
+namespace bloodyrichtext_bridge
 
 test "proof ABI 1 pins every status and mark number" {
     assert CALL_NOT_COMPLETED == 0
@@ -67,7 +67,7 @@ test "no status shares the number reserved for a call that did not complete" {
 test "refused publication leaves the handle untouched" {
     let handle = open_sample()
     let original = handle
-    assert publish(.Err(bloodyrich.Document.new()), mut handle) == HANDLE_UNAVAILABLE
+    assert publish(.Err(bloodyrichtext.Document.new()), mut handle) == HANDLE_UNAVAILABLE
     assert handle == original
     assert_saved(handle, SAMPLE)
     assert free(handle) == OK

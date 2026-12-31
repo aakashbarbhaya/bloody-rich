@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 // A caret marks the expected error offset and is not part of the input.
 priv fn unmark(marked: str) -> (str, u64) fails { NotFound } {

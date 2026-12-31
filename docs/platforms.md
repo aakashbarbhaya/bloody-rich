@@ -21,7 +21,7 @@ Run from the workspace root. Create the output directory first for standalone `b
 | Linux cross-link | x86-64 | executable attempted | No run | [Cross-build](#linux-cross-build) | Blocked | No glibc sysroot on Mac |
 | iOS Simulator | arm64 | static library | iPhone 17 Pro Max, iOS 26.5 | `proof/run.sh ios-sim` | Passed | C host |
 | Android | arm64-v8a | shared library | Android 15 emulator, API 35 | `proof/run.sh android` | Passed | C host |
-| iOS device | arm64 | static library | No run | `blood build bloodyrich_bridge --target ios-arm64 --emit staticlib -o dist/proof/ios-arm64/libbloodyrich.a` | Built only | No physical device |
+| iOS device | arm64 | static library | No run | `blood build bloodyrichtext_bridge --target ios-arm64 --emit staticlib -o dist/proof/ios-arm64/libbloodyrichtext.a` | Built only | No physical device |
 | Android static | arm64 | static library attempted | No run | [Probe](#android-limits) | Unsupported by toolchain | Use the shared library |
 | Android C | x86-64 | shared library attempted | No run | [Probe](#android-limits) | Unsupported by toolchain | No such target |
 | Windows desktop | x86-64 | executable attempted | No run | [Cross-build](#windows) | Blocked | Missing SDK and CRT libraries |
@@ -55,8 +55,8 @@ safaridriver: unrecognized option `--headless'
 Use a Linux host or supply a matching sysroot.
 
 ```text
-$ blood build bloodyrich_desktop.main --target linux-x64 -o dist/proof/linux-x64/desktop
-error: native link failed for bloodyrich_desktop.main -> dist/proof/linux-x64/desktop
+$ blood build bloodyrichtext_desktop.main --target linux-x64 -o dist/proof/linux-x64/desktop
+error: native link failed for bloodyrichtext_desktop.main -> dist/proof/linux-x64/desktop
 link dist/proof/linux-x64/desktop: exited 1
 ld.lld: error: cannot open Scrt1.o: No such file or directory
 ld.lld: error: cannot open crti.o: No such file or directory
@@ -81,9 +81,9 @@ hint: linking for `x86_64-unknown-linux-gnu` hit a mismatched or missing Linux g
 The `x86_64-linux-android` triple also failed with `error: unrecognized target 'x86_64-linux-android'`. Both variants need toolchain support.
 
 ```text
-$ blood build bloodyrich_bridge --target android-arm64 --emit staticlib -o dist/proof/android-arm64/libbloodyrich.staticlib
+$ blood build bloodyrichtext_bridge --target android-arm64 --emit staticlib -o dist/proof/android-arm64/libbloodyrichtext.staticlib
 error: --staticlib is supported for arm64 Apple and Linux ELF targets only; 'aarch64-unknown-linux-android28' is not supported
-$ blood build bloodyrich_bridge --target android-x64 --emit cdylib -o dist/proof/android-x64/libbloodyrich.cdylib
+$ blood build bloodyrichtext_bridge --target android-x64 --emit cdylib -o dist/proof/android-x64/libbloodyrichtext.cdylib
 error: unrecognized target 'android-x64'
 supported: macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, windows-arm64, wasm32-unknown, wasm32-wasi, ios-arm64, ios-sim-arm64, maccatalyst-arm64, tvos-arm64, tvos-sim-arm64, visionos-arm64, visionos-sim-arm64, watchos-arm64, watchos-sim-arm64, android-arm64 (or an LLVM triple such as x86_64-unknown-linux-musl)
 ```
@@ -93,11 +93,11 @@ supported: macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, windows-
 Use a Windows host with a matching Blood toolchain, Clang, MSVC build tools and Windows SDK. Run `blood test`, build the desktop program, run it on `proof/fixture/input.json` and compare its output with `proof/fixture/expected.json` byte for byte.
 
 ```text
-$ blood build bloodyrich_desktop.main --target windows-x64 -o dist/proof/windows-x64/desktop
-error: native link failed for bloodyrich_desktop.main -> dist/proof/windows-x64/desktop.exe
+$ blood build bloodyrichtext_desktop.main --target windows-x64 -o dist/proof/windows-x64/desktop
+error: native link failed for bloodyrichtext_desktop.main -> dist/proof/windows-x64/desktop.exe
 link dist/proof/windows-x64/desktop.exe: exited 1
-$ blood build bloodyrich_desktop.main --target windows-arm64 -o dist/proof/windows-arm64/desktop
-error: native link failed for bloodyrich_desktop.main -> dist/proof/windows-arm64/desktop.exe
+$ blood build bloodyrichtext_desktop.main --target windows-arm64 -o dist/proof/windows-arm64/desktop
+error: native link failed for bloodyrichtext_desktop.main -> dist/proof/windows-arm64/desktop.exe
 link dist/proof/windows-arm64/desktop.exe: exited 1
 ```
 

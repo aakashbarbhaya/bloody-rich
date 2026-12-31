@@ -1,4 +1,4 @@
-# Bloody Rich Requirements
+# Bloody Rich Text Requirements
 
 A customizable, cross-platform rich text editor library in Blood (`0.0.26`), where documents round-trip across devices without losing content or formatting. It serves two ecosystems with one core. Applications built with Blood embed it as a Blood package, starting with desktop on macOS, Linux, and Windows. JavaScript and TypeScript applications install it from npm, starting with the web, where the core runs as WebAssembly, and with mobile (iOS and Android) through React Native, where it runs as a native library.
 

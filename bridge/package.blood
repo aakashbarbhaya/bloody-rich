@@ -1,7 +1,7 @@
 Package {
-    name: "bloodyrich_bridge"
-    deps: [Dep { name: "bloodyrich", source: .Path { path: "../core" } }]
+    name: "bloodyrichtext_bridge"
+    deps: [Dep { name: "bloodyrichtext", source: .Path { path: "../core" } }]
     caps: []
     test_caps: [.Fs]
-    ffi: Ffi { symbols: ["bloodyrich_*"] }
+    ffi: Ffi { symbols: ["bloodyrichtext_*"] }
 }

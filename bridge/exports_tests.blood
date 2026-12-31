@@ -1,4 +1,4 @@
-namespace bloodyrich_bridge
+namespace bloodyrichtext_bridge
 
 // Tests run in the directory `blood test` was called from.
 priv fn fixture(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {

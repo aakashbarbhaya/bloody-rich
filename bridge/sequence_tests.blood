@@ -1,4 +1,4 @@
-namespace bloodyrich_bridge
+namespace bloodyrichtext_bridge
 
 priv struct Step {
     action: u64
@@ -10,7 +10,7 @@ priv struct Step {
 }
 
 // Bias towards valid edits, keeping interior bytes, inverted ranges and bad indices.
-priv fn draw_step(mut t: std.Tape, doc: bloodyrich.Document) -> Step {
+priv fn draw_step(mut t: std.Tape, doc: bloodyrichtext.Document) -> Step {
     let block = if t.pick(8) == 0 { doc.block_count() } else { t.pick(doc.block_count()) }
     let text = if block < doc.block_count() { doc.blocks()[block].to_text() } else { "" }
     let start = t.pick(text.len() + 2)
@@ -26,8 +26,8 @@ priv fn draw_step(mut t: std.Tape, doc: bloodyrich.Document) -> Step {
     }
 }
 
-priv fn direct(mut doc: bloodyrich.Document, s: Step) -> i32 {
-    let mark: bloodyrich.Mark = if s.mark == 1 { .Bold } else { .Italic }
+priv fn direct(mut doc: bloodyrichtext.Document, s: Step) -> i32 {
+    let mark: bloodyrichtext.Mark = if s.mark == 1 { .Bold } else { .Italic }
     let result = match s.action {
         0 | 1 => try doc.insert_text(s.block, s.start, s.text)
         2 => try doc.add_mark(s.block, s.start, s.end, mark)
@@ -69,9 +69,9 @@ priv fn draw_refusal(mut t: std.Tape, json_len: u64) -> Refusal {
 
 // The core's private checker stays in its own package. This sample is already
 // canonical, so compare the public result directly with the known bytes.
-priv fn sample_document() -> bloodyrich.Document needs { std.r#test.Asserts } fails { bloodyrich.DecodeError } {
-    let doc = bloodyrich.decode(SAMPLE)?
-    assert bloodyrich.encode(doc) == SAMPLE
+priv fn sample_document() -> bloodyrichtext.Document needs { std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
+    let doc = bloodyrichtext.decode(SAMPLE)?
+    assert bloodyrichtext.encode(doc) == SAMPLE
     doc
 }
 
@@ -83,13 +83,13 @@ test "bridge operations match the core after each step" (seed: u64, mut t: std.T
     for _ in 0..24 {
         let s = draw_step(mut t, expected)
         if t.pick(4) == 0 {
-            match draw_refusal(mut t, bloodyrich.encode(expected).len()) {
+            match draw_refusal(mut t, bloodyrichtext.encode(expected).len()) {
                 .Text(bytes) => assert insert(mut doc, s.block, s.start, bytes) == 3
                 .Mark(code) => assert change_mark(mut doc, s.block, s.start, s.end, code, s.action == 2) == 4
                 .Capacity(size) => {
                     let out = Vec.filled<u8>(size, 171)
                     let written: u64 = 97
-                    assert save(bloodyrich.encode(doc), mut out.view_of_mut(), mut written) == 5
+                    assert save(bloodyrichtext.encode(doc), mut out.view_of_mut(), mut written) == 5
                     assert written == 97
                     assert out == Vec.filled<u8>(size, 171)
                 }
@@ -103,10 +103,10 @@ test "bridge operations match the core after each step" (seed: u64, mut t: std.T
             assert status == direct(mut expected, s)
         }
         // A refused step leaves `expected` alone, so this also proves it changed nothing.
-        let bytes = std.bytes.of_str(bloodyrich.encode(expected))
+        let bytes = std.bytes.of_str(bloodyrichtext.encode(expected))
         let out = Vec.filled<u8>(bytes.len(), 0)
         let written: u64 = 0
-        assert save(bloodyrich.encode(doc), mut out.view_of_mut(), mut written) == OK
+        assert save(bloodyrichtext.encode(doc), mut out.view_of_mut(), mut written) == OK
         assert written == bytes.len()
         assert out == bytes
     }
@@ -122,7 +122,7 @@ test "bridge handles match the core after each step" {
         for _ in 0..64 {
             let s = draw_step(mut t, expected)
             if t.pick(4) == 0 {
-                match draw_refusal(mut t, bloodyrich.encode(expected).len()) {
+                match draw_refusal(mut t, bloodyrichtext.encode(expected).len()) {
                     .Text(bytes) => assert insert_text(h, s.block, s.start, bytes) == 3
                     .Mark(code) => {
                         let status = if s.action == 2 {
@@ -148,7 +148,7 @@ test "bridge handles match the core after each step" {
                 }
                 assert status == direct(mut expected, s)
             }
-            assert_saved(h, bloodyrich.encode(expected))
+            assert_saved(h, bloodyrichtext.encode(expected))
         }
         assert free_document(h) == OK
     }

@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 /// Why decode refused its input. Input text is never retained. offset is a
 /// zero-based byte offset into the input.

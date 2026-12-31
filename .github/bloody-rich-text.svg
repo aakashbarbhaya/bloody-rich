@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 276" width="1400" height="276" role="img" aria-labelledby="title">
+  <title id="title">Bloody Rich Text</title>
+  <defs>
+    <filter id="ink" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".09" numOctaves="3" result="grain"/>
+      <feDisplacementMap in="SourceGraphic" in2="grain" scale="3" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <path id="o" fill-rule="evenodd" d="M36-2Q72-2 72 36V102Q72 140 36 140T0 102V36Q0-2 36-2ZM36 24Q29 24 29 34V104Q29 114 36 114T43 104V34Q43 24 36 24Z"/>
+  </defs>
+
+  <path fill="#0a0a0a" d="M0 0H1400V276H0Z"/>
+  <g transform="translate(69 69)" fill="#df1e3c" filter="url(#ink)">
+    <!-- A fountain pen cut into a drop of ink. -->
+    <path d="M45 3Q49-4 53 3C68 31 98 64 98 89A49 49 0 1 1 0 89C0 64 30 31 45 3Z"/>
+    <path fill="#0a0a0a" d="M47 48V84A7 7 0 1 0 51 84V48L76 97 66 117H32L22 97Z"/>
+
+    <!-- BLOODY -->
+    <g transform="translate(124)" fill-rule="evenodd">
+      <path d="M0 0H37Q70 0 70 31V42Q70 56 55 63Q72 69 72 89V104Q72 138 39 138H0ZM28 24V54H33Q42 54 42 44V34Q42 24 33 24ZM28 78V114H34Q43 114 43 103V89Q43 78 34 78Z"/>
+      <path d="M81 0H110V113H138V138H81Z"/>
+      <use href="#o" x="146"/>
+      <use href="#o" x="228"/>
+      <path d="M310 0H345Q381 0 381 36V102Q381 138 345 138H310ZM339 25V113H343Q352 113 352 102V36Q352 25 343 25Z"/>
+      <path d="M386 0H416L425 52 434 0H464L439 84V138H410V84Z"/>
+    </g>
+
+    <!-- RICH is selected. -->
+    <rect x="614" y="-16" width="310" height="170" rx="4"/>
+    <!-- TEXT and the insertion caret. -->
+    <g transform="translate(950)">
+      <path d="M0 0H68V25H49V138H19V25H0Z"/>
+      <path d="M76 0H136V25H105V55H133V80H105V113H136V138H76Z"/>
+      <path d="M141 0H171L181 44 192 0H221L201 68 222 138H191L180 93 170 138H140L161 68Z"/>
+      <path d="M226 0H294V25H275V138H245V25H226Z"/>
+    </g>
+    <path d="M1256-16H1262V154H1256Z"/>
+    <g transform="translate(633)" fill="#0a0a0a" fill-rule="evenodd">
+      <path d="M0 0H36Q70 0 70 32V48Q70 69 55 76L73 138H43L29 83V138H0ZM29 24V59H33Q42 59 42 48V35Q42 24 33 24Z"/>
+      <path d="M82 0H111V138H82Z"/>
+      <path d="M192 55H163V34Q163 24 156 24T149 34V104Q149 114 156 114T163 104V82H192V102Q192 140 156 140T120 102V36Q120-2 156-2T192 36Z"/>
+      <path d="M202 0H230V54H244V0H272V138H244V81H230V138H202Z"/>
+    </g>
+  </g>
+</svg>

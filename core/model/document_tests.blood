@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 test "empty document has no blocks or text" {
     let doc = Document.new()

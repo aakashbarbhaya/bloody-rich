@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 /// Ordered paragraphs. An empty document has zero blocks.
 @derive(Eq)

@@ -6,7 +6,7 @@ case "$target" in
     linux-x64) platform=linux/amd64 machine=x86_64 ;;
     *) exit 2 ;;
 esac
-image="bloodyrich-proof:$target"
+image="bloodyrichtext-proof:$target"
 docker build --platform "$platform" -t "$image" - < proof/linux/Dockerfile
 
 # Send only proof sources, with no host owner names, Git data or previous builds.

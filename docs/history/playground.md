@@ -21,7 +21,7 @@ Completed work on the [playground](../playground.md): what each item had to sati
 
 **Implementation summary.** Astra built the page: `index.html`, `playground.css`, and the modules `main.mjs`, `bridge.mjs`, `selection.mjs`, `offsets.mjs`, `render.mjs` and `samples.mjs` (five valid and five refused samples), with `build.sh`, a loopback server `serve.mjs` and `check.mjs` (230 checks).
 
-**Review outcome.** Round 1 (Neon): `CHANGES REQUIRED`. The build, the 230 checks and the server passed; 17 of 21 injected bugs were caught. In headless Chrome the page loaded from `/` and from `/bloody-rich/` with no failed, third-party or storage access; right-to-left, CJK and emoji offsets were right; hostile text stayed inert; trap recovery worked. Scores ranged from 7 to 9.
+**Review outcome.** Round 1 (Neon): `CHANGES REQUIRED`. The build, the 230 checks and the server passed; 17 of 21 injected bugs were caught. In headless Chrome the page loaded from `/` and from `/bloody-rich-text/` with no failed, third-party or storage access; right-to-left, CJK and emoji offsets were right; hostile text stayed inert; trap recovery worked. Scores ranged from 7 to 9.
 
 | Finding | Severity | Summary | Disposition |
 | --- | --- | --- | --- |

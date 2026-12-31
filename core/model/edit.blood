@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 /// Why an edit was refused. A refused edit leaves the document unchanged.
 ///

@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 priv fn is_syntax_error(kind: DecodeError.Kind) -> bool { kind is .MalformedJson | .LoneSurrogate | .TrailingContent | .JsonTooDeep }
 

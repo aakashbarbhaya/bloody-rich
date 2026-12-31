@@ -1,6 +1,6 @@
 # Playground
 
-A static page that shows what the core can do today, in a browser, at <https://aakashbarbhaya.github.io/bloody-rich/>. It loads the core as WebAssembly through the [proof ABI](bridge.md) and adds nothing of its own: the document shown and the JSON beside it both come from the bytes the core saves. It has no dependencies, makes no requests to other sites and stores nothing.
+A static page that shows what the core can do today, in a browser, at <https://aakashbarbhaya.github.io/bloody-rich-text/>. It loads the core as WebAssembly through the [proof ABI](bridge.md) and adds nothing of its own: the document shown and the JSON beside it both come from the bytes the core saves. It has no dependencies, makes no requests to other sites and stores nothing.
 
 ## Run it
 
@@ -21,7 +21,7 @@ Bring the page up to date after every work item, in the same change or the one a
 
 ## Publishing
 
-[The workflow](../.github/workflows/playground.yml) builds the page on every push to `main` in the same pinned image and toolchain as the [Linux proof](../proof/linux/Dockerfile), runs `check.mjs`, and deploys `dist/playground/` with GitHub Pages. The page is served under `/bloody-rich/`, so every address in it is relative.
+[The workflow](../.github/workflows/playground.yml) builds the page on every push to `main` in the same pinned image and toolchain as the [Linux proof](../proof/linux/Dockerfile), runs `check.mjs`, and deploys `dist/playground/` with GitHub Pages. The page is served under `/bloody-rich-text/`, so every address in it is relative.
 
 ## Limits of the page
 

@@ -48,13 +48,13 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
 
   scratch(16, result => {
     const offset = result + 8;
-    equal(api.bloodyrich_abi_version(result), OK);
+    equal(api.bloodyrichtext_abi_version(result), OK);
     equal(view().getUint32(result, true), 1);
 
     function reject(data, status, at) {
       write64(result, 71n);
       write64(offset, 72n);
-      input(data, (p, n) => equal(api.bloodyrich_load(p, n, result, offset), status));
+      input(data, (p, n) => equal(api.bloodyrichtext_load(p, n, result, offset), status));
       equal(read64(result), 71n);
       equal(read64(offset), at);
     }
@@ -62,65 +62,65 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
     reject(Uint8Array.of(0xff), MALFORMED, 0n);
     reject(utf8.encode('{"version":2,"format":"bloodyrich"}'), UNSUPPORTED, 11n);
 
-    equal(api.bloodyrich_free(0n), INVALID_HANDLE);
-    equal(api.bloodyrich_free(0xffff_ffff_ffff_ffffn), INVALID_HANDLE);
+    equal(api.bloodyrichtext_free(0n), INVALID_HANDLE);
+    equal(api.bloodyrichtext_free(0xffff_ffff_ffff_ffffn), INVALID_HANDLE);
     write64(offset, 72n);
-    input(documentBytes, (p, n) => equal(api.bloodyrich_load(p, n, result, offset), OK));
+    input(documentBytes, (p, n) => equal(api.bloodyrichtext_load(p, n, result, offset), OK));
     // A host or another allocation may grow memory between any two calls.
     api.memory.grow(1);
     const h = read64(result);
     if (!h) throw new Error('load returned a null handle');
     equal(read64(offset), 72n);
     try {
-      equal(api.bloodyrich_insert_text(h, 0n, 5n, 0, 0), OK);
-      equal(api.bloodyrich_insert_text(h, 0n, 4n, 0, 0), INSIDE_SCALAR);
-      equal(api.bloodyrich_add_mark(h, 3n, 0n, 1n, BOLD), BAD_BLOCK);
-      equal(api.bloodyrich_remove_mark(h, 0n, 0n, 1n, 3), INVALID_MARK);
+      equal(api.bloodyrichtext_insert_text(h, 0n, 5n, 0, 0), OK);
+      equal(api.bloodyrichtext_insert_text(h, 0n, 4n, 0, 0), INSIDE_SCALAR);
+      equal(api.bloodyrichtext_add_mark(h, 3n, 0n, 1n, BOLD), BAD_BLOCK);
+      equal(api.bloodyrichtext_remove_mark(h, 0n, 0n, 1n, 3), INVALID_MARK);
       input(Uint8Array.of(0xff), (p, n) => {
-        equal(api.bloodyrich_insert_text(h, 0n, 0n, p, n), INVALID_UTF8);
+        equal(api.bloodyrichtext_insert_text(h, 0n, 0n, p, n), INVALID_UTF8);
       });
 
       // None of these fail while the document is borrowed, so the handle still
       // works. A Number for a 64-bit argument never reaches Wasm.
       const refuse = (error, call) => {
         expectThrow(error, call);
-        equal(api.bloodyrich_insert_text(h, 0n, 5n, 0, 0), OK);
+        equal(api.bloodyrichtext_insert_text(h, 0n, 5n, 0, 0), OK);
       };
       const { RuntimeError } = WebAssembly;
-      refuse(RuntimeError, () => api.bloodyrich_save_length(h, 0));
-      refuse(RuntimeError, () => api.bloodyrich_insert_text(h, 0n, 0n, 0, 1));
-      refuse(RuntimeError, () => api.bloodyrich_insert_text(h, 0n, 0n, 0xffff_fff0, 32));
-      refuse(RuntimeError, () => api.bloodyrich_load(result, 1, result, result));
-      refuse(RuntimeError, () => api.bloodyrich_save_length(h, api.memory.buffer.byteLength));
-      refuse(TypeError, () => api.bloodyrich_insert_text(h, 0, 5n, 0, 0));
+      refuse(RuntimeError, () => api.bloodyrichtext_save_length(h, 0));
+      refuse(RuntimeError, () => api.bloodyrichtext_insert_text(h, 0n, 0n, 0, 1));
+      refuse(RuntimeError, () => api.bloodyrichtext_insert_text(h, 0n, 0n, 0xffff_fff0, 32));
+      refuse(RuntimeError, () => api.bloodyrichtext_load(result, 1, result, result));
+      refuse(RuntimeError, () => api.bloodyrichtext_save_length(h, api.memory.buffer.byteLength));
+      refuse(TypeError, () => api.bloodyrichtext_insert_text(h, 0, 5n, 0, 0));
 
-      input(utf8.encode('中'), (p, n) => equal(api.bloodyrich_insert_text(h, 0n, 5n, p, n), OK));
-      equal(api.bloodyrich_add_mark(h, 0n, 3n, 12n, ITALIC), OK);
-      equal(api.bloodyrich_remove_mark(h, 0n, 8n, 12n, BOLD), OK);
+      input(utf8.encode('中'), (p, n) => equal(api.bloodyrichtext_insert_text(h, 0n, 5n, p, n), OK));
+      equal(api.bloodyrichtext_add_mark(h, 0n, 3n, 12n, ITALIC), OK);
+      equal(api.bloodyrichtext_remove_mark(h, 0n, 8n, 12n, BOLD), OK);
 
       const size = expected.length;
-      equal(api.bloodyrich_save_length(h, result), OK);
+      equal(api.bloodyrichtext_save_length(h, result), OK);
       equal(read64(result), BigInt(size));
       write64(result, 73n);
-      equal(api.bloodyrich_save(h, 0, 0, result), SHORT);
+      equal(api.bloodyrichtext_save(h, 0, 0, result), SHORT);
       equal(read64(result), 73n);
       scratch(size, out => {
         bytes(out, size).fill(0xa5);
         write64(result, 73n);
-        equal(api.bloodyrich_save(h, out, size - 1, result), SHORT);
+        equal(api.bloodyrichtext_save(h, out, size - 1, result), SHORT);
         equal(read64(result), 73n);
         if (!bytes(out, size).every(b => b === 0xa5)) throw new Error('short save wrote bytes');
-        equal(api.bloodyrich_save(h, out, size, result), OK);
+        equal(api.bloodyrichtext_save(h, out, size, result), OK);
         equal(read64(result), BigInt(size));
         const mismatch = bytes(out, size).findIndex((byte, i) => byte !== expected[i]);
         if (mismatch !== -1) throw new Error(`saved bytes differ at offset ${mismatch}`);
       });
     } finally {
-      equal(api.bloodyrich_free(h), OK);
+      equal(api.bloodyrichtext_free(h), OK);
     }
     write64(result, 74n);
-    equal(api.bloodyrich_save_length(h, result), INVALID_HANDLE);
+    equal(api.bloodyrichtext_save_length(h, result), INVALID_HANDLE);
     equal(read64(result), 74n);
-    equal(api.bloodyrich_free(h), INVALID_HANDLE);
+    equal(api.bloodyrichtext_free(h), INVALID_HANDLE);
   });
 }

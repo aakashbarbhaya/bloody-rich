@@ -135,7 +135,7 @@ const escaped = { text: '"{\\}[],:\n', extra: [false, null, {}] };
 equal(JSON.parse(pretty(JSON.stringify(escaped))), escaped);
 equal(pretty('"' + 'x'.repeat(16777214) + '"').length, 16777216);
 
-const module = await WebAssembly.compile(await read('../dist/playground/bloodyrich.wasm'));
+const module = await WebAssembly.compile(await read('../dist/playground/bloodyrichtext.wasm'));
 const bridge = createBridge(module);
 const encode = text => new TextEncoder().encode(text);
 const decode = bytes => new TextDecoder().decode(bytes);
@@ -223,8 +223,8 @@ WebAssembly.Instance = class {
     const replace = (name, call) => (...values) => (replaced[name] ?? call)(...values, exports);
     this.exports = {
       ...exports,
-      bloodyrich_abi_version: replace('version', exports.bloodyrich_abi_version),
-      bloodyrich_load: replace('load', exports.bloodyrich_load),
+      bloodyrichtext_abi_version: replace('version', exports.bloodyrichtext_abi_version),
+      bloodyrichtext_load: replace('load', exports.bloodyrichtext_load),
       blood_alloc(size, align) {
         const ptr = exports.blood_alloc(size, align);
         held.set(ptr >>> 0, size);
@@ -265,7 +265,7 @@ balanced(1, () => assert.throws(() => counted.insertText(document, 0, 0.5, encod
 equal(balanced(0, () => counted.insertText(document, 0, 0, encode(''))), OK);
 replaced.load = (ptr, size, out, offset, exports) => {
   equal([ptr, size], [0, 0]);
-  return exports.bloodyrich_load(ptr, size, out, offset);
+  return exports.bloodyrichtext_load(ptr, size, out, offset);
 };
 equal(balanced(1, () => counted.load(encode(''))), { status: codes.DECODE_MALFORMED_JSON, offset: 0 });
 // A trapped instance must not be called again, not even to free (ADR-022).

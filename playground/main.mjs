@@ -15,7 +15,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const marks = { bold: codes.MARK_BOLD, italic: codes.MARK_ITALIC };
 
-const response = await fetch('./bloodyrich.wasm');
+const response = await fetch('./bloodyrichtext.wasm');
 if (!response.ok) throw new Error('Could not fetch Wasm');
 const module = await WebAssembly.compile(await response.arrayBuffer());
 let bridge = createBridge(module);

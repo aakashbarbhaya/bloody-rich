@@ -2,8 +2,8 @@
 set -euo pipefail
 out=$1
 
-guard_open='#ifndef BLOODYRICH_H'
-guard_close='#endif /* BLOODYRICH_H */'
+guard_open='#ifndef BLOODYRICHTEXT_H'
+guard_close='#endif /* BLOODYRICHTEXT_H */'
 
 # Feed status.blood lines and a generated header (one line per further argument) to header.awk.
 header() {
@@ -38,10 +38,10 @@ refuse_constant() {
     refuse "$1" "$guard_open" "$guard_close"
 }
 
-accept_constant 'priv const OK: i32 = 1' '#define BLOODYRICH_OK 1'
-accept_constant 'pub const OK: i32 = 1' '#define BLOODYRICH_OK 1'
-accept_constant 'const MARK_BOLD: u32 = 0' '#define BLOODYRICH_MARK_BOLD 0'
-accept_constant $'// const OLD: str = "x"\npriv const OK: i32 = 1' '#define BLOODYRICH_OK 1'
+accept_constant 'priv const OK: i32 = 1' '#define BLOODYRICHTEXT_OK 1'
+accept_constant 'pub const OK: i32 = 1' '#define BLOODYRICHTEXT_OK 1'
+accept_constant 'const MARK_BOLD: u32 = 0' '#define BLOODYRICHTEXT_MARK_BOLD 0'
+accept_constant $'// const OLD: str = "x"\npriv const OK: i32 = 1' '#define BLOODYRICHTEXT_OK 1'
 refuse_constant 'priv const OK: i32 = ERROR'
 refuse_constant 'priv const OK: i32 = 010'
 refuse_constant 'priv const OK: u64 = 1'

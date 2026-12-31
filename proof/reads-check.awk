@@ -33,7 +33,7 @@ function code(line,    out, rest, hashes, size) {
 }
 
 FILENAME == ARGV[1] {
-    gsub(/bloodyrich\./, "")
+    gsub(/bloodyrichtext\./, "")
     # A signature that spans source lines keeps its inner spaces and last comma.
     gsub(/\( /, "("); gsub(/,? \)/, ")")
     # Generic types and functions match neither pattern and are refused.
@@ -45,11 +45,11 @@ FILENAME == ARGV[1] {
 {
     rest = code($0)
     gsub(/\.\.=?/, " ", rest) # A range may touch the call that bounds it.
-    while (match(rest, /(^|[^A-Za-z0-9_.])(bloodyrich|[A-Z][A-Za-z0-9_]*)(\.[A-Za-z0-9_]+)*\.[a-z_][a-z0-9_]*\(/)) {
+    while (match(rest, /(^|[^A-Za-z0-9_.])(bloodyrichtext|[A-Z][A-Za-z0-9_]*)(\.[A-Za-z0-9_]+)*\.[a-z_][a-z0-9_]*\(/)) {
         name = substr(rest, RSTART, RLENGTH - 1)
         rest = substr(rest, RSTART + RLENGTH)
         sub(/^[^A-Za-z]/, "", name)
-        sub(/^bloodyrich\./, "", name)
+        sub(/^bloodyrichtext\./, "", name)
         called[name] = 1
     }
 }

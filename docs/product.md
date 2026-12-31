@@ -1,6 +1,6 @@
 # Product
 
-Bloody Rich is for developers embedding a customizable rich text editor in an existing application. See the [project overview](../README.md) for the intended platforms and distribution.
+Bloody Rich Text is for developers embedding a customizable rich text editor in an existing application. See the [requirements](../requirements.md) for the intended platforms and distribution.
 
 ## Cross-platform acceptance checks
 

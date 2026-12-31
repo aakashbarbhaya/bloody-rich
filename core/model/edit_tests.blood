@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 priv fn paragraph(text: str) -> Document needs { std.r#test.Asserts } fails { EditError, InvalidBlockId } {
     let doc = Document.new()

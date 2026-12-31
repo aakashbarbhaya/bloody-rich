@@ -11,7 +11,7 @@
   let result;
   try {
     const { checkBridge } = await import('./wasm.mjs');
-    await checkBridge(await bytes('bloodyrich.wasm'), await bytes('input.json'), await bytes('expected.json'));
+    await checkBridge(await bytes('bloodyrichtext.wasm'), await bytes('input.json'), await bytes('expected.json'));
     result = 'PASS';
   } catch (error) {
     result = `FAIL ${error}\n${error?.stack ?? ''}`;

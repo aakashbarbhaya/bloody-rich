@@ -34,8 +34,8 @@ function instrument() {
       const { exports } = new Instance(module);
       this.exports = {
         ...exports,
-        bloodyrich_insert_text(handle, block, offset, ptr, length) {
-          return exports.bloodyrich_insert_text(handle, block, offset, window.trap ? 0xfffffff0 : ptr, length);
+        bloodyrichtext_insert_text(handle, block, offset, ptr, length) {
+          return exports.bloodyrichtext_insert_text(handle, block, offset, window.trap ? 0xfffffff0 : ptr, length);
         },
       };
     }
@@ -374,7 +374,7 @@ async function policy() {
 
 async function run() {
   server = await serve();
-  page = `http://127.0.0.1:${server.address().port}/bloody-rich/`;
+  page = `http://127.0.0.1:${server.address().port}/bloody-rich-text/`;
   chrome = await openChrome();
   chrome.listen(record);
   await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${instrument})()` });

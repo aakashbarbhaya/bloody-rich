@@ -3,11 +3,11 @@ import { createServer } from 'node:http';
 import { extname } from 'node:path';
 
 const root = new URL('../dist/playground/', import.meta.url);
-const types = { '.html': 'text/html', '.css': 'text/css', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
+const types = { '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 
 // Serves the page from / and from the sub-path GitHub Pages uses.
 const server = createServer(async (request, response) => {
-  const path = request.url.split('?')[0].replace(/^\/(bloody-rich\/)?/, '');
+  const path = request.url.split('?')[0].replace(/^\/(bloody-rich-text\/)?/, '');
   const name = path || 'index.html';
   const type = types[extname(name)];
   if (type && /^[a-z]+\.[a-z]+$/.test(name)) {
@@ -32,5 +32,5 @@ export async function serve(port = 0) {
 
 if (process.argv[1] === import.meta.filename) {
   const { port } = (await serve(Number(process.env.PORT ?? 0))).address();
-  console.log(`http://127.0.0.1:${port}/ and http://127.0.0.1:${port}/bloody-rich/`);
+  console.log(`http://127.0.0.1:${port}/ and http://127.0.0.1:${port}/bloody-rich-text/`);
 }

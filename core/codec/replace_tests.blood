@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 // Report success separately so known bad inputs cannot pass by making both
 // entry points silently accept them. Compare the whole error, including offset

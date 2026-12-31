@@ -1,7 +1,5 @@
-# Bloody Rich
+![Bloody Rich Text](.github/bloody-rich-text.svg)
 
-> **Work in progress.** This is pre-alpha. Nothing here is stable or ready to use.
+Plain text in. **Bloody rich text** out.
 
-A cross-platform rich text editor library written in [Blood](https://blood-lang.org/).
-
-The plan is in [requirements.md](requirements.md).
+A cross-platform rich text editor written in [Blood](https://blood-lang.org/). **Coming soon.**

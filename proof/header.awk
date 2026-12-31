@@ -12,10 +12,10 @@ NR == FNR {
     sub(/:.*/, "", name)
     sub(/.*=[ \t]*/, "", value)
     sub(/[ \t]+$/, "", value)
-    constants[++count] = "#define BLOODYRICH_" name " " value
+    constants[++count] = "#define BLOODYRICHTEXT_" name " " value
     next
 }
-/^#endif .*BLOODYRICH_H/ {
+/^#endif .*BLOODYRICHTEXT_H/ {
     for (i = 1; i <= count; i++) print constants[i]
     print ""
     emitted++
@@ -24,7 +24,7 @@ NR == FNR {
 END {
     if (failed) exit 1
     if (!count || emitted != 1) {
-        print "header.awk: expected constants and one BLOODYRICH_H guard" > "/dev/stderr"
+        print "header.awk: expected constants and one BLOODYRICHTEXT_H guard" > "/dev/stderr"
         exit 1
     }
 }

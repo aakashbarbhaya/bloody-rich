@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 test "a JSON round trip preserves Unicode and formatting boundaries" {
     let doc = Document.new()

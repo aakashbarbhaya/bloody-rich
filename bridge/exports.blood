@@ -1,42 +1,42 @@
-namespace bloodyrich_bridge
+namespace bloodyrichtext_bridge
 
-@export("bloodyrich_abi_version")
+@export("bloodyrichtext_abi_version")
 pub fn abi_version(mut version: u32) -> i32 {
     version = 1
     OK
 }
 
-@export("bloodyrich_load")
+@export("bloodyrichtext_load")
 pub fn load_json(json: [u8], mut handle: u64, mut offset: u64) -> i32 {
     load(json, mut handle, mut offset)
 }
 
-@export("bloodyrich_insert_text")
+@export("bloodyrichtext_insert_text")
 pub fn insert_text(handle: u64, block: u64, offset: u64, text: [u8]) -> i32 {
     with_document(handle) { mut doc => insert(mut doc, block, offset, text) }
 }
 
-@export("bloodyrich_add_mark")
+@export("bloodyrichtext_add_mark")
 pub fn add_mark(handle: u64, block: u64, start: u64, end: u64, mark: u32) -> i32 {
     with_document(handle) { mut doc => change_mark(mut doc, block, start, end, mark, true) }
 }
 
-@export("bloodyrich_remove_mark")
+@export("bloodyrichtext_remove_mark")
 pub fn remove_mark(handle: u64, block: u64, start: u64, end: u64, mark: u32) -> i32 {
     with_document(handle) { mut doc => change_mark(mut doc, block, start, end, mark, false) }
 }
 
-@export("bloodyrich_save_length")
+@export("bloodyrichtext_save_length")
 pub fn save_length(handle: u64, mut length: u64) -> i32 {
     encoded_len(handle, mut length)
 }
 
-@export("bloodyrich_save")
+@export("bloodyrichtext_save")
 pub fn save_json(handle: u64, mut out: [u8], mut written: u64) -> i32 {
     save_into(handle, mut out, mut written)
 }
 
-@export("bloodyrich_free")
+@export("bloodyrichtext_free")
 pub fn free_document(handle: u64) -> i32 {
     free(handle)
 }

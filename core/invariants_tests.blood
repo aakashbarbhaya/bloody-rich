@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 // Locations are zero-based. None denotes document attributes. Within a value
 // each path component selects a list element or a map entry by position.

@@ -1,4 +1,4 @@
-namespace bloodyrich_bridge
+namespace bloodyrichtext_bridge
 
 // The native build also reads these constants into the C header.
 // Never return this one. A native entry wrapper returns zero when it traps.
@@ -48,7 +48,7 @@ priv const EDIT_DOCUMENT_TOO_LARGE: i32 = 205
 priv const MARK_BOLD: u32 = 1
 priv const MARK_ITALIC: u32 = 2
 
-priv fn decode_status(kind: bloodyrich.DecodeError.Kind) -> i32 {
+priv fn decode_status(kind: bloodyrichtext.DecodeError.Kind) -> i32 {
     match kind {
         .MalformedJson => DECODE_MALFORMED_JSON
         .LoneSurrogate => DECODE_LONE_SURROGATE
@@ -80,7 +80,7 @@ priv fn decode_status(kind: bloodyrich.DecodeError.Kind) -> i32 {
     }
 }
 
-priv fn edit_status(error: bloodyrich.EditError) -> i32 {
+priv fn edit_status(error: bloodyrichtext.EditError) -> i32 {
     match error {
         .BlockOutOfRange => EDIT_BLOCK_OUT_OF_RANGE
         .DuplicateId => EDIT_DUPLICATE_ID

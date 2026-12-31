@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 // Reference paragraph: one flag per mark for every byte, and no notion of runs.
 priv struct ModelBlock {

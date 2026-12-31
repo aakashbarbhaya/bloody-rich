@@ -1,13 +1,13 @@
-namespace bloodyrich_bridge
+namespace bloodyrichtext_bridge
 
-priv fn publish(result: Result<u64, bloodyrich.Document>, mut handle: u64) -> i32 {
+priv fn publish(result: Result<u64, bloodyrichtext.Document>, mut handle: u64) -> i32 {
     let .Ok(raw) = result else { return HANDLE_UNAVAILABLE }
     handle = raw
     OK
 }
 
 priv fn load(bytes: [u8], mut handle: u64, mut offset: u64) -> i32 {
-    let doc = bloodyrich.decode(bytes) catch {
+    let doc = bloodyrichtext.decode(bytes) catch {
         e => {
             offset = e.offset
             return decode_status(e.kind)
@@ -16,12 +16,12 @@ priv fn load(bytes: [u8], mut handle: u64, mut offset: u64) -> i32 {
     publish(std.hot.try_box_new_shared(move doc), mut handle)
 }
 
-priv fn with_document(handle: u64, edit: (mut bloodyrich.Document) -> i32) -> i32 {
-    std.hot.try_with_box_mut<bloodyrich.Document, i32>(handle, edit) ?? INVALID_HANDLE
+priv fn with_document(handle: u64, edit: (mut bloodyrichtext.Document) -> i32) -> i32 {
+    std.hot.try_with_box_mut<bloodyrichtext.Document, i32>(handle, edit) ?? INVALID_HANDLE
 }
 
 priv fn encoded(handle: u64) -> Option<str> {
-    std.hot.try_with_box<bloodyrich.Document, str>(handle) { doc => bloodyrich.encode(doc) }
+    std.hot.try_with_box<bloodyrichtext.Document, str>(handle) { doc => bloodyrichtext.encode(doc) }
 }
 
 priv fn encoded_len(handle: u64, mut length: u64) -> i32 {
@@ -36,5 +36,5 @@ priv fn save_into(handle: u64, mut out: [u8], mut written: u64) -> i32 {
 }
 
 priv fn free(handle: u64) -> i32 {
-    if std.hot.try_box_drop<bloodyrich.Document>(handle) { OK } else { INVALID_HANDLE }
+    if std.hot.try_box_drop<bloodyrichtext.Document>(handle) { OK } else { INVALID_HANDLE }
 }

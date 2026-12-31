@@ -4,9 +4,9 @@ target=$1 out=$2 input=$3 expected=$4
 blood_flags=(--offline --release)
 c_flags=(-std=c11 -O2 -Wall -Wextra -Werror -pthread)
 emit=cdylib
-library=libbloodyrich.dylib
+library=libbloodyrichtext.dylib
 cc=${CC:-clang}
-link=(-lbloodyrich -Wl,-rpath,@loader_path)
+link=(-lbloodyrichtext -Wl,-rpath,@loader_path)
 
 case "$target" in
     ios-sim)
@@ -16,7 +16,7 @@ case "$target" in
             exit 1
         fi
         emit=staticlib
-        library=libbloodyrich.a
+        library=libbloodyrichtext.a
         blood_flags+=(--target ios-sim-arm64)
         cc=$(xcrun --sdk iphonesimulator --find clang)
         c_flags+=(-target arm64-apple-ios17.4-simulator -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)")
@@ -52,9 +52,9 @@ case "$target" in
         echo "Android $abi API $api"
         [[ "$abi" == arm64-v8a && "$api" -ge 28 ]] || { echo "Need arm64-v8a API 28+" >&2; exit 1; }
         export ANDROID_NDK_HOME="$ndk"
-        library=libbloodyrich.so
+        library=libbloodyrichtext.so
         blood_flags+=(--target android-arm64)
-        link=(-lbloodyrich)
+        link=(-lbloodyrichtext)
         ;;
     native-x64)
         blood_flags+=(--target macos-x64)
@@ -63,8 +63,8 @@ case "$target" in
     native|native-asan)
         if [[ $(uname -s) == Linux ]]; then
             if ! command -v "$cc" >/dev/null; then cc=${CC:-cc}; fi
-            library=libbloodyrich.so
-            link=(-lbloodyrich '-Wl,-rpath,$ORIGIN')
+            library=libbloodyrichtext.so
+            link=(-lbloodyrichtext '-Wl,-rpath,$ORIGIN')
         fi
         if [[ "$target" == native-asan ]]; then
             blood_flags+=(--asan)
@@ -84,10 +84,10 @@ case "$target" in
     *) exit 2 ;;
 esac
 
-blood build bloodyrich_bridge "${blood_flags[@]}" --emit "$emit" \
-    --emit-header "$out/bloodyrich.h" -o "$out/$library"
-awk -f proof/header.awk bridge/status.blood "$out/bloodyrich.h" > "$out/combined.h"
-mv "$out/combined.h" "$out/bloodyrich.h"
+blood build bloodyrichtext_bridge "${blood_flags[@]}" --emit "$emit" \
+    --emit-header "$out/bloodyrichtext.h" -o "$out/$library"
+awk -f proof/header.awk bridge/status.blood "$out/bloodyrichtext.h" > "$out/combined.h"
+mv "$out/combined.h" "$out/bloodyrichtext.h"
 "$cc" "${c_flags[@]}" proof/native.c -I"$out" -L"$out" "${link[@]}" -o "$out/native"
 
 # The binary must be built for the platform that the PASS line names.
@@ -109,8 +109,8 @@ case "$target" in
         ;;
     android)
         require_build AArch64 "$ndk_bin/llvm-readelf" -h "$out/native"
-        remote=$(emulator shell mktemp -d /data/local/tmp/bloodyrich.XXXXXXXX)
-        [[ "$remote" =~ ^/data/local/tmp/bloodyrich\.[a-zA-Z0-9]+$ ]] || exit 1
+        remote=$(emulator shell mktemp -d /data/local/tmp/bloodyrichtext.XXXXXXXX)
+        [[ "$remote" =~ ^/data/local/tmp/bloodyrichtext\.[a-zA-Z0-9]+$ ]] || exit 1
         trap 'emulator shell rm -rf "$remote"' EXIT
         emulator push "$out/native" "$out/$library" "$input" "$expected" "$remote/"
         emulator shell "cd $remote && chmod 700 native && LD_LIBRARY_PATH=. ./native input.json expected.json"

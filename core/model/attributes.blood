@@ -1,4 +1,4 @@
-namespace bloodyrich
+namespace bloodyrichtext
 
 @derive(Copy, Eq, Show)
 pub enum Direction { Ltr, Rtl }

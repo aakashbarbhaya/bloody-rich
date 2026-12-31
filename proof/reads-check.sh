@@ -5,12 +5,12 @@ tests=$1/case_tests.blood
 errors=$1/case-errors.txt
 
 base_map='core/model.blood:
-  pub struct bloodyrich.Document
-  impl Eq for bloodyrich.Document
-  pub fn bloodyrich.Document.new() -> Document
-  pub fn bloodyrich.Document.text(doc: Document) -> str
-  pub struct bloodyrich.Block
-  pub fn bloodyrich.Block.text(block: Block) -> view str'
+  pub struct bloodyrichtext.Document
+  impl Eq for bloodyrichtext.Document
+  pub fn bloodyrichtext.Document.new() -> Document
+  pub fn bloodyrichtext.Document.text(doc: Document) -> str
+  pub struct bloodyrichtext.Block
+  pub fn bloodyrichtext.Block.text(block: Block) -> view str'
 document_call='assert Document.text(doc) == ""'
 block_call='for i in 0..Block.text(block).len() {}'
 base_tests="$document_call
@@ -40,12 +40,12 @@ refuse() {
     fi
 }
 
-accept_function() { accept "$base_map"$'\n'"  pub fn bloodyrich.$1" "$base_tests"; }
+accept_function() { accept "$base_map"$'\n'"  pub fn bloodyrichtext.$1" "$base_tests"; }
 refuse_function() {
     refuse "unsupported public function (see constructs in proof/reads-check.awk): $1" \
-        "$base_map"$'\n'"  pub fn bloodyrich.$1" "$base_tests"
+        "$base_map"$'\n'"  pub fn bloodyrichtext.$1" "$base_tests"
 }
-refuse_generic() { refuse "unsupported line:   pub fn $1" "$base_map"$'\n'"  pub fn bloodyrich.$1" "$base_tests"; }
+refuse_generic() { refuse "unsupported line:   pub fn $1" "$base_map"$'\n'"  pub fn bloodyrichtext.$1" "$base_tests"; }
 accept_line() { accept "$base_map" "$block_call"$'\n'"$1"; }
 refuse_line() { refuse "$uncovered" "$base_map" "$block_call"$'\n'"$1"; }
 refuse_literal() { refuse "$tests:3: cannot scan a literal: $1" "$base_map" "$base_tests"$'\n'"$1"; }
@@ -60,7 +60,7 @@ accept_function 'Value.string(move text: str) -> Value'
 accept_function 'Value.list(move items: Vec<Value>) -> Value fails { ValueError }'
 accept_function 'Value.map( move entries: Vec<(str, Value)>, ) -> Value fails { ValueError }'
 accept_function 'decode( bytes: [u8], strict: bool ) -> Document'
-accept "$base_map"$'\n  pub fn bloodyrich.Document.size( doc: Document ) -> u64' "$base_tests"$'\nDocument.size(doc)'
+accept "$base_map"$'\n  pub fn bloodyrichtext.Document.size( doc: Document ) -> u64' "$base_tests"$'\nDocument.size(doc)'
 
 refuse_function 'count(docs: [Document]) -> u64'
 refuse_function 'is_empty(doc: Option<Document>) -> bool'
@@ -75,15 +75,15 @@ refuse_generic 'parse<T>(text: str) -> T'
 refuse_generic 'pass_through<T>(move x: T) -> T'
 refuse_generic 'Document.visit<T>(doc: Document, move seed: T) -> T'
 
-refuse "$(missing encode)" "$base_map"$'\n  pub fn bloodyrich.encode(doc: Document) -> str' "$base_tests"$'\nencode(doc)'
-refuse "$(missing Document.size)" "$base_map"$'\n  pub fn bloodyrich.Document.size( doc: Document ) -> u64' "$base_tests"
-refuse "$(missing Table.rows)" "$base_map"$'\n  pub struct bloodyrich.Table\n  pub fn bloodyrich.Table.rows( table: Table, ) -> u64' "$base_tests"
-refuse 'unsupported line:   pub trait Reader' "$base_map"$'\n  pub trait bloodyrich.Reader' "$base_tests"
+refuse "$(missing encode)" "$base_map"$'\n  pub fn bloodyrichtext.encode(doc: Document) -> str' "$base_tests"$'\nencode(doc)'
+refuse "$(missing Document.size)" "$base_map"$'\n  pub fn bloodyrichtext.Document.size( doc: Document ) -> u64' "$base_tests"
+refuse "$(missing Table.rows)" "$base_map"$'\n  pub struct bloodyrichtext.Table\n  pub fn bloodyrichtext.Table.rows( table: Table, ) -> u64' "$base_tests"
+refuse 'unsupported line:   pub trait Reader' "$base_map"$'\n  pub trait bloodyrichtext.Reader' "$base_tests"
 refuse 'no public reads found' '' ''
 refuse "$tests calls Document.fake, which is not a public function" "$base_map" "$base_tests"$'\nDocument.fake(doc)'
-refuse "$tests calls fake, which is not a public function" "$base_map" "$base_tests"$'\nbloodyrich.fake(doc)'
+refuse "$tests calls fake, which is not a public function" "$base_map" "$base_tests"$'\nbloodyrichtext.fake(doc)'
 
-accept_line 'f(Document.new(), bloodyrich.Document.text(doc))'
+accept_line 'f(Document.new(), bloodyrichtext.Document.text(doc))'
 accept_line 'let url = "https://x"; Document.text(doc)'
 accept_line 'let x = "\"//"; Document.text(doc)'
 accept_line 'let x = r"\"; Document.text(doc) // "'

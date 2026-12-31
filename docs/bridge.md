@@ -24,16 +24,16 @@ The [runner](../proof/run.sh) uses these builds. The native step generates the h
 
 ```sh
 mkdir -p dist/proof/{desktop,node,native}
-blood build bloodyrich_desktop.main --offline --release -o dist/proof/desktop/desktop
-blood build bloodyrich_bridge --offline --release --target wasm32-unknown-unknown \
-  --emit cdylib -o dist/proof/node/bloodyrich.wasm
+blood build bloodyrichtext_desktop.main --offline --release -o dist/proof/desktop/desktop
+blood build bloodyrichtext_bridge --offline --release --target wasm32-unknown-unknown \
+  --emit cdylib -o dist/proof/node/bloodyrichtext.wasm
 out=dist/proof/native
-blood build bloodyrich_bridge --offline --release --emit cdylib \
-  --emit-header "$out/bloodyrich.h" -o "$out/libbloodyrich.dylib"
-awk -f proof/header.awk bridge/status.blood "$out/bloodyrich.h" > "$out/combined.h"
-mv "$out/combined.h" "$out/bloodyrich.h"
+blood build bloodyrichtext_bridge --offline --release --emit cdylib \
+  --emit-header "$out/bloodyrichtext.h" -o "$out/libbloodyrichtext.dylib"
+awk -f proof/header.awk bridge/status.blood "$out/bloodyrichtext.h" > "$out/combined.h"
+mv "$out/combined.h" "$out/bloodyrichtext.h"
 clang -std=c11 -O2 -Wall -Wextra -Werror proof/native.c -I"$out" -L"$out" \
-  -lbloodyrich -Wl,-rpath,@loader_path -o "$out/native"
+  -lbloodyrichtext -Wl,-rpath,@loader_path -o "$out/native"
 ```
 
 ## Calls
@@ -42,16 +42,16 @@ Each call returns an `int32_t` status. All pointers belong to the caller and are
 
 | Function | Contract |
 | --- | --- |
-| `bloodyrich_abi_version(version)` | Write 1 to a `uint32_t` and return 1 (`OK`). |
-| `bloodyrich_load(json_ptr, json_len, handle, offset)` | On success write a new nonzero `uint64_t` handle. On a decode error write only the zero-based byte offset as `uint64_t`. On status 6 write neither. |
-| `bloodyrich_insert_text(handle, block, offset, text_ptr, text_len)` | Insert validated UTF-8. An empty insertion still checks the position. |
-| `bloodyrich_add_mark(handle, block, start, end, mark)` | Add a mark to [start, end), preserving the other mark. |
-| `bloodyrich_remove_mark(handle, block, start, end, mark)` | Remove a mark from [start, end), preserving the other mark. |
-| `bloodyrich_save_length(handle, length)` | On success write the current canonical JSON byte count to a `uint64_t`. |
-| `bloodyrich_save(handle, out_ptr, out_len, written)` | On success copy the canonical JSON and write the byte count to a `uint64_t`. Leave spare bytes untouched. A short or zero capacity returns 5 and changes neither output. |
-| `bloodyrich_free(handle)` | Release the document once. Later calls with that handle, including another free, return 2. |
+| `bloodyrichtext_abi_version(version)` | Write 1 to a `uint32_t` and return 1 (`OK`). |
+| `bloodyrichtext_load(json_ptr, json_len, handle, offset)` | On success write a new nonzero `uint64_t` handle. On a decode error write only the zero-based byte offset as `uint64_t`. On status 6 write neither. |
+| `bloodyrichtext_insert_text(handle, block, offset, text_ptr, text_len)` | Insert validated UTF-8. An empty insertion still checks the position. |
+| `bloodyrichtext_add_mark(handle, block, start, end, mark)` | Add a mark to [start, end), preserving the other mark. |
+| `bloodyrichtext_remove_mark(handle, block, start, end, mark)` | Remove a mark from [start, end), preserving the other mark. |
+| `bloodyrichtext_save_length(handle, length)` | On success write the current canonical JSON byte count to a `uint64_t`. |
+| `bloodyrichtext_save(handle, out_ptr, out_len, written)` | On success copy the canonical JSON and write the byte count to a `uint64_t`. Leave spare bytes untouched. A short or zero capacity returns 5 and changes neither output. |
+| `bloodyrichtext_free(handle)` | Release the document once. Later calls with that handle, including another free, return 2. |
 
-Handles, block indices and positions use `uint64_t`. Blocks are zero-based. Positions are UTF-8 byte offsets on scalar boundaries within that block. Mark IDs use `uint32_t`, with `BLOODYRICH_MARK_BOLD` = 1 and `BLOODYRICH_MARK_ITALIC` = 2. Input pairs are `const uint8_t *` and `size_t`. The output pair is `uint8_t *` and `size_t`.
+Handles, block indices and positions use `uint64_t`. Blocks are zero-based. Positions are UTF-8 byte offsets on scalar boundaries within that block. Mark IDs use `uint32_t`, with `BLOODYRICHTEXT_MARK_BOLD` = 1 and `BLOODYRICHTEXT_MARK_ITALIC` = 2. Input pairs are `const uint8_t *` and `size_t`. The output pair is `uint8_t *` and `size_t`.
 
 Check the handle first, then text encoding or mark ID, then [core edit rules](../core/model/edit.blood). Failed edits leave the document unchanged. Load follows [decoder precedence](format.md#error-precedence), including malformed JSON for invalid UTF-8 within a string and trailing content for junk after a complete value. The [decoder](../core/codec/decode.blood) specifies offsets. An unsupported version returns its status and offset only.
 
@@ -63,7 +63,7 @@ Keep a handle within its library or Wasm instance and free it before unloading. 
 
 On native threads, call `blood_thread_enter()` before using the library and `blood_thread_leave()` when finished. The runtime's own `blood_thread_enter()` returns 0 on success, unlike the bridge calls.
 
-**A zero status means the call did not complete.** The bridge never returns 0 itself. A native library returns it when a call traps, and C hosts can compare against `BLOODYRICH_CALL_NOT_COMPLETED`. Read `blood_last_trap_code()` immediately on the same thread to learn why. It is nonzero after a trap and zero after the next call that completes. Do not trust any output of a call that did not complete.
+**A zero status means the call did not complete.** The bridge never returns 0 itself. A native library returns it when a call traps, and C hosts can compare against `BLOODYRICHTEXT_CALL_NOT_COMPLETED`. Read `blood_last_trap_code()` immediately on the same thread to learn why. It is nonzero after a trap and zero after the next call that completes. Do not trust any output of a call that did not complete.
 
 In Wasm, a wrapper trap or an out-of-bounds access throws `WebAssembly.RuntimeError` instead of returning a status. The exception is the only signal: there is no trap-code query, and later calls do not clear the internal record behind `__blood_last_trap_ptr`. Passing a JavaScript `Number` for a 64-bit argument throws `TypeError` before the call enters Wasm, which is harmless.
 
@@ -78,7 +78,7 @@ In Wasm call `__wasm_call_ctors` once if exported. Use `blood_alloc(n, 16) >>> 0
 
 ## Status numbers
 
-Prefix the names below with `BLOODYRICH_` in C. Compare with `OK` rather than testing for zero or nonzero. Exhaustive matches require a decision for each new core error. The [tests](../bridge/status_tests.blood) pin the assignments. Status 6 covers a refused box allocation or a full handle table. General process or Wasm memory exhaustion remains a runtime limit.
+Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather than testing for zero or nonzero. Exhaustive matches require a decision for each new core error. The [tests](../bridge/status_tests.blood) pin the assignments. Status 6 covers a refused box allocation or a full handle table. General process or Wasm memory exhaustion remains a runtime limit.
 
 | Number | Name | Meaning or core case |
 | --- | --- | --- |
