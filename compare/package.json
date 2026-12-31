@@ -1,0 +1,32 @@
+{
+  "name": "editor-comparison",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@lexical/headless": "0.54.0",
+    "@lexical/history": "0.54.0",
+    "@lexical/link": "0.54.0",
+    "@lexical/list": "0.54.0",
+    "@lexical/rich-text": "0.54.0",
+    "@tiptap/core": "3.35.4",
+    "@tiptap/starter-kit": "3.35.4",
+    "esbuild": "0.28.2",
+    "lexical": "0.54.0",
+    "prosemirror-commands": "1.7.3",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-inputrules": "1.7.0",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.26.0",
+    "prosemirror-schema-basic": "1.2.5",
+    "prosemirror-schema-list": "1.6.1",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-transform": "1.14.0",
+    "prosemirror-view": "1.46.0",
+    "quill": "2.0.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "slate": "0.148.6",
+    "slate-history": "0.148.5",
+    "slate-react": "0.148.2"
+  }
+}
