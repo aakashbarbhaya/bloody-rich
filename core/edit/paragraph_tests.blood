@@ -239,6 +239,44 @@ test "paragraph rules follow splits of created paragraphs through removal and re
     let _ = assert_registered_round_trip(checked_decode(letters("a"))?, reuse, letters("abc"), registry)?
 }
 
+test "paragraph rules leave a split of a loaded block alone beside created ones" {
+    let registry = block_rules()?
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let name = ExtensionName.from_str("app.a")?
+    let set = Step.set_block_extension(b, name, .Some(Value.boolean(true)))
+    // The loaded block lacks the required name and so does its new half.
+    // Its working slot comes before the created one, then after it.
+    let edited = r#"{"id":"a","kind":"paragraph","content":[{"text":"x"}]}"#
+    let made = r#"{"id":"b","kind":"paragraph","attrs":{"app.a":true}}"#
+    let before = steps_of([Step.insert_text(a, 0, "x"), Step.insert_paragraph(b, .None), set.clone(), Step.split_block(a, 0, c)])
+    let _ = assert_registered_round_trip(checked_decode(letters("a"))?, before, with_blocks(
+        r#"{"id":"a","kind":"paragraph"},{"id":"c","kind":"paragraph","content":[{"text":"x"}]},MADE"#.replace("MADE", made)), registry)?
+    let after = steps_of([Step.insert_paragraph(b, .None), set, Step.insert_text(a, 0, "x"), Step.split_block(a, 1, c)])
+    let _ = assert_registered_round_trip(checked_decode(letters("a"))?, after,
+        with_blocks("$edited,${paragraph_json("c", "")},$made"), registry)?
+}
+
+test "paragraph rules find a created source whatever its step index and slot" {
+    let registry = block_rules()?
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let d = BlockId.from_str("d")?
+    let name = ExtensionName.from_str("app.a")?
+    let yes: Option<Value> = .Some(Value.boolean(true))
+    let doc = checked_decode(letters("a"))?
+    // Splitting a loaded block takes two slots, so the next paragraph's slot passes its step index.
+    let ahead = steps_of([Step.split_block(a, 0, c), Step.insert_paragraph(b, .None), Step.split_block(b, 0, d),
+        Step.set_block_extension(b, name, yes.clone())])
+    assert_registered_refusal(doc, ahead, .Step(2, .MissingAttribute), registry)
+    // Steps on the document take no slot, so the step indexes pass the slots.
+    let behind = steps_of([Step.set_language(.None), Step.insert_paragraph(b, .None), Step.set_block_extension(b, name, yes.clone()),
+        Step.insert_paragraph(c, .None), Step.split_block(c, 0, d), Step.set_block_extension(c, name, yes)])
+    assert_registered_refusal(doc, behind, .Step(4, .MissingAttribute), registry)
+}
+
 test "paragraph mapping carries both biases through split join removal and later text edits" {
     let a = BlockId.from_str("a")?
     let b = BlockId.from_str("b")?

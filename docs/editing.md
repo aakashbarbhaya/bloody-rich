@@ -193,7 +193,15 @@ All other edits stand alone, including a break, split, join, block removal, rang
 
 `state.history_limits()` returns the current `HistoryLimits`. The default is 100 entries and 33,554,432 bytes (twice the document limit) across both stacks together. `state.set_history_limits(limits)` trims immediately. Zero for either field disables history.
 
-Count 64 bytes per entry, 64 per stored step and the content held by that step. Text and each run in a restored slice contribute their UTF-8 text bytes. An inline node, a block (including a saved join shell) or an attribute value contributes its canonical encoded length. An absent value contributes zero. These weights are independent of the platform. Moving an entry between stacks can change its weight because the inverse holds different content. A group's entry holds one step per key until it is first played back. From then on it holds one step on either stack, unless its keys did not touch.
+Count 64 bytes per entry, 64 per stored step and the content held by that step:
+
+- Each run in a restored slice counts its UTF-8 text bytes plus the canonical encoded length of each of its marks other than bold and italic (extension marks and marks the core does not recognize), attributes included. Every run counts its own marks, even when neighbours carry the same one. Bold, italic, the commas between marks and the `marks` wrapper count nothing.
+- An inline node counts its whole canonical encoded length, with its label, attributes and marks.
+- A removed block counts its whole canonical encoded length, with its subtree. A joined block counts that of its emptied shell.
+- An extension value counts its canonical encoded length, a language its tag and two quotes, and a direction five bytes. An absent value counts zero.
+- IDs, names, offsets and saved selections are covered by the fixed 64 bytes.
+
+For example, deleting one byte marked `{"kind":"x.big","attrs":{"x.v":"0123456789"}}` weighs 64 + 64 + 1 + 45 = 174. These weights are independent of the platform. Moving an entry between stacks can change its weight because the inverse holds different content. A group's entry holds one step per key until it is first played back. From then on it holds one step on either stack, unless its keys did not touch.
 
 Whenever either bound is exceeded, drop the oldest undo entry first. Once undo is empty, drop the redo entry farthest from the present, the one that would be redone last. Even the newest entry is discarded if it alone exceeds the bound.
 

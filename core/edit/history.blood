@@ -172,6 +172,7 @@ priv fn replay(mut state: EditorState, registry: Registry, redo: bool) -> Option
 // each start where the last ended. Deleting left slices to restore, and those
 // go back in document order. None when the steps do not touch.
 priv fn merge_group(steps: [Step]) -> Option<Step> {
+    if steps.is_empty() { return .None }
     let .Edit(id, first) = steps[0].data else { return .None }
     let edit = match first {
         .Range(start, _, _) => merge_deletions(steps, id, start)?
@@ -195,6 +196,7 @@ priv fn merge_deletions(steps: [Step], id: BlockId, start: u64) -> Option<BlockE
 // Backspace moves left, so its slices are read from the last to the first.
 priv fn merge_restores(steps: [Step], id: BlockId, first: u64) -> Option<BlockEdit> {
     let n = steps.len()
+    if n == 0 { return .None }
     let .Edit(_, .RestoreContent(last, _)) = steps[n - 1].data else { return .None }
     let forward = first == last
     let next = last
@@ -209,13 +211,14 @@ priv fn merge_restores(steps: [Step], id: BlockId, first: u64) -> Option<BlockEd
     .Some(.RestoreContent(last, move items))
 }
 
-// Only inverses reach the stacks. A stored slice counts raw run text and
-// whole encoded nodes. A restored split holds just the source block's shell.
+// Only inverses reach the stacks. A run in a stored slice counts its raw text
+// and the canonical bytes of each extension mark, without the commas between
+// them. Bold and italic are flags and count nothing. A node counts whole.
 priv fn history_slice_bytes(items: [Inline]) -> u64 {
     let size: u64 = 0
     for item in items {
         size += match item.view() {
-            .Text(run) => run.text.len()
+            .Text(run) => run.text.len() + run.marks.opaque_len
             .Node(node) => node.encoded_len
         }
     }
@@ -230,6 +233,8 @@ priv fn history_value_bytes(value: Option<Value>) -> u64 {
     if value is .Some(v) { v.encoded_len } else { 0 }
 }
 
+// A restored block counts its whole subtree. A restored split holds just the
+// source block's shell. IDs, names, offsets and flags belong to the 64 bytes.
 priv fn step_weight(steps: [Step]) -> u64 {
     let size = 64 * steps.len()
     for step in steps {

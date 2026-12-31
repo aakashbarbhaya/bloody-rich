@@ -5,10 +5,8 @@ test "block IDs skip existing candidates on construction seeding and direct appl
     let state = EditorState.new(checked_decode(input)?)
     assert state.next_block_id().as_str() == "b-2"
     assert state.ids.next == 2
-    let ids = free_ids(state.document(), state.ids, 3)
-    assert ids == [BlockId.from_str("b-2")?, BlockId.from_str("b-4")?, BlockId.from_str("b-5")?]
     let registry = Registry.new()
-    let direct = state.apply(single_step(Step.insert_paragraph(ids[0], .None)), registry)?
+    let direct = state.apply(single_step(Step.insert_paragraph(BlockId.from_str("b-2")?, .None)), registry)?
     assert_state_valid(state)
     assert state.next_block_id().as_str() == "b-4"
     let _ = state.apply(direct.inverse, registry)?
@@ -21,6 +19,39 @@ test "block IDs skip existing candidates on construction seeding and direct appl
     // A stale cursor is also safe to read.
     state.ids.next = 0
     assert state.next_block_id().as_str() == "b-2" && state.ids.next == 0
+}
+
+test "block IDs skip a run of taken candidates after an edit a command and seeding" {
+    let registry = Registry.new()
+    // One run ends with a nested block, the other with a paragraph.
+    let input = with_blocks(r#"{"id":"b-0","kind":"paragraph"},{"id":"b-2","kind":"paragraph"},{"id":"b-3","kind":"card","children":[{"id":"b-4","kind":"box"}]},{"id":"b-6","kind":"paragraph"},{"id":"b-7","kind":"paragraph"}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    assert state.next_block_id().as_str() == "b-1"
+    let _ = state.apply(single_step(Step.insert_paragraph(state.next_block_id(), .None)), registry)?
+    assert_state_valid(state)
+    assert state.next_block_id().as_str() == "b-5"
+    let at = BlockId.from_str("b-0")?
+    state.select(.Some(span(at, 0, 0)))?
+    let _ = state.run(Command.split_block(), registry)?
+    assert_state_valid(state)
+    assert state.document().contains_id(BlockId.from_str("b-5")?)
+    assert state.next_block_id().as_str() == "b-8"
+    // Leave a gap below the counter. Only seeding goes back for it.
+    let _ = state.apply(single_step(Step.remove_block(BlockId.from_str("b-6")?)), registry)?
+    assert state.next_block_id().as_str() == "b-8"
+    state.seed_block_ids("b")?
+    assert state.next_block_id().as_str() == "b-6"
+}
+
+test "block IDs search on from an occupied largest suffix" {
+    // No document of a legal size counts this far, so place the counter by hand.
+    let blocks: Vec<str> = [paragraph_json("b-18446744073709551615", ""), paragraph_json("b-0", ""), paragraph_json("b-1", "")]
+    let state = EditorState.new(checked_decode(with_blocks(std.text.join(blocks, ",")))?)
+    state.ids.next = std.u64.MAX
+    assert state.next_block_id().as_str() == "b-2" && state.ids.next == std.u64.MAX
+    let _ = state.apply(single_step(Step.remove_block(BlockId.from_str("b-0")?)), Registry.new())?
+    assert_state_valid(state)
+    assert state.ids.next == 0 && state.next_block_id().as_str() == "b-0"
 }
 
 test "block IDs reject invalid prefixes atomically and fit the largest decimal suffix" {

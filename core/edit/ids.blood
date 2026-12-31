@@ -38,18 +38,6 @@ priv fn advance_ids(mut ids: IdSource, doc: Document) {
     ids.next = free_id(doc, ids, ids.next).0
 }
 
-// For a transaction that creates several blocks, scan once on a local cursor.
-priv fn free_ids(doc: Document, ids: IdSource, count: u64) -> Vec<BlockId> {
-    let result: Vec<BlockId> = []
-    let start = ids.next
-    for _ in 0..count {
-        let (n, id) = free_id(doc, ids, start)
-        result.push(move id)
-        start = n.wrapping_add(1)
-    }
-    result
-}
-
 /// Reset the counter to the first free ID with this prefix. Leave room for
 /// the hyphen and all twenty decimal digits of a u64.
 pub fn EditorState.seed_block_ids(mut state: EditorState, prefix: str) fails { InvalidBlockId } {

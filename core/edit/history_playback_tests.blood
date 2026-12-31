@@ -71,11 +71,12 @@ priv fn compare_group(mut state: EditorState, id: BlockId, left: u64)
 test "history plays a typing group back as one step equal to its keys" {
     let p = BlockId.from_str("b1")?
     let rich = r#"{"text":"ab","marks":["bold"]},{"kind":"break"},{"text":"cd","marks":["x.m"]}"#
-    let cases: Vec<(str, u64, Vec<str>)> = [
-        (r#"{"text":"ab"}"#, 1, ["x", "y", "z"]), (r#"{"text":"ab"}"#, 0, ["x", " ", " "]),
-        (r#"{"text":"éé"}"#, 2, ["é", "は", "👨‍👩‍👧‍👦"]), (r#"{"text":"ab"}"#, 2, ["e", "\u{301}", "\u{323}", "x"]),
-        (rich.clone(), 1, ["x", "y"]), (rich.clone(), 2, ["x", "y"]), (rich.clone(), 5, ["x", "é"]), (rich, 6, ["x", "y"])]
-    for (runs, at, keys) in cases {
+    // Runs, the caret, the keys and the canonical bytes of the extension mark they inherit.
+    let cases: Vec<(str, u64, Vec<str>, u64)> = [
+        (r#"{"text":"ab"}"#, 1, ["x", "y", "z"], 0), (r#"{"text":"ab"}"#, 0, ["x", " ", " "], 0),
+        (r#"{"text":"éé"}"#, 2, ["é", "は", "👨‍👩‍👧‍👦"], 0), (r#"{"text":"ab"}"#, 2, ["e", "\u{301}", "\u{323}", "x"], 0),
+        (rich.clone(), 1, ["x", "y"], 0), (rich.clone(), 2, ["x", "y"], 0), (rich.clone(), 5, ["x", "é"], 5), (rich, 6, ["x", "y"], 5)]
+    for (runs, at, keys, marks) in cases {
         let input = with_runs(runs)
         let state = EditorState.new(checked_decode(input)?)
         state.select(.Some(span(p, at, at)))?
@@ -84,7 +85,7 @@ test "history plays a typing group back as one step equal to its keys" {
         assert state.history.undo.weight == 64 + 64 * keys.len()
         compare_group(mut state, p, 1)?
         assert encode(state.document()) == input
-        assert state.history.redo.weight == 128 + std.text.join(keys, "").len()
+        assert state.history.redo.weight == 128 + std.text.join(keys, "").len() + marks
     }
 }
 
@@ -136,6 +137,12 @@ test "history merges a deletion group into one restored slice with equal runs jo
         let text = if first == second { "ba" } else { "ab" }
         assert step == restore_text(p, second, text) && step.inverse
     }
+}
+
+test "history merges no steps into no step" {
+    let p = BlockId.from_str("p")?
+    assert merge_group([]).is_none()
+    assert merge_restores([], p, 0).is_none()
 }
 
 test "history plays an entry whose steps do not touch back one step at a time" {

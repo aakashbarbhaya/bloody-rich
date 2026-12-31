@@ -114,6 +114,74 @@ test "history weighs saved nodes shells blocks and attribute values by canonical
     }
 }
 
+test "history weighs the extension marks of every saved run by canonical length" {
+    let p = BlockId.from_str("b1")?
+    let name = ExtensionName.from_str("x.m")?
+    let registry = editing_registry()?
+    // The mark is 45 canonical bytes, "pin" is 5 with its quotes. Bold and italic,
+    // the commas between marks and the wrapper around them count nothing.
+    let mark = r#"{"kind":"x.big","attrs":{"x.v":"0123456789"}}"#
+    let one = r#"{"text":"a","marks":[MARK]}"#.replace("MARK", mark)
+    let two = r#"{"text":"ab","marks":["bold","pin",MARK]},{"text":"é","marks":[MARK]},{"text":"z","marks":["italic"]}"#.replace("MARK", mark)
+    let own = r#"{"text":"a","marks":[{"kind":"x.m","attrs":{"x.a":true}}]}"#
+    // Edit, weight on the undo stack, weight on the redo stack once undone.
+    let cases: Vec<(str, Step, u64, u64)> = [
+        (one.clone(), Step.delete_text(p, 0, 1), 174, 128),
+        (one.clone(), Step.add_mark(p, 0, 1, .Bold), 174, 174),
+        (one.clone(), Step.set_mark(p, 0, 1, name, []), 174, 179),
+        (one, Step.insert_text(p, 1, "éb"), 128, 176),
+        (own.clone(), Step.clear_mark(p, 0, 1, name), 164, 129),
+        (own, Step.delete_text(p, 0, 1), 164, 128),
+        (two.clone(), Step.delete_text(p, 0, 5), 228, 128),
+        (two.clone(), Step.delete_text(p, 1, 2), 179, 128),
+        (two.clone(), Step.remove_mark(p, 0, 5, .Italic), 228, 228),
+        (two, Step.delete_text(p, 4, 5), 129, 128)]
+    for (runs, step, weight, undone) in cases {
+        let input = with_runs(runs)
+        let state = EditorState.new(checked_decode(input)?)
+        state.set_history_limits(HistoryLimits { bytes: weight })
+        let _ = state.apply(single_step(step.clone()), registry)?
+        assert_depths(state, 1, 0)
+        assert state.history.undo.weight == weight
+        state.set_history_limits(HistoryLimits { bytes: weight - 1 })
+        assert_depths(state, 0, 0)
+        assert state.history.undo.weight == 0
+        let tight = EditorState.new(checked_decode(input)?)
+        tight.set_history_limits(HistoryLimits { bytes: weight - 1 })
+        let _ = tight.apply(single_step(step.clone()), registry)?
+        assert_state_valid(tight)
+        assert_depths(tight, 0, 0)
+        let loose = EditorState.new(checked_decode(input)?)
+        let _ = loose.apply(single_step(step.clone()), registry)?
+        assert loose.undo(registry)?.is_some()
+        assert encode(loose.document()) == input
+        assert loose.history.redo.weight == undone
+        loose.set_history_limits(HistoryLimits { bytes: undone - 1 })
+        assert_depths(loose, 0, 0)
+    }
+}
+
+test "history evicts by the bytes of large marks and keeps no entry whose marks alone exceed the bound" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    // Each one-byte run carries a mark of 35 bytes around a value of 1 MiB.
+    let run = r#"{"text":"a","marks":[{"kind":"x.big","attrs":{"x.v":"VALUE"}}]}"#.replace("VALUE", "v".repeat(1_048_576))
+    let doc = checked_decode(with_runs("$run,{\"text\":\"bcd\"}"))?
+    for (step, weight) in [(Step.delete_text(p, 0, 1), 1_048_740u64), (Step.add_mark(p, 0, 1, .Bold), 1_048_740)] {
+        // A plain deletion of one byte weighs 129. Both entries fit exactly.
+        for (bytes, depth, held) in [(weight + 129, 2u64, weight + 129), (weight + 128, 1, weight), (weight, 1, weight), (weight - 1, 0, 0), (1_048_576, 0, 0)] {
+            let state = EditorState.new(doc.clone())
+            state.set_history_limits(HistoryLimits { bytes })
+            let _ = state.apply(single_step(Step.delete_text(p, 3, 4)), registry)?
+            assert_depths(state, 1, 0)
+            assert state.history.undo.weight == 129
+            let _ = state.apply(single_step(step.clone()), registry)?
+            assert_depths(state, depth, 0)
+            assert state.history.undo.weight == held
+        }
+    }
+}
+
 test "history weighs document language and extension values on both stacks" {
     let name = ExtensionName.from_str("x.a")?
     let registry = Registry.new()
