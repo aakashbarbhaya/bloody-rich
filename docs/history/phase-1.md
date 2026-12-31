@@ -658,3 +658,147 @@ Measured in release mode. Typing one character into the middle of a 100,000-char
 The item took about an hour and fifty minutes from baseline to commit, against most of a day for P1-06a. What made the difference: the probe before the brief, which replaced the one part of the draft design that would not have worked; a brief that fixed names, precedence and the fixture script; the implementer's own sweep of injected bugs; and the two-target rule, which removed every container, simulator and emulator run. What did not go well: Fable's injected bugs ran the whole suite for each bug beside the fuzz campaign, about three minutes each, and the runner kept no output per bug; both are now in the working rules.
 
 **Outstanding issues.** R1-01 to R1-03 are carried forward. K-02 is still carried forward, since `playground/bridge.mjs` was not touched. For the architectural review that is now due: an inline node stores its label as an option while a block stores an empty string; inline nodes and unrecognized marks reuse the block `Attributes` type, whose language field they must never set; an edit still walks every element of its block. The line break inside a paragraph (AR1-07) will be the first recognized inline kind.
+
+## P1-07 — Version and migration handling
+
+**Requirement.** "Separate unknown nodes in a known schema from unsupported format versions; run migrations on a copy so failures leave the original recoverable."
+
+**Decisions.** ADR-037 to ADR-040 and ADR-045, written before implementation, after the second architectural review and a probe on Blood 0.0.26. They build on ADR-005, ADR-020 and ADR-025 to ADR-036.
+
+**Probed before the brief** (Blood 0.0.26, scratch copy with a second package): a stored function cannot declare `fails`, and a string it returns cannot be moved out of the call, so a step writes into a buffer the runner owns and returns its refusal as a value; `Loaded` with public fields lets another package move the document out and still read the version; decoding a 16 MiB document takes 78.7 ms in release mode, of which the syntax pass is 10.5 ms and the envelope pass 10.4 ms.
+
+**Acceptance criteria.**
+
+1. `docs/format.md` gains a section on versions: the version a reader writes and the oldest it reads, the four classes, what a reader does with each, that a migration never changes the bytes it was given, `NewerVersion` and `OlderVersion` with their offset and precedence, and the retired `UnsupportedVersion`. The limits table, the error precedence and the examples follow.
+2. `FORMAT_VERSION` and `OLDEST_READABLE_VERSION` are public and both 1. The encoder writes `FORMAT_VERSION` and the size of an empty document derives from it. A test pins that the oldest readable version is the current one minus the number of production steps.
+3. `decode` refuses every unsigned version but 1 at the first byte of the number, a higher one as `NewerVersion(n)` and a lower one as `OlderVersion(n)`, whatever else the document holds: unknown members, a broken shape, a repeated `version`. `DecodeError.Kind.UnsupportedVersion` no longer exists. One test sets the two cases of the requirement side by side: a version 1 document full of unrecognized kinds, marks and attributes loads and keeps them, and the same content under another version is refused as a version.
+4. `compatibility(bytes)` returns `Current`, `Migratable(n)`, `TooOld(n)` or `TooNew(n)`, or the same error `decode` gives for a fault of size, syntax or envelope. It builds no document, never reports a schema error, and allocates nothing, except inside Blood's parser when it reports nesting beyond 128 containers. For a version the reader can read, a repeated `version` member is `DuplicateKey`; for one it cannot, the class wins.
+5. `load(bytes)` returns the document and the version the bytes came from. At the real table it agrees with `decode` on every input: an equal document, or the same error as `LoadError.Decode`. `Document.replace_from_bytes` goes through it, returns the source version and replaces the document only on success.
+6. The chain runner is one private function that takes the steps, the current version and the byte limit; the public entries pass the real ones and nothing else implements the chain. With test steps, a document of each version in a chain of several loads as what the steps describe, reports its own version as the source, and is classed `Migratable`; a version below the chain is `TooOld` and one above is `TooNew`.
+7. Every failure is typed and names its step. A refusal by a step is `Input` with the step's error unchanged. A result one byte over the limit is `ResultTooLarge`, and one exactly at the limit passes. A result that is malformed JSON, of another format, of a version other than the next (unchanged, or two ahead), or with a repeated `version`, is `Result` with the decode error and offset. A last result that is not a valid document is `Result` from the step before the current version. A step after a failed one does not run.
+8. After every failure the input bytes are byte for byte what they were, and a document held by the caller of `Document.replace_from_bytes` is equal to what it was and encodes to the same bytes. A step always starts with an empty buffer, so a refused step's partial output cannot reach a later result.
+9. `MAX_DOCUMENT_BYTES` applies to the input and to every intermediate and final result, tested at small limits and at the real one.
+10. Decoding a current document is no slower: the 16 MiB benchmark is run before and after, and `load` of a current document costs what `decode` does.
+11. Bridge status 109 is retired and never reused, 129 (`DECODE_NEWER_VERSION`) and 130 (`DECODE_OLDER_VERSION`) are added, no other number moves and the proof ABI stays 1. `docs/bridge.md`, the generated header and every proof host follow, and each host is shown a newer and an older document.
+12. ADR-045 and the review's third point are implemented with no change to the format or to a public read: the language sits beside `dir`, `Attributes` is the sorted list only, an inline node stores its label as a string that is empty when absent, and the size preflight skips comparing a run's marks with themselves. The two invariant violations that can no longer be built are removed from the checker with their corruption tests, and nothing else in the existing suite changes meaning.
+13. Properties: the arbitrary-bytes properties also assert that `load` and `compatibility` agree with `decode`; a new tape-driven property runs random chains over random documents and checks the outcome against a model, with the input and the held document intact after every failure.
+14. R1-02 and R1-03 from the P1-06b review are added. Every new public read is in `core/reads_tests.blood` and `proof/run.sh reads-check` passes.
+15. `blood test`, `blood check` and `blood lint` pass for the workspace after the item.
+
+**Implementation summary.** Astra implemented the item from a brief that fixed the public names, the error precedence and the documents to update. `core/codec/load.blood` is new: the two version constants, `Compatibility` and `compatibility`, `Loaded`, `LoadError`, `MigrationError` with its `Cause`, and one private runner, `load_with(bytes, steps, current, limit)`. `load` and `Document.replace_from_bytes` call it with the real table and limit; tests call it with their own steps. A step is a stored function that reads the previous version's bytes and writes the next version's into an empty buffer the runner owns. The runner checks every result against the byte limit, the JSON syntax and the envelope of the next version, puts the last result through the full reader, and never writes to the bytes it was given. `decode` stays strict through the same envelope reader, which now takes the oldest and the newest version it accepts. `UnsupportedVersion` became `NewerVersion(n)` and `OlderVersion(n)`. Bridge status 109 is retired, 129 and 130 are new, and the generated header, the C host and the Wasm hosts follow; the proof bridge keeps calling `decode`. The production chain is empty, because version 1 is the only version that has existed (ADR-040).
+
+The cleanups of the architectural review went in with the item: the language sits beside `dir` on a document and a block, `Attributes` is the sorted list only, an inline node's label is a string that is empty when absent, and the size preflight of a range edit no longer compares a run's marks with themselves. The two invariant violations that can no longer be built left the checker with their corruption tests.
+
+Two deviations from the brief, both accepted. `compatibility` allocates nothing except when Blood's parser formats its diagnostic for nesting beyond 128 containers, and criterion 4 was amended to say so. Each step gets a fresh empty string instead of a cleared one, because the fuzz VM refuses the cleared form as host-effectful. Both are on the list of questions for the Blood toolchain.
+
+Committed as `6785c9a`. The one test added while testing (a step that refuses after writing more than the limit) is `be3121d`.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| Both constants are 1, the oldest readable version is the current one minus the production steps, an empty document is 47 bytes | `core/codec/load_tests.blood` (version bounds match the production steps and canonical encoding) |
+| Versions 0, 2 and the largest `u64` are refused at the first byte of the number, ahead of unknown members, a broken shape and a repeated `version`; a version 1 document full of unfamiliar names loads and keeps them | `core/codec/load_tests.blood` (version 1 keeps unfamiliar names; version classification), `core/codec/decode_tests.blood` |
+| `compatibility` gives the four classes or the decode error, builds no document and allocates nothing | `core/codec/load_tests.blood`, with `@budget(max_heap_allocs: 0)` and a JSON oracle written in the test |
+| `load`, `Document.replace_from_bytes` and `decode` agree on every input up to the real limit, and a refused replacement leaves the held document as it was | `core/codec/load_tests.blood`, `core/codec/replace_tests.blood`, the refusal corpus in `core/codec/decode_tests.blood` |
+| A chain of three steps entered at every version, and versions outside it | `core/codec/migration_tests.blood` (migration starts at the source version and chains only the remaining steps) |
+| Every failure names its step and cause: a refusal (also after partial or oversized output), malformed JSON, another format, an unchanged version, two ahead, a repeated `version`, an invalid last document; the step after a failure does not run | `core/codec/migration_tests.blood` (migration attributes failures to the producing step and stops before the next) |
+| Exactly at the limit passes and one byte over fails, for the input, an intermediate result and the last, at 64 bytes and at 16 MiB | `core/codec/migration_tests.blood` (migration enforces small and real limits), `core/codec/load_tests.blood` (public load and compatibility count the caller's bytes at the real document limit) |
+| Input bytes and the held document are unchanged after every failure | `assert_chain` in `core/codec/migration_tests.blood`; the property "a migration chain yields what its steps describe or changes nothing" |
+| Statuses 129 and 130, 109 retired, ABI 1 unchanged, every host shown a newer and an older document | `bridge/status_tests.blood`, `bridge/exports_tests.blood`, `proof/header-check.sh`, `proof/run.sh` for `desktop`, `node`, `chrome`, `native`, `native-asan` |
+| The cleanups change no format and no read | `core/invariants_tests.blood`, `core/model/inline_tests.blood` (R1-02 of P1-06b), `proof/desktop/main_tests.blood` (R1-03 of P1-06b), `core/reads_tests.blood` |
+
+**Verification, review and timing** are recorded once for the chunk, below.
+
+**Outstanding issues.** The first real migration step is AR2-01: it ships with the first change of `FORMAT_VERSION`, together with a stored document of the old version that is loaded through public `load`. The real bridge (AR1-08) opens documents with `load` and carries the migration failure across the boundary; the proof bridge does not.
+
+## P1-08 — Extension registry
+
+**Requirement.** "Register custom blocks, inline objects, marks, attributes, and command hooks by stable IDs with validation, serialization, and fallbacks; reject duplicates." Command hooks, and creating or editing registered content, arrive with P2-02 (ADR-044, AR1-05); the checkbox stays open until then.
+
+**Decisions.** ADR-041 to ADR-044, written before implementation, after the second architectural review and a probe on Blood 0.0.26.
+
+**Probed before the brief**: another package builds `BlockSpec` and `AttributeSpec` as struct literals with defaults, registers them, validates a document and forwards a label lent `from { registry, block }`; the registry's violation type cannot be called `Violation`, which the test checker already uses in the same namespace, so it is `Registry.Violation` with `Registry.Violation.Kind`; `Name` has no `Show`, so a violation derives `Eq` only.
+
+**Acceptance criteria.**
+
+1. `docs/extensions.md` describes what an application registers, what validation checks and in which order, the fallback labels, and what does not exist yet (command hooks, creating registered content, a bridge call). `docs/format.md` says the format never depends on a registry, `docs/architecture.md` describes the registry as built, and `docs/bridge.md` says that no registry call crosses proof ABI 1.
+2. A block kind, an inline node kind, a mark, a document attribute and an attribute of every block can each be registered once under an `ExtensionName`. Lookups by name and the lists in name order return what was registered, with a spec's attributes in name order. A core name cannot be registered: no registration takes anything but an `ExtensionName`.
+3. A name registered twice in one category, an attribute named twice on one owner (inside one spec, or on a block kind and for every block, in either order of registration), an empty fallback label and an inverted integer range are each refused with the `RegistryError` and precedence the brief fixes. A refused registration changes nothing any read can observe.
+4. The codec takes no registry. A document with registered content encodes to the same bytes whether or not a registry exists, in every member order and escape spelling of its input, and validation gives the same result for every presentation of the same document and after a save and reload.
+5. `Registry.validate` reports nothing for a document that follows the registry, and otherwise the first violation in the order of ADR-042 with its exact kind and location: each kind of violation at each kind of owner (the document, a block by its kind, every block, an inline node, a mark on a run and on a node), in a paragraph and in an unrecognized block, at the top level and nested. Every adjacent pair in the order is pinned by a document that breaks both rules. Every `ValueShape` is checked against every kind of value, and an integer range at both ends and one outside each.
+6. A name nobody registered is valid wherever it appears, including an unregistered attribute on a registered kind and an unregistered mark on registered content. A violation holds only indexes and names cloned from the registry.
+7. The fallback label of a block and of an inline node with a registry is its own label, else the registered one, else the kind's name. `Registry.plain_text` follows ADR-027 with those labels and equals `Document.to_plain_text` for an empty registry. The plain-text walk exists once, and `core/model/` and `core/codec/` do not name `Registry`.
+8. Every new public read is in `core/reads_tests.blood`, changes neither the document nor the registry, and `proof/run.sh reads-check` passes. A helper in another package registers, validates and forwards a lent label and a lent spec.
+9. A tape-driven property registers random specs against a model, validates random documents against an oracle written in the test, and checks that validation is the same for every presentation and changes nothing.
+10. Scale, in release mode: validation and plain text over a paragraph of 100,000 inline nodes and over 10,000 blocks, with a registry of 1,000 kinds, in time that does not grow quadratically; the times are recorded.
+11. Nothing creates or changes extension content, no command hook is registered, no bridge call is added and the proof ABI stays 1.
+12. `blood test`, `blood check` and `blood lint` pass for the workspace after the item.
+
+**Implementation summary.** Astra implemented the item on top of P1-07 from a brief that fixed the public names, the refusal precedence and the validation order. `core/registry/registry.blood` holds `Registry`, a value with private sorted lists, the declarative specs (`BlockSpec`, `InlineSpec`, `MarkSpec`, `AttributeSpec`, `ValueShape`), `RegistryError`, five registrations, five lookups by binary search and five lists in name order. A registration takes only an `ExtensionName`, so a core name cannot be registered, and a refused registration changes nothing. `core/registry/validate.blood` adds `Registry.validate`, a separate read that returns the first `Registry.Violation` in the fixed order of ADR-042; a violation holds indexes and names cloned from the registry, never anything from the document. `core/plain_text.blood` holds the fallback labels (the element's own label, else the registered one, else the kind's name) and the one plain-text walk that `Document.to_plain_text` and `Registry.plain_text` share. The codec and the model never name `Registry`: registered content is saved exactly as unregistered content is. `docs/extensions.md` is new, and its example compiles as a test in `proof/desktop/main_tests.blood`. Nothing deviated from the brief.
+
+Committed as `1cbbc5b`.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| Five categories, dotted names, lookups and lists in name order, a spec's attributes in name order | `core/registry/registry_tests.blood` (registry categories) |
+| Every refusal with its precedence, both orders of a collision between a block kind's attribute and an attribute of every block, nothing changed after a refusal | `core/registry/registry_tests.blood` (registry refusals are ordered and atomic; registry attribute range precedes duplicates) |
+| Each kind of violation at each owner, in a paragraph and in an unrecognized block, at the top level and nested, with exact kind and location | `core/registry/validate_tests.blood` (registry locates) |
+| Every adjacent pair in the validation order, by a document that breaks both rules | `core/registry/validate_tests.blood` (registry first violation follows) |
+| All 42 pairs of shape and value kind, and an integer range at both ends and one outside each | `core/registry/validate_tests.blood` (registry shapes cover all value kinds) |
+| Unregistered names are valid everywhere; a violation outlives the registry and the document | `core/registry/validate_tests.blood` (registry ignores unrelated names; registry violation owns long registered names at the maximum block depth) |
+| Canonical bytes are the same with and without a registry, and validation is the same for every member order, escape spelling and after a reload | `core/registry/fallback_tests.blood` (registry validation is independent of JSON presentation) |
+| The three levels of fallback label, the line rules of plain text, equality with `Document.to_plain_text` for an empty registry | `core/registry/fallback_tests.blood` (registry labels prefer stored text) |
+| Random registrations against a linear model, and validation against an oracle over `std.json.Doc` | The property in `core/registry/property_tests.blood` |
+| 100,000 inline nodes and 10,000 blocks against 1,000 registered kinds | `core/registry/scale_tests.blood` |
+| Every public read, and a second package that registers, validates and forwards a lent spec and label | `core/reads_tests.blood`, `proof/desktop/main_tests.blood`, `proof/run.sh reads-check` |
+
+**Verification, review and timing** are recorded once for the chunk, below.
+
+**Outstanding issues.** The checkbox stays open: command hooks, and creating and editing registered blocks, inline nodes and marks, arrive with P2-02 (ADR-044, AR1-05). No registry call crosses the bridge; AR1-08 decides how one does.
+
+## P1-07 and P1-08 — the chunk, tested once
+
+The first chunk worked under rule 13 of the tracker: both items were designed, then implemented one after the other with only `blood test`, `blood check` and `blood lint` between them, and every expensive step ran once for the two together.
+
+**Acceptance criteria.**
+
+1. `blood test`, `blood test --release`, `blood check` and `blood lint` pass; `proof/run.sh` passes for `desktop`, `node`, `chrome`, `header-check`, `reads-check`, and for `native` and `native-asan` because the bridge and the C host change. The other platforms are not run (ADR-031).
+2. `blood test --fuzz` runs 300 seconds per property with zero failures, and the cases executed are recorded with the hash of the Blood sources.
+3. Playground: the refused samples show a newer and an older version with their own statuses; the notice says that the registry has no bridge call yet and so cannot be shown; an inline chip's label is cut against the view limit with its single U+FFFC kept (R1-01); a stand-in instance makes `load` return a status that is not a decode status (K-02). `playground/build.sh` and both checks pass, and the page is looked at in light, in dark and at 360 px.
+4. The implementer's injected-bug sweep covers every condition, early return, guard and fallback in the non-test code the chunk changed; each survivor has a test or a stated equivalence.
+
+**Playground.** The refused samples now show an older version (0) beside the newer one (2), each with its own status at byte 41 and the previous document kept. The notice says that the page loads through the strict reader and that the bridge has no registry call yet, so extensions cannot be registered or validated there. An inline chip's label is cut against the view limit on a whole character, with the chip's single U+FFFC kept (R1-01 of P1-06b). A stand-in instance shows that `load` returns only a status when the status is not a decode status (K-02). No selection or offset logic changed. Committed as `716d717`.
+
+**Testing and verification.** On the approved tree, by the hash of its inputs (Blood sources `29948b80…`, proof inputs `9a6d1b52…`, playground `96579fd3…`, the same at handoff, review and commit), every command with exit code 0. By Astra in the checkout, and again by Neon in a scratch copy: `BLOOD_NO_VERDICT_CACHE=1 blood test` (177 of 177, 13 of them tape-driven properties), `blood test --release` (177 of 177), `blood check`, `blood lint` (0 findings), `proof/run.sh` for `desktop`, `node`, `chrome`, `header-check`, `reads-check`, `native` and `native-asan`, `playground/build.sh`, `node playground/check.mjs` (499 checks), `node playground/browser-check.mjs` (550 checks) and `git diff --check`. By Astra: `blood test --fuzz 30s` (13 properties, 5,421 cases, none failing). By Fable in a scratch copy on the same hash: `blood test --fuzz 300s`, 13 properties for 300 seconds each, 38,081 cases, none failing (65 minutes; the cases per property are in the table below). Fable looked at the built page in headless Chrome in light, in dark and at 360 px: both refusals mark the version digit, the previous document stays, and nothing overflows.
+
+Not run (ADR-031): `desktop-x64`, `native-x64`, `bun`, `firefox`, `ios-sim`, `android`, `linux-arm64`, `linux-x64`. Docker, the simulator and the emulator were not started.
+
+| Property, 300 seconds each | Cases |
+| --- | ---: |
+| a migration chain yields what its steps describe or changes nothing | 5,526 |
+| arbitrary bytes and mutated documents decode safely | 5,512 |
+| constructed extension values round trip with fixed canonical bytes | 2,000 |
+| edit sequences match IDs, text, marks and canonical JSON after each step | 634 |
+| escape spellings preserve every key and string in a tree | 2,184 |
+| member order and whitespace preserve trees and locate forbidden values | 1,117 |
+| registry random registrations and validation agree with a JSON oracle | 565 |
+| replacement agrees with decode on generated, mutated and arbitrary bytes | 2,829 |
+| schema errors are reported exactly and only for well-formed JSON | 12,069 |
+| small limits accept exactly the edits whose canonical bytes fit | 413 |
+| small load limits count input bytes and canonical encoding never grows | 2,006 |
+| unrecognized content survives edits and refusals byte for byte | 481 |
+| bridge operations match the core after each step | 2,745 |
+
+Injected bugs, each in a scratch copy, one at a time. Astra swept every condition, early return, guard and fallback the chunk changed in Blood, JavaScript and C: 285, none refused by the compiler, 282 caught. Ten first survived; seven were caught on a closer run (one by the test added to `core/codec/migration_tests.blood`), and three change no behaviour: two catches for a parser failure after the same parser has accepted the input, and the shortcut that skips comparing a run's marks with themselves. Neon injected 40 of its own across the codec, the registry, the model cleanups, the C and Wasm hosts and the playground: 40 caught. Fable injected 55 more in the core (the runner, the envelope reader, the empty size, the registry, validation, the plain-text walk and the cleanups), each checked with `blood check` first so that a refusal could not pass for a catch: 55 caught, none refused.
+
+Measured in release mode. Decoding a document just under 16 MiB: 78.67 ms before the chunk and 78.98 ms after (p95 80.16 ms), a difference inside the noise of the run; after P1-07 alone it was 77.98 before and 76.87 after. `load` of the same document takes 80.91 ms and `compatibility` 21.33 ms. With 1,000 registered kinds, validation takes 2.33, 4.75 and 10.12 ms for a paragraph of 25,000, 50,000 and 100,000 inline nodes, and plain text 2.00, 4.05 and 8.04 ms; for 2,500, 5,000 and 10,000 blocks, validation takes 0.24, 0.50 and 0.99 ms and plain text 0.22, 0.44 and 0.89 ms. Both grow in proportion to the input.
+
+**Review outcome.** One round. A fresh Neon read the requirements, the decisions and the code before the implementer's report, ran the suites, the proofs and its own injected bugs in a scratch copy, and returned `APPROVED`: every criterion of both items and of the chunk met (the 300-second campaign reported by Fable), every score 9 or 10 (readability and edge cases at 9), no finding above `Suggestion`. It confirmed that the P1-07 checkbox can be ticked: the tests drive the production runner itself, every way a step can fail is covered with the input and the held document intact, the public entries are pinned at the real table, and AR2-01 tracks the first real step.
+
+| Finding | Severity | Summary | Disposition |
+| --- | --- | --- | --- |
+| R1-01 | Suggestion | `load_with` computes `current - steps.len()` and relies on its callers never passing more steps than the current version. Production cannot, and a test pins the real table, but an `assert` would say so. | Deferred to the first change of `core/codec/load.blood`, which is AR2-01 at the latest: it is non-test code, and a change now would have meant a second review round for no behaviour. Listed under carried forward. |
+| R1-02 | Suggestion | Playground: when a chip is the last thing shown and its label is cut, the notice reads "Paragraphs shown: 1 of 1" with no byte offset, and a label cut to nothing leaves an empty chip. Acceptable as it is; a test could pin the wording. | Deferred to the next playground change to `playground/render.mjs`, with a test for the notice and the chip's kind as the label of last resort. Listed under carried forward. |
+
+**Time.** Design took 19 minutes (baseline, architectural review, two probes, nine decisions, two briefs), implementation 16 (eight for each item), the implementer's testing pass 12, the review about 20 minutes of running time and the fuzz campaign 65. With the review and Fable's injected bugs running beside the campaign, as planned, that is about two hours for two items. P1-06b took an hour and fifty minutes for one, so testing once for the chunk saved roughly one whole verification cycle. On the clock it took three hours and ten minutes, from 18:36 to 21:47: the laptop slept for an hour with its lid closed, which paused the review and the first fuzz campaign; that campaign could then no longer finish inside its time limit and was started again after the review had ended. Rule 7 of the tracker now covers it.
+
+**Outstanding issues.** R1-01 and R1-02 above are carried forward. The architectural review at the end of Phase 1 is due before Phase 2 starts.
