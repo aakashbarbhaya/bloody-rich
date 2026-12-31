@@ -104,7 +104,7 @@ Requested by the project owner on 2026-12-31 and not a line in `requirements.md`
 
 | ID | Title | Depends on | Status | Commit |
 | --- | --- | --- | --- | --- |
-| PG-01 | Playground page for the current state of the core | P1-05 | Completed | |
+| PG-01 | Playground page for the current state of the core | P1-05 | Completed |`6ad028e` |
 
 ### Phase 2: Core Editing Engine & Commands
 
