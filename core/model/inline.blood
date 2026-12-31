@@ -44,6 +44,11 @@ pub struct InlineNode {
 
 priv const BREAK_KIND: Name = Name { value: "break" }
 
+priv fn hard_break() -> Inline {
+    let encoded_len = node_bytes(BREAK_KIND, "", Attributes {}, Marks {})
+    Inline { data: .Node(InlineNode { kind: BREAK_KIND, attrs: Attributes {}, marks: Marks {}, encoded_len }) }
+}
+
 /// Whether this node is a hard line break, whatever else it carries.
 pub fn InlineNode.is_break(node: InlineNode) -> bool { node.kind == BREAK_KIND }
 

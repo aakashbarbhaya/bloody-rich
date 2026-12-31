@@ -282,11 +282,16 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     tx.push(Step.set_block_language(id, .None))
     tx.push(Step.set_block_extension(id, lang, .None))
     tx.push(Step.set_extension(lang, .None))
+    let next = BlockId.from_str("next")?
+    tx.push(Step.split_block(id, 1, next))
+    tx.push(Step.insert_break(next, 0))
+    tx.push(Step.join_block(id, next))
+    assert next.as_str() == "next"
     tx.push(Step.remove_block(id))
     tx.push(Step.insert_paragraph(id, .None))
     tx.set_selection(.Some(Selection.caret(Position.text(id, 0))))
     let saved_tx = tx.clone()
-    assert Transaction.len(tx) == 10 && !Transaction.is_empty(tx)
+    assert Transaction.len(tx) == 13 && !Transaction.is_empty(tx)
     assert Transaction.selection(tx) is .Some(s) && s == Selection.caret(Position.text(id, 0))
     Transaction.check(tx, doc, registry)?
     assert doc == before && encode(doc) == encode(before)
@@ -297,12 +302,7 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     assert Mapping.map(applied.mapping, pos, .Before).is_none()
     assert Mapping.map(applied.mapping, pos, .After).is_none()
     assert applied.mapping.entries == saved_mapping.entries
-    assert tx.selection == saved_tx.selection && tx.clear_selection == saved_tx.clear_selection
-    assert tx.steps.len() == saved_tx.steps.len()
-    for i in 0..tx.steps.len() {
-        assert tx.steps[i].data == saved_tx.steps[i].data
-        assert tx.steps[i].inverse == saved_tx.steps[i].inverse
-    }
+    assert tx == saved_tx
     let state = EditorState.new(doc.clone())
     state.select(.Some(selection.clone()))?
     let saved = state.clone()

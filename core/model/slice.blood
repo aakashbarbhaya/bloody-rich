@@ -52,3 +52,33 @@ priv fn replace_slice(mut block: Block, mut total: u64, start: u64, end: u64,
     block.encoded_len = size
     old
 }
+
+// Paragraphs have neither a label nor children. Keep all opaque attributes,
+// including names that have no public setter.
+priv fn text_shell(block: Block, id: BlockId) -> Block {
+    Block { id: id.clone(), kind: block.kind.clone(), attrs: block.attrs.clone(),
+        lang: block.lang.clone(), dir: block.dir, content: [], encoded_len: 0 }
+}
+
+// The caller checks the combined size when inserting the second block.
+priv fn split_content(mut block: Block, mut total: u64, at: u64, mut right: Block) fails { EditError } {
+    let end = block.text_len()
+    if at > end { fail .OffsetOutOfRange }
+    right.content = replace_slice(mut block, mut total, at, end, [], std.u64.MAX)?
+    right.encoded_len = measure_block(right)
+}
+
+// The source has already left the running total. Its empty shell survives for undo.
+priv fn join_content(mut target: Block, mut total: u64, mut source: Block, limit: u64) fails { EditError } {
+    let items = std.mem.take(mut source.content)
+    for item in move items {
+        match move item.data {
+            .Text(run) => append_run(mut target.content, move run)
+            .Node(node) => target.content.push(Inline { data: .Node(move node) })
+        }
+    }
+    source.encoded_len = measure_block(source)
+    let size = measure_block(target)
+    resize(mut total, target.encoded_len, size, limit)?
+    target.encoded_len = size
+}

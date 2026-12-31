@@ -182,3 +182,76 @@ test "structural scale interleaves insertions and removals around the same ancho
         assert_order_scale(built(ids)?, tx, order)?
     }
 }
+
+// Time only application, keeping the best sample to limit scheduler noise.
+// The expected order and content come straight from the fixture.
+priv fn paragraph_times(input: str, split: Transaction, join: Transaction, expected: str) -> (u64, u64)
+    needs { std.r#test.Asserts } fails { DecodeError, TransactionError } {
+    let doc = checked_decode(input)?
+    let registry = Registry.new()
+    let cut = std.u64.MAX
+    let merge = std.u64.MAX
+    for _ in 0..3 {
+        let start = std.perf.now_ns()
+        let forward = doc.apply(split, registry)?
+        cut = std.num.min(cut, std.perf.now_ns() - start)
+        assert_valid(doc)
+        assert encode(doc) == expected && forward.inverse.len() == split.len()
+        let middle = std.perf.now_ns()
+        let backward = doc.apply(join, registry)?
+        merge = std.num.min(merge, std.perf.now_ns() - middle)
+        assert_valid(doc)
+        assert encode(doc) == input && backward.inverse.len() == join.len()
+    }
+    (cut, merge)
+}
+
+priv fn check_paragraph_growth(times: [(u64, u64)]) needs { std.r#test.Asserts } {
+    // Allow timing noise, but stay below the 16x cost of quadratic growth.
+    for (cut, merge) in times {
+        assert cut > 0 && merge > 0
+        assert cut < 10 * times[0].0 && merge < 10 * times[0].1
+    }
+}
+
+test "paragraph scale splits and joins a thousand middle blocks per transaction" {
+    let times: Vec<(u64, u64)> = []
+    for count in [2500u64, 5000, 10000] {
+        let first = count / 2 - 500
+        let blocks: Vec<str> = []
+        let expected: Vec<str> = []
+        let split = Transaction.new()
+        let join = Transaction.new()
+        for i in 0..count {
+            let block = paragraph_json("p$i", r#"{"text":"ab"}"#)
+            blocks.push(block.clone())
+            if i < first || i >= first + 1000 {
+                expected.push(move block)
+                continue
+            }
+            let p = BlockId.from_str("p$i")?
+            let q = BlockId.from_str("q$i")?
+            split.push(Step.split_block(p, 1, q))
+            join.push(Step.join_block(p, q))
+            expected.push(paragraph_json("p$i", r#"{"text":"a"}"#))
+            expected.push(paragraph_json("q$i", r#"{"text":"b"}"#))
+        }
+        assert split.len() == 1000 && join.len() == 1000
+        times.push(paragraph_times(with_blocks(std.text.join(blocks, ",")), split, join, with_blocks(std.text.join(expected, ",")))?)
+    }
+    check_paragraph_growth(times)
+}
+
+test "paragraph scale splits a hundred thousand characters in the middle" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let times: Vec<(u64, u64)> = []
+    for size in [25_000u64, 50_000, 100_000] {
+        let a = "a".repeat(size / 2)
+        let b = "b".repeat(size / 2)
+        let input = with_blocks(paragraph_json("p", "{\"text\":\"$a$b\"}"))
+        let expected = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"A"}]},{"id":"q","kind":"paragraph","content":[{"text":"B"}]}"#.replace("A", a).replace("B", b))
+        times.push(paragraph_times(input, single_step(Step.split_block(p, size / 2, q)), single_step(Step.join_block(p, q)), expected)?)
+    }
+    check_paragraph_growth(times)
+}

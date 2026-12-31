@@ -30,7 +30,7 @@ priv fn arbitrary_step(mut t: std.Tape, doc: Document) -> Step fails { InvalidBl
         else { BlockId.from_str(["child","bad","p","q","leaf","card"][t.pick(6)])? }
     let at = t.pick(24)
     let end = t.pick(24)
-    match t.pick(10) {
+    match t.pick(13) {
         0 => Step.insert_text(id, at, t.utf8(10))
         1 => Step.delete_text(id, at, end)
         2 => Step.add_mark(id, at, end, .Italic)
@@ -40,6 +40,9 @@ priv fn arbitrary_step(mut t: std.Tape, doc: Document) -> Step fails { InvalidBl
         6 => Step.set_block_extension(id, ExtensionName.from_str("a.b")?, .None)
         7 => Step.remove_block(id)
         8 => Step.insert_paragraph(id, .None)
+        9 => Step.split_block(id, at, BlockId.from_str(["child","p","q","bad"][t.pick(4)])?)
+        10 => Step.join_block(id, BlockId.from_str(["child","p","q","bad"][t.pick(4)])?)
+        11 => Step.insert_break(id, at)
         _ => Step.insert_paragraph(id, .Some(BlockId.from_str(["child","bad","p"][t.pick(3)])?))
     }
 }
@@ -52,6 +55,27 @@ priv fn structural_step(mut t: std.Tape, doc: Document, turn: u64) -> Step fails
     if t.bool() || doc.contains_id(id) { id = BlockId.from_str("s$turn")? }
     let i = t.pick(count + 1)
     Step.insert_paragraph(id, if i < count { .Some(doc.blocks[i].id.clone()) } else { .None })
+}
+
+// Draw a valid cut or break, or a join from the current adjacent pairs.
+// Fall back to changing the order when no such target exists.
+priv fn paragraph_step(mut t: std.Tape, doc: Document, turn: u64) -> Step fails { InvalidBlockId } {
+    let action = t.pick(3)
+    let choices: Vec<u64> = []
+    let blocks = doc.blocks()
+    for i in 0..blocks.len() {
+        if !is_text_block(blocks[i]) { continue }
+        if action == 0 && (i + 1 == blocks.len() || !is_text_block(blocks[i + 1])) { continue }
+        choices.push(i)
+    }
+    if choices.is_empty() { return structural_step(mut t, doc, turn)? }
+    let i = choices[t.pick(choices.len())]
+    let id = blocks[i].id()
+    if action == 0 { return Step.join_block(id, blocks[i + 1].id()) }
+    let text = blocks[i].to_text()
+    let at = text.floor_char_boundary(t.pick(text.len() + 1))
+    if action == 1 { return Step.split_block(id, at, BlockId.from_str("cut$turn")?) }
+    Step.insert_break(id, at)
 }
 
 priv fn assert_mapped(doc: Document, mapping: Mapping, pos: Position) needs { std.r#test.Asserts } {
@@ -183,6 +207,17 @@ priv fn unmet_rule(doc: Document, created: Vec<(u64, BlockId)>, registry: Regist
     .None
 }
 
+priv fn track_paragraphs(mut created: Vec<(u64, BlockId)>, i: u64, edit: Step) {
+    match edit.data {
+        .Remove(id) | .Join(_, id) => created.retain { item => item.1 != id }
+        .Split(id, _, .Fresh(next)) => {
+            if created.view_of().any({ entry => entry.1 == id }) { created.push((i, next.clone())) }
+        }
+        .Paragraph(id, _) => created.push((i, id.clone()))
+        _ => ()
+    }
+}
+
 test "random transactions agree with sequential edits check inverse redo and all mapped positions" (seed: u64, mut t: std.Tape) {
     let doc = checked_decode(draw_tree(mut t))?
     let tx = Transaction.new()
@@ -226,11 +261,15 @@ test "random transactions agree with sequential edits check inverse redo and all
             else if t.pick(4) == 0 { draw_ruled_step(mut t, sequential, registry)? }
             else { .None }
         let edit = if ruled is .Some(step) { step.clone() } else if burst {
-            if t.pick(5) == 0 { as_step(sequential, draw_trial(mut t, sequential, i)?) }
-            else { structural_step(mut t, sequential, i)? }
-        } else { match t.pick(6) {
+            match t.pick(5) {
+                0 => as_step(sequential, draw_trial(mut t, sequential, i)?)
+                1 | 2 => paragraph_step(mut t, sequential, i)?
+                _ => structural_step(mut t, sequential, i)?
+            }
+        } else { match t.pick(8) {
             0 => arbitrary_step(mut t, sequential)?
             1 | 2 => draw_registered_step(mut t, sequential, registry, i)?
+            3 | 4 => paragraph_step(mut t, sequential, i)?
             _ => as_step(sequential, draw_trial(mut t, sequential, i)?)
         } }
         if expected.is_none() {
@@ -249,9 +288,8 @@ test "random transactions agree with sequential edits check inverse redo and all
                     assert_valid(sequential)
                     assert result.is_ok() && unmet_rule(sequential, [(i, id.clone())], registry)?.is_some()
                 }
-                if result.is_ok() { created.push((i, id.clone())) }
             }
-            if edit.data is .Remove(id) && result.is_ok() { created.retain { item => item.1 != id } }
+            if result.is_ok() { track_paragraphs(mut created, i, edit) }
             if result is .Err(.Step(0, cause)) { expected = .Some(.Step(i, cause)) }
             if result is .Ok(done) { undo.push(done.inverse.steps[0].data.clone()) }
         }
@@ -277,7 +315,7 @@ test "random transactions agree with sequential edits check inverse redo and all
     for i in 0..undo.len() { assert applied.inverse.steps[i].data == undo[undo.len() - 1 - i] }
     if valid { registry.validate(doc)? }
     for block in before.blocks() {
-        if block.kind().is_recognized() {
+        if is_text_block(block) {
             let text = block.to_text()
             for i in 0..=text.len() {
                 if text.is_char_boundary(i) { assert_mapped(doc, applied.mapping, Position.text(block.id(), i)) }

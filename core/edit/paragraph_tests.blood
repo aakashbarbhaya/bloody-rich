@@ -1,0 +1,311 @@
+namespace bloodyrichtext
+
+// Assemble literal JSON fragments without asking the model to encode them.
+priv fn paragraph_json(id: str, items: str) -> str {
+    if items.is_empty() { return "{\"id\":\"$id\",\"kind\":\"paragraph\"}" }
+    "{\"id\":\"$id\",\"kind\":\"paragraph\",\"content\":[$items]}"
+}
+
+test "paragraph steps split and rejoin at scalar run and node boundaries" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let a = r#"{"text":"a"}"#
+    let b = r#"{"text":"b"}"#
+    let ab = r#"{"text":"ab"}"#
+    let bold = r#"{"text":"b","marks":["bold"]}"#
+    let cases: Vec<(str, u64, str, str)> = [
+        ("", 0, "", ""),
+        (ab.clone(), 0, "", ab.clone()),
+        (ab.clone(), 1, a.clone(), b.clone()),
+        (ab.clone(), 2, ab, ""),
+        ("$a,$bold", 1, a.clone(), bold),
+        (linked("ab"), 1, linked("a"), linked("b")),
+        ("$a,$CHIP,$b", 1, a.clone(), "$CHIP,$b"),
+        ("$a,$CHIP,$b", 4, "$a,$CHIP", b),
+        ("$CHIP,$CHIP", 3, CHIP, CHIP),
+        (r#"{"text":"é"}"#, 1, r#"{"text":"e"}"#, r#"{"text":"́"}"#),
+    ]
+    for (whole, at, left, right) in cases {
+        let one = with_blocks(paragraph_json("p", whole))
+        let two = with_blocks("${paragraph_json("p", left)},${paragraph_json("q", right)}")
+        assert_step_bytes(one, Step.split_block(p, at, q), two)?
+        assert_step_bytes(two, Step.join_block(p, q), one)?
+    }
+}
+
+test "paragraph steps split in place and copy every attribute" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let whole = r#"{"id":"p","kind":"paragraph","attrs":{"align":"end","app.n":[1],"dir":"rtl","lang":"ar"},"content":[{"text":"ab"}]}"#
+    let left = r#"{"id":"p","kind":"paragraph","attrs":{"align":"end","app.n":[1],"dir":"rtl","lang":"ar"},"content":[{"text":"a"}]}"#
+    let right = r#"{"id":"q","kind":"paragraph","attrs":{"align":"end","app.n":[1],"dir":"rtl","lang":"ar"},"content":[{"text":"b"}]}"#
+    let before = r#"{"id":"first","kind":"paragraph"},"#
+    let orders = [("", ",$DEEP_CARD"), (before.clone(), ",$DEEP_CARD"), (before, "")]
+    for (prefix, suffix) in orders {
+        let input = with_blocks("$prefix$whole$suffix")
+        let expected = with_blocks("$prefix$left,$right$suffix")
+        let split = assert_round_trip(checked_decode(input)?, single_step(Step.split_block(p, 1, q)), expected)?
+        assert split.inverse.steps[0].data == Step.join_block(p, q).data
+        let both = steps_of([Step.split_block(p, 1, q), Step.join_block(p, q)])
+        let _ = assert_round_trip(checked_decode(input)?, both, input)?
+    }
+}
+
+test "paragraph steps join keeps the target and saves only the source shell for undo" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let left = r#"{"id":"p","kind":"paragraph","attrs":{"app.n":true,"dir":"ltr","lang":"en"},"content":[{"text":"é","marks":["bold"]}]}"#
+    let right = r#"{"id":"q","kind":"paragraph","attrs":{"align":"end","app.n":[2],"dir":"rtl","lang":"ar"},"content":[{"text":"b","marks":["bold"]},{"kind":"break","label":"x","attrs":{"a":true},"marks":["pin"]}]}"#
+    let whole = r#"{"id":"p","kind":"paragraph","attrs":{"app.n":true,"dir":"ltr","lang":"en"},"content":[{"text":"éb","marks":["bold"]},{"kind":"break","label":"x","attrs":{"a":true},"marks":["pin"]}]}"#
+    let doc = checked_decode(with_blocks("$left,$right"))?
+    let joined = assert_round_trip(doc, single_step(Step.join_block(p, q)), with_blocks(whole))?
+    assert joined.inverse.steps[0].data is .Split(id, 2, .Restore(saved)) && id == p && saved.id() == q && saved.content().is_empty()
+    assert_refusal(Document.new(), joined.inverse, .Step(0, .UnknownBlock))
+    assert_refusal(doc, joined.inverse, .Step(0, .DuplicateId))
+    assert_refusal(checked_decode(letters("p"))?, joined.inverse, .Step(0, .OffsetOutOfRange))
+    assert_refusal(checked_decode(with_blocks(paragraph_json("p", r#"{"text":"☕"}"#)))?, joined.inverse, .Step(0, .NotScalarBoundary))
+    let stale = checked_decode(with_blocks(paragraph_json("p", r#"{"text":"xyz"}"#)))?
+    let _ = assert_round_trip(stale, joined.inverse, with_blocks(
+        r#"{"id":"p","kind":"paragraph","content":[{"text":"xy"}]},{"id":"q","kind":"paragraph","attrs":{"align":"end","app.n":[2],"dir":"rtl","lang":"ar"},"content":[{"text":"z"}]}"#))?
+    // Same mark name, different values.
+    let other = linked("b").replace("é", "ø")
+    let pair = with_blocks("${paragraph_json("p", linked("a"))},${paragraph_json("q", other)}")
+    assert_step_bytes(pair, Step.join_block(p, q), with_blocks(paragraph_json("p", "${linked("a")},$other")))?
+}
+
+test "paragraph steps insert a bare hard break and restore stored breaks unchanged" {
+    let id = BlockId.from_str("b1")?
+    let br = r#"{"kind":"break"}"#
+    let stored = r#"{"kind":"break","label":"keep","attrs":{"a":3},"marks":["bold","pin"]}"#
+    let cases: Vec<(str, u64, str)> = [
+        ("", 0, br.clone()),
+        (linked("ab"), 0, "$br,${linked("ab")}"),
+        (linked("ab"), 1, "${linked("a")},$br,${linked("b")}"),
+        (linked("ab"), 2, "${linked("ab")},$br"),
+        (CHIP, 0, "$br,$CHIP"),
+        (CHIP, 3, "$CHIP,$br"),
+        (stored.clone(), 3, "$stored,$br"),
+    ]
+    for (items, at, expected) in cases {
+        let doc = checked_decode(with_blocks(paragraph_json("b1", items)))?
+        let applied = assert_round_trip(doc, single_step(Step.insert_break(id, at)), with_runs(expected))?
+        assert applied.inverse.steps[0].data == Step.delete_text(id, at, at + 3).data
+        assert applied.mapping.map(Position.text(id, at), .Before) == .Some(Position.text(id, at))
+        assert applied.mapping.map(Position.text(id, at), .After) == .Some(Position.text(id, at + 3))
+    }
+    assert_step_bytes(with_runs("$stored,$br"), Step.delete_text(id, 0, 3), with_runs(br))?
+    let doc = paragraph("ab")?
+    let registry = Registry.new()
+    let tx = steps_of([Step.insert_break(id, 1), Step.insert_break(id, 4)])
+    let _ = assert_round_trip(doc, tx, with_runs(r#"{"text":"a"},{"kind":"break"},{"kind":"break"},{"text":"b"}"#))?
+    let _ = doc.apply(tx, registry)?
+    assert_valid(doc)
+    let block = doc.blocks()[0]
+    for i in [1u64, 2] { assert block.content()[i].view() is .Node(n) && n.is_break() }
+    assert doc.to_plain_text() == "a\n\nb" && registry.plain_text(doc) == "a\n\nb"
+    assert block.to_text() == "a\u{fffc}\u{fffc}b"
+    assert block.line_end(0)? == 1 && block.line_start(7)? == 7
+    assert block.line_start(4)? == 4 && block.line_end(4)? == 4
+}
+
+test "paragraph refusals resolve blocks before offsets IDs adjacency and size" {
+    let first = r#"{"id":"a","kind":"paragraph","content":[{"text":"é"},{"kind":"break"}]}"#
+    let rest = r#"{"id":"b","kind":"paragraph"},{"id":"d","kind":"paragraph"}"#
+    let doc = checked_decode(with_blocks("$first,$DEEP_CARD,$rest"))?
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let d = BlockId.from_str("d")?
+    let absent = BlockId.from_str("missing")?
+    let nested = BlockId.from_str("z")?
+    let targets: Vec<(BlockId, StepError)> = [(absent.clone(), .UnknownBlock),
+        (nested.clone(), .UnrecognizedBlock), (c.clone(), .UnrecognizedBlock)]
+    for (bad, cause) in targets {
+        refuse_step_on(doc, Step.split_block(bad, std.u64.MAX, a), cause)
+        refuse_step_on(doc, Step.insert_break(bad, std.u64.MAX), cause)
+        refuse_step_on(doc, Step.join_block(bad, b), cause)
+        refuse_step_on(doc, Step.join_block(a, bad), cause)
+    }
+    refuse_step_on(doc, Step.join_block(absent, c), .UnknownBlock)
+    refuse_step_on(doc, Step.join_block(c, absent), .UnrecognizedBlock)
+    let offsets: Vec<(u64, StepError)> = [(1, .NotScalarBoundary), (3, .NotScalarBoundary),
+        (4, .NotScalarBoundary), (6, .OffsetOutOfRange), (std.u64.MAX, .OffsetOutOfRange)]
+    for (at, cause) in offsets {
+        refuse_step_on(doc, Step.split_block(a, at, a), cause)
+        refuse_step_on(doc, Step.insert_break(a, at), cause)
+        assert_limited(doc, single_step(Step.insert_break(a, at)), 0, .Step(0, cause))
+    }
+    for taken in [a.clone(), b.clone(), nested] {
+        refuse_step_on(doc, Step.split_block(a, 2, taken), .DuplicateId)
+        assert_limited(doc, single_step(Step.split_block(a, 2, taken)), 0, .Step(0, .DuplicateId))
+    }
+    // An intervening atomic block, a text block, reversed neighbours and self.
+    for (left, right) in [(a.clone(), b.clone()), (a.clone(), d.clone()), (d.clone(), b.clone()), (b.clone(), b.clone())] {
+        refuse_step_on(doc, Step.join_block(left, right), .CannotJoin)
+        assert_limited(doc, single_step(Step.join_block(left, right)), 0, .Step(0, .CannotJoin))
+    }
+    // Only a smaller test limit can refuse a shrinking join.
+    let join = single_step(Step.join_block(b, d))
+    let size = with_blocks("$first,$DEEP_CARD,{\"id\":\"b\",\"kind\":\"paragraph\"}").len()
+    assert_limited(doc, join, size - 1, .Step(0, .DocumentTooLarge))
+    let exact = doc.clone()
+    let _ = apply_transaction(mut exact, join, Registry.new(), size)?
+    assert_valid(exact)
+    assert encode(exact).len() == size
+    let changed = single_step(Step.insert_paragraph(absent, .Some(d.clone())))
+    let failures: Vec<(Step, StepError)> = [(Step.split_block(b, 0, absent), .DuplicateId),
+        (Step.join_block(b, d), .CannotJoin), (Step.insert_break(a, 3), .NotScalarBoundary)]
+    for (bad, cause) in move failures {
+        let tx = changed.clone()
+        tx.push(move bad)
+        assert_refusal(doc, tx, .Step(1, cause))
+    }
+}
+
+test "paragraph refusals stop split and break at the real document limit" {
+    let id = BlockId.from_str("b1")?
+    let q = BlockId.from_str("q")?
+    let doc = paragraph("x")?
+    let room = 16_777_216 - with_runs(r#"{"text":"x"}"#).len()
+    let tx = single_step(Step.insert_text(id, 1, "a".repeat(room)))
+    for edit in [Step.split_block(id, 1, q), Step.insert_break(id, 1)] {
+        let full = tx.clone()
+        full.push(edit.clone())
+        assert_refusal(doc, full, .Step(1, .DocumentTooLarge))
+    }
+}
+
+test "paragraph draft uses edited neighbours and frees joined and removed IDs" {
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let z = BlockId.from_str("z")?
+    let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"paragraph"},CARD,{"id":"b","kind":"paragraph"}"#.replace("CARD", DEEP_CARD)))?
+    let tx = steps_of([Step.insert_text(a, 0, "aa"), Step.insert_text(b, 0, "bb"), Step.remove_block(c),
+        Step.join_block(a, b), Step.split_block(a, 3, b), Step.split_block(a, 1, z)])
+    let _ = assert_round_trip(doc, tx, with_blocks(
+        r#"{"id":"a","kind":"paragraph","content":[{"text":"a"}]},{"id":"z","kind":"paragraph","content":[{"text":"ab"}]},{"id":"b","kind":"paragraph","content":[{"text":"b"}]}"#))?
+    let middle = checked_decode(letters("abc"))?
+    assert_refusal(middle, single_step(Step.join_block(a, c)), .Step(0, .CannotJoin))
+    let _ = assert_round_trip(middle, steps_of([Step.remove_block(b), Step.join_block(a, c), Step.split_block(a, 0, b)]), letters("ab"))?
+    assert_refusal(middle, steps_of([Step.join_block(a, b), Step.insert_break(b, 0)]), .Step(1, .UnknownBlock))
+}
+
+test "paragraph rules follow splits of created paragraphs through removal and reuse" {
+    let registry = block_rules()?
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let name = ExtensionName.from_str("app.a")?
+    let split = Step.split_block(a, 0, b)
+    let doc = checked_decode(letters("a"))?
+    let _ = assert_registered_round_trip(doc, single_step(split.clone()), letters("ab"), registry)?
+    let _ = doc.apply(single_step(split.clone()), registry)?
+    assert_valid(doc)
+    assert (try registry.validate(doc)).err() is .Some(v) && v.kind == .MissingAttribute && v.block == [0u64]
+    let _ = doc.apply(single_step(Step.remove_block(a)), registry)?
+    assert_valid(doc)
+    assert (try registry.validate(doc)).err() is .Some(v) && v.kind == .MissingAttribute
+    // The private inverse of a join restores even a source missing the required name.
+    let original = checked_decode(letters("ab"))?
+    let joined = original.apply(single_step(Step.join_block(a, b)), registry)?
+    assert_valid(original)
+    assert encode(original) == letters("a")
+    let _ = original.apply(joined.inverse, registry)?
+    assert_valid(original)
+    assert encode(original) == letters("ab")
+    let restored = Document.new()
+    // Even when the target was just inserted, restoring a source is an inverse.
+    let mixed = steps_of([Step.insert_paragraph(a, .None), Step.set_block_extension(a, name, .Some(Value.boolean(true))),
+        joined.inverse.steps[0].clone()])
+    let _ = restored.apply(mixed, registry)?
+    assert_valid(restored)
+    assert encode(restored) == with_blocks(r#"{"id":"a","kind":"paragraph","attrs":{"app.a":true}},{"id":"b","kind":"paragraph"}"#)
+    let empty = Document.new()
+    let tx = steps_of([Step.insert_paragraph(a, .None), split.clone()])
+    assert_registered_refusal(empty, tx, .Step(0, .MissingAttribute), registry)
+    let removed = tx.clone()
+    removed.push(Step.remove_block(a))
+    assert_registered_refusal(empty, removed, .Step(1, .MissingAttribute), registry)
+    removed.push(Step.split_block(b, 0, c))
+    removed.push(Step.remove_block(b))
+    assert_registered_refusal(empty, removed, .Step(3, .MissingAttribute), registry)
+    tx.push(Step.set_block_extension(a, name, .Some(Value.boolean(true))))
+    assert_registered_refusal(empty, tx, .Step(1, .MissingAttribute), registry)
+    tx.push(Step.set_block_extension(b, name, .Some(Value.boolean(false))))
+    let _ = assert_registered_round_trip(empty, tx, with_blocks(
+        r#"{"id":"a","kind":"paragraph","attrs":{"app.a":true}},{"id":"b","kind":"paragraph","attrs":{"app.a":false}}"#), registry)?
+    let reuse = steps_of([Step.insert_paragraph(b, .None), Step.remove_block(b), split, Step.split_block(b, 0, c)])
+    let _ = assert_registered_round_trip(checked_decode(letters("a"))?, reuse, letters("abc"), registry)?
+}
+
+test "paragraph mapping carries both biases through split join removal and later text edits" {
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let d = BlockId.from_str("d")?
+    let input = with_blocks(r#"{"id":"a","kind":"paragraph","content":[{"text":"abcd"}]},{"id":"d","kind":"paragraph"},{"id":"c","kind":"card"}"#)
+    let doc = checked_decode(input)?
+    let registry = Registry.new()
+    let cut = Step.split_block(a, 2, b)
+    let join = Step.join_block(a, b)
+    let split = doc.apply(single_step(cut.clone()), registry)?
+    assert_valid(doc)
+    let joined = doc.apply(single_step(join.clone()), registry)?
+    assert_valid(doc)
+    assert encode(doc) == input
+    let both = doc.apply(steps_of([cut.clone(), join.clone()]), registry)?
+    assert_valid(doc)
+    assert encode(doc) == input
+    let left = [Position.text(a, 0), Position.text(a, 1), Position.text(a, 2), Position.text(b, 1), Position.text(b, 2)]
+    let right = [Position.text(a, 0), Position.text(a, 1), Position.text(b, 0), Position.text(b, 1), Position.text(b, 2)]
+    for i in 0..=4 {
+        let pos = Position.text(a, i)
+        assert split.mapping.map(pos, .Before) == .Some(left[i].clone())
+        assert split.mapping.map(pos, .After) == .Some(right[i].clone())
+        for bias in [Bias.Before, Bias.After] {
+            assert both.mapping.map(pos, bias) == .Some(pos.clone())
+            assert joined.mapping.map(pos, bias) == .Some(pos.clone())
+        }
+    }
+    for bias in [Bias.Before, Bias.After] {
+        for (from, to) in [(0u64, 2u64), (1, 3), (2, 4), (std.u64.MAX - 2, std.u64.MAX)] {
+            assert joined.mapping.map(Position.text(b, from), bias) == .Some(Position.text(a, to))
+        }
+        assert joined.mapping.map(Position.text(b, std.u64.MAX), bias).is_none()
+        assert joined.mapping.map(Position.before(b), bias).is_none()
+        assert joined.mapping.map(Position.after(b), bias).is_none()
+        assert split.mapping.map(Position.text(a, std.u64.MAX), bias) == .Some(Position.text(b, std.u64.MAX - 2))
+        assert split.mapping.map(Position.text(b, 1), bias) == .Some(Position.text(b, 1))
+        for pos in [Position.text(d, 0), Position.before(c), Position.after(c)] {
+            assert split.mapping.map(pos, bias) == .Some(pos.clone())
+            assert joined.mapping.map(pos, bias) == .Some(pos.clone())
+        }
+    }
+    let gone = doc.clone()
+    let removed = gone.apply(steps_of([cut.clone(), Step.remove_block(b), Step.insert_paragraph(b, .None)]), registry)?
+    assert_valid(gone)
+    assert removed.mapping.map(Position.text(a, 2), .Before) == .Some(Position.text(a, 2))
+    assert removed.mapping.map(Position.text(a, 2), .After).is_none()
+    for bias in [Bias.Before, Bias.After] { assert removed.mapping.map(Position.text(a, 3), bias).is_none() }
+    let changed = doc.apply(steps_of([cut, Step.insert_break(b, 0), Step.delete_text(b, 3, 4), join]), registry)?
+    assert_valid(doc)
+    for bias in [Bias.Before, Bias.After] {
+        assert changed.mapping.map(Position.text(a, 4), bias) == .Some(Position.text(a, 6))
+    }
+}
+
+test "paragraph mapping takes a caret after a split and restores it on undo" {
+    let p = BlockId.from_str("b1")?
+    let q = BlockId.from_str("q")?
+    let state = EditorState.new(paragraph("abc")?)
+    let registry = Registry.new()
+    state.select(.Some(span(p, 1, 1)))?
+    let saved = state.clone()
+    let split = state.apply(single_step(Step.split_block(p, 1, q)), registry)?
+    assert_state_valid(state)
+    assert state.selection() is .Some(s) && s == span(q, 0, 0)
+    let _ = state.apply(split.inverse, registry)?
+    assert_state_valid(state)
+    assert state == saved
+}

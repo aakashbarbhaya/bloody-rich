@@ -11,30 +11,47 @@ pub struct Mapping { priv entries: Vec<MapEntry> = [] }
 priv enum MapEntry {
     Insert(BlockId, u64, u64)
     Delete(BlockId, u64, u64)
+    Split(BlockId, u64, BlockId)
+    Join(BlockId, u64, BlockId)
     Remove(Vec<BlockId>)
 }
 
 /// Carry a position across the transaction. Removal is final even if the ID is reused.
 pub fn Mapping.map(mapping: Mapping, position: Position, bias: Bias) -> Option<Position> {
+    let block = position.block.clone()
     let at = position.at
     for entry in mapping.entries {
         match entry {
-            .Remove(ids) => if ids.contains(position.block) { return .None }
+            .Remove(ids) => if ids.contains(block) { return .None }
             .Insert(id, start, count) => {
-                if id == position.block && at is .Offset(p) && (p > start || p == start && bias == .After) {
+                if id == block && at is .Offset(p) && (p > start || p == start && bias == .After) {
                     // An arbitrary, unvalidated position can already be at u64.MAX.
                     let next = p.checked_add(count) catch { std.Overflow {} => return .None }
                     at = .Offset(next)
                 }
             }
+            .Split(id, cut, next) => {
+                if id == block && at is .Offset(p) && (p > cut || p == cut && bias == .After) {
+                    block = next.clone()
+                    at = .Offset(p - cut)
+                }
+            }
+            .Join(target, length, source) => {
+                if source == block {
+                    let .Offset(p) = at else { return .None }
+                    let next = p.checked_add(length) catch { std.Overflow {} => return .None }
+                    block = target.clone()
+                    at = .Offset(next)
+                }
+            }
             .Delete(id, start, end) => {
-                if id == position.block && at is .Offset(p) && p > start {
+                if id == block && at is .Offset(p) && p > start {
                     at = .Offset(p - (std.num.min(p, end) - start))
                 }
             }
         }
     }
-    .Some(Position { block: position.block.clone(), at })
+    .Some(Position { block, at })
 }
 
 // Mark inverses normally preserve every offset, even across run splits.

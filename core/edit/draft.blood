@@ -70,13 +70,13 @@ priv fn check_target(block: Block, attribute: bool, registry: Registry, inverse:
 }
 
 priv fn working_slot(mut draft: WorkingCopy, doc: Document, id: BlockId,
-    attribute: bool, registry: Registry, inverse: bool) -> u64 fails { StepError } {
+    attribute: bool, registry: Registry, inverse: bool) -> (u64, u64) fails { StepError } {
     match source_of(draft, doc, id) {
         .Absent => fail .UnknownBlock
         .Nested => fail .UnrecognizedBlock
-        .Working(slot, _) => {
+        .Working(slot, place) => {
             check_target(draft.blocks[slot], attribute, registry, inverse)?
-            slot
+            (slot, place)
         }
         .Original(i) => {
             check_target(doc.blocks[i], attribute, registry, inverse)?
@@ -84,7 +84,7 @@ priv fn working_slot(mut draft: WorkingCopy, doc: Document, id: BlockId,
             draft.blocks.push(doc.blocks[i].clone())
             draft.originals.push((slot, i))
             draft.locations.insert(id.clone(), .Working(slot, i + 1))
-            slot
+            (slot, i + 1)
         }
     }
 }
@@ -118,27 +118,42 @@ priv fn stage_insert(mut draft: WorkingCopy, doc: Document, move block: Block,
     inverse
 }
 
-priv fn stage_remove(mut draft: WorkingCopy, doc: Document, id: BlockId, mut mapping: Mapping) -> StepData fails { StepError } {
-    let (block, place) = match source_of(draft, doc, id) {
-        .Original(i) => (doc.blocks[i].clone(), i + 1)
-        .Working(slot, at) => (draft.blocks[slot].clone(), at)
+// Take the block and remember its successor. For a join, check the source
+// and its predecessor before copying anything (an atomic subtree can be large).
+priv fn detach_block(mut draft: WorkingCopy, doc: Document, id: BlockId,
+    join_after: Option<u64>) -> (Block, u64) fails { StepError } {
+    let (slot, place): (Option<u64>, u64) = match source_of(draft, doc, id) {
+        .Original(i) => (.None, i + 1)
+        .Working(i, at) => (.Some(i), at)
         .Nested => fail .UnrecognizedBlock
         .Absent => fail .UnknownBlock
     }
-    let n = doc.block_count()
     let link = link_at(draft, doc, place)
-    let next: Option<BlockId> = if link.next == 0 { .None }
-        else if link.next <= n { .Some(doc.blocks[link.next - 1].id.clone()) }
-        else { .Some(draft.blocks[link.next - n - 1].id.clone()) }
+    if join_after is .Some(left) {
+        let text = if slot is .Some(i) { is_text_block(draft.blocks[i]) } else { is_text_block(doc.blocks[place - 1]) }
+        if !text { fail .UnrecognizedBlock }
+        if link.prev != left { fail .CannotJoin }
+    }
+    let block = if slot is .Some(i) { std.mem.replace(mut draft.blocks[i], empty_paragraph(id)) }
+        else { doc.blocks[place - 1].clone() }
     join_places(mut draft, doc, link.prev, link.next)
     let _ = draft.links.remove(place)
-    if place <= n { draft.removed.push(place - 1) }
-    let ids: Vec<BlockId> = []
-    collect_ids(block, mut ids)
-    for removed in ids { draft.locations.insert(removed.clone(), .Absent) }
+    if place <= doc.block_count() { draft.removed.push(place - 1) }
     draft.count -= 1
     draft.total -= block.encoded_len
     if draft.count > 0 { draft.total -= 1 }
+    (move block, link.next)
+}
+
+priv fn stage_remove(mut draft: WorkingCopy, doc: Document, id: BlockId, mut mapping: Mapping) -> StepData fails { StepError } {
+    let (block, after) = detach_block(mut draft, doc, id, .None)?
+    let n = doc.block_count()
+    let next: Option<BlockId> = if after == 0 { .None }
+        else if after <= n { .Some(doc.blocks[after - 1].id.clone()) }
+        else { .Some(draft.blocks[after - n - 1].id.clone()) }
+    let ids: Vec<BlockId> = []
+    collect_ids(block, mut ids)
+    for removed in ids { draft.locations.insert(removed.clone(), .Absent) }
     mapping.entries.push(.Remove(move ids))
     .RestoreBlock(move block, move next)
 }
@@ -148,8 +163,30 @@ priv fn apply_step(mut draft: WorkingCopy, doc: Document, edit: Step, registry: 
     match edit.data {
         .Edit(id, action) => {
             let attribute = action is .Direction(_) | .Language(_) | .Extension(_, _)
-            let slot = working_slot(mut draft, doc, id, attribute, registry, edit.inverse)?
+            let (slot, _) = working_slot(mut draft, doc, id, attribute, registry, edit.inverse)?
             .Edit(id.clone(), apply_block_edit(mut draft.blocks[slot], mut draft.total, action, mut mapping, limit, registry, edit.inverse)?)
+        }
+        .Split(id, at, split) => {
+            let (slot, place) = working_slot(mut draft, doc, id, false, registry, edit.inverse)?
+            let right = match split {
+                .Fresh(new_id) => text_shell(draft.blocks[slot], new_id)
+                .Restore(saved) => saved.clone()
+            }
+            split_content(mut draft.blocks[slot], mut draft.total, at, mut right) catch { e => fail step_error(e) }
+            let next = link_at(draft, doc, place).next
+            let new_id = right.id.clone()
+            let _ = stage_insert(mut draft, doc, move right, next, limit)?
+            mapping.entries.push(.Split(id.clone(), at, new_id.clone()))
+            .Join(id.clone(), move new_id)
+        }
+        .Join(target, source) => {
+            let (slot, place) = working_slot(mut draft, doc, target, false, registry, edit.inverse)?
+            let (right, _) = detach_block(mut draft, doc, source, .Some(place))?
+            let length = draft.blocks[slot].text_len()
+            draft.locations.insert(source.clone(), .Absent)
+            join_content(mut draft.blocks[slot], mut draft.total, mut right, limit) catch { e => fail step_error(e) }
+            mapping.entries.push(.Join(target.clone(), length, source.clone()))
+            .Split(target.clone(), length, .Restore(move right))
         }
         .Paragraph(id, before) => {
             let at = anchor_place(draft, doc, before)?
