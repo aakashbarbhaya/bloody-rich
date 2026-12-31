@@ -9,12 +9,17 @@ priv fn same_content(a: EditorState, b: EditorState) -> bool {
 }
 
 priv fn same_state(a: EditorState, b: EditorState) -> bool {
-    same_content(a, b) && a.ids == b.ids
+    same_content(a, b) && a.ids == b.ids && a.composition == b.composition
 }
 
 priv fn assert_state_valid(state: EditorState) needs { std.r#test.Asserts } {
     assert_valid(state.document())
     assert !state.document().contains_id(BlockId { value: "${state.ids.prefix}-${state.ids.next}" })
+    if state.composition() is .Some(value) {
+        assert (try state.document().check_position(value.start())).is_ok()
+        assert (try state.document().check_position(value.end())).is_ok()
+        assert (try state.document().position_order(value.start(), value.end())) is .Ok(order) && order != .Greater
+    }
     if state.selection() is .Some(s) {
         assert (try state.document().check_position(s.anchor)).is_ok()
         assert (try state.document().check_position(s.head)).is_ok()

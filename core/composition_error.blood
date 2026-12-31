@@ -1,0 +1,5 @@
+namespace bloodyrichtext
+
+/// Why a composition call was refused. Refused carries the command layer's reason for a commit.
+@derive(Eq)
+pub enum CompositionError { NoSelection, AlreadyComposing, NotComposing, Refused(CommandError) }

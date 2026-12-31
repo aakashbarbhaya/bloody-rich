@@ -1,0 +1,125 @@
+namespace bloodyrichtext
+
+priv fn draw_composition_selection(mut t: std.Tape, doc: Document) -> Option<Selection> {
+    if doc.block_count() == 0 { return .None }
+    let anchor = draw_caret(mut t, doc)
+    let head = if t.pick(3) == 0 { anchor.clone() } else { draw_caret(mut t, doc) }
+    .Some(Selection { anchor, head })
+}
+
+// Find the surrounding stops with a forward walk over the model's graphemes.
+priv fn composition_place(doc: Document, s: Selection) -> Selection fails { PositionError } {
+    let backward = doc.position_order(s.anchor, s.head)? == .Greater
+    let start = if backward { s.head.clone() } else { s.anchor.clone() }
+    let end = if backward { s.anchor.clone() } else { s.head.clone() }
+    let anchor = start.clone()
+    for stop in model_stops(doc) {
+        if doc.position_order(stop, start)? != .Greater { anchor = stop.clone() }
+        if doc.position_order(stop, end)? != .Less {
+            if start == end { return Selection.caret(stop) }
+            return Selection { anchor, head: stop.clone() }
+        }
+    }
+    fail .UnknownBlock
+}
+
+// Target an end often enough to lose it or replace the whole range. Also
+// draw unrelated changes and structural edits from the transaction generator.
+priv fn draw_outside(mut t: std.Tape, doc: Document, place: Option<Selection>, turn: u64) -> Transaction fails { InvalidBlockId } {
+    if place is .Some(s) {
+        let pos = if t.bool() { s.anchor } else { s.head }
+        let action = t.pick(6)
+        if action == 0 { return single_step(Step.remove_block(pos.block)) }
+        if action == 1 && pos.at is .Offset(n) { return single_step(Step.insert_text(pos.block, n, "é")) }
+        if action == 2 && s.anchor.block == s.head.block && s.anchor.at is .Offset(a) && s.head.at is .Offset(b) {
+            return steps_of([Step.delete_text(pos.block, a, b), Step.insert_text(pos.block, a, "X")])
+        }
+    }
+    if t.bool() { return single_step(paragraph_step(mut t, doc, turn)?) }
+    single_step(structural_step(mut t, doc, turn)?)
+}
+
+// Use only the twin's public mapping. Taking the later end keeps a crossed
+// range on the far side of a replacement. A caret has just one position.
+priv fn outside_place(doc: Document, mapping: Mapping, place: Option<Selection>) -> Option<Selection> {
+    let .Some(s) = place else { return .None }
+    let anchor = mapping.map(s.anchor, .After)?
+    if s.is_collapsed() { return .Some(Selection.caret(anchor)) }
+    let head = mapping.map(s.head, .Before)?
+    if (try doc.position_order(anchor, head)) is .Ok(.Greater) { return .Some(Selection.caret(anchor)) }
+    .Some(Selection { anchor, head })
+}
+
+priv fn check_composition_commit(mut state: EditorState, mut twin: EditorState, place: Selection, text: str, registry: Registry)
+    needs { std.r#test.Asserts } fails { PositionError, CompositionError, CommandError } {
+    twin.select(.Some(place.clone()))?
+    let command = if text.is_empty() { Command.delete_selection() } else { Command.insert_text(text) }
+    let before = state.clone()
+    let actual = state.commit_composition(registry)?
+    assert_state_valid(state)
+    assert state.composition().is_none()
+    let expected = twin.run(command, registry) catch {
+        CommandError.NothingToChange => {
+            assert text.is_empty() && actual.is_none() && same_content(state, before)
+            return
+        }
+        e => fail e
+    }
+    assert_state_valid(twin)
+    assert actual is .Some(done) && done.inverse.len() == expected.inverse.len()
+    assert same_content(state, twin)
+}
+
+test "random composition keeps bytes in step with outside edits and one command per commit" (seed: u64, mut t: std.Tape) {
+    let state = EditorState.new(checked_decode(draw_tree(mut t))?)
+    let twin = state.clone()
+    let registry = Registry.new()
+    let place: Option<Selection> = .None
+    let text = ""
+    state.select(draw_composition_selection(mut t, twin.document()))?
+    for turn in 0..(12 + t.pick(21)) {
+        let action = t.pick(10)
+        if action == 0 || (place.is_none() && action >= 4) {
+            if place.is_some() {
+                assert (try state.begin_composition()).err() == .Some(.AlreadyComposing)
+            } else if state.selection() is .Some(s) {
+                place = .Some(composition_place(twin.document(), s)?)
+                state.begin_composition()?
+                text = ""
+            } else {
+                assert (try state.begin_composition()).err() == .Some(.NoSelection)
+                state.select(draw_composition_selection(mut t, twin.document()))?
+            }
+        } else if action == 1 {
+            state.select(draw_composition_selection(mut t, twin.document()))?
+        } else if action == 2 {
+            let motion = Motion { unit: MOTION_UNITS[t.pick(MOTION_UNITS.len())],
+                way: MOTION_WAYS[t.pick(MOTION_WAYS.len())], extend: t.bool() }
+            let _ = state.move_selection(motion)
+        } else if action == 3 || action == 4 {
+            let tx = draw_outside(mut t, twin.document(), place, turn)?
+            let outside = twin.apply(tx, registry)?
+            assert_state_valid(twin)
+            let _ = state.apply(tx, registry)?
+            place = outside_place(twin.document(), outside.mapping, place)
+        } else if action == 5 || action == 6 {
+            let samples = [t.utf8(8), "か", "e\u{301}", "👨‍👨‍👧", "\r\na\u{2029}", ""]
+            text = samples[t.pick(samples.len())].clone()
+            state.update_composition(text)?
+        } else if action == 7 {
+            assert state.cancel_composition()
+            place = .None
+        } else if place is .Some(target) {
+            check_composition_commit(mut state, mut twin, target, text, registry)?
+            place = .None
+        }
+        assert_state_valid(twin)
+        assert state.document() == twin.document() && encode(state.document()) == encode(twin.document())
+        assert state.next_block_id() == twin.next_block_id()
+        if place is .Some(expected) { assert_composing(state, expected, text) }
+        else {
+            assert_state_valid(state)
+            assert state.composition().is_none()
+        }
+    }
+}

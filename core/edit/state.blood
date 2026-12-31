@@ -15,9 +15,10 @@ pub fn Selection.caret(position: Position) -> Selection {
 /// Whether anchor and head coincide.
 pub fn Selection.is_collapsed(selection: Selection) -> bool { selection.anchor == selection.head }
 
-/// A document with an optional validated selection. Only apply and run edit the document.
+/// A document with an optional validated selection and an optional composition.
 pub struct EditorState {
     priv ids: IdSource
+    priv composition: Option<Composition> = .None
     priv document: Document
     priv selection: Option<Selection> = .None
 }
@@ -64,6 +65,9 @@ priv fn map_selection(mapping: Mapping, selection: Option<Selection>) -> Option<
 pub fn EditorState.apply(mut state: EditorState, transaction: Transaction, registry: Registry) -> Applied fails { TransactionError } {
     let applied = state.document.apply(transaction, registry)?
     advance_ids(mut state.ids, state.document)
+    if std.mem.take(mut state.composition) is .Some(value) {
+        state.composition = map_composition(state.document, applied.mapping, move value)
+    }
     let next = if transaction.selection.is_some() || transaction.clear_selection {
         transaction.selection.clone()
     } else { map_selection(applied.mapping, state.selection) }

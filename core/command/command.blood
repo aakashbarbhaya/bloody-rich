@@ -37,7 +37,7 @@ priv enum MarkCommand {
 
 /// The first reason a command cannot run. Refused includes the transaction error.
 @derive(Eq)
-pub enum CommandError { NoSelection, SelectionSpansBlocks, NotText, NothingToChange, Vetoed(ExtensionName), Refused(TransactionError) }
+pub enum CommandError { Composing, NoSelection, SelectionSpansBlocks, NotText, NothingToChange, Vetoed(ExtensionName), Refused(TransactionError) }
 
 priv fn edit_command(move data: EditCommand) -> Command { Command { data: .Edit(move data) } }
 
@@ -143,6 +143,7 @@ priv fn selected_text(doc: Document, s: Selection) -> TextSelection from { doc }
 }
 
 priv fn build_command(command: Command, state: EditorState, registry: Registry) -> Transaction fails { CommandError } {
+    if state.composition().is_some() { fail .Composing }
     let .Some(s) = state.selection() else { fail .NoSelection }
     build_at(command, state, s, registry)?
 }

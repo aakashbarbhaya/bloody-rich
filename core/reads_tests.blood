@@ -411,3 +411,19 @@ test "navigation reads and selection changes preserve opaque content canonical b
     assert !state.select_all()
     unchanged_document(state, before, bytes)
 }
+
+test "composition reads lend both ends and provisional text without changing state" {
+    let state = EditorState.new(paragraph("abc")?)
+    assert EditorState.composition(state).is_none()
+    let p = BlockId.from_str("b1")?
+    state.select(.Some(span(p, 2, 1)))?
+    state.begin_composition()?
+    state.update_composition("仮")?
+    let before = state.clone()
+    let .Some(value) = EditorState.composition(state) else { fail NotFound {} }
+    assert Composition.start(value) == Position.text(p, 1)
+    assert Composition.end(value) == Position.text(p, 2)
+    assert Composition.text(value) == "仮"
+    assert same_state(state, before)
+    unchanged_document(state, before.document(), with_runs(r#"{"text":"abc"}"#))
+}

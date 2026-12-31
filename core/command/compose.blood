@@ -1,0 +1,20 @@
+namespace bloodyrichtext
+
+/// Replace the place with the provisional text as one transaction and end the composition.
+/// None when there was nothing to apply. A refusal leaves the composition in progress.
+pub fn EditorState.commit_composition(mut state: EditorState, registry: Registry) -> Option<Applied> fails { CompositionError } {
+    let .Some(value) = state.composition() else { fail .NotComposing }
+    let place = Selection { anchor: value.start.clone(), head: value.end.clone() }
+    let command = if value.text.is_empty() { Command.delete_selection() } else { Command.insert_text(value.text) }
+    let tx = build_at(command, state, place, registry) catch {
+        // An empty deletion includes gaps between adjacent atomic blocks.
+        CommandError.NothingToChange => {
+            let _ = state.cancel_composition()
+            return .None
+        }
+        e => fail CompositionError.Refused(e)
+    }
+    let applied = state.apply(tx, registry) catch { e => fail CompositionError.Refused(.Refused(e)) }
+    let _ = state.cancel_composition()
+    .Some(move applied)
+}

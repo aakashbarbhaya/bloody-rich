@@ -1,0 +1,98 @@
+namespace bloodyrichtext
+
+test "composition mapping follows caret and range through edits splits joins and replacement" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let r = BlockId.from_str("r")?
+    let first = paragraph_json("q", r#"{"text":"xy"}"#)
+    let second = paragraph_json("p", r#"{"text":"abcdef"}"#)
+    let doc = checked_decode(with_blocks("$first,$second"))?
+    let registry = Registry.new()
+    let replace = steps_of([Step.delete_text(p, 2, 4), Step.insert_text(p, 2, "XX")])
+    let cut = Selection { anchor: Position.text(p, 2), head: Position.text(r, 1) }
+    // Each change starts from xy / abcdef with a caret at 2 or a range from 2 to 4.
+    // Give the mapped place and the literal result of committing "!" at it.
+    let cases: Vec<(Transaction, Selection, str, Selection, str)> = [
+        (single_step(Step.insert_text(p, 1, "X")), span(p, 3, 3), "xy\naXb!cdef", span(p, 3, 5), "xy\naXb!ef"),
+        (single_step(Step.insert_text(p, 2, "X")), span(p, 3, 3), "xy\nabX!cdef", span(p, 3, 5), "xy\nabX!ef"),
+        (single_step(Step.insert_text(p, 3, "X")), span(p, 2, 2), "xy\nab!cXdef", span(p, 2, 5), "xy\nab!ef"),
+        (single_step(Step.insert_text(p, 4, "X")), span(p, 2, 2), "xy\nab!cdXef", span(p, 2, 4), "xy\nab!Xef"),
+        (single_step(Step.insert_text(p, 5, "X")), span(p, 2, 2), "xy\nab!cdeXf", span(p, 2, 4), "xy\nab!eXf"),
+        (single_step(Step.delete_text(p, 1, 3)), span(p, 1, 1), "xy\na!def", span(p, 1, 2), "xy\na!ef"),
+        (single_step(Step.delete_text(p, 3, 5)), span(p, 2, 2), "xy\nab!cf", span(p, 2, 3), "xy\nab!f"),
+        (single_step(Step.delete_text(p, 1, 5)), span(p, 1, 1), "xy\na!f", span(p, 1, 1), "xy\na!f"),
+        (replace, span(p, 4, 4), "xy\nabXX!ef", span(p, 4, 4), "xy\nabXX!ef"),
+        (single_step(Step.split_block(p, 1, r)), span(r, 1, 1), "xy\na\nb!cdef", span(r, 1, 3), "xy\na\nb!ef"),
+        (single_step(Step.split_block(p, 2, r)), span(r, 0, 0), "xy\nab\n!cdef", span(r, 0, 2), "xy\nab\n!ef"),
+        (single_step(Step.split_block(p, 3, r)), span(p, 2, 2), "xy\nab!c\ndef", cut, "xy\nab!ef"),
+        (single_step(Step.split_block(p, 4, r)), span(p, 2, 2), "xy\nab!cd\nef", span(p, 2, 4), "xy\nab!\nef"),
+        (single_step(Step.join_block(q, p)), span(q, 4, 4), "xyab!cdef", span(q, 4, 6), "xyab!ef")]
+    for (tx, caret, typed, range, replaced) in cases {
+        for (place, mapped, plain) in [(span(p, 2, 2), caret.clone(), typed.clone()), (span(p, 4, 2), range.clone(), replaced.clone())] {
+            let state = EditorState.new(doc.clone())
+            state.select(.Some(place.clone()))?
+            state.begin_composition()?
+            state.update_composition("!")?
+            let change = tx.clone()
+            change.set_selection(.Some(span(q, 0, 0)))
+            let _ = state.apply(change, registry)?
+            assert_composing(state, mapped, "!")
+            assert state.selection() is .Some(s) && s == span(q, 0, 0)
+            assert state.commit_composition(registry)?.is_some()
+            assert_state_valid(state)
+            assert state.composition().is_none()
+            assert state.document().to_plain_text() == plain
+        }
+    }
+}
+
+test "composition mapping drops either lost end even on ID reuse and ignores failed transactions" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let a = paragraph_json("p", r#"{"text":"ab"}"#)
+    let b = paragraph_json("q", r#"{"text":"cd"}"#)
+    let doc = checked_decode(with_blocks("$a,$b"))?
+    let registry = Registry.new()
+    let across = Selection { anchor: Position.text(p, 1), head: Position.text(q, 1) }
+    for (place, removed) in [(span(p, 1, 1), p.clone()), (span(p, 0, 2), p.clone()),
+        (across.clone(), p.clone()), (across, q)] {
+        let state = EditorState.new(doc.clone())
+        state.select(.Some(place.clone()))?
+        state.begin_composition()?
+        state.update_composition("held")?
+        let saved = state.clone()
+        let bad = steps_of([Step.remove_block(removed), Step.remove_block(removed)])
+        assert (try state.apply(bad, registry)).err() == .Some(.Step(1, .UnknownBlock))
+        assert_state_valid(state)
+        assert same_state(state, saved)
+        for reuse in [true, false] {
+            let copy = state.clone()
+            let tx = single_step(Step.remove_block(removed))
+            if reuse { tx.push(Step.insert_paragraph(removed, .None)) }
+            let _ = copy.apply(tx, registry)?
+            assert_state_valid(copy)
+            assert_idle(copy)
+        }
+    }
+}
+
+test "composition caret survives loss of the other side of a split and follows new cluster boundaries on commit" {
+    let state = EditorState.new(paragraph("a\n\u{301}b")?)
+    let p = BlockId.from_str("b1")?
+    let q = BlockId.from_str("q")?
+    let registry = Registry.new()
+    state.select(.Some(span(p, 1, 1)))?
+    state.begin_composition()?
+    state.update_composition("!")?
+    let tx = steps_of([Step.split_block(p, 1, q), Step.remove_block(p)])
+    let _ = state.apply(tx, registry)?
+    assert_composing(state, span(q, 0, 0), "!")
+    // A replacement next to the caret can put it inside a newly formed cluster.
+    let change = steps_of([Step.delete_text(q, 0, 1), Step.insert_text(q, 0, "e")])
+    let _ = state.apply(change, registry)?
+    assert_composing(state, span(q, 1, 1), "!")
+    assert state.commit_composition(registry)?.is_some()
+    assert_state_valid(state)
+    assert state.document().to_plain_text() == "e\u{301}!b"
+    assert state.selection() is .Some(s) && s == span(q, 4, 4)
+}

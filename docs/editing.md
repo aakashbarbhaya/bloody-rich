@@ -150,7 +150,7 @@ The [ID source](../core/edit/ids.blood) belongs to the state. It starts with pre
 
 `state.seed_block_ids(prefix)` restarts the search at zero with a host-supplied prefix. Use distinct prefixes for different devices. The prefix must be 1 to 43 ASCII letters, digits, underscores or hyphens. This leaves room for a hyphen and all 20 digits of the counter. A bad prefix gives `InvalidBlockId` and leaves the state unchanged. Registered block insertion still takes a caller-supplied ID.
 
-`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `next_block_id()`.
+`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `composition()` and `next_block_id()`.
 
 ## Selection and movement
 
@@ -182,6 +182,44 @@ Deleting everything leaves a caret at 0 in one empty paragraph. Keep the first b
 
 A document with zero blocks is valid and saves with `"blocks":[]`. It has no position, `select_all()` returns false and every command gives `NoSelection`. To start editing, apply a transaction with `Step.insert_paragraph` and a selection at offset 0 in that paragraph.
 
+## Composition
+
+An input method can show several candidates before the user accepts one. The [composition](../core/edit/composition.blood) holds the current candidate and the place it would replace. A new state has none. `state.composition()` lends it as `Some(value)` or returns `None`. Read `value.start()`, `value.end()` and `value.text()` to draw it. The document and its canonical bytes never include provisional text. Saving during composition writes only committed content.
+
+- `state.begin_composition()` takes the current selection in document order and widens it to whole clusters. A caret inside a cluster goes to its end. The selection itself stays put. The initial text is empty. The first applicable `CompositionError` is `AlreadyComposing`, then `NoSelection`.
+- `state.update_composition(text)` copies the entire candidate, including empty text and raw line terminators. Only commit checks the document size limit. Updating or committing without a composition gives `NotComposing`.
+- `state.cancel_composition()` discards the candidate and returns true, or false when there was none. It preserves the current selection.
+- [`state.commit_composition(registry)`](../core/command/compose.blood) ends the composition and returns `Some(applied)` for one transaction. Nonempty text acts exactly like `insert_text(text)` at the saved place, including replacement across blocks, conversion of line terminators to hard breaks and creation of a paragraph at an atomic caret. Empty text acts like `delete_selection()`. At a caret or a gap covering nothing, empty text ends the composition with `None` and leaves the selection alone.
+
+Commit runs the hooks for `InsertText` or `DeleteSelection` with the corresponding command and the original state, including the live selection and composition. A veto or transaction error gives `CompositionError.Refused(cause)` with the command error. The entire state stays intact. The host can update and try again or cancel. A successful transaction leaves the usual command caret. Its inverse restores the document and the selection held just before commit.
+
+```blood
+state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(id, 1))))?
+let saved = bloodyrichtext.encode(state.document())
+state.begin_composition()?
+state.update_composition("k")?
+state.update_composition("か")?
+assert state.composition() is .Some(value) && value.text() == "か"
+assert bloodyrichtext.encode(state.document()) == saved
+let committed = state.commit_composition(registry)?
+assert state.composition().is_none()
+assert state.document().to_plain_text() == "aかb"
+if committed is .Some(done) {
+    let _ = state.apply(done.inverse, registry)?
+}
+assert bloodyrichtext.encode(state.document()) == saved
+```
+
+### While composing
+
+`prepare` and `run` refuse every command with `CommandError.Composing` before checking the selection or running hooks. `is_available` returns false. Commit or cancel first. The host may still call `select`, `move_selection` and `select_all`. Even clearing the selection leaves the composition in place.
+
+An outside transaction can still use `state.apply`. On success a caret maps once with `After`. A range maps its start with `After` and its end with `Before`, excluding insertions right at either edge. If the ends cross, both become the mapped start. If either required position disappears, the state drops the composition. Check `state.composition()` after applying the transaction. Commit reads the mapped place with the usual cluster rounding if the text around it has changed.
+
+### Drawing provisional text inline
+
+Core offsets always address committed content. In the host's UTF-16 coordinates, let `s` and `e` be the start and end and `n` the candidate's UTF-16 length. Use `to_host_offset` with `.Utf16` for text offsets. For a range across blocks, first put both ends in one host coordinate system that counts any separators the host displays. Hide `[s, e)` and draw the candidate at `s`. Earlier offsets stay unchanged. A committed offset `p >= e` on the trailing side displays at `s + n + (p - e)`. At a caret this is `p + n`. For example, replacing three units at `[2, 5)` with 😀 (two units) displays offset 7 at 6. The host owns the caret inside the candidate, at `s + k` for its local UTF-16 offset `k`.
+
 ## Commands and queries
 
 Every [command](../core/command/command.blood) has a stable `Command.Id`. Call `command.prepare(state, registry)` to obtain a transaction checked against that state. `command.is_available(state, registry)` reports whether preparation would succeed. `state.run(command, registry)` builds and applies directly. A caller can run a command without checking first.
@@ -190,7 +228,7 @@ Commands read a caret inside a cluster at its end and widen a nonempty range out
 
 ### Replacing a range
 
-The [range builder](../core/command/range.blood) orders the selection and builds the deletion once for all replacements. Write `T(p,s)` for byte offset `s` in a text block, `B(x)` for `Before` and `A(x)` for `After` an atomic block. A caret removes nothing. In one block, `T(p,s)..T(p,e)` deletes the bytes from `s` up to `e` and leaves `T(p,s)`. Selecting `B(x)..A(x)` removes the whole block and leaves the gap described below.
+The [range builder](../core/command/range.blood) takes the ordered selection and builds the deletion once for all replacements. Write `T(p,s)` for byte offset `s` in a text block, `B(x)` for `Before` and `A(x)` for `After` an atomic block. A caret removes nothing. In one block, `T(p,s)..T(p,e)` deletes the bytes from `s` up to `e` and leaves `T(p,s)`. Selecting `B(x)..A(x)` removes the whole block and leaves the gap described below.
 
 Across blocks, take the first block's part, then remove each intervening block in document order, including its entire subtree. Take the last block's part next. Finally, if both ends take text, join the last onto the first.
 
@@ -264,7 +302,7 @@ Read each column at the edge named for that key. “Stop” means `NothingToChan
 
 ### Refusals and coverage
 
-The first `CommandError` wins. Check `NoSelection` first. Marks and registered block insertion require one block (`SelectionSpansBlocks`), and marks require text (`NotText`). Then check `NothingToChange`, the first [hook](extensions.md#allow-or-veto-a-command) giving `Vetoed(name)`, and finally `Refused` carrying the transaction error. A refusal preserves the whole state.
+The first `CommandError` wins. Check `Composing` first, then `NoSelection`. Marks and registered block insertion require one block (`SelectionSpansBlocks`), and marks require text (`NotText`). Then check `NothingToChange`, the first [hook](extensions.md#allow-or-veto-a-command) giving `Vetoed(name)`, and finally `Refused` carrying the transaction error. A refusal preserves the whole state.
 
 [EditorState.mark_coverage](../core/command/query.blood) uses the same widened range. It reports `Active` for all text marked, `Mixed` for some, and `Inactive` for none. It skips nodes. A caret reports the marks typing would take, preferring the run ending there and then the run starting there. With no adjacent text, no selection, only nodes, an atomic block or a selection across blocks, the answer is `Inactive`.
 

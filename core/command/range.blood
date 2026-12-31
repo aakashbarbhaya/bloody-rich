@@ -1,20 +1,7 @@
 namespace bloodyrichtext
 
-// The same outward rounding for replacement, marks and coverage. A caret
-// follows the end of its cluster even when the anchor is inside it.
 priv fn command_range(doc: Document, selection: Selection) -> SelectionRange fails { CommandError } {
-    let range = doc.selection_range(selection) catch { e => fail CommandError.NotText }
-    if range.end.at is .Offset(n) {
-        let .Some(last) = doc.block(range.end.block) else { fail .NotText }
-        let end = last.cluster_ceil(n) catch { e => fail CommandError.NotText }
-        range.end.at = .Offset(end)
-    }
-    if selection.is_collapsed() { range.start.at = range.end.at }
-    else if range.start.at is .Offset(n) {
-        let .Some(first) = doc.block(range.start.block) else { fail .NotText }
-        let start = first.cluster_floor(n) catch { e => fail CommandError.NotText }
-        range.start.at = .Offset(start)
-    }
+    let .Some(range) = cluster_range(doc, selection) else { fail .NotText }
     range
 }
 

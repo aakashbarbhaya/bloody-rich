@@ -1,0 +1,53 @@
+namespace bloodyrichtext
+
+/// Provisional input-method text and the place it will replace in the document.
+@derive(Eq)
+pub struct Composition { priv start: Position, priv end: Position, priv text: str }
+
+/// The start of the place, in document order.
+pub fn Composition.start(composition: Composition) -> view Position { composition.start }
+
+/// The end of the place. Equal to the start at a caret.
+pub fn Composition.end(composition: Composition) -> view Position { composition.end }
+
+/// The provisional text as last given. Empty when a composition has just begun.
+pub fn Composition.text(composition: Composition) -> view str { composition.text }
+
+/// The composition in progress, if any.
+pub fn EditorState.composition(state: EditorState) -> Option<view Composition> from { state } {
+    match state.composition {
+        .Some(value) => .Some(value)
+        .None => .None
+    }
+}
+
+/// Start a composition at the selection without moving it or changing the document.
+pub fn EditorState.begin_composition(mut state: EditorState) fails { CompositionError } {
+    if state.composition.is_some() { fail .AlreadyComposing }
+    let .Some(s) = state.selection() else { fail .NoSelection }
+    let .Some(range) = cluster_range(state.document, s) else { fail .NoSelection }
+    state.composition = .Some(Composition { start: move range.start, end: move range.end, text: "" })
+}
+
+/// Replace the provisional text. Only commit checks the document size limit.
+pub fn EditorState.update_composition(mut state: EditorState, text: str) fails { CompositionError } {
+    let .Some(value) = std.mem.take(mut state.composition) else { fail .NotComposing }
+    value.text = text.clone()
+    state.composition = .Some(move value)
+}
+
+/// Drop the composition and say whether there was one. The document and selection stay as they were.
+pub fn EditorState.cancel_composition(mut state: EditorState) -> bool {
+    std.mem.take(mut state.composition).is_some()
+}
+
+// Move the text along unchanged, even if the two ends cross during a replacement.
+priv fn map_composition(doc: Document, mapping: Mapping, move value: Composition) -> Option<Composition> {
+    let start = mapping.map(value.start, .After)?
+    let end = if value.start == value.end { start.clone() } else {
+        let mapped = mapping.map(value.end, .Before)?
+        let order = (try doc.position_order(start, mapped)).ok()?
+        if order == .Greater { start.clone() } else { move mapped }
+    }
+    .Some(Composition { start, end, text: move value.text })
+}

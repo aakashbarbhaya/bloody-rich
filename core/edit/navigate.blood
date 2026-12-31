@@ -48,6 +48,21 @@ pub fn Document.selection_range(doc: Document, selection: Selection) -> Selectio
     SelectionRange { start: selection.anchor.clone(), end: selection.head.clone(), backward }
 }
 
+// Shared by commands, coverage and composition. A caret follows its cluster.
+priv fn cluster_range(doc: Document, selection: Selection) -> Option<SelectionRange> {
+    let range = (try doc.selection_range(selection)).ok()?
+    if range.end.at is .Offset(n) {
+        let last = doc.block(range.end.block)?
+        range.end.at = .Offset((try last.cluster_ceil(n)).ok()?)
+    }
+    if selection.is_collapsed() { range.start.at = range.end.at }
+    else if range.start.at is .Offset(n) {
+        let first = doc.block(range.start.block)?
+        range.start.at = .Offset((try first.cluster_floor(n)).ok()?)
+    }
+    .Some(move range)
+}
+
 // With no starting block, enter the document from the corresponding edge.
 // Only this walk needs to know that all reachable blocks are top-level.
 priv fn neighbour(doc: Document, from_id: Option<view BlockId>, way: Motion.Way) -> Option<view Block> from { doc } {

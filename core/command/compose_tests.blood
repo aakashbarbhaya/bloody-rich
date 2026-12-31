@@ -1,0 +1,237 @@
+namespace bloodyrichtext
+
+priv fn assert_composing(state: EditorState, place: Selection, text: str) needs { std.r#test.Asserts } {
+    assert_state_valid(state)
+    assert state.composition() is .Some(c) && c.start() == place.anchor && c.end() == place.head && c.text() == text
+}
+
+priv fn assert_idle(state: EditorState) needs { std.r#test.Asserts } {
+    let copy = state.clone()
+    assert copy.composition().is_none()
+    assert !copy.cancel_composition()
+    assert (try copy.update_composition("x")).err() == .Some(.NotComposing)
+    assert (try copy.commit_composition(Registry.new())).err() == .Some(.NotComposing)
+    assert same_state(copy, state)
+    assert_state_valid(copy)
+}
+
+test "composition updates and cancellation preserve document bytes index and selection" {
+    let bytes = with_runs(r#"{"text":"ae"},{"text":"́","marks":["bold"]},{"text":"🇮🇳z"}"#)
+    let id = BlockId.from_str("b1")?
+    let state = EditorState.new(checked_decode(bytes)?)
+    assert_idle(state)
+    assert (try state.begin_composition()).err() == .Some(.NoSelection)
+    assert_idle(state)
+    for (selection, place) in [(span(id, 2, 2), span(id, 4, 4)), (span(id, 8, 2), span(id, 1, 12))] {
+        state.select(.Some(selection.clone()))?
+        assert_idle(state)
+        let before = state.clone()
+        state.begin_composition()?
+        assert_composing(state, place, "")
+        unchanged_document(state, before.document(), bytes)
+        assert state.selection() is .Some(s) && s == selection
+        for text in ["key", "e\u{301}", "👨‍👩‍👧‍👦", "x\r\ny\u{2028}\u{2029}", "", "a".repeat(1_048_576)] {
+            state.update_composition(text)?
+            assert_composing(state, place, text)
+            unchanged_document(state, before.document(), bytes)
+            assert state.selection() is .Some(s) && s == selection
+            let active = state.clone()
+            assert (try state.begin_composition()).err() == .Some(.AlreadyComposing)
+            assert same_state(state, active)
+        }
+        assert state.cancel_composition()
+        assert same_state(state, before)
+        unchanged_document(state, before.document(), bytes)
+        assert_idle(state)
+    }
+}
+
+test "composition blocks every command before hooks and missing selection but allows movement" {
+    let state = EditorState.new(paragraph("abcd")?)
+    let id = BlockId.from_str("b1")?
+    let place = span(id, 1, 3)
+    state.select(.Some(place.clone()))?
+    state.begin_composition()?
+    state.update_composition("a")?
+    state.update_composition("愛")?
+    let name = ExtensionName.from_str("x.m")?
+    let registry = Registry.new()
+    registry.register_hook(CommandHook { name: name.clone(), command: .InsertText, check: { _, _ => .Veto } })?
+    for selection in [Option.Some(place.clone()), .None] {
+        state.select(selection.clone())?
+        let saved = state.clone()
+        assert (try state.begin_composition()).err() == .Some(.AlreadyComposing)
+        assert same_state(state, saved)
+        for cmd in [Command.insert_text("a"), Command.insert_text(""), Command.insert_node(name, .None, []),
+            Command.insert_block(id, name, .None, []), Command.split_block(), Command.insert_break(),
+            Command.delete_selection(), Command.delete_forward(), Command.delete_backward(),
+            Command.toggle_mark(.Bold), Command.clear_mark(name), Command.set_mark(name, [])] {
+            assert_unavailable(state, cmd, .Composing, registry)
+        }
+        assert_composing(state, place, "愛")
+    }
+    state.select(.Some(span(id, 0, 0)))?
+    assert state.selection() is .Some(s) && s == span(id, 0, 0)
+    assert_composing(state, place, "愛")
+    assert state.move_selection(Motion { unit: .Cluster, way: .Forward })
+    assert state.selection() is .Some(s) && s == span(id, 1, 1)
+    assert_composing(state, place, "愛")
+    assert state.select_all()
+    assert state.selection() is .Some(s) && s == span(id, 0, 4)
+    assert_composing(state, place, "愛")
+    let .Some(done) = state.commit_composition(Registry.new())? else { fail NotFound {} }
+    assert_state_valid(state)
+    assert encode(state.document()) == with_runs(r#"{"text":"a愛d"}"#)
+    assert state.selection() is .Some(s) && s == span(id, 4, 4)
+    assert_idle(state)
+    let _ = state.apply(done.inverse, Registry.new())?
+    assert_state_valid(state)
+    assert state.selection() is .Some(s) && s == span(id, 0, 4)
+    assert encode(state.document()) == with_runs(r#"{"text":"abcd"}"#)
+    assert state.composition().is_none()
+}
+
+priv fn assert_commit_refused(mut state: EditorState, registry: Registry, reason: CommandError)
+    needs { std.r#test.Asserts } {
+    let before = state.clone()
+    assert (try state.commit_composition(registry)).err() == .Some(.Refused(reason.clone()))
+    assert_state_valid(state)
+    assert same_state(state, before)
+    assert state.composition().is_some() && encode(state.document()) == encode(before.document())
+}
+
+priv fn veto_composition(state: EditorState, command: Command) -> CommandHook.Verdict {
+    let .Some(value) = state.composition() else { return .Allow }
+    if state.selection().is_some() || value.start().at != .Offset(1) || value.end().at != .Offset(2) { return .Allow }
+    if command.id() == .InsertText && value.text() == "bad" { return .Veto }
+    if command.id() == .DeleteSelection && value.text().is_empty() { return .Veto }
+    .Allow
+}
+
+test "composition commit hooks see the real selection and provisional text and allow retry" {
+    let state = EditorState.new(paragraph("abc")?)
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let insert = ExtensionName.from_str("app.insert")?
+    let delete = ExtensionName.from_str("app.delete")?
+    registry.register_hook(CommandHook { name: insert.clone(), command: .InsertText, check: veto_composition })?
+    registry.register_hook(CommandHook { name: delete.clone(), command: .DeleteSelection, check: veto_composition })?
+    state.select(.Some(span(p, 2, 1)))?
+    state.begin_composition()?
+    state.select(.None)?
+    state.update_composition("bad")?
+    assert_commit_refused(mut state, registry, .Vetoed(insert))
+    assert_composing(state, span(p, 1, 2), "bad")
+    state.update_composition("")?
+    assert_commit_refused(mut state, registry, .Vetoed(delete))
+    assert_composing(state, span(p, 1, 2), "")
+    state.update_composition("ok")?
+    let .Some(done) = state.commit_composition(registry)? else { fail NotFound {} }
+    assert_state_valid(state)
+    assert state.composition().is_none() && encode(state.document()) == with_runs(r#"{"text":"aokc"}"#)
+    assert state.selection() is .Some(s) && s == span(p, 3, 3)
+    let _ = state.apply(done.inverse, registry)?
+    assert_state_valid(state)
+    assert state.selection().is_none() && state.composition().is_none()
+    assert encode(state.document()) == with_runs(r#"{"text":"abc"}"#)
+}
+
+test "composition defers the document limit and paragraph rules until commit" {
+    let state = EditorState.new(paragraph("abc")?)
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    assert state.select_all()
+    state.begin_composition()?
+    let huge = "x".repeat(16_777_216)
+    state.update_composition(huge)?
+    assert_composing(state, span(p, 0, 3), huge)
+    assert_commit_refused(mut state, registry, .Refused(.Step(1, .DocumentTooLarge)))
+    assert_composing(state, span(p, 0, 3), huge)
+    assert state.cancel_composition()
+    assert_idle(state)
+    let atom = EditorState.new(checked_decode(with_blocks(BOX_U))?)
+    let place = Selection.caret(Position.after(BlockId.from_str("u")?))
+    atom.select(.Some(place.clone()))?
+    atom.begin_composition()?
+    atom.update_composition("new")?
+    assert_commit_refused(mut atom, block_rules()?, .Refused(.Step(0, .MissingAttribute)))
+    assert_composing(atom, place, "new")
+    assert atom.cancel_composition()
+    assert_idle(atom)
+    assert atom.next_block_id().as_str() == "b-0"
+}
+
+test "composition commit matches one command and its inverse at text and object places" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let u = BlockId.from_str("u")?
+    let v = BlockId.from_str("v")?
+    let fresh = BlockId.from_str("b-0")?
+    let ab = paragraph_json("p", r#"{"text":"ab"}"#)
+    let cd = paragraph_json("q", r#"{"text":"cd"}"#)
+    let cluster = paragraph_json("p", r#"{"text":"éb"}"#)
+    let node = paragraph_json("p", r#"{"text":"a"},{"kind":"chip"},{"text":"b"}"#)
+    let made = paragraph_json("b-0", r#"{"text":"é"}"#)
+    let typed = paragraph_json("p", r#"{"text":"aéb"}"#)
+    let across = Selection { anchor: Position.text(q, 1), head: Position.text(p, 1) }
+    let all = Selection { anchor: Position.before(u), head: Position.after(v) }
+    let br = r#"{"kind":"break"}"#
+    let breaks = paragraph_json("p", "{\"text\":\"a\"},$br,$br,$br,$br,$br,{\"text\":\"b\"}")
+    let cases: Vec<(str, Selection, str, str, Selection)> = [
+        (ab.clone(), span(p, 1, 1), "é", typed.clone(), span(p, 3, 3)),
+        (cluster.clone(), span(p, 1, 1), "é", paragraph_json("p", r#"{"text":"ééb"}"#), span(p, 5, 5)),
+        (cluster, span(p, 1, 0), "é", paragraph_json("p", r#"{"text":"éb"}"#), span(p, 2, 2)),
+        ("$ab,$DEEP_CARD,$cd", across.clone(), "é", paragraph_json("p", r#"{"text":"aéd"}"#), span(p, 3, 3)),
+        (node, Selection.node(p, 1), "é", typed, span(p, 3, 3)),
+        ("$BOX_U,$cd", Selection.block(u), "é", paragraph_json("q", r#"{"text":"écd"}"#), span(q, 2, 2)),
+        (BOX_U, Selection.caret(Position.before(u)), "é", "$made,$BOX_U", span(fresh, 2, 2)),
+        (BOX_U, Selection.caret(Position.after(u)), "é", "$BOX_U,$made", span(fresh, 2, 2)),
+        ("$BOX_U,$ab,$BOX_V", all.clone(), "é", made, span(fresh, 2, 2)),
+        ("$BOX_U,$ab,$BOX_V", all, "", BLANK, span(fresh, 0, 0)),
+        ("$ab,$DEEP_CARD,$cd", across, "", paragraph_json("p", r#"{"text":"ad"}"#), span(p, 1, 1)),
+        (ab.clone(), span(p, 1, 2), "", paragraph_json("p", r#"{"text":"a"}"#), span(p, 1, 1)),
+        (ab, span(p, 1, 1), "\r\r\n\n\u{2028}\u{2029}", breaks, span(p, 16, 16))]
+    let registry = Registry.new()
+    for (input, selection, text, expected, caret) in cases {
+        let bytes = with_blocks(input)
+        let state = EditorState.new(checked_decode(bytes)?)
+        state.select(.Some(selection.clone()))?
+        let twin = state.clone()
+        state.begin_composition()?
+        state.update_composition("draft")?
+        state.update_composition(text)?
+        let .Some(done) = state.commit_composition(registry)? else { fail NotFound {} }
+        assert_state_valid(state)
+        assert state.composition().is_none()
+        let cmd = if text.is_empty() { Command.delete_selection() } else { Command.insert_text(text) }
+        let other = twin.run(cmd, registry)?
+        assert_state_valid(twin)
+        assert done.inverse == other.inverse
+        assert same_content(state, twin) && encode(state.document()) == encode(twin.document())
+        assert encode(state.document()) == with_blocks(expected)
+        assert state.selection() is .Some(s) && s == caret
+        let _ = state.apply(done.inverse, registry)?
+        assert_state_valid(state)
+        assert encode(state.document()) == bytes && state.composition().is_none()
+        assert state.selection() is .Some(s) && s == selection
+    }
+}
+
+test "composition empty commit at a caret or empty gap ends without a transaction or hook" {
+    let state = EditorState.new(checked_decode(with_blocks("$BOX_U,$BOX_V"))?)
+    let u = BlockId.from_str("u")?
+    let v = BlockId.from_str("v")?
+    let registry = Registry.new()
+    registry.register_hook(CommandHook { name: ExtensionName.from_str("app.stop")?, command: .DeleteSelection,
+        check: { _, _ => .Veto } })?
+    for place in [Selection.caret(Position.before(u)), Selection { anchor: Position.after(u), head: Position.before(v) }] {
+        state.select(.Some(place.clone()))?
+        state.begin_composition()?
+        state.update_composition("draft")?
+        state.update_composition("")?
+        state.select(.None)?
+        assert state.commit_composition(registry)?.is_none()
+        assert_idle(state)
+        assert state.selection().is_none() && encode(state.document()) == with_blocks("$BOX_U,$BOX_V")
+    }
+}
