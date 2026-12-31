@@ -2,6 +2,8 @@
 
 Run from the workspace root. Create the output directory first for standalone `blood build` commands. **Passed** means this host loaded the [fixture](../proof/fixture/README.md), applied its edits and saved exactly the expected bytes. A cross-build alone cannot prove that. Cross-built macOS, iOS and Android binaries are checked for the named platform before they run, and the Linux containers for the machine and Blood version. Windows is still open.
 
+This table is a record of the last full run, at commit `a847856` on 2026-12-31. Under [ADR-031](decisions.md) a work item now runs only `desktop`, `node`, `chrome`, `header-check` and `reads-check`, plus `native` and `native-asan` when the bridge, the C host or the fixture changes. Every other row is not rerun until its platform is taken up, one at a time, after the editor is complete on macOS and WebAssembly. A row's result says nothing about commits after `a847856` unless its target is in that list.
+
 | Target | Architecture | Artifact | Where run | Command | Result | Note |
 | --- | --- | --- | --- | --- | --- | --- |
 | macOS desktop | arm64 | executable | Mac | `proof/run.sh desktop` | Passed | Direct core calls |

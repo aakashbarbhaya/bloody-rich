@@ -4,6 +4,19 @@ Read the [README](README.md) for the editor's goals and current scope. For Blood
 
 Keep the skill in sync with the toolchain pinned in [workspace.blood](workspace.blood). It comes from the official Blood release's `share/skill` directory with the release license. Claude uses the same copy through `.claude/skills/blood`.
 
+## What to run
+
+The editor is being built for two targets first: Blood on macOS, and WebAssembly. Run only these for a work item:
+
+- `blood test` and `blood test --release`, once, from the workspace root. A run from any member directory runs the whole workspace, so do not repeat it per package.
+- `blood check` and `blood lint`.
+- `proof/run.sh` for `desktop`, `node`, `chrome`, `header-check` and `reads-check`, one target per call. Add `native` and `native-asan` only when `bridge/`, `proof/native.c` or `proof/fixture/` changed.
+- `playground/build.sh`, then `node playground/check.mjs` and `node playground/browser-check.mjs`.
+
+Do not run `desktop-x64`, `native-x64`, `bun`, `firefox`, `ios-sim`, `android`, `linux-arm64` or `linux-x64`, and do not start Docker, a simulator or an emulator. Those platforms are added one at a time after the editor is complete on the first two ([ADR-031](docs/decisions.md)). In a report, list them as not run, never as passed.
+
+Do not rerun a check whose inputs have not changed since it last passed. A fuzz campaign stands until a Blood source file changes.
+
 ## Commits
 
 Commit messages and pull request descriptions carry no AI attribution. Do not add `Co-Authored-By` trailers for Claude or any other assistant, and do not add "Generated with" lines.

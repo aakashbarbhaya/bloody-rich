@@ -4,6 +4,8 @@ A customizable, cross-platform rich text editor library in Blood (`0.0.26`), whe
 
 Phases 1–4: MVP (`P0`) · Phase 5: Rich authoring (`P1`) · Phase 6: Publishing & collaboration (`P2`).
 
+**Order of platforms.** The editor is built and verified first for Blood on macOS and for WebAssembly on the web. Linux, Windows, iOS and Android are added one at a time once it is complete on those two. Until then a requirement that names those platforms is verified on macOS and WebAssembly only, and its checkbox stays open.
+
 ## Phase 1: Blood Core, Schema & Bridge Proof (P0)
 
 - [x] **Headless Blood core** — Create, inspect, edit, and serialize documents in pure Blood `0.0.26` with no UI, browser, JS runtime, network, or DB, passing `blood test`, `blood check`, and `blood lint`.
