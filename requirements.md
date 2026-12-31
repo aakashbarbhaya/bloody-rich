@@ -15,12 +15,12 @@ Phases 1–4: MVP (`P0`) · Phase 5: Rich authoring (`P1`) · Phase 6: Publishin
 - [x] **Schema bounds and load fuzzing** — Enforce limits on document size, nesting depth, duplicate IDs, invalid spans, and cycles with typed errors; fuzz load, validation, and serialization with zero crashes.
 - [x] **Unknown content preservation** — Keep unrecognized blocks, marks, and attributes intact as inert data with a plain-text fallback label; block edits that would corrupt them.
 - [x] **Version and migration handling** — Separate unknown nodes in a known schema from unsupported format versions; run migrations on a copy so failures leave the original recoverable.
-- [ ] **Extension registry** — Register custom blocks, inline objects, marks, attributes, and command hooks by stable IDs with validation, serialization, and fallbacks; reject duplicates.
+- [x] **Extension registry** — Register custom blocks, inline objects, marks, attributes, and command hooks by stable IDs with validation, serialization, and fallbacks; reject duplicates.
 
 ## Phase 2: Core Editing Engine & Commands (P0)
 
-- [ ] **UTF-8 and grapheme safety** — Map cleanly between Blood UTF-8 byte offsets and host text offsets; move and delete by grapheme clusters (emoji, accents, complex scripts) without splitting characters.
-- [ ] **Transactions, commands, and state queries** — Apply every edit as an atomic transaction that maps selections; expose unified commands and availability/active/mixed queries that reject invalid edits cleanly.
+- [x] **UTF-8 and grapheme safety** — Map cleanly between Blood UTF-8 byte offsets and host text offsets; move and delete by grapheme clusters (emoji, accents, complex scripts) without splitting characters.
+- [x] **Transactions, commands, and state queries** — Apply every edit as an atomic transaction that maps selections; expose unified commands and availability/active/mixed queries that reject invalid edits cleanly.
 - [ ] **Selection and navigation** — Support forward/backward selection across blocks, word/line movement, and atomic object selection with carets before or after non-text blocks.
 - [ ] **Basic text editing** — Support insert, replace, delete, paragraph split/join, hard line breaks, and select all; deleting everything leaves a valid caret, and empty docs never serialize placeholder text.
 - [ ] **Provisional composition state** — Model IME composition as provisional edits separate from committed text, undo history, and save events until committed or canceled.
