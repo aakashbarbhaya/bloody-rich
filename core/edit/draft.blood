@@ -149,24 +149,11 @@ priv fn apply_step(mut draft: WorkingCopy, doc: Document, edit: Step, registry: 
         .Edit(id, action) => {
             let attribute = action is .Direction(_) | .Language(_) | .Extension(_, _)
             let slot = working_slot(mut draft, doc, id, attribute, registry, edit.inverse)?
-            // On the disposable copy, check the resulting attributes before size.
-            let bound = if attribute { std.u64.MAX } else { limit }
-            let old = apply_block_edit(mut draft.blocks[slot], mut draft.total, action, mut mapping, bound, registry, edit.inverse)?
-            if attribute {
-                if !edit.inverse {
-                    let block = draft.blocks[slot]
-                    if registry.block(block.kind.name()) is .Some(spec) { check_attributes(spec.attributes, block.attrs)? }
-                    check_attributes(registry.block_attributes(), block.attrs)?
-                }
-                if draft.total > limit { fail .DocumentTooLarge }
-            }
-            .Edit(id.clone(), move old)
+            .Edit(id.clone(), apply_block_edit(mut draft.blocks[slot], mut draft.total, action, mut mapping, limit, registry, edit.inverse)?)
         }
         .Paragraph(id, before) => {
             let at = anchor_place(draft, doc, before)?
-            let block = empty_paragraph(id)
-            check_attributes(registry.block_attributes(), block.attrs)?
-            stage_insert(mut draft, doc, move block, at, limit)?
+            stage_insert(mut draft, doc, empty_paragraph(id), at, limit)?
         }
         .Leaf(id, kind, label, attributes, before) => {
             let at = anchor_place(draft, doc, before)?
@@ -182,18 +169,15 @@ priv fn apply_step(mut draft: WorkingCopy, doc: Document, edit: Step, registry: 
         .Language(lang) => {
             let root = take_root(mut draft, doc)
             let old = root.lang.clone()
-            change_language(mut root.lang, mut draft.total, !root.attrs.opaque.is_empty(), lang.clone(), std.u64.MAX) catch { e => fail step_error(e) }
-            if !edit.inverse { check_attributes(registry.document_attributes(), root.attrs)? }
-            if draft.total > limit { fail .DocumentTooLarge }
+            change_language(mut root.lang, mut draft.total, !root.attrs.opaque.is_empty(), lang.clone(), limit) catch { e => fail step_error(e) }
             draft.root = .Some(move root)
             .Language(move old)
         }
         .Extension(name, value) => {
+            if !edit.inverse { check_change(registry.document_attribute(name.as_name()), value)? }
             let root = take_root(mut draft, doc)
             let old = previous_value(root.attrs, name)
-            change_extension(mut root.attrs, mut draft.total, root.lang.is_some(), name, value.clone(), std.u64.MAX) catch { e => fail step_error(e) }
-            if !edit.inverse { check_attributes(registry.document_attributes(), root.attrs)? }
-            if draft.total > limit { fail .DocumentTooLarge }
+            change_extension(mut root.attrs, mut draft.total, root.lang.is_some(), name, value.clone(), limit) catch { e => fail step_error(e) }
             draft.root = .Some(move root)
             .Extension(name.clone(), move old)
         }

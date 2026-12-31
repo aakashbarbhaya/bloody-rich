@@ -62,9 +62,20 @@ priv fn make_draft(doc: Document, transaction: Transaction, registry: Registry,
     let draft = WorkingCopy { total: doc.encoded_len, count: doc.block_count(), locations: std.BTreeMap.new(), links: std.BTreeMap.new() }
     let inverse = Transaction.new()
     let mapping = Mapping {}
+    let created: Vec<(u64, u64)> = []
     for i in 0..transaction.len() {
-        let data = apply_step(mut draft, doc, transaction.steps[i], registry, mut mapping, limit) catch { e => fail TransactionError.Step(i, e) }
+        let edit = transaction.steps[i]
+        let data = apply_step(mut draft, doc, edit, registry, mut mapping, limit) catch { e => fail TransactionError.Step(i, e) }
+        // An insertion takes the last slot.
+        if edit.data is .Paragraph(_, _) { created.push((i, draft.blocks.len() - 1)) }
         inverse.push(Step { data, inverse: true })
+    }
+    // A paragraph starts without attributes. Later steps can still supply what
+    // the rules for every block require, so only the final ones are checked.
+    for (i, slot) in created {
+        let block = draft.blocks[slot]
+        if !(source_of(draft, doc, block.id) is .Working(at, _) && at == slot) { continue }
+        check_attributes(registry.block_attributes(), block.attrs) catch { e => fail TransactionError.Step(i, e) }
     }
     if transaction.selection() is .Some(selection) {
         check_draft_position(draft, doc, selection.anchor) catch { e => fail TransactionError.Selection(e) }

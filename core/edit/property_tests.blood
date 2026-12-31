@@ -70,14 +70,7 @@ priv fn draw_attributes(mut t: std.Tape, rules: [AttributeSpec]) -> Vec<(Extensi
     for rule in rules {
         if t.pick(4) == 0 { continue }
         let value = if t.bool() { Value.boolean(true) } else {
-            match rule.shape {
-                .Any | .Null => Value.null()
-                .Boolean => Value.boolean(false)
-                .Integer(_, _) => Value.integer(3)?
-                .String => Value.string("v")
-                .List => Value.list([])?
-                .Map => Value.map([])?
-            }
+            fitting_value(rule.shape)?
         }
         entries.push((rule.name.clone(), move value))
         if t.pick(8) == 0 { entries.push((rule.name.clone(), Value.null())) }
@@ -136,16 +129,78 @@ priv fn draw_registered_step(mut t: std.Tape, doc: Document, registry: Registry,
     }
 }
 
+// Set or clear a name that has a rule. One value in eight is a string,
+// whatever the rule says.
+priv fn draw_ruled_step(mut t: std.Tape, doc: Document, registry: Registry) -> Option<Step> fails { ValueError } {
+    let of_block = doc.block_count() > 0 && t.bool()
+    let rules = if of_block { registry.block_attributes() } else { registry.document_attributes() }
+    if rules.is_empty() { return .None }
+    let rule = rules[t.pick(rules.len())]
+    let value: Option<Value> = match t.pick(8) {
+        0 => .None
+        1 => .Some(Value.string("v"))
+        _ => .Some(fitting_value(rule.shape)?)
+    }
+    if !of_block { return .Some(Step.set_extension(rule.name, move value)) }
+    .Some(Step.set_block_extension(doc.blocks[t.pick(doc.block_count())].id, rule.name, move value))
+}
+
+priv fn fitting_value(shape: ValueShape) -> Value fails { ValueError } {
+    match shape {
+        .Any | .Null => Value.null()
+        .Boolean => Value.boolean(false)
+        .Integer(_, _) => Value.integer(3)?
+        .String => Value.string("v")
+        .List => Value.list([])?
+        .Map => Value.map([])?
+    }
+}
+
+// Drop what a registry-free edit cannot repair and give the rest what the rules require.
+priv fn satisfy_rules(mut doc: Document, registry: Registry) fails { EditError, ValueError } {
+    let i = doc.block_count()
+    while i > 0 {
+        i -= 1
+        if !doc.blocks[i].kind().is_recognized() {
+            doc.remove_block(i)?
+            continue
+        }
+        for rule in registry.block_attributes() { doc.set_block_extension(i, rule.name, .Some(fitting_value(rule.shape)?))? }
+    }
+    for rule in registry.document_attributes() { doc.set_extension(rule.name, .Some(fitting_value(rule.shape)?))? }
+}
+
+// The first created paragraph that lacks a required attribute, read without
+// the checks under test. The step it returns supplies one such attribute.
+priv fn unmet_rule(doc: Document, created: Vec<(u64, BlockId)>, registry: Registry) -> Option<(u64, Step)> fails { ValueError } {
+    for (i, id) in created {
+        let .Some(block) = doc.block(id) else { continue }
+        for rule in registry.block_attributes() {
+            if !rule.required || block.opaque_attribute(rule.name.as_name()).is_some() { continue }
+            return .Some((i, Step.set_block_extension(id, rule.name, .Some(fitting_value(rule.shape)?))))
+        }
+    }
+    .None
+}
+
 test "random transactions agree with sequential edits check inverse redo and all mapped positions" (seed: u64, mut t: std.Tape) {
     let doc = checked_decode(draw_tree(mut t))?
-    let before = doc.clone()
-    let sequential = doc.clone()
     let tx = Transaction.new()
     let registry = Registry.new()
     for _ in 0..t.pick(17) {
         let request = draw_registration(mut t)?
         let _ = try register_request(mut registry, request)
     }
+    // Half the runs require one attribute more of every block and of the document.
+    if t.bool() {
+        let spec = AttributeSpec { name: ExtensionName.from_str("app.need")?, shape: .Boolean, required: true }
+        registry.register_block_attribute(spec.clone())?
+        registry.register_document_attribute(move spec)?
+    }
+    if t.pick(3) == 0 { satisfy_rules(mut doc, registry)? }
+    assert_valid(doc)
+    let before = doc.clone()
+    let sequential = doc.clone()
     let valid = (try registry.validate(doc)).is_ok()
     // Editing q cannot depend on a violation in the document, card or p.
     let other = doc.clone()
@@ -159,8 +214,18 @@ test "random transactions agree with sequential edits check inverse redo and all
     let burst = t.pick(3) == 0
     let count = if burst { 16 + t.pick(25) } else { 1 + t.pick(6) }
     let undo: Vec<StepData> = []
-    for i in 0..count {
-        let edit = if burst {
+    // The paragraphs this transaction created that are still there, by step.
+    let created: Vec<(u64, BlockId)> = []
+    // Two runs in three end by giving every new paragraph what it lacks.
+    let finish = t.pick(3) != 0
+    let i: u64 = 0
+    loop {
+        let owed: Option<(u64, Step)> = if expected.is_none() { unmet_rule(sequential, created, registry)? } else { .None }
+        if i >= count && (!finish || owed.is_none()) { break }
+        let ruled: Option<Step> = if owed is .Some(item) && (i >= count || t.bool()) { .Some(item.1.clone()) }
+            else if t.pick(4) == 0 { draw_ruled_step(mut t, sequential, registry)? }
+            else { .None }
+        let edit = if ruled is .Some(step) { step.clone() } else if burst {
             if t.pick(5) == 0 { as_step(sequential, draw_trial(mut t, sequential, i)?) }
             else { structural_step(mut t, sequential, i)? }
         } else { match t.pick(6) {
@@ -176,10 +241,25 @@ test "random transactions agree with sequential edits check inverse redo and all
             assert check.err() == transaction_failure(result)
             assert_valid(sequential)
             if was_valid { registry.validate(sequential)? }
+            if edit.data is .Paragraph(id, _) {
+                // Alone it lacks what a later step may supply. Without rules
+                // only the structure can refuse it.
+                if result is .Err(.Step(0, .MissingAttribute)) {
+                    result = try sequential.apply(one, Registry.new())
+                    assert_valid(sequential)
+                    assert result.is_ok() && unmet_rule(sequential, [(i, id.clone())], registry)?.is_some()
+                }
+                if result.is_ok() { created.push((i, id.clone())) }
+            }
+            if edit.data is .Remove(id) && result.is_ok() { created.retain { item => item.1 != id } }
             if result is .Err(.Step(0, cause)) { expected = .Some(.Step(i, cause)) }
             if result is .Ok(done) { undo.push(done.inverse.steps[0].data.clone()) }
         }
         tx.push(move edit)
+        i += 1
+    }
+    if expected.is_none() {
+        if unmet_rule(sequential, created, registry)? is .Some(owed) { expected = .Some(.Step(owed.0, .MissingAttribute)) }
     }
     let saved = encode(before)
     assert (try tx.check(doc, registry)).err() == expected

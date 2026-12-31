@@ -1,0 +1,234 @@
+namespace bloodyrichtext
+
+priv fn steps_of(move steps: Vec<Step>) -> Transaction {
+    let tx = Transaction.new()
+    for edit in move steps { tx.push(move edit) }
+    tx
+}
+
+// Undo must also hold under the rules that the restored document breaks.
+priv fn assert_ruled(input: str, move steps: Vec<Step>, expected: str, registry: Registry)
+    needs { std.r#test.Asserts } fails { DecodeError, TransactionError } {
+    let before = checked_decode(input)?
+    let tx = steps_of(move steps)
+    let applied = assert_registered_round_trip(before, tx, expected, registry)?
+    let doc = before.clone()
+    let _ = doc.apply(tx, registry)?
+    let _ = doc.apply(applied.inverse, registry)?
+    assert_valid(doc)
+    assert doc == before && encode(doc) == input
+}
+
+// Every block needs a boolean app.a. app.b must be a boolean where present.
+priv fn block_rules() -> Registry fails { InvalidExtensionName, RegistryError } {
+    let registry = Registry.new()
+    registry.register_block_attribute(AttributeSpec { name: ExtensionName.from_str("app.a")?, shape: .Boolean, required: true })?
+    registry.register_block_attribute(AttributeSpec { name: ExtensionName.from_str("app.b")?, shape: .Boolean })?
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("x.b")? })?
+    registry
+}
+
+test "attribute rules check a created paragraph once every step has run" {
+    let registry = block_rules()?
+    let a = ExtensionName.from_str("app.a")?
+    let kind = ExtensionName.from_str("x.b")?
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let yes: Option<Value> = .Some(Value.boolean(true))
+    let empty = Document.new()
+    let none = with_blocks("")
+    let made = with_blocks(r#"{"id":"p","kind":"paragraph","attrs":{"app.a":true}}"#)
+    assert_ruled(none, [Step.insert_paragraph(p, .None), Step.set_block_extension(p, a, yes.clone())], made, registry)?
+    // The attribute may come after other steps on the same paragraph.
+    assert_ruled(none, [Step.insert_paragraph(p, .None), Step.insert_text(p, 0, "x"), Step.set_block_direction(p, .Some(.Rtl)),
+        Step.set_block_extension(p, a, yes.clone())],
+        with_blocks(r#"{"id":"p","kind":"paragraph","attrs":{"app.a":true,"dir":"rtl"},"content":[{"text":"x"}]}"#), registry)?
+    assert_registered_refusal(empty, single_step(Step.insert_paragraph(p, .None)), .Step(0, .MissingAttribute), registry)
+    // The lowest creating step wins, and a satisfied paragraph is skipped.
+    let two: Vec<Step> = [Step.insert_paragraph(p, .None), Step.insert_paragraph(q, .None)]
+    assert_registered_refusal(empty, steps_of(two.clone()), .Step(0, .MissingAttribute), registry)
+    two.push(Step.set_block_extension(p, a, yes.clone()))
+    assert_registered_refusal(empty, steps_of(two.clone()), .Step(1, .MissingAttribute), registry)
+    // A later step's own refusal comes first. The selection comes last.
+    two.push(Step.insert_text(p, 9, "x"))
+    assert_registered_refusal(empty, steps_of(two), .Step(3, .OffsetOutOfRange), registry)
+    let alone = single_step(Step.insert_paragraph(p, .None))
+    alone.set_selection(.Some(Selection.caret(Position.text(p, 9))))
+    assert_registered_refusal(empty, alone, .Step(0, .MissingAttribute), registry)
+    alone.push(Step.set_block_extension(p, a, yes.clone()))
+    assert_registered_refusal(empty, alone, .Selection(.OffsetOutOfRange), registry)
+    // A setter on the new paragraph still checks the name it changes.
+    assert_registered_refusal(empty, steps_of([Step.insert_paragraph(p, .None), Step.set_block_extension(p, a, .Some(Value.null()))]),
+        .Step(1, .InvalidValue), registry)
+    // A size refusal is a step's own, so it also precedes the paragraph.
+    let limit = with_blocks(r#"{"id":"p","kind":"paragraph"}"#).len()
+    assert (try make_draft(empty, steps_of([Step.insert_paragraph(p, .None), Step.insert_text(p, 0, "x")]), registry, limit)).err()
+        == .Some(.Step(1, .DocumentTooLarge))
+    assert (try make_draft(empty, single_step(Step.insert_paragraph(p, .None)), registry, limit)).err()
+        == .Some(.Step(0, .MissingAttribute))
+    // A leaf arrives with its attributes, so it is checked at its own step.
+    assert_registered_refusal(empty, steps_of([Step.insert_paragraph(p, .None), Step.insert_block(q, kind, .None, [], .None),
+        Step.set_block_extension(q, a, yes)]), .Step(1, .MissingAttribute), registry)
+}
+
+test "attribute rules skip a paragraph removed again and follow a reused ID to its last creation" {
+    let registry = block_rules()?
+    let a = ExtensionName.from_str("app.a")?
+    let kind = ExtensionName.from_str("x.b")?
+    let p = BlockId.from_str("p")?
+    let empty = Document.new()
+    let none = with_blocks("")
+    let yes = Value.boolean(true)
+    let twice: Vec<Step> = [Step.insert_paragraph(p, .None), Step.remove_block(p)]
+    assert_ruled(none, twice.clone(), none, registry)?
+    twice.push(Step.insert_paragraph(p, .None))
+    assert_registered_refusal(empty, steps_of(twice.clone()), .Step(2, .MissingAttribute), registry)
+    twice.push(Step.set_block_extension(p, a, .Some(yes.clone())))
+    assert_ruled(none, move twice, with_blocks(r#"{"id":"p","kind":"paragraph","attrs":{"app.a":true}}"#), registry)?
+    assert_ruled(none, [Step.insert_paragraph(p, .None), Step.remove_block(p),
+        Step.insert_block(p, kind, .None, [(a.clone(), yes.clone())], .None)],
+        with_blocks(r#"{"id":"p","kind":"x.b","attrs":{"app.a":true}}"#), registry)?
+    // The loaded paragraph and its restored copy both lack the attribute.
+    // Neither was created, so only the new neighbour is checked.
+    let input = with_blocks(r#"{"id":"p","kind":"paragraph"}"#)
+    let doc = checked_decode(input)?
+    assert_ruled(input, [Step.insert_text(p, 0, "")], input, registry)?
+    let removal = doc.apply(single_step(Step.remove_block(p)), registry)?
+    assert_valid(doc)
+    let undo = move removal.inverse
+    let q = BlockId.from_str("q")?
+    undo.push(Step.insert_paragraph(q, .None))
+    assert_registered_refusal(doc, undo, .Step(1, .MissingAttribute), registry)
+    undo.push(Step.set_block_extension(q, a, .Some(yes)))
+    let _ = doc.apply(undo, registry)?
+    assert_valid(doc)
+    assert encode(doc) == with_blocks(r#"{"id":"p","kind":"paragraph"},{"id":"q","kind":"paragraph","attrs":{"app.a":true}}"#)
+}
+
+test "attribute rules let a new document take two required attributes in either order" {
+    let a = ExtensionName.from_str("app.a")?
+    let b = ExtensionName.from_str("app.b")?
+    let registry = Registry.new()
+    for name in [a.clone(), b.clone()] {
+        registry.register_document_attribute(AttributeSpec { name: name.clone(), shape: .Boolean, required: true })?
+    }
+    let none = with_blocks("")
+    let set_a = Step.set_extension(a, .Some(Value.boolean(true)))
+    let set_b = Step.set_extension(b, .Some(Value.boolean(false)))
+    let both = r#"{"format":"bloodyrich","version":1,"attrs":{"app.a":true,"app.b":false},"blocks":[]}"#
+    let one = r#"{"format":"bloodyrich","version":1,"attrs":{"app.a":true},"blocks":[]}"#
+    assert_ruled(none, [set_a.clone(), set_b.clone()], both, registry)?
+    assert_ruled(none, [set_b.clone(), set_a.clone()], both, registry)?
+    assert_ruled(none, [set_a.clone()], one, registry)?
+    assert_ruled(one, [set_b.clone()], both, registry)?
+    registry.validate(checked_decode(both)?)?
+    // Clearing a required name fails even when it is already absent.
+    assert_registered_refusal(checked_decode(one)?, single_step(Step.set_extension(b, .None)), .Step(0, .MissingAttribute), registry)
+    assert_registered_refusal(checked_decode(both)?, single_step(Step.set_extension(b, .None)), .Step(0, .MissingAttribute), registry)
+}
+
+// One rule comes from the kind and one from the rules for every block.
+priv fn repair_rules() -> Registry fails { InvalidExtensionName, RegistryError } {
+    let registry = Registry.new()
+    let a = AttributeSpec { name: ExtensionName.from_str("app.a")?, shape: .Boolean, required: true }
+    let b = AttributeSpec { name: ExtensionName.from_str("app.b")?, shape: .Boolean, required: true }
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("x.b")?, attributes: [a.clone()] })?
+    registry.register_inline(InlineSpec { kind: ExtensionName.from_str("x.n")?, attributes: [move a, b.clone()] })?
+    registry.register_block_attribute(move b)?
+    registry
+}
+
+priv fn repair_bytes(block: str, node: str) -> str {
+    with_blocks("{\"id\":\"c\",\"kind\":\"x.b\",\"attrs\":$block},{\"id\":\"p\",\"kind\":\"paragraph\",\"attrs\":{\"app.b\":true},\"content\":[{\"kind\":\"x.n\",\"attrs\":$node}]}")
+}
+
+test "attribute rules repair a block and a node with two violations together or one at a time" {
+    let registry = repair_rules()?
+    let a = ExtensionName.from_str("app.a")?
+    let b = ExtensionName.from_str("app.b")?
+    let p = BlockId.from_str("p")?
+    let c = BlockId.from_str("c")?
+    let yes = Value.boolean(true)
+    let bad = r#"{"app.a":1,"app.b":2}"#
+    let good = r#"{"app.a":true,"app.b":true}"#
+    let half = r#"{"app.a":true,"app.b":2}"#
+    let rest = r#"{"app.a":1,"app.b":true}"#
+    let broken = repair_bytes(bad, bad)
+    let block_a = Step.set_block_extension(c, a, .Some(yes.clone()))
+    let block_b = Step.set_block_extension(c, b, .Some(yes.clone()))
+    let node_a = Step.set_node_extension(p, 0, a, .Some(yes.clone()))
+    let node_b = Step.set_node_extension(p, 0, b, .Some(yes))
+    assert_ruled(broken, [block_a.clone(), block_b.clone()], repair_bytes(good, bad), registry)?
+    assert_ruled(broken, [node_b.clone(), node_a.clone()], repair_bytes(bad, good), registry)?
+    assert_ruled(broken, [block_b.clone(), node_a.clone(), block_a.clone(), node_b.clone()], repair_bytes(good, good), registry)?
+    registry.validate(checked_decode(repair_bytes(good, good))?)?
+    assert_ruled(broken, [block_a.clone()], repair_bytes(half, bad), registry)?
+    assert_ruled(repair_bytes(half, bad), [block_b.clone()], repair_bytes(good, bad), registry)?
+    assert_ruled(broken, [move block_b], repair_bytes(rest, bad), registry)?
+    assert_ruled(repair_bytes(rest, bad), [move block_a], repair_bytes(good, bad), registry)?
+    assert_ruled(broken, [node_a.clone()], repair_bytes(bad, half), registry)?
+    assert_ruled(repair_bytes(bad, half), [move node_b], repair_bytes(bad, good), registry)?
+    assert_ruled(repair_bytes(bad, rest), [move node_a], repair_bytes(bad, good), registry)?
+    // Every name is still checked by its own rule, wherever that rule comes from.
+    let doc = checked_decode(broken)?
+    for name in [a.clone(), move b] {
+        assert_registered_refusal(doc, single_step(Step.set_block_extension(c, name, .Some(Value.null()))), .Step(0, .InvalidValue), registry)
+        assert_registered_refusal(doc, single_step(Step.set_node_extension(p, 0, name, .Some(Value.null()))), .Step(0, .InvalidValue), registry)
+        assert_registered_refusal(doc, single_step(Step.set_block_extension(c, name, .None)), .Step(0, .MissingAttribute), registry)
+        assert_registered_refusal(doc, single_step(Step.set_node_extension(p, 0, name, .None)), .Step(0, .MissingAttribute), registry)
+    }
+    // The kind's own rule does not reach a paragraph.
+    assert_ruled(broken, [Step.set_block_extension(p, a, .Some(Value.null()))],
+        with_blocks("{\"id\":\"c\",\"kind\":\"x.b\",\"attrs\":$bad},{\"id\":\"p\",\"kind\":\"paragraph\",\"attrs\":{\"app.a\":null,\"app.b\":true},\"content\":[{\"kind\":\"x.n\",\"attrs\":$bad}]}"), registry)?
+}
+
+priv fn owner_bytes(root: str, block: str, node: str) -> str {
+    "{\"format\":\"bloodyrich\",\"version\":1$root,\"blocks\":[{\"id\":\"p\",\"kind\":\"paragraph\",\"attrs\":{$block},\"content\":[{\"kind\":\"x.n\",\"attrs\":{$node}}]}]}"
+}
+
+test "attribute rules leave languages directions and other names free on an owner with a violation" {
+    let a = ExtensionName.from_str("app.a")?
+    let c = ExtensionName.from_str("other.c")?
+    let p = BlockId.from_str("p")?
+    let rule = AttributeSpec { name: a.clone(), shape: .Boolean, required: true }
+    let registry = Registry.new()
+    registry.register_document_attribute(rule.clone())?
+    registry.register_block_attribute(rule.clone())?
+    registry.register_inline(InlineSpec { kind: ExtensionName.from_str("x.n")?, attributes: [move rule] })?
+    let bad = "\"app.a\":1"
+    let input = owner_bytes("", bad, bad)
+    let fr = Language.from_str("fr")?
+    let free: Option<Value> = .Some(Value.null())
+    let cases: Vec<(Step, str)> = [
+        (Step.set_language(.Some(fr.clone())), owner_bytes(",\"attrs\":{\"lang\":\"fr\"}", bad, bad)),
+        (Step.set_language(.None), input.clone()),
+        (Step.set_extension(c, free.clone()), owner_bytes(",\"attrs\":{\"other.c\":null}", bad, bad)),
+        (Step.set_block_direction(p, .Some(.Rtl)), owner_bytes("", "$bad,\"dir\":\"rtl\"", bad)),
+        (Step.set_block_language(p, .Some(move fr)), owner_bytes("", "$bad,\"lang\":\"fr\"", bad)),
+        (Step.set_block_extension(p, c, free.clone()), owner_bytes("", "$bad,\"other.c\":null", bad)),
+        (Step.set_node_extension(p, 0, c, move free), owner_bytes("", bad, "$bad,\"other.c\":null"))]
+    let all: Vec<Step> = []
+    for (edit, expected) in cases {
+        assert_ruled(input, [edit.clone()], expected, registry)?
+        all.push(edit.clone())
+    }
+    let doc = checked_decode(input)?
+    let fault = (try registry.validate(doc)).err()
+    assert fault is .Some(v) && v.kind == .MissingAttribute && v.block.is_empty()
+    let _ = doc.apply(steps_of(move all), registry)?
+    assert_valid(doc)
+    assert (try registry.validate(doc)).err() == fault
+    // With the document repaired, the block's violation is the first one left.
+    let _ = doc.apply(single_step(Step.set_extension(a, .Some(Value.boolean(true)))), registry)?
+    assert_valid(doc)
+    assert (try registry.validate(doc)).err() is .Some(v) && v.kind == .InvalidValue && v.block == [0] && v.element.is_none()
+    let _ = doc.apply(single_step(Step.set_block_extension(p, a, .Some(Value.boolean(true)))), registry)?
+    assert_valid(doc)
+    assert (try registry.validate(doc)).err() is .Some(v) && v.kind == .InvalidValue && v.block == [0] && v.element == .Some(0)
+    for (value, cause) in [(Option.Some(Value.null()), StepError.InvalidValue), (Option.None, StepError.MissingAttribute)] {
+        for edit in [Step.set_extension(a, value.clone()), Step.set_block_extension(p, a, value.clone()),
+            Step.set_node_extension(p, 0, a, value.clone())] {
+            assert_registered_refusal(doc, single_step(edit.clone()), .Step(0, cause), registry)
+        }
+    }
+}

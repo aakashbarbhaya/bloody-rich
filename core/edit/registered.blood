@@ -11,6 +11,26 @@ priv fn check_attributes(specs: [AttributeSpec], attrs: Attributes) fails { Step
     }
 }
 
+// Setting or clearing a name answers to that name's rule alone. Every other
+// attribute keeps its value, so an owner loaded with a violation stays usable.
+priv fn check_change(rule: Option<view AttributeSpec>, value: Option<Value>) fails { StepError } {
+    let .Some(spec) = rule else { return }
+    let .Some(next) = value else {
+        if spec.required { fail .MissingAttribute }
+        return
+    }
+    if !matches_shape(spec.shape, next) { fail .InvalidValue }
+}
+
+// A kind and the rules for every block never share a name.
+priv fn block_rule(registry: Registry, kind: Name, name: Name) -> Option<view AttributeSpec> from { registry } {
+    if registry.block(kind) is .Some(spec) {
+        let own = find_attribute(spec.attributes, name).1
+        if own.is_some() { return own }
+    }
+    registry.block_attribute(name)
+}
+
 priv fn checked_attributes(specs: [AttributeSpec], attributes: [(ExtensionName, Value)]) -> Attributes fails { StepError } {
     let attrs = Attributes {}
     for (name, value) in attributes { attrs.opaque.push((name.name.clone(), value.clone())) }
@@ -74,12 +94,13 @@ priv fn change_node(mut block: Block, mut total: u64, at: u64, name: ExtensionNa
     if index >= block.content.len() { fail .NotANode }
     let data = std.mem.replace(mut block.content[index].data, .Text(Run { text: "" }))
     let .Node(node) = move data else { fail .NotANode }
-    let spec: Option<view InlineSpec> = if inverse { .None } else { registry.inline(node.kind) }
-    if !inverse && spec.is_none() { fail .Unregistered }
+    if !inverse {
+        let .Some(spec) = registry.inline(node.kind) else { fail .Unregistered }
+        check_change(find_attribute(spec.attributes, name.as_name()).1, value)?
+    }
     let old = previous_value(node.attrs, name)
     let size = node.encoded_len
     change_extension(mut node.attrs, mut node.encoded_len, false, name, value.clone(), std.u64.MAX) catch { e => fail step_error(e) }
-    if spec is .Some(rule) { check_attributes(rule.attributes, node.attrs)? }
     resize_block(mut block, mut total, size, node.encoded_len, limit) catch { e => fail step_error(e) }
     block.content[index].data = .Node(move node)
     old

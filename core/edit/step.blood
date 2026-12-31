@@ -174,6 +174,7 @@ priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
             .Language(move old)
         }
         .Extension(name, value) => {
+            if !inverse { check_change(block_rule(registry, block.kind.name(), name.as_name()), value)? }
             let old = previous_value(block.attrs, name)
             change_block_extension(mut block, mut total, name, value.clone(), limit) catch { e => fail step_error(e) }
             .Extension(name.clone(), move old)

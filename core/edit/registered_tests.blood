@@ -243,7 +243,7 @@ test "registered step refusals check targets then names labels duplicates attrib
     assert_registered_refusal(doc, single_step(Step.set_block_extension(x, all, .None)), .Step(0, .MissingAttribute), registry)
 }
 
-test "registered edits validate only the touched owner and inverses restore its original violation" {
+test "registered edits validate only the attribute they name and inverses restore its original violation" {
     let registry = editing_registry()?
     let b = BlockId.from_str("b")?
     let p = BlockId.from_str("p")?
@@ -261,6 +261,12 @@ test "registered edits validate only the touched owner and inverses restore its 
     assert (try registry.validate(doc)).err() == fault
     for step in [Step.set_block_extension(b, free, .None), Step.set_node_extension(p, 0, free, .Some(Value.null())),
         Step.set_block_language(b, .None), Step.set_block_direction(b, .Some(.Ltr))] {
+        let copy = doc.clone()
+        let _ = copy.apply(single_step(step.clone()), registry)?
+        assert_valid(copy)
+        assert (try registry.validate(copy)).err() == fault
+    }
+    for step in [Step.set_block_extension(b, a, .Some(Value.null())), Step.set_node_extension(p, 0, a, .Some(Value.null()))] {
         assert_registered_refusal(doc, single_step(step.clone()), .Step(0, .InvalidValue), registry)
     }
     let fix = Transaction.new()
@@ -373,7 +379,9 @@ test "registered draft edits use current owners and stale node inverses still ch
 test "registered required attributes refuse removal and can be restored under conflicting rules" {
     let registry = required_registry()?
     let language = Step.set_language(.Some(Language.from_str("en")?))
-    assert_registered_refusal(Document.new(), single_step(language.clone()), .Step(0, .MissingAttribute), registry)
+    // A language is no attribute rule's concern, even where one is broken.
+    let _ = assert_registered_round_trip(Document.new(), single_step(language.clone()),
+        r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en"},"blocks":[]}"#, registry)?
     let p = BlockId.from_str("p")?
     let a = ExtensionName.from_str("x.a")?
     let n = ExtensionName.from_str("x.n")?
