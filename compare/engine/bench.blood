@@ -1,0 +1,567 @@
+namespace bloodyrichtext
+
+// Inputs mirror documents.mjs, using the same unsigned 32-bit generator.
+// As in the Wasm adapter, only bold and italic have formatting here.
+priv struct Story {
+    doc: Document
+    middle: u64
+    start: u64
+    end: u64
+    caret: u64
+}
+
+priv fn story(words: u64, count: u64) -> Story {
+    let dictionary = "garden river hill lantern apple sunrise valley window oak coast village path garden bird lake sky boat leaves spring flowers blue fresh near between green beside over morning forest rain".split(" ")
+    let seed: u64 = 12345
+    let middle = count / 2
+    let start: u64 = 0
+    let end: u64 = 0
+    let caret: u64 = 0
+    let blocks: Vec<str> = []
+    for i in 0..count {
+        let length = words / count + (if i < words % count { 1u64 } else { 0 })
+        let first = length / 20 * 10
+        let tokens: Vec<str> = []
+        for j in 0..length {
+            seed = (1664525 * seed + 1013904223) % 4294967296
+            let token = dictionary[seed * dictionary.len() / 4294967296].clone()
+            if i == middle && j == first + 4 { token = "garden" }
+            if j % 10 == 0 {
+                let title = std.text.ascii_upper_str(token[..1].clone())
+                title.push(token[1..].clone())
+                token = move title
+            }
+            if j % 10 == 9 || j + 1 == length { token.push(".") }
+            tokens.push(move token)
+        }
+        let line = std.text.join(tokens, " ")
+        if i == middle {
+            start = std.text.join(tokens.slice(0, first), " ").len() + 1
+            end = std.text.join(tokens.slice(0, first + 10), " ").len()
+            caret = std.text.join(tokens.slice(0, first + 5), " ").len()
+            assert line[caret - 6..caret] == "garden"
+        }
+        let content = if i == middle || count == 8 { "{\"text\":\"$line\"}" } else {
+            let tail = std.text.join(tokens.slice(3, length), " ")
+            "{\"text\":\"${tokens[0]}\",\"marks\":[\"bold\"]},{\"text\":\" ${tokens[1]} \"},{\"text\":\"${tokens[2]}\",\"marks\":[\"italic\"]},{\"text\":\" $tail\"}"
+        }
+        blocks.push("{\"id\":\"b$i\",\"kind\":\"paragraph\",\"content\":[$content]}")
+    }
+    Story { doc: story_document(blocks), middle, start, end, caret }
+}
+
+priv fn story_document(blocks: Vec<str>) -> Document {
+    let body = std.text.join(blocks, ",")
+    let doc = decode("{\"format\":\"bloodyrich\",\"version\":1,\"blocks\":[$body]}") ?? Document.new()
+    assert doc.block_count() == blocks.len()
+    doc
+}
+
+// The runner reads both isolated timings from the checksum. The normal
+// Bencher interval also includes cloning, resetting and checking the result.
+// Blood can invoke the function separately for the checksum. Even that
+// invocation must produce three warm-ups and 21 isolated observations.
+priv fn percentiles(times: Vec<u64>) -> u64 {
+    assert times.len() >= 24
+    let sample = times.slice(times.len() - 21, times.len())
+    sample.sort()
+    let median = sample[10]
+    let p95 = sample[19]
+    assert median > 0 && p95 < 1_000_000_000
+    median * 1_000_000_000 + p95
+}
+
+priv fn choose(mut state: EditorState, id: BlockId, a: u64, b: u64) {
+    let selection = Selection { anchor: Position.text(id, a), head: Position.text(id, b) }
+    assert (try state.select(.Some(move selection))).is_ok()
+}
+
+priv fn type_keys(mut state: EditorState, registry: Registry, text: str) {
+    for i in 0..text.len() {
+        let key = Command.insert_text(text[i..i + 1])
+        assert (try state.run(key, registry)).is_ok()
+    }
+}
+
+priv fn page_transaction(id: BlockId, caret: u64, page: [str]) -> Transaction {
+    let tx = Transaction.new()
+    let current = id.clone()
+    let at = caret
+    for i in 0..page.len() {
+        if i > 0 {
+            let next = BlockId { value: "page-$i" }
+            tx.push(Step.split_block(current, at, next))
+            current = move next
+            at = 0
+        }
+        tx.push(Step.insert_text(current, at, page[i]))
+        at += page[i].len()
+    }
+    tx.set_selection(.Some(Selection.caret(Position.text(current, at))))
+    tx
+}
+
+priv enum BenchAction { Type, Backspace, Bold, Enter, Page, Clear, Undo, Burst, Words, Cross }
+
+priv fn realistic(mut b: std.perf.Bencher, words: u64, count: u64, action: BenchAction) -> u64 {
+    let input = story(words, count)
+    let page = story(500, 8).doc.to_plain_text().split("\n")
+    let sentence = "The garden team will map the trails before the next meeting."
+    let repeated = "spring rain ".repeat(17)
+    let burst = repeated[..200]
+    let registry = Registry.new()
+    let middle = input.middle
+    let id = input.doc.blocks()[middle].id()
+    let line = input.doc.blocks()[middle].to_text()
+    let at = input.caret
+    let left = line[..at]
+    let right = line[at..]
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        let state = EditorState.new(input.doc.clone())
+        choose(mut state, id, at, at)
+        match action {
+            .Type => {
+                let t = std.perf.now_ns()
+                type_keys(mut state, registry, sentence)
+                times.push((std.perf.now_ns() - t) / 60)
+                assert state.document().blocks()[middle].to_text() == "$left$sentence$right"
+            }
+            .Backspace => {
+                let t = std.perf.now_ns()
+                for _ in 0..6 { assert (try state.run(Command.delete_backward(), registry)).is_ok() }
+                times.push(std.perf.now_ns() - t)
+                assert state.document().blocks()[middle].to_text() == "${line[..at - 6]}$right"
+            }
+            .Bold | .Enter => {
+                if action is .Bold { choose(mut state, id, input.start, input.end) }
+                let first = if action is .Bold { Command.toggle_mark(.Bold) } else { Command.split_block() }
+                let second = if action is .Bold { Command.toggle_mark(.Bold) } else { Command.delete_backward() }
+                let t = std.perf.now_ns()
+                assert (try state.run(first, registry)).is_ok()
+                let elapsed = std.perf.now_ns() - t
+                if action is .Bold { assert state.mark_coverage(.Bold) == .Active }
+                else {
+                    assert state.document().blocks()[middle].to_text() == left
+                    assert state.document().blocks()[middle + 1].to_text() == right
+                }
+                let t2 = std.perf.now_ns()
+                assert (try state.run(second, registry)).is_ok()
+                times.push(std.perf.now_ns() - t2 + elapsed)
+                assert state.document() == input.doc
+            }
+            .Page => {
+                let t = std.perf.now_ns()
+                let tx = page_transaction(id, at, page)
+                assert (try state.apply(tx, registry)).is_ok()
+                times.push(std.perf.now_ns() - t)
+                assert state.document().block_count() == count + 7 && state.undo_depth() == 1
+                for i in 0..8 {
+                    let a = if i == 0 { left.clone() } else { "" }
+                    let z = if i == 7 { right.clone() } else { "" }
+                    assert state.document().blocks()[middle + i].to_text() == "$a${page[i]}$z"
+                }
+            }
+            .Clear | .Undo => {
+                let t = std.perf.now_ns()
+                assert state.select_all()
+                assert (try state.run(Command.delete_selection(), registry)).is_ok()
+                let elapsed = std.perf.now_ns() - t
+                assert state.document().block_count() == 1 && state.document().to_plain_text() == ""
+                if action is .Clear { times.push(elapsed) }
+                else {
+                    let t2 = std.perf.now_ns()
+                    assert (state.undo(registry) ?? .None).is_some()
+                    times.push(std.perf.now_ns() - t2)
+                    assert state.document() == input.doc
+                }
+            }
+            .Burst => {
+                type_keys(mut state, registry, burst)
+                assert state.document().blocks()[middle].to_text() == "$left$burst$right"
+                let groups = state.undo_depth()
+                let t = std.perf.now_ns()
+                for _ in 0..groups { assert (state.undo(registry) ?? .None).is_some() }
+                times.push(std.perf.now_ns() - t)
+                assert state.document() == input.doc
+            }
+            .Words => {
+                choose(mut state, id, 0, 0)
+                let moves = line.split(" ").len() + 1
+                let t = std.perf.now_ns()
+                for _ in 0..moves { assert state.move_selection(Motion { unit: .Word, way: .Forward }) }
+                times.push(std.perf.now_ns() - t)
+                assert state.selection() is .Some(s) && s.head == Position.text(id, line.len())
+            }
+            .Cross => {
+                choose(mut state, id, line.len(), line.len())
+                let t = std.perf.now_ns()
+                assert state.move_selection(Motion { unit: .Cluster, way: .Forward })
+                times.push(std.perf.now_ns() - t)
+                let next = input.doc.blocks()[middle + 1].id()
+                assert state.selection() is .Some(s) && s.head == Position.text(next, 0)
+            }
+        }
+    }
+    percentiles(times)
+}
+
+priv fn paragraphs(count: u64, text: str) -> Document {
+    let blocks = ["{\"id\":\"b-$i\",\"kind\":\"paragraph\",\"content\":[{\"text\":\"$text\"}]}" for i in 0..count]
+    story_document(blocks)
+}
+
+priv enum ScaleAction { New, Delete, Undo, Redo, Split, Join, Enter, Backspace, Cut, Merge }
+
+priv fn structural(mut b: std.perf.Bencher, n: u64, action: ScaleAction) -> u64 {
+    let long = action is .Cut | .Merge
+    let size = if long { n } else { 2u64 }
+    let count = if long { 1u64 } else { n }
+    let doc = paragraphs(count, "a".repeat(size))
+    let id = doc.blocks()[count / 2].id()
+    let registry = Registry.new()
+    let split = Transaction.new()
+    let join = Transaction.new()
+    let cuts = if long { 1u64 } else { 1000u64 }
+    for i in 0..cuts {
+        let source = doc.blocks()[count / 2 - cuts / 2 + i].id()
+        let new_id = BlockId { value: "q$i" }
+        split.push(Step.split_block(source, size / 2, new_id))
+        join.push(Step.join_block(source, new_id))
+    }
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        let copy = doc.clone()
+        let t = std.perf.now_ns()
+        let state = EditorState.new(move copy)
+        let create = std.perf.now_ns() - t
+        match action {
+            .New => {
+                times.push(create)
+                assert state.next_block_id().as_str() == "b-$n"
+            }
+            .Delete | .Undo | .Redo => {
+                let start = std.perf.now_ns()
+                assert state.select_all()
+                assert (try state.run(Command.delete_selection(), registry)).is_ok()
+                let elapsed = std.perf.now_ns() - start
+                assert state.document().block_count() == 1 && state.document().to_plain_text() == ""
+                if action is .Delete { times.push(elapsed) }
+                else {
+                    let undo = std.perf.now_ns()
+                    assert (state.undo(registry) ?? .None).is_some()
+                    let restored = std.perf.now_ns() - undo
+                    assert state.document() == doc
+                    if action is .Undo { times.push(restored) }
+                    else {
+                        let redo = std.perf.now_ns()
+                        assert (state.redo(registry) ?? .None).is_some()
+                        times.push(std.perf.now_ns() - redo)
+                        assert state.document().block_count() == 1 && state.document().to_plain_text() == ""
+                    }
+                }
+            }
+            .Enter | .Backspace => {
+                choose(mut state, id, 1, 1)
+                let start = std.perf.now_ns()
+                assert (try state.run(Command.split_block(), registry)).is_ok()
+                let elapsed = std.perf.now_ns() - start
+                assert state.document().block_count() == count + 1
+                if action is .Enter { times.push(elapsed) }
+                else {
+                    let back = std.perf.now_ns()
+                    assert (try state.run(Command.delete_backward(), registry)).is_ok()
+                    times.push(std.perf.now_ns() - back)
+                    assert state.document() == doc
+                }
+            }
+            .Split | .Join | .Cut | .Merge => {
+                let start = std.perf.now_ns()
+                assert (try state.apply(split, registry)).is_ok()
+                let elapsed = std.perf.now_ns() - start
+                assert state.document().block_count() == count + cuts
+                if action is .Split | .Cut { times.push(elapsed) }
+                else {
+                    let back = std.perf.now_ns()
+                    assert (try state.apply(join, registry)).is_ok()
+                    times.push(std.perf.now_ns() - back)
+                    assert state.document() == doc
+                }
+            }
+        }
+    }
+    percentiles(times)
+}
+
+priv enum KeyAction { Typing, Backspace, Delete }
+
+priv fn playback(mut b: std.perf.Bencher, n: u64, key: KeyAction, redo: bool, emoji: bool) -> u64 {
+    let text = if emoji { "👨‍👩‍👧‍👦".repeat(n) } else { "a".repeat(20000) }
+    let doc = paragraphs(1, text)
+    let id = doc.blocks()[0].id()
+    let registry = Registry.new()
+    let state = EditorState.new(doc.clone())
+    let at: u64 = match key { .Typing => 10000, .Backspace => 18000, .Delete => 2000 }
+    if emoji { at = if key is .Backspace { text.len() } else { 0 } }
+    choose(mut state, id, at, at)
+    let command = match key {
+        .Typing => Command.insert_text("x")
+        .Backspace => Command.delete_backward()
+        .Delete => Command.delete_forward()
+    }
+    let start = state.clone()
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        state = start.clone()
+        for _ in 0..n { assert (try state.run(command, registry)).is_ok() }
+        assert state.undo_depth() == 1
+        let changed = encode(state.document())
+        assert changed != encode(doc)
+        let t = std.perf.now_ns()
+        assert (state.undo(registry) ?? .None).is_some()
+        let back = std.perf.now_ns() - t
+        assert state.document() == doc
+        let again = std.perf.now_ns()
+        assert (state.redo(registry) ?? .None).is_some()
+        let forward = std.perf.now_ns() - again
+        assert encode(state.document()) == changed
+        times.push(if redo { forward } else { back })
+    }
+    percentiles(times)
+}
+
+priv fn single_key(mut b: std.perf.Bencher, history: bool) -> u64 {
+    let doc = paragraphs(1, "a".repeat(100000))
+    let id = doc.blocks()[0].id()
+    let registry = Registry.new()
+    let command = Command.insert_text("x")
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        let state = EditorState.new(doc.clone())
+        choose(mut state, id, 50000, 50000)
+        if !history { state.set_history_limits(HistoryLimits { depth: 0, bytes: 0 }) }
+        let t = std.perf.now_ns()
+        assert (try state.run(command, registry)).is_ok()
+        times.push(std.perf.now_ns() - t)
+        assert state.document().blocks()[0].text_len() == 100001 && state.can_undo() == history
+    }
+    percentiles(times)
+}
+
+priv fn recorded(mut b: std.perf.Bencher, n: u64, isolated: bool, undo: bool) -> u64 {
+    let id = BlockId { value: "p" }
+    let doc = Document.new()
+    assert (try doc.insert_paragraph(0, id)).is_ok()
+    let registry = Registry.new()
+    let key = Command.insert_text("a")
+    let add = Transaction.new()
+    add.push(Step.insert_text(id, 0, "a"))
+    let remove = Transaction.new()
+    remove.push(Step.delete_text(id, 0, 1))
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        let state = EditorState.new(doc.clone())
+        choose(mut state, id, 0, 0)
+        state.set_history_limits(HistoryLimits { depth: 10000 })
+        let t = std.perf.now_ns()
+        if isolated {
+            for _ in 0..n / 2 {
+                assert (try state.apply(add, registry)).is_ok()
+                assert (try state.apply(remove, registry)).is_ok()
+            }
+            times.push(std.perf.now_ns() - t)
+            assert state.undo_depth() == std.num.min(n, 10000) && state.document() == doc
+        } else {
+            for _ in 0..n { assert (try state.run(key, registry)).is_ok() }
+            let elapsed = std.perf.now_ns() - t
+            assert state.undo_depth() == 1 && state.document().blocks()[0].text_len() == n
+            let back = std.perf.now_ns()
+            assert (state.undo(registry) ?? .None).is_some()
+            let restored = std.perf.now_ns() - back
+            assert state.document() == doc
+            times.push(if undo { restored } else { elapsed })
+        }
+    }
+    percentiles(times)
+}
+
+priv fn word_read(mut b: std.perf.Bencher, n: u64, count: u64, forward: bool) -> u64 {
+    let doc = marked_word(n, count)
+    let block = doc.blocks()[0]
+    let total: u64 = 0
+    while b.step() {
+        if forward { assert (block.next_word_end(0) ?? .None) == .Some(n) }
+        else { assert (block.prev_word_start(n) ?? .None) == .Some(0) }
+        total += 1
+    }
+    total
+}
+
+// Baselines below use only the API that was already present at 470192e.
+priv fn marked_word(n: u64, count: u64) -> Document {
+    let text = "a".repeat(n / count)
+    let json = r#"{"format":"bloodyrich","version":1,"blocks":[{"kind":"paragraph","id":"b","content":["#
+    for i in 0..count {
+        if i > 0 { json.push(",") }
+        json.push("{\"text\":\"$text\"")
+        if i % 2 == 1 { json.push(r#","marks":["bold"]"#) }
+        json.push("}")
+    }
+    json.push("]}]}")
+    let doc = decode(json) ?? Document.new()
+    assert doc.blocks()[0].content().len() == count
+    doc
+}
+
+pub fn bench_cluster_end(mut b: std.perf.Bencher) -> u64 {
+    let doc = marked_word(100000, 1000)
+    let block = doc.blocks()[0]
+    let total: u64 = 0
+    while b.step() {
+        assert (block.prev_cluster(100000) ?? .None) == .Some(99999)
+        total += 1
+    }
+    total
+}
+
+priv fn big_document() -> str {
+    let out = r#"{"format":"bloodyrich","version":1,"blocks":["#.clone()
+    let i: u64 = 0
+    while out.len() < MAX_DOCUMENT_BYTES - 400 {
+        if i > 0 { out.push(",") }
+        out.push(r#"{"id":"b"#)
+        std.text.push_u64(mut out, i)
+        out.push(r#"","kind":"paragraph","content":[{"text":"The quick brown fox jumps over the lazy dog, again and again and again.","marks":["bold"]},{"text":" Plain text follows the bold run and carries on for a while longer."},{"kind":"app.mention","label":"@Zoë","attrs":{"app.user":42}}]}"#)
+        i += 1
+    }
+    out.push("]}")
+    out
+}
+
+pub fn bench_decode_near_limit(mut b: std.perf.Bencher) -> u64 {
+    let input = big_document()
+    let total: u64 = 0
+    while b.step() {
+        let doc = try decode(input)
+        let .Ok(d) = move doc else { return 0 }
+        total += d.block_count()
+    }
+    total + input.len()
+}
+
+pub fn bench_note_type(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Type) }
+pub fn bench_note_backspace(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Backspace) }
+pub fn bench_note_bold(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Bold) }
+pub fn bench_note_enter(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Enter) }
+pub fn bench_note_page(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Page) }
+pub fn bench_note_clear(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Clear) }
+pub fn bench_note_undo(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Undo) }
+pub fn bench_note_burst(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Burst) }
+pub fn bench_note_words(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Words) }
+pub fn bench_note_cross(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 150, 3, .Cross) }
+
+pub fn bench_article_type(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Type) }
+pub fn bench_article_backspace(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Backspace) }
+pub fn bench_article_bold(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Bold) }
+pub fn bench_article_enter(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Enter) }
+pub fn bench_article_page(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Page) }
+pub fn bench_article_clear(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Clear) }
+pub fn bench_article_undo(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Undo) }
+pub fn bench_article_burst(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Burst) }
+pub fn bench_article_words(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Words) }
+pub fn bench_article_cross(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 2000, 30, .Cross) }
+
+pub fn bench_report_type(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Type) }
+pub fn bench_report_backspace(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Backspace) }
+pub fn bench_report_bold(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Bold) }
+pub fn bench_report_enter(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Enter) }
+pub fn bench_report_page(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Page) }
+pub fn bench_report_clear(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Clear) }
+pub fn bench_report_undo(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Undo) }
+pub fn bench_report_burst(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Burst) }
+pub fn bench_report_words(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Words) }
+pub fn bench_report_cross(mut b: std.perf.Bencher) -> u64 { realistic(mut b, 25000, 400, .Cross) }
+
+pub fn bench_new_2500(mut b: std.perf.Bencher) -> u64 { structural(mut b, 2500, .New) }
+pub fn bench_delete_2500(mut b: std.perf.Bencher) -> u64 { structural(mut b, 2500, .Delete) }
+pub fn bench_undo_2500(mut b: std.perf.Bencher) -> u64 { structural(mut b, 2500, .Undo) }
+pub fn bench_redo_2500(mut b: std.perf.Bencher) -> u64 { structural(mut b, 2500, .Redo) }
+pub fn bench_split_2500(mut b: std.perf.Bencher) -> u64 { structural(mut b, 2500, .Split) }
+pub fn bench_join_2500(mut b: std.perf.Bencher) -> u64 { structural(mut b, 2500, .Join) }
+
+pub fn bench_new_5000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 5000, .New) }
+pub fn bench_delete_5000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 5000, .Delete) }
+pub fn bench_undo_5000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 5000, .Undo) }
+pub fn bench_redo_5000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 5000, .Redo) }
+pub fn bench_split_5000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 5000, .Split) }
+pub fn bench_join_5000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 5000, .Join) }
+
+pub fn bench_new_10000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 10000, .New) }
+pub fn bench_delete_10000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 10000, .Delete) }
+pub fn bench_undo_10000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 10000, .Undo) }
+pub fn bench_redo_10000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 10000, .Redo) }
+pub fn bench_split_10000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 10000, .Split) }
+pub fn bench_join_10000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 10000, .Join) }
+pub fn bench_enter_10000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 10000, .Enter) }
+pub fn bench_backspace_10000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 10000, .Backspace) }
+
+pub fn bench_undo_typing_1000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 1000, .Typing, false, false) }
+pub fn bench_redo_typing_1000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 1000, .Typing, true, false) }
+pub fn bench_undo_backspace_1000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 1000, .Backspace, false, false) }
+pub fn bench_redo_backspace_1000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 1000, .Backspace, true, false) }
+pub fn bench_undo_delete_1000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 1000, .Delete, false, false) }
+pub fn bench_redo_delete_1000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 1000, .Delete, true, false) }
+
+pub fn bench_undo_typing_4000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 4000, .Typing, false, false) }
+pub fn bench_redo_typing_4000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 4000, .Typing, true, false) }
+pub fn bench_undo_backspace_4000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 4000, .Backspace, false, false) }
+pub fn bench_redo_backspace_4000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 4000, .Backspace, true, false) }
+pub fn bench_undo_delete_4000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 4000, .Delete, false, false) }
+pub fn bench_redo_delete_4000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 4000, .Delete, true, false) }
+
+pub fn bench_undo_typing_16000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 16000, .Typing, false, false) }
+pub fn bench_redo_typing_16000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 16000, .Typing, true, false) }
+pub fn bench_undo_backspace_16000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 16000, .Backspace, false, false) }
+pub fn bench_redo_backspace_16000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 16000, .Backspace, true, false) }
+pub fn bench_undo_delete_16000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 16000, .Delete, false, false) }
+pub fn bench_redo_delete_16000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 16000, .Delete, true, false) }
+
+pub fn bench_cut_25000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 25000, .Cut) }
+pub fn bench_merge_25000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 25000, .Merge) }
+pub fn bench_word_next_1_25000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 25000, 1, true) }
+pub fn bench_word_prev_1_25000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 25000, 1, false) }
+pub fn bench_word_next_1000_25000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 25000, 1000, true) }
+pub fn bench_word_prev_1000_25000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 25000, 1000, false) }
+pub fn bench_type_long_25000(mut b: std.perf.Bencher) -> u64 { recorded(mut b, 25000, false, false) }
+pub fn bench_undo_long_25000(mut b: std.perf.Bencher) -> u64 { recorded(mut b, 25000, false, true) }
+pub fn bench_evict_5000(mut b: std.perf.Bencher) -> u64 { recorded(mut b, 5000, true, false) }
+
+pub fn bench_cut_50000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 50000, .Cut) }
+pub fn bench_merge_50000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 50000, .Merge) }
+pub fn bench_word_next_1_50000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 50000, 1, true) }
+pub fn bench_word_prev_1_50000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 50000, 1, false) }
+pub fn bench_word_next_1000_50000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 50000, 1000, true) }
+pub fn bench_word_prev_1000_50000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 50000, 1000, false) }
+pub fn bench_type_long_50000(mut b: std.perf.Bencher) -> u64 { recorded(mut b, 50000, false, false) }
+pub fn bench_undo_long_50000(mut b: std.perf.Bencher) -> u64 { recorded(mut b, 50000, false, true) }
+pub fn bench_evict_10000(mut b: std.perf.Bencher) -> u64 { recorded(mut b, 10000, true, false) }
+
+pub fn bench_cut_100000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 100000, .Cut) }
+pub fn bench_merge_100000(mut b: std.perf.Bencher) -> u64 { structural(mut b, 100000, .Merge) }
+pub fn bench_word_next_1_100000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 100000, 1, true) }
+pub fn bench_word_prev_1_100000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 100000, 1, false) }
+pub fn bench_word_next_1000_100000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 100000, 1000, true) }
+pub fn bench_word_prev_1000_100000(mut b: std.perf.Bencher) -> u64 { word_read(mut b, 100000, 1000, false) }
+pub fn bench_type_long_100000(mut b: std.perf.Bencher) -> u64 { recorded(mut b, 100000, false, false) }
+pub fn bench_undo_long_100000(mut b: std.perf.Bencher) -> u64 { recorded(mut b, 100000, false, true) }
+pub fn bench_evict_20000(mut b: std.perf.Bencher) -> u64 { recorded(mut b, 20000, true, false) }
+
+pub fn bench_history_on(mut b: std.perf.Bencher) -> u64 { single_key(mut b, true) }
+pub fn bench_history_off(mut b: std.perf.Bencher) -> u64 { single_key(mut b, false) }
+
+pub fn bench_emoji_backspace_1000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 1000, .Backspace, false, true) }
+pub fn bench_emoji_backspace_2000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 2000, .Backspace, false, true) }
+pub fn bench_emoji_backspace_4000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 4000, .Backspace, false, true) }
+pub fn bench_emoji_delete_1000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 1000, .Delete, false, true) }
+pub fn bench_emoji_delete_2000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 2000, .Delete, false, true) }
+pub fn bench_emoji_delete_4000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 4000, .Delete, false, true) }

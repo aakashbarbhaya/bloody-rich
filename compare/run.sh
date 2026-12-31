@@ -1,20 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 case "${1:-}" in
-  size|model|all) ;;
-  *) echo 'Usage: compare/run.sh size|model|all' >&2; exit 2 ;;
+  size|model|all|engine) ;;
+  *) echo 'Usage: compare/run.sh size|model|all|engine' >&2; exit 2 ;;
 esac
 
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
-export PLAYGROUND="$root/dist/playground"
-for file in bloodyrichtext.wasm bridge.mjs status.mjs; do
-  if [[ ! -s "$PLAYGROUND/$file" ]]; then
-    echo "Missing dist/playground/$file. Run playground/build.sh first." >&2
-    exit 1
-  fi
-done
-
 home=${BLOODYRICHTEXT_COMPARE_HOME:-${TMPDIR:-/tmp}/bloodyrichtext-compare}
 mkdir -p "$home"
 cd "$home"
@@ -23,6 +15,29 @@ case "$(pwd -P)/" in
 esac
 
 src="$root/compare"
+if [[ "$1" == engine ]]; then
+  run=$(mktemp -d ./engine.XXXXXXXX)
+  trap 'rm -rf "$run"' EXIT
+  cp -R "$root/core" "$run/"
+  cp "$src/engine/bench.blood" "$run/core/"
+  sed 's/members: .*/members: ["core"]/' "$root/workspace.blood" > "$run/workspace.blood"
+  if ! (cd "$run" && blood --json bench --samples 21 --min-ms 1 --warmup-ms 5) > "$run/results.json"; then
+    cat "$run/results.json" >&2
+    exit 1
+  fi
+  node "$src/engine/table.mjs" "$run/results.json"
+  mv "$run/results.json" engine.json
+  exit 0
+fi
+
+export PLAYGROUND="$root/dist/playground"
+for file in bloodyrichtext.wasm bridge.mjs status.mjs; do
+  if [[ ! -s "$PLAYGROUND/$file" ]]; then
+    echo "Missing dist/playground/$file. Run playground/build.sh first." >&2
+    exit 1
+  fi
+done
+
 cp "$src/package.json" .
 export npm_config_user_agent=npm npm_config_userconfig=/dev/null
 options=(--ignore-scripts --include=dev --no-audit --no-fund --no-update-notifier)
