@@ -20,7 +20,7 @@ Plain text visits each block before its children and joins contributions with LF
 
 The caller supplies each block's stable `BlockId` (ADR-011). The host owns document identity and revisions. The document's private [index](../core/model/index.blood) stores one location per block in ascending byte order of ID (ADR-047). A location holds a top-level index and a path of child indexes, all 32-bit. Binary search compares IDs through the tree without copying or hashing them. With depth bounded at 32 and IDs at 64 bytes, lookup takes O(log n) time for n blocks. `block`, `block_path` and `contains_id` include descendants. `block_index` returns an edit index only for a top-level block.
 
-Insertion finds the ID slot before any write. Inserting before an existing block increments affected top-level indexes in one pass. Even an append can shift entries when inserting the new location in ID order. Removal compacts the index in one pass, discarding the entire subtree and decrementing later top-level indexes. Edits within a block leave its location unchanged.
+All insertions and removals of top-level blocks go through one splice, whether one block changes or thousands. It takes the removed indexes and the places of the added blocks, both ascending. One pass computes the new top-level index of each block from the first change on. A second updates the locations and drops those of removed subtrees. The surviving blocks close up, then move apart from the back to admit the added ones. Once the tree is complete, the new locations are sorted by ID and merged into the index the same way. Even an append can shift entries when its ID sorts before others. Edits within a block leave its location unchanged.
 
 The [codec](../core/codec/) owns the [version 1 format](format.md) independently of the model (ADR-003). Runs carry their own marks and store no offsets (ADR-008). It accepts JSON presentation differences but requires a single schema representation. Empty optional members must be absent. Mark names follow ascending byte order (ADR-009). The reader keeps unrecognized kinds, marks and attributes as inert data (ADR-025). It refuses unknown object members with a typed error and byte offset.
 
@@ -78,13 +78,13 @@ Attribute setters take validated values. Pass `.None` to clear an override or re
 
 Applications can also address [steps](../core/edit/step.blood) by block ID and group them in an atomic [transaction](editing.md#steps-and-transactions) (ADR-052, ADR-053). Both entry points use the same model functions for changing one block and the running canonical length. Range steps also retain the original slice for undo. Restoring a slice joins matching neighbours and measures the result with the decoder's block size function.
 
-The [working copy](../core/edit/draft.blood) borrows the document throughout the dry run. On the first write to a block it clones that top-level block. A B-tree map records working slots, nested IDs of restored subtrees and removed IDs. Other IDs resolve through the original index. Document attributes are copied on first change. A log records insertions and removals in order. Following one block's next sibling through the log supplies the anchor needed to undo a removal. Each step checks the running byte count, accounting for commas using the current top-level count.
+The [working copy](../core/edit/draft.blood) borrows the document throughout the dry run. On the first write to a block it clones that top-level block. A B-tree map records working slots, nested IDs of restored subtrees and removed IDs. Other IDs resolve through the original index. Document attributes are copied on first change. The current top-level order is a linked list laid over the document's own. An ordered map holds the neighbours only of places next to a change, keyed by number instead of ID. Other blocks keep their original neighbours. Inserting, removing and finding the next sibling, which anchors the undo of a removal, each take a few lookups in that map. Each step checks the running byte count, accounting for commas using the current top-level count.
 
 [Registered edits](../core/edit/registered.blood) use the same attribute validation as the registry, scoped to the owner being created or updated. They check a block kind before the rules for every block. An unrelated violation on load cannot veto an edit. A registered top-level block accepts attribute edits but remains atomic. Inverses bypass registry checks and retain all structural checks.
 
 A registered mark edit clips the selected slice, removes the named mark and joins equal neighbours before copying replacement attributes onto the remaining runs. This bounds copies of a large mark by the document limit. Nodes retain their own marks. Replacing the slice joins matching outside runs and measures the result. Node insertion uses the same slice operation. Node setters update the node, block and document sizes together.
 
-After the final selection passes, commit swaps surviving working blocks into their original slots, moves any changed document attributes, replays structural changes through the model's index helpers and sets the final length. Restoring children adds their paths and sorts the index once. Commit has no remaining validation. A refusal or a call to `Transaction.check` simply discards the working copy.
+After the final selection passes, commit swaps edited blocks into their original slots, moves any changed document attributes and sets the final length. If the order changed, it reads the inserted blocks off the list in final order and calls the model's splice once. Blocks inserted and removed again never reach the document. Commit has no remaining validation. A refusal or a call to `Transaction.check` simply discards the working copy.
 
 [Editor state](../core/edit/state.blood) applies the supplied selection or maps both ends through the forward changes (ADR-054). A state inverse remembers whether to restore an absent selection. [Commands](../core/command/) share one builder and use the same cluster range as mark coverage. Both core and extension coverage use that range, skipping inline nodes. Block insertion also accepts an atomic selection and preserves both ends. Once a command builds its transaction, matching hooks inspect the original state and command in ascending name order. The first veto stops preparation or execution before any step runs. Availability calls preparation, which ends in the dry run. Running applies the built transaction once (ADR-055, ADR-056).
 
@@ -96,7 +96,7 @@ An edit validates its arguments and compares the old and new contributions to th
 
 | Operation | Work including size accounting |
 | --- | --- |
-| Insert a paragraph or remove a subtree | O(log n) to check for a duplicate on insertion. O(n) worst case for index updates and vector shifts across n blocks. Size accounting is O(1) even on removal. |
+| Insert a paragraph or remove a subtree | O(log n) to check for a duplicate on insertion. O(n) worst case for index updates and moves across n blocks. Size accounting is O(1) even on removal. |
 | Insert text | Locate the offset in O(r) for r elements in the target block. Measure only the inserted bytes, then append or copy the affected run. Worst case O(r + inserted bytes + run bytes), independent of other blocks. |
 | Add or remove a mark | O(r + bytes compared in mark sets) to count the resulting boundaries without measuring text. Commit adds the cost of copying split and joined fragments. |
 | Delete text | Same boundary and commit work, plus a scan of deleted bytes for escaping. Deletion cannot increase the size. |
@@ -104,8 +104,8 @@ An edit validates its arguments and compares the old and new contributions to th
 | Set or clear an extension | O(log k) comparisons for k entries and O(k) worst-case shifts. The cached value lengths make the size check O(1). |
 | Set or clear a registered mark | A constant number of passes over the block, plus mark comparisons, copied values and size measurement. |
 | Insert a registered leaf or node | Sort k supplied attributes in O(k log k), validate the owner, then update the block index for a leaf or rebuild the target paragraph for a node. |
-| Check a transaction | Sum of individual edits plus cloning each touched block once, changed document attributes once and the slices, values or subtrees saved for undo. For k tracked IDs, each lookup costs O(log(k + 1)) plus O(log n) on a miss. Removal also scans prior structural changes for the successor. |
-| Apply a transaction | Check costs plus one swap per surviving edited block and normal index work per structural change. Restoring a subtree with children sorts n locations in O(n log n). |
+| Check a transaction | Sum of individual edits plus cloning each touched block once, changed document attributes once and the slices, values or subtrees saved for undo. For k tracked IDs, each lookup costs O(log(k + 1)) plus O(log n) on a miss. An insertion or removal also makes a constant number of O(log(k + 1)) lookups for its neighbours. |
+| Apply a transaction | Check costs plus one swap per edited original block. If the order changed, one splice of O(n + k log(n + k)) for n blocks and k added or removed ones, descendants included. |
 | Map a position | O(number of map entries + IDs in removed subtrees) worst case. No document walk. |
 | Prepare or run a command | Selection reads and command construction, a scan of the hooks and the cost of matching callbacks, then check or apply respectively. Mark coverage visits inline elements through the selected range. |
 
@@ -115,5 +115,15 @@ On macOS arm64, a release probe inserted one ASCII character at the midpoint. Th
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 100,000 ASCII characters | 4.75 µs | 6.25 µs | 10.13 µs | 6.88 µs | 10.21 µs |
 | 100,000 inline nodes | 0.65 ms | 3.21 ms | 3.33 ms | 3.65 ms | 3.94 ms |
+
+Transactions with many structural steps grow about linearly. The medians below come from the same machine in release mode and include cloning the starting document (0.33 ms at 10,000 paragraphs).
+
+| One transaction | 2,500 blocks | 5,000 blocks | 10,000 blocks |
+| --- | ---: | ---: | ---: |
+| Remove every block, first to last | 1.2 ms | 2.4 ms | 4.9 ms |
+| Apply the inverse of that | 1.4 ms | 3.0 ms | 6.7 ms |
+| Insert registered leaves into an empty document | 1.4 ms | 3.0 ms | 6.5 ms |
+
+A single insertion or removal in the middle of 10,000 blocks takes about 0.19 or 0.17 ms, mostly moving blocks.
 
 Discarding owned data also costs the time to release its allocations. The [invariant tests](../core/invariants_tests.blood) compare stored counts with actual writer output at every level and independently enforce the document limit.

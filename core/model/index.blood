@@ -22,53 +22,125 @@ priv fn block_at(doc: Document, loc: Location) -> view Block from { doc } {
     descend(doc.blocks[loc.top.to_u64()], loc.rest, 0)
 }
 
-// Find the insertion slot while the tree and the index still agree.
-priv fn find_location(doc: Document, id: BlockId) -> (u64, Option<view Location>) from { doc } {
-    let slot = doc.index.view_of().partition_point { loc => block_at(doc, loc).id < id }
+// Every location must point into the tree when this is called.
+priv fn location_slot(doc: Document, id: BlockId) -> u64 {
+    doc.index.view_of().partition_point { loc => block_at(doc, loc).id < id }
+}
+
+priv fn find_location(doc: Document, id: BlockId) -> Option<view Location> from { doc } {
+    let slot = location_slot(doc, id)
     if slot < doc.index.len() && block_at(doc, doc.index[slot]).id == id {
-        return (slot, .Some(doc.index[slot]))
+        return .Some(doc.index[slot])
     }
-    (slot, .None)
+    .None
 }
 
-// Both indexes have been checked and the new block fits.
-priv fn insert_indexed_block(mut doc: Document, index: u64, slot: u64, move block: Block) {
-    if index < doc.blocks.len() {
-        for loc in mut doc.index {
-            if loc.top >= index { loc.top += 1 }
+// Replace top-level blocks in one pass over the blocks and one over the index.
+// Both lists count blocks before the change and ascend. The caller has checked
+// them, along with the IDs and the size. Added blocks come in final order, each
+// going before the old block at its place, or at the end when none is there.
+priv fn splice_blocks(mut doc: Document, removed: [u64], places: [u64], move added: Vec<Block>) {
+    let first = doc.blocks.len()
+    if !removed.is_empty() { first = removed[0] }
+    if !places.is_empty() { first = std.num.min(first, places[0]) }
+    if first < doc.blocks.len() { shift_locations(mut doc.index, removed, places, first, doc.blocks.len()) }
+    drop_blocks(mut doc.blocks, removed)
+
+    let at: Vec<u64> = []
+    let fresh: Vec<Location> = []
+    for i in 0..places.len() {
+        let place = places[i] - count_below(removed, places[i])
+        let loc = top_location(place + i)
+        index_children(mut fresh, added[i], loc)
+        fresh.push(move loc)
+        at.push(place)
+    }
+    let blank = empty_paragraph(BlockId { value: "" })
+    merge_at(mut doc.blocks, at, mut added, blank)
+
+    // Every location now points into the finished blocks, so IDs compare again.
+    sort_locations(mut fresh, doc.blocks)
+    let slots = [location_slot(doc, block_at(doc, loc).id) for loc in fresh]
+    merge_at(mut doc.index, slots, mut fresh, top_location(0))
+}
+
+priv fn count_below(sorted: [u64], limit: u64) -> u64 {
+    sorted.partition_point { i => i < limit }
+}
+
+// Keep survivors in ID order and drop the subtree of every removed block. The
+// new top-level index of each block from first on is worked out once.
+priv fn shift_locations(mut locations: Vec<Location>, removed: [u64], places: [u64], first: u64, count: u64) {
+    let tops = Vec.with_capacity<u32>(count - first)
+    let gone: u64 = 0
+    let added: u64 = 0
+    let old = first
+    while old < count {
+        while added < places.len() && places[added] == old { added += 1 }
+        if gone < removed.len() && removed[gone] == old {
+            tops.push(DROPPED)
+            gone += 1
+            old += 1
+            continue
         }
+        // Nothing changes before the next listed block, so fill the whole run.
+        let end = if added < places.len() { places[added] } else { count }
+        if gone < removed.len() { end = std.num.min(end, removed[gone]) }
+        for top in (old - gone + added).to_u32()..(end - gone + added).to_u32() { tops.push(top) }
+        old = end
     }
-    let inserted = try doc.blocks.insert(index, move block)
-    assert inserted.is_ok()
-    let indexed = try doc.index.insert(slot, top_location(index))
-    assert indexed.is_ok()
-    if !doc.blocks[index].children.is_empty() {
-        index_children(mut doc.index, doc.blocks[index], top_location(index))
-        sort_locations(mut doc.index, doc.blocks)
-    }
-}
-
-// Compact survivors in ID order, dropping the entire subtree in one pass.
-priv fn remove_locations(mut locations: Vec<Location>, index: u64) {
+    let start = first.to_u32()
+    let all = locations.view_of_mut()
     let kept: u64 = 0
-    for i in 0..locations.len() {
-        let top = locations[i].top
-        if top == index { continue }
-        if top > index { locations[i].top -= 1 }
-        if kept != i { locations.swap(kept, i) }
+    for i in 0..all.len() {
+        let top = all[i].top
+        if top >= start {
+            let next = tops[(top - start).to_u64()]
+            if next == DROPPED { continue }
+            all[i].top = next
+        }
+        if kept != i { all.swap(kept, i) }
         kept += 1
     }
     locations.truncate(kept)
 }
 
-priv fn remove_indexed_block(mut doc: Document, index: u64) {
-    remove_locations(mut doc.index, index)
-    let removed = try doc.blocks.remove(index)
-    assert removed.is_ok()
+// No block can have this index. See top_location.
+priv const DROPPED: u32 = std.u32.MAX
+
+priv fn drop_blocks(mut blocks: Vec<Block>, removed: [u64]) {
+    if removed.is_empty() { return }
+    let items = blocks.view_of_mut()
+    let kept = removed[0]
+    for i in 0..removed.len() {
+        let end = if i + 1 < removed.len() { removed[i + 1] } else { items.len() }
+        for old in removed[i] + 1..end {
+            items.swap(kept, old)
+            kept += 1
+        }
+    }
+    blocks.truncate(kept)
+}
+
+// Put added[i] before the old item at places[i]. Work from the back, so every
+// old item moves at most once and those before the first place stay put.
+priv fn merge_at<T: std.Clone + std.Storable>(mut items: Vec<T>, places: [u64], mut added: Vec<T>, blank: T) {
+    let from = items.len()
+    for _ in places { items.push(blank.clone()) }
+    let all = items.view_of_mut()
+    let i = places.len()
+    while i > 0 {
+        let place = places[i - 1]
+        while from > place {
+            from -= 1
+            all.swap(from, from + i)
+        }
+        i -= 1
+        std.mem.swap(mut all[place + i], mut added[i])
+    }
 }
 
 // Restoring an inert subtree also restores the locations of all its children.
-// Sort once instead of shifting the index for every descendant.
 priv fn index_children(mut index: Vec<Location>, parent: Block, loc: Location) {
     for i in 0..parent.children.len() {
         let child = loc.clone()

@@ -44,6 +44,16 @@ priv fn arbitrary_step(mut t: std.Tape, doc: Document) -> Step fails { InvalidBl
     }
 }
 
+// Reuse freed IDs and IDs still present in the document's nested blocks.
+priv fn structural_step(mut t: std.Tape, doc: Document, turn: u64) -> Step fails { InvalidBlockId } {
+    let count = doc.block_count()
+    if count > 0 && t.bool() { return Step.remove_block(doc.blocks[t.pick(count)].id) }
+    let id = BlockId.from_str(["child", "bad", "p", "q"][t.pick(4)])?
+    if t.bool() || doc.contains_id(id) { id = BlockId.from_str("s$turn")? }
+    let i = t.pick(count + 1)
+    Step.insert_paragraph(id, if i < count { .Some(doc.blocks[i].id.clone()) } else { .None })
+}
+
 priv fn assert_mapped(doc: Document, mapping: Mapping, pos: Position) needs { std.r#test.Asserts } {
     for bias in [Bias.Before, Bias.After] {
         if mapping.map(pos, bias) is .Some(mapped) { assert (try doc.check_position(mapped)).is_ok() }
@@ -144,13 +154,20 @@ test "random transactions agree with sequential edits check inverse redo and all
     assert_valid(other)
     assert (try registry.validate(other)).err() == (try registry.validate(doc)).err()
     let expected: Option<TransactionError> = .None
-    let count = 1 + t.pick(6)
+    // One run in three changes the order many times. Text and attribute steps
+    // between them put edited blocks on both sides of a change.
+    let burst = t.pick(3) == 0
+    let count = if burst { 16 + t.pick(25) } else { 1 + t.pick(6) }
+    let undo: Vec<StepData> = []
     for i in 0..count {
-        let edit = match t.pick(6) {
+        let edit = if burst {
+            if t.pick(5) == 0 { as_step(sequential, draw_trial(mut t, sequential, i)?) }
+            else { structural_step(mut t, sequential, i)? }
+        } else { match t.pick(6) {
             0 => arbitrary_step(mut t, sequential)?
             1 | 2 => draw_registered_step(mut t, sequential, registry, i)?
             _ => as_step(sequential, draw_trial(mut t, sequential, i)?)
-        }
+        } }
         if expected.is_none() {
             let one = single_step(edit.clone())
             let check = try one.check(sequential, registry)
@@ -160,6 +177,7 @@ test "random transactions agree with sequential edits check inverse redo and all
             assert_valid(sequential)
             if was_valid { registry.validate(sequential)? }
             if result is .Err(.Step(0, cause)) { expected = .Some(.Step(i, cause)) }
+            if result is .Ok(done) { undo.push(done.inverse.steps[0].data.clone()) }
         }
         tx.push(move edit)
     }
@@ -174,6 +192,9 @@ test "random transactions agree with sequential edits check inverse redo and all
         return
     }
     assert doc == sequential
+    // Each saved anchor is the one a transaction of that step alone finds.
+    assert applied.inverse.len() == undo.len()
+    for i in 0..undo.len() { assert applied.inverse.steps[i].data == undo[undo.len() - 1 - i] }
     if valid { registry.validate(doc)? }
     for block in before.blocks() {
         if block.kind().is_recognized() {

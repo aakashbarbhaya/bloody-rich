@@ -1,40 +1,61 @@
 namespace bloodyrichtext
 
 // The overlay shadows the document index. Slots stay stable even after a
-// removal, so replay can insert and then remove an intermediate block.
+// removal, so an ID can be inserted, removed and inserted again.
+//
+// Top-level order is a circular list of places. Place 0 is the document's edge,
+// 1..=n its original blocks and n + 1 + slot an inserted block. An original with
+// no entry in links still has its original neighbours. Every inserted block in
+// the list has an entry, and a removed block has none.
 priv struct WorkingCopy {
     total: u64
     count: u64
     blocks: Vec<Block> = []
     locations: std.BTreeMap<BlockId, Source>
     originals: Vec<(u64, u64)> = []
-    changes: Vec<Structure> = []
+    links: std.BTreeMap<u64, Link>
+    removed: Vec<u64> = []
     root: Option<RootAttributes> = .None
 }
+
+@derive(Copy)
+priv struct Link { prev: u64, next: u64 }
 
 priv struct RootAttributes {
     lang: Option<Language>
     attrs: Attributes
 }
 
+// A working block keeps its slot in the copy and its place in the order.
 @derive(Copy, Eq)
-priv enum Source { Original(u64), Working(u64), Nested, Absent }
-
-priv enum Structure {
-    Insert(u64, Option<BlockId>)
-    Remove(BlockId, Option<BlockId>)
-}
+priv enum Source { Original(u64), Working(u64, u64), Nested, Absent }
 
 priv fn source_of(draft: WorkingCopy, doc: Document, id: BlockId) -> Source {
     if draft.locations.get_cloned(id) is .Some(source) { return source }
-    let .Some(loc) = find_location(doc, id).1 else { return .Absent }
+    let .Some(loc) = find_location(doc, id) else { return .Absent }
     if loc.rest.is_empty() { .Original(loc.top.to_u64()) } else { .Nested }
 }
 
-priv fn top_block(draft: WorkingCopy, doc: Document, id: BlockId) -> view Block from { draft, doc } fails { StepError } {
+priv fn link_at(draft: WorkingCopy, doc: Document, place: u64) -> Link {
+    if draft.links.get_cloned(place) is .Some(link) { return link }
+    let n = doc.block_count()
+    Link { prev: (place + n) % (n + 1), next: (place + 1) % (n + 1) }
+}
+
+priv fn join_places(mut draft: WorkingCopy, doc: Document, left: u64, right: u64) {
+    let before = link_at(draft, doc, left)
+    draft.links.insert(left, Link { prev: before.prev, next: right })
+    // Read again, since both sides can be the edge of an empty document.
+    let after = link_at(draft, doc, right)
+    draft.links.insert(right, Link { prev: left, next: after.next })
+}
+
+// The place to insert before. No anchor means the document's edge.
+priv fn anchor_place(draft: WorkingCopy, doc: Document, before: Option<BlockId>) -> u64 fails { StepError } {
+    let .Some(id) = before else { return 0 }
     match source_of(draft, doc, id) {
-        .Original(i) => doc.blocks[i]
-        .Working(i) => draft.blocks[i]
+        .Original(i) => i + 1
+        .Working(_, place) => place
         .Nested => fail .UnrecognizedBlock
         .Absent => fail .UnknownBlock
     }
@@ -53,7 +74,7 @@ priv fn working_slot(mut draft: WorkingCopy, doc: Document, id: BlockId,
     match source_of(draft, doc, id) {
         .Absent => fail .UnknownBlock
         .Nested => fail .UnrecognizedBlock
-        .Working(slot) => {
+        .Working(slot, _) => {
             check_target(draft.blocks[slot], attribute, registry, inverse)?
             slot
         }
@@ -62,32 +83,10 @@ priv fn working_slot(mut draft: WorkingCopy, doc: Document, id: BlockId,
             let slot = draft.blocks.len()
             draft.blocks.push(doc.blocks[i].clone())
             draft.originals.push((slot, i))
-            draft.locations.insert(id.clone(), .Working(slot))
+            draft.locations.insert(id.clone(), .Working(slot, i + 1))
             slot
         }
     }
-}
-
-// Follow just this block's successor through the structural changes. No
-// order vector or ID copies for all the untouched blocks are needed.
-priv fn next_sibling(draft: WorkingCopy, doc: Document, id: BlockId) -> Option<BlockId> {
-    let next: Option<BlockId> = .None
-    if doc.block_index(id) is .Some(i) && i + 1 < doc.block_count() {
-        next = .Some(doc.blocks[i + 1].id.clone())
-    }
-    for change in draft.changes {
-        match change {
-            .Insert(slot, before) => {
-                let added = draft.blocks[slot].id
-                if added == id { next = before.clone() }
-                else if before == next { next = .Some(added.clone()) }
-            }
-            .Remove(gone, successor) => {
-                if next is .Some(n) && n == gone { next = successor.clone() }
-            }
-        }
-    }
-    next
 }
 
 priv fn collect_ids(block: Block, mut ids: Vec<BlockId>) {
@@ -96,7 +95,7 @@ priv fn collect_ids(block: Block, mut ids: Vec<BlockId>) {
 }
 
 priv fn stage_insert(mut draft: WorkingCopy, doc: Document, move block: Block,
-    before: Option<BlockId>, limit: u64) -> StepData fails { StepError } {
+    before: u64, limit: u64) -> StepData fails { StepError } {
     let ids: Vec<BlockId> = []
     collect_ids(block, mut ids)
     for id in ids {
@@ -105,27 +104,41 @@ priv fn stage_insert(mut draft: WorkingCopy, doc: Document, move block: Block,
     let comma: u64 = if draft.count == 0 { 0 } else { 1 }
     resize(mut draft.total, 0, block.encoded_len + comma, limit) catch { e => fail step_error(e) }
     let slot = draft.blocks.len()
+    let place = doc.block_count() + 1 + slot
     let inverse = StepData.Remove(block.id.clone())
     for id in move ids {
-        let source: Source = if id == block.id { .Working(slot) } else { .Nested }
+        let source: Source = if id == block.id { .Working(slot, place) } else { .Nested }
         draft.locations.insert(move id, source)
     }
     draft.count += 1
     draft.blocks.push(move block)
-    draft.changes.push(.Insert(slot, before.clone()))
+    let prev = link_at(draft, doc, before).prev
+    join_places(mut draft, doc, prev, place)
+    join_places(mut draft, doc, place, before)
     inverse
 }
 
 priv fn stage_remove(mut draft: WorkingCopy, doc: Document, id: BlockId, mut mapping: Mapping) -> StepData fails { StepError } {
-    let block = top_block(draft, doc, id)?.to_owned()
-    let next = next_sibling(draft, doc, id)
+    let (block, place) = match source_of(draft, doc, id) {
+        .Original(i) => (doc.blocks[i].clone(), i + 1)
+        .Working(slot, at) => (draft.blocks[slot].clone(), at)
+        .Nested => fail .UnrecognizedBlock
+        .Absent => fail .UnknownBlock
+    }
+    let n = doc.block_count()
+    let link = link_at(draft, doc, place)
+    let next: Option<BlockId> = if link.next == 0 { .None }
+        else if link.next <= n { .Some(doc.blocks[link.next - 1].id.clone()) }
+        else { .Some(draft.blocks[link.next - n - 1].id.clone()) }
+    join_places(mut draft, doc, link.prev, link.next)
+    let _ = draft.links.remove(place)
+    if place <= n { draft.removed.push(place - 1) }
     let ids: Vec<BlockId> = []
     collect_ids(block, mut ids)
     for removed in ids { draft.locations.insert(removed.clone(), .Absent) }
     draft.count -= 1
     draft.total -= block.encoded_len
     if draft.count > 0 { draft.total -= 1 }
-    draft.changes.push(.Remove(id.clone(), next.clone()))
     mapping.entries.push(.Remove(move ids))
     .RestoreBlock(move block, move next)
 }
@@ -150,20 +163,20 @@ priv fn apply_step(mut draft: WorkingCopy, doc: Document, edit: Step, registry: 
             .Edit(id.clone(), move old)
         }
         .Paragraph(id, before) => {
-            if before is .Some(anchor) { let _ = top_block(draft, doc, anchor)? }
+            let at = anchor_place(draft, doc, before)?
             let block = empty_paragraph(id)
             check_attributes(registry.block_attributes(), block.attrs)?
-            stage_insert(mut draft, doc, move block, before, limit)?
+            stage_insert(mut draft, doc, move block, at, limit)?
         }
         .Leaf(id, kind, label, attributes, before) => {
-            if before is .Some(anchor) { let _ = top_block(draft, doc, anchor)? }
+            let at = anchor_place(draft, doc, before)?
             let block = registered_leaf(registry, id, kind, label, attributes)?
             check_attributes(registry.block_attributes(), block.attrs)?
-            stage_insert(mut draft, doc, move block, before, limit)?
+            stage_insert(mut draft, doc, move block, at, limit)?
         }
         .RestoreBlock(block, before) => {
-            if before is .Some(anchor) { let _ = top_block(draft, doc, anchor)? }
-            stage_insert(mut draft, doc, block.clone(), before, limit)?
+            let at = anchor_place(draft, doc, before)?
+            stage_insert(mut draft, doc, block.clone(), at, limit)?
         }
         .Remove(id) => stage_remove(mut draft, doc, id, mut mapping)?
         .Language(lang) => {
@@ -195,45 +208,41 @@ priv fn take_root(mut draft: WorkingCopy, doc: Document) -> RootAttributes {
 priv fn check_draft_position(draft: WorkingCopy, doc: Document, position: Position) fails { PositionError } {
     match source_of(draft, doc, position.block) {
         .Original(_) => doc.check_position(position)?
-        .Working(i) => check_place(draft.blocks[i], [], position.at)?
+        .Working(i, _) => check_place(draft.blocks[i], [], position.at)?
         .Nested => fail .InertAncestor
         .Absent => fail .UnknownBlock
     }
 }
 
-// No fallible edit remains. The index is exact between successive changes.
+// No fallible edit remains.
 priv fn commit_draft(mut doc: Document, move draft: WorkingCopy) {
-    for (slot, index) in draft.originals {
-        if draft.locations.get_cloned(doc.blocks[index].id) == .Some(.Working(slot)) {
-            std.mem.swap(mut doc.blocks[index], mut draft.blocks[slot])
-        }
-    }
-    if move draft.root is .Some(root) {
+    // An original removed after its edit is dropped below by index, whatever it holds.
+    for (slot, index) in draft.originals { std.mem.swap(mut doc.blocks[index], mut draft.blocks[slot]) }
+    if std.mem.take(mut draft.root) is .Some(root) {
         doc.lang = move root.lang
         doc.attrs = move root.attrs
     }
-    for change in draft.changes {
-        match change {
-            .Insert(slot, before) => {
-                let index = doc.block_count()
-                if before is .Some(id) {
-                    let anchor = doc.block_index(id)
-                    assert anchor.is_some()
-                    index = anchor ?? index
-                }
-                let (at, found) = find_location(doc, draft.blocks[slot].id)
-                assert found.is_none()
-                let empty = empty_paragraph(draft.blocks[slot].id)
-                let block = std.mem.replace(mut draft.blocks[slot], move empty)
-                insert_indexed_block(mut doc, index, at, move block)
-            }
-            .Remove(id, _) => {
-                let index = doc.block_index(id)
-                assert index.is_some()
-                remove_indexed_block(mut doc, index ?? 0)
-            }
-        }
-    }
+    if !draft.links.is_empty() { commit_order(mut doc, mut draft) }
     assert doc.block_count() == draft.count
     doc.encoded_len = draft.total
+}
+
+// Hand the model the removed blocks and the inserted ones in final order. A run
+// of inserted blocks after place p goes before the original block with index p.
+priv fn commit_order(mut doc: Document, mut draft: WorkingCopy) {
+    let n = doc.block_count()
+    let places: Vec<u64> = []
+    let added: Vec<Block> = []
+    for (place, link) in draft.links.entries_cloned() {
+        if place > n { break }
+        let next = link.next
+        while next > n {
+            let blank = empty_paragraph(BlockId { value: "" })
+            added.push(std.mem.replace(mut draft.blocks[next - n - 1], move blank))
+            places.push(place)
+            next = link_at(draft, doc, next).next
+        }
+    }
+    draft.removed.sort_u64()
+    splice_blocks(mut doc, draft.removed, places, move added)
 }

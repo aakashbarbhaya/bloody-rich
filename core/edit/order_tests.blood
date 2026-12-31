@@ -1,0 +1,141 @@
+namespace bloodyrichtext
+
+// Single-letter paragraphs keep the expected orders and anchors literal.
+priv fn letters(ids: str) -> str {
+    let blocks: Vec<str> = []
+    for c in ids.chars() {
+        let id = ""
+        id.push_scalar(c)
+        blocks.push(r#"{"id":"X","kind":"paragraph"}"#.replace("X", id))
+    }
+    with_blocks(std.text.join(blocks, ","))
+}
+
+// "-b" removes b, "+x<b" inserts x before b and "+x" appends it.
+priv fn order_script(script: str) -> Transaction fails { InvalidBlockId } {
+    let tx = Transaction.new()
+    for word in script.split(" ") {
+        let id = BlockId.from_str(word[1..2].clone())?
+        if word.starts_with("-") { tx.push(Step.remove_block(id)) }
+        else if word.len() == 2 { tx.push(Step.insert_paragraph(id, .None)) }
+        else { tx.push(Step.insert_paragraph(id, .Some(BlockId.from_str(word[3..4].clone())?))) }
+    }
+    tx
+}
+
+priv fn inverse_script(tx: Transaction) -> str {
+    let words: Vec<str> = []
+    for step in tx.steps {
+        match step.data {
+            .Remove(id) => words.push("-${id.value}")
+            .RestoreBlock(block, .Some(before)) => words.push("+${block.id.value}<${before.value}")
+            .RestoreBlock(block, .None) => words.push("+${block.id.value}")
+            _ => words.push("?")
+        }
+    }
+    std.text.join(words, " ")
+}
+
+test "structural order follows literal neighbours and undo anchors" {
+    let cases: Vec<(str, str, str, str)> = [
+        // Remove a block, then insert before its former successor.
+        ("abcd", "-b +x<c", "axcd", "-x +b<c"),
+        // Insert before a block, remove it, then insert before its successor.
+        ("abcd", "+x<b -b +y<c", "axycd", "-y +b<c -x"),
+        // Remove two neighbours in both orders.
+        ("abcd", "-b -c", "ad", "+c<d +b<c"),
+        ("abcd", "-c -b", "ad", "+b<d +c<d"),
+        // Remove both ends, then everything in three orders.
+        ("abcd", "-a -d", "bc", "+d +a<b"),
+        ("abcd", "-d -a", "bc", "+a<b +d"),
+        ("abc", "-a -b -c", "", "+c +b<c +a<b"),
+        ("abc", "-c -b -a", "", "+a +b +c"),
+        ("abc", "-b -a -c", "", "+c +a<c +b<c"),
+        // Put the same ID back in another place, before, after and at the end.
+        ("abcd", "-c +c<a", "cabd", "-c +c<d"),
+        ("abcd", "-a +a<d", "bcad", "-a +a<b"),
+        ("abcd", "-b +b", "acdb", "-b +b<c"),
+        ("abcd", "-b +b<c", "abcd", "-b +b<c"),
+        ("abcd", "-b +b<d -b +b<a -c", "bad", "+c<d -b +b<d -b +b<c"),
+        // An inserted successor becomes the anchor of the next removal.
+        ("abcd", "+x<b -a", "xbcd", "+a<x -x"),
+        ("abcd", "+x<c +y<c -x -b", "aycd", "+b<y +x<y -y -x"),
+        ("abcd", "+x<c +y<x -b", "ayxcd", "+b<y -y -x"),
+        ("abcd", "+x +y -d", "abcxy", "+d<x -y -x"),
+        ("abcd", "+x +y -y -x", "abcd", "+x +y -y -x"),
+        ("abcd", "+x<a -a -x", "bcd", "+x<b +a<b -x"),
+        // Start from an empty document and return to one.
+        ("", "+a +b<a +c", "bac", "-c -b -a"),
+        ("", "+a -a +a", "a", "-a +a -a"),
+        ("a", "-a +b +a<b", "ab", "-a -b +a"),
+        ("a", "+x<a +y -a", "xy", "+a<y -y -x"),
+    ]
+    for (start, script, order, inverse) in cases {
+        let doc = checked_decode(letters(start))?
+        let applied = assert_round_trip(doc, order_script(script)?, letters(order))?
+        assert inverse_script(applied.inverse) == inverse
+        assert applied.mapping.entries.len() == script.split("-").len() - 1
+    }
+}
+
+test "structural restores may run in an order other than the reverse" {
+    let doc = checked_decode(letters("abcd"))?
+    let removed = assert_round_trip(doc, order_script("-c -b")?, letters("ad"))?
+    assert inverse_script(removed.inverse) == "+b<d +c<d"
+    let swapped = Transaction.new()
+    swapped.push(removed.inverse.steps[1].clone())
+    swapped.push(removed.inverse.steps[0].clone())
+    let result = assert_round_trip(checked_decode(letters("ad"))?, swapped, letters("acbd"))?
+    assert inverse_script(result.inverse) == "-b -c"
+
+    // The other way round the first anchor does not exist yet.
+    let other = assert_round_trip(doc, order_script("-b -c")?, letters("ad"))?
+    assert inverse_script(other.inverse) == "+c<d +b<c"
+    let early = Transaction.new()
+    early.push(other.inverse.steps[1].clone())
+    early.push(other.inverse.steps[0].clone())
+    assert_refusal(checked_decode(letters("ad"))?, early, .Step(0, .UnknownBlock))
+}
+
+test "structural refusals see the order and the IDs of the steps before them" {
+    let doc = checked_decode(letters("abcd"))?
+    let cases: Vec<(str, u64, StepError)> = [
+        ("-b +x<b", 1, .UnknownBlock), ("-b -b", 1, .UnknownBlock), ("+x -x +y<x", 2, .UnknownBlock),
+        ("-b +b +b<a", 2, .DuplicateId), ("+x +x", 1, .DuplicateId), ("+a<a", 0, .DuplicateId),
+        ("-b +a<b", 1, .UnknownBlock),
+    ]
+    for (script, step, cause) in cases { assert_refusal(doc, order_script(script)?, .Step(step, cause)) }
+}
+
+test "structural order keeps edited blocks and whole subtrees beside inserted ones" {
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let input = with_blocks(r#"{"id":"a","kind":"paragraph"},CARD,{"id":"b","kind":"paragraph"}"#.replace("CARD", DEEP_CARD))
+    let doc = checked_decode(input)?
+    let tx = Transaction.new()
+    tx.push(Step.insert_text(b, 0, "kept"))
+    tx.push(Step.insert_text(a, 0, "gone"))
+    tx.push(Step.insert_paragraph(BlockId.from_str("m")?, .Some(b.clone())))
+    tx.push(Step.remove_block(a))
+    tx.push(Step.insert_paragraph(a, .Some(b.clone())))
+    let result = assert_round_trip(doc, tx, with_blocks(
+        r#"CARD,{"id":"m","kind":"paragraph"},{"id":"a","kind":"paragraph"},{"id":"b","kind":"paragraph","content":[{"text":"kept"}]}"#.replace("CARD", DEEP_CARD)))?
+    assert result.inverse.steps[1].data is .RestoreBlock(block, .Some(before)) && before == c && block.to_text() == "gone"
+
+    // Edited blocks still name their neighbours, and nested IDs come back.
+    let swap = Transaction.new()
+    swap.push(Step.insert_text(b, 0, "kept"))
+    swap.push(Step.remove_block(c))
+    swap.push(Step.insert_paragraph(BlockId.from_str("y")?, .Some(b.clone())))
+    swap.push(Step.remove_block(a))
+    let mixed = assert_round_trip(doc, swap, with_blocks(
+        r#"{"id":"y","kind":"paragraph"},{"id":"b","kind":"paragraph","content":[{"text":"kept"}]}"#))?
+    assert mixed.inverse.steps[0].data is .RestoreBlock(_, .Some(before)) && before.as_str() == "y"
+    assert mixed.inverse.steps[2].data is .RestoreBlock(_, .Some(before)) && before == b
+    // Two restored subtrees interleave their IDs in one index pass.
+    let pair = checked_decode(with_blocks(r#"{"id":"m","kind":"box","children":[{"id":"z","kind":"note"},{"id":"a","kind":"note"}]},{"id":"k","kind":"paragraph"},{"id":"n","kind":"box","children":[{"id":"b","kind":"box","children":[{"id":"y","kind":"note"}]}]}"#))?
+    let both = single_step(Step.remove_block(BlockId.from_str("m")?))
+    both.push(Step.remove_block(BlockId.from_str("n")?))
+    let _ = assert_round_trip(pair, both, letters("k"))?
+}

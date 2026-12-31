@@ -113,3 +113,72 @@ test "registered leaf scale appends ten thousand blocks one step at a time" {
         }
     }
 }
+
+priv fn numbered(prefix: str, count: u64) -> Vec<BlockId> fails { InvalidBlockId } {
+    [BlockId.from_str("$prefix$i")? for i in 0..count]
+}
+
+// Append by index, so the expected bytes owe nothing to transactions.
+priv fn built(ids: [BlockId]) -> Document fails { EditError } {
+    let doc = Document.new()
+    for id in ids { doc.insert_paragraph(doc.block_count(), id)? }
+    doc
+}
+
+priv fn assert_order_scale(before: Document, tx: Transaction, expected: [BlockId])
+    needs { std.r#test.Asserts } fails { TransactionError, EditError } {
+    let reference = built(expected)?
+    let _ = assert_round_trip(before, tx, encode(reference))?
+    let doc = before.clone()
+    let _ = doc.apply(tx, Registry.new())?
+    assert doc == reference && doc.block_count() == expected.len()
+    for i in 0..expected.len() { assert doc.blocks[i].id == expected[i] }
+}
+
+test "structural scale removes and restores every block first to last and last to first" {
+    for count in [2500u64, 5000, 10000] {
+        let ids = numbered("b", count)?
+        let doc = built(ids)?
+        for reverse in [false, true] {
+            let tx = Transaction.new()
+            for i in 0..count { tx.push(Step.remove_block(ids[if reverse { count - 1 - i } else { i }])) }
+            assert_order_scale(doc, tx, [])?
+        }
+    }
+}
+
+test "structural scale removes and restores every other block" {
+    for count in [2500u64, 5000, 10000] {
+        let ids = numbered("b", count)?
+        let doc = built(ids)?
+        let tx = Transaction.new()
+        let left: Vec<BlockId> = []
+        for i in 0..count {
+            if i % 2 == 0 { tx.push(Step.remove_block(ids[i])) } else { left.push(ids[i].clone()) }
+        }
+        let indexed = doc.clone()
+        for i in 0..left.len() { indexed.remove_block(i)? }
+        assert indexed == built(left)?
+        assert_order_scale(doc, tx, left)?
+    }
+}
+
+test "structural scale interleaves insertions and removals around the same anchors" {
+    for count in [2500u64, 5000, 10000] {
+        let ids = numbered("b", count)?
+        let xs = numbered("x", count)?
+        let ys = numbered("y", count)?
+        let tx = Transaction.new()
+        let order: Vec<BlockId> = []
+        for i in 0..count {
+            // x and y both go before b. One of the three then goes away.
+            tx.push(Step.insert_paragraph(xs[i], .Some(ids[i].clone())))
+            tx.push(Step.insert_paragraph(ys[i], .Some(ids[i].clone())))
+            tx.push(Step.remove_block(if i % 3 == 0 { xs[i] } else if i % 3 == 1 { ys[i] } else { ids[i] }))
+            if i % 3 != 0 { order.push(xs[i].clone()) }
+            if i % 3 != 1 { order.push(ys[i].clone()) }
+            if i % 3 != 2 { order.push(ids[i].clone()) }
+        }
+        assert_order_scale(built(ids)?, tx, order)?
+    }
+}

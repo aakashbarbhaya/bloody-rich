@@ -67,7 +67,7 @@ assert mapping.map(bloodyrichtext.Position.text(id, 0), .After) == .Some(bloodyr
 assert inverse.len() == 2
 ```
 
-`check` is a dry run. Both calls edit a private working copy and validate any final selection against it. Only `apply` commits the result. A refusal leaves the original document, its ID index and its canonical bytes unchanged. `TransactionError.Step(i, cause)` counts from zero. `TransactionError.Selection(cause)` reports a bad final position after every step succeeded. Neither error includes document text. Pass the application's [registry](extensions.md#create-and-edit-registered-content) to both calls. Only the owner created or changed must satisfy its registered attribute rules.
+`check` is a dry run. Both calls edit a private working copy and validate any final selection against it. Only `apply` commits the result. A refusal leaves the original document, its ID index and its canonical bytes unchanged. `TransactionError.Step(i, cause)` counts from zero. `TransactionError.Selection(cause)` reports a bad final position after every step succeeded. Neither error includes document text. A transaction can hold thousands of steps. Removing or inserting many blocks in one transaction rebuilds the block order once, so prefer it to one transaction per block. Pass the application's [registry](extensions.md#create-and-edit-registered-content) to both calls. Only the owner created or changed must satisfy its registered attribute rules.
 
 Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and exclude the end. Empty text, an empty range and a value equal to the old one are valid after the usual checks.
 

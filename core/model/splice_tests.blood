@@ -1,0 +1,47 @@
+namespace bloodyrichtext
+
+// Rebuild the order one position at a time, independently of the splice.
+priv fn spliced_order(count: u64, removed: [u64], places: [u64]) -> Vec<str> {
+    let order: Vec<str> = []
+    for old in 0..=count {
+        for i in 0..places.len() { if places[i] == old { order.push("${["m", "a", "z"][i]}$i") } }
+        if old < count && !removed.any({ r => r == old }) { order.push("${["n", "c", "x", "b"][old]}0") }
+    }
+    order
+}
+
+test "block splice agrees for every small set of removals and up to three places" {
+    let checked: u64 = 0
+    for count in 0u64..=4 {
+        let seed = Document.new()
+        for i in 0..count { seed.insert_paragraph(i, BlockId.from_str("${["n", "c", "x", "b"][i]}0")?)? }
+        for mask in 0u64..(1u64 << count) {
+            let removed: Vec<u64> = []
+            for i in 0..count { if (mask >> i) & 1 == 1 { removed.push(i) } }
+            let choices: Vec<Vec<u64>> = [[]]
+            for a in 0..=count {
+                choices.push([a])
+                for b in a..=count {
+                    choices.push([a, b])
+                    for c in b..=count { choices.push([a, b, c]) }
+                }
+            }
+            for places in choices {
+                let doc = seed.clone()
+                let added: Vec<Block> = []
+                for i in 0..places.len() { added.push(empty_paragraph(BlockId.from_str("${["m", "a", "z"][i]}$i")?)) }
+                splice_blocks(mut doc, removed, places, move added)
+                let order = spliced_order(count, removed, places)
+                assert doc.block_count() == order.len()
+                for i in 0..order.len() { assert doc.blocks[i].id.value == order[i] }
+                // The caller accounts for size. Measure it here for the checker.
+                let size = empty_document_bytes()
+                for block in doc.blocks { size += block.encoded_len + 1 }
+                doc.encoded_len = if order.is_empty() { size } else { size - 1 }
+                assert_valid(doc)
+                checked += 1
+            }
+        }
+    }
+    assert checked == 1280
+}

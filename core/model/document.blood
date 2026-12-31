@@ -66,13 +66,13 @@ pub fn Document.blocks(doc: Document) -> [Block] { doc.blocks.view_of() }
 
 /// The block with this ID, at any depth.
 pub fn Document.block(doc: Document, id: BlockId) -> Option<view Block> from { doc } {
-    let loc = find_location(doc, id).1?
+    let loc = find_location(doc, id)?
     .Some(block_at(doc, loc))
 }
 
 /// The block's index path from the top level, at any depth.
 pub fn Document.block_path(doc: Document, id: BlockId) -> Option<Vec<u64>> {
-    let loc = find_location(doc, id).1?
+    let loc = find_location(doc, id)?
     let path = Vec.with_capacity<u64>(1 + loc.rest.len())
     path.push(loc.top.to_u64())
     for child in loc.rest { path.push(child.to_u64()) }
@@ -81,13 +81,13 @@ pub fn Document.block_path(doc: Document, id: BlockId) -> Option<Vec<u64>> {
 
 /// Only top-level blocks have an edit index.
 pub fn Document.block_index(doc: Document, id: BlockId) -> Option<u64> {
-    let loc = find_location(doc, id).1?
+    let loc = find_location(doc, id)?
     if loc.rest.is_empty() { .Some(loc.top.to_u64()) } else { .None }
 }
 
 /// Includes descendants, whose IDs also cannot be reused on insertion.
 pub fn Document.contains_id(doc: Document, id: BlockId) -> bool {
-    find_location(doc, id).1.is_some()
+    find_location(doc, id).is_some()
 }
 
 pub fn Block.id(block: Block) -> view BlockId { block.id }

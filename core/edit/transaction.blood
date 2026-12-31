@@ -59,7 +59,7 @@ priv fn apply_transaction(mut doc: Document, transaction: Transaction, registry:
 
 priv fn make_draft(doc: Document, transaction: Transaction, registry: Registry,
     limit: u64) -> (WorkingCopy, Applied) fails { TransactionError } {
-    let draft = WorkingCopy { total: doc.encoded_len, count: doc.block_count(), locations: std.BTreeMap.new() }
+    let draft = WorkingCopy { total: doc.encoded_len, count: doc.block_count(), locations: std.BTreeMap.new(), links: std.BTreeMap.new() }
     let inverse = Transaction.new()
     let mapping = Mapping {}
     for i in 0..transaction.len() {

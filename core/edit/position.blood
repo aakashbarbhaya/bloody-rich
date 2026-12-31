@@ -29,7 +29,7 @@ pub fn Position.after(block: BlockId) -> Position {
 
 /// Whether the position exists in this document. A read.
 pub fn Document.check_position(doc: Document, position: Position) fails { PositionError } {
-    let .Some(loc) = find_location(doc, position.block).1 else { fail .UnknownBlock }
+    let .Some(loc) = find_location(doc, position.block) else { fail .UnknownBlock }
     check_place(doc.blocks[loc.top.to_u64()], loc.rest, position.at)?
 }
 
