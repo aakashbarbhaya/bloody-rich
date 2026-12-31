@@ -45,6 +45,13 @@ export function excerpt(blocks, caret) {
   let complete = true;
   let cutParagraph = false;
 
+  function takeLabel(label) {
+    const shown = cut(label, Math.max(left, 0));
+    left -= shown.length;
+    if (shown.length < label.length) complete = false;
+    return shown;
+  }
+
   function take(items, top) {
     const shown = [];
     for (const [index, block] of items.entries()) {
@@ -60,9 +67,7 @@ export function excerpt(blocks, caret) {
         left -= ELEMENT_COST + block.kind.length;
         if (block.label) {
           left -= ELEMENT_COST;
-          copy.label = cut(block.label, Math.max(left, 0));
-          left -= copy.label.length;
-          if (copy.label.length < block.label.length) complete = false;
+          copy.label = takeLabel(block.label);
         }
       }
       let position = 0;
@@ -71,13 +76,18 @@ export function excerpt(blocks, caret) {
         const follow = top && caret?.block === index;
         const needed = follow ? Math.min(caret.end - position, room + VIEW_LIMIT) : 0;
         const text = cut(run.text, Math.max(room, needed, 0));
-        if (text) copy.runs.push({ ...run, text });
+        if (text) {
+          left -= ELEMENT_COST + text.length;
+          const shownRun = { ...run, text };
+          // Charge the label after the chip’s single U+FFFC. Only the marker counts toward the caret.
+          if (run.label) shownRun.label = takeLabel(run.label);
+          copy.runs.push(shownRun);
+        }
         if (text.length < run.text.length) {
           complete = false;
           cutParagraph = copy.runs.length > 0;
           break;
         }
-        left -= ELEMENT_COST + text.length;
         position += text.length;
       }
       if (complete && block.children?.length) copy.children = take(block.children, false);

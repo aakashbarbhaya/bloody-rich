@@ -19,6 +19,8 @@ Try **Read-only poll**. The box shows the kind, the label if the block has one, 
 
 Try **Mention and link**. The chip shows `@Zoë`, or the node kind when the writer supplies no label. The paragraph contains one U+FFFC per chip, so crossing the mention moves from byte 5 to byte 8. Insert text on either side or select across it and apply bold. The node stays intact. The link and underline have no styling or controls. Inspect the saved JSON to see their names and attributes on each text fragment.
 
+Under **Refused loads**, try **Newer version** (2) and **Older version** (0). The strict reader reports `DECODE_NEWER_VERSION` or `DECODE_OLDER_VERSION` at byte 41 and leaves the current document in place. The proof bridge has no [registry](extensions.md) call yet, so the page cannot register extensions or validate a document against them.
+
 ## Keep it current
 
 Bring the page up to date after every work item, in the same change or the one after. When the bridge gains a call, the page gains the control for it, and the notice at the top that lists what a visitor can and cannot do yet is checked against [bridge/exports.blood](../bridge/exports.blood). Status names and numbers are generated from [bridge/status.blood](../bridge/status.blood) by the build and are never typed by hand. Look at the page in a browser, in light and dark and at a narrow width, before calling a change done.
@@ -29,6 +31,6 @@ Bring the page up to date after every work item, in the same change or the one a
 
 ## Limits of the page
 
-- A document too large to show in full is cut in the view and in the JSON preview, with a notice. Copy still copies the complete saved document.
+- A document too large to show in full is cut in the view and in the JSON preview, with a notice. Block and chip labels share the view limit. A clipped chip still occupies one U+FFFC. Copy still copies the complete saved document.
 - The insert field is a single line; line breaks in pasted text are dropped.
 - After a WebAssembly trap the page replaces the instance and restores the last saved document (ADR-022).

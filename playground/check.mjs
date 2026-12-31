@@ -24,7 +24,7 @@ for (const line of source.split('\n')) {
   if (type === 'i32') equal(statusName(Number(number)), name);
 }
 equal(statusName(-99), 'UNKNOWN_STATUS(-99)');
-for (const n of [113, 119, 120]) equal(statusName(n), 'UNKNOWN_STATUS(' + n + ')');
+for (const n of [109, 113, 119, 120]) equal(statusName(n), 'UNKNOWN_STATUS(' + n + ')');
 
 const mixed = 'aé中🌍𝄞e\u0301';
 for (const [index, byte] of [[0, 0], [1, 1], [2, 3], [3, 6], [5, 10], [7, 14], [8, 15], [9, 17]]) {
@@ -214,7 +214,24 @@ equal(hasMark([...around, { text: 'b' }], 0, 3, 'bold'), true);
 equal(hasMark(around, 0, 1, 'italic'), false);
 equal(hasMark(around, 1, 3, 'bold'), true);
 equal(toByte(around.map(run => run.text).join(''), 2), 5);
-equal(excerpt([{ runs: [{ text: 'a'.repeat(VIEW_LIMIT - 97) }, ...around.slice(1)] }]).blocks[0].runs[1], around[1]);
+// The marker takes one unit even when its label has no room left.
+const chipIn = (room, label) => excerpt([{ runs: [
+  { text: 'a'.repeat(VIEW_LIMIT - 97 - room) }, { ...around[1], label },
+] }]);
+for (const [room, expected] of [[0, ''], [1, ''], [2, '🌍'], [3, '🌍!']]) {
+  const chip = chipIn(room, '🌍!');
+  equal(chip.blocks[0].runs[1], { ...around[1], label: expected });
+  equal(chip.complete, room === 3);
+}
+const longChip = { ...around[1], label: 'L'.repeat(VIEW_LIMIT) };
+const clipped = excerpt([{ runs: [around[1], longChip, around[2]] }]);
+equal(clipped.complete, false);
+equal(clipped.blocks[0].runs.map(run => run.text), ['\ufffc', '\ufffc']);
+equal(clipped.blocks[0].runs[1].label.length, VIEW_LIMIT - 3 * 32 - 2 - '@Zoë'.length);
+equal(longChip.label.length, VIEW_LIMIT);
+// A caret after the chip counts only its marker, even when the label filled the view.
+const followed = excerpt([{ runs: [longChip, { text: 'after' }] }], { block: 0, end: 3 });
+equal(followed.blocks[0].runs.map(run => run.text), ['\ufffc', 'af']);
 
 const poll = viewModel(samples.find(item => item.name === 'Read-only poll').source);
 equal([poll[0].kind, poll[0].label, poll[1].kind], ['app.poll', 'Where should we meet?', 'paragraph']);
@@ -294,14 +311,18 @@ equal([collide.blocks[0].runs[0].text.length, collide.blocks[1].children, collid
 const handle = load((await read('../proof/fixture/input.json')).toString());
 const before = save(handle);
 const refusals = [
-  codes.DECODE_MALFORMED_JSON, codes.DECODE_NEWER_VERSION, codes.DECODE_DUPLICATE_ID,
-  codes.DECODE_UNEXPECTED_MEMBER, codes.DECODE_BLOCK_TOO_DEEP, codes.DECODE_JSON_TOO_DEEP,
+  codes.DECODE_MALFORMED_JSON, codes.DECODE_NEWER_VERSION, codes.DECODE_OLDER_VERSION,
+  codes.DECODE_DUPLICATE_ID, codes.DECODE_UNEXPECTED_MEMBER, codes.DECODE_BLOCK_TOO_DEEP, codes.DECODE_JSON_TOO_DEEP,
 ];
 equal(invalid.length, refusals.length);
 for (const [index, { source }] of invalid.entries()) {
   const result = bridge.load(encode(source));
   equal(result.status, refusals[index]);
   equal(Number.isInteger(result.offset), true);
+  if (result.status === codes.DECODE_NEWER_VERSION || result.status === codes.DECODE_OLDER_VERSION) {
+    equal(result.offset, 41);
+    equal(JSON.parse(source).version, result.status === codes.DECODE_NEWER_VERSION ? 2 : 0);
+  }
   if (result.status === codes.DECODE_DUPLICATE_ID) {
     equal(toIndex(source, result.offset), source.lastIndexOf('"note"'));
   }
@@ -403,6 +424,9 @@ replaced.load = (ptr, size, out, offset, exports) => {
   return exports.bloodyrichtext_load(ptr, size, out, offset);
 };
 equal(balanced(1, () => counted.load(encode(''))), { status: codes.DECODE_MALFORMED_JSON, offset: 0 });
+// A publication failure has neither a handle nor a decode offset.
+replaced.load = () => codes.HANDLE_UNAVAILABLE;
+equal(balanced(2, () => counted.load(encode(samples[0].source))), { status: codes.HANDLE_UNAVAILABLE });
 // A trapped instance must not be called again, not even to free (ADR-022).
 replaced.load = () => { throw new WebAssembly.RuntimeError('unreachable'); };
 assert.throws(() => counted.load(encode('{}')), WebAssembly.RuntimeError);
