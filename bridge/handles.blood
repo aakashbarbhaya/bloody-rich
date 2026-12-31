@@ -38,3 +38,17 @@ priv fn save_into(handle: u64, mut out: [u8], mut written: u64) -> i32 {
 priv fn free(handle: u64) -> i32 {
     if std.hot.try_box_drop<bloodyrichtext.Document>(handle) { OK } else { INVALID_HANDLE }
 }
+
+priv fn read_offset(handle: u64, block: u64, at: u64, op: OffsetRead, code: u32, mut result: u64) -> i32 {
+    let answer = std.hot.try_with_box<bloodyrichtext.Document, Result<u64, i32>>(handle) { doc =>
+        query_offset(doc, block, at, op, code)
+    }
+    let .Some(value) = answer else { return INVALID_HANDLE }
+    match value {
+        .Err(status) => status
+        .Ok(n) => {
+            result = n
+            OK
+        }
+    }
+}

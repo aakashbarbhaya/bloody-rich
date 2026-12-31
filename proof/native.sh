@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-target=$1 out=$2 input=$3 expected=$4
+target=$1 out=$2 input=$3 expected=$4 clusters=$5 table=$6
 blood_flags=(--offline --release)
 c_flags=(-std=c11 -O2 -Wall -Wextra -Werror -pthread)
 emit=cdylib
@@ -105,21 +105,21 @@ case "$target" in
     ios-sim)
         require_build 'platform IOSSIMULATOR' xcrun vtool -show-build "$out/native"
         # Simulator processes can read absolute paths on the Mac.
-        xcrun simctl spawn "$device" "$PWD/$out/native" "$PWD/$input" "$PWD/$expected"
+        xcrun simctl spawn "$device" "$PWD/$out/native" "$PWD/$input" "$PWD/$expected" "$PWD/$clusters" "$PWD/$table"
         ;;
     android)
         require_build AArch64 "$ndk_bin/llvm-readelf" -h "$out/native"
         remote=$(emulator shell mktemp -d /data/local/tmp/bloodyrichtext.XXXXXXXX)
         [[ "$remote" =~ ^/data/local/tmp/bloodyrichtext\.[a-zA-Z0-9]+$ ]] || exit 1
         trap 'emulator shell rm -rf "$remote"' EXIT
-        emulator push "$out/native" "$out/$library" "$input" "$expected" "$remote/"
-        emulator shell "cd $remote && chmod 700 native && LD_LIBRARY_PATH=. ./native input.json expected.json"
+        emulator push "$out/native" "$out/$library" "$input" "$expected" "$clusters" "$table" "$remote/"
+        emulator shell "cd $remote && chmod 700 native && LD_LIBRARY_PATH=. ./native input.json expected.json clusters.json clusters-expected.json"
         ;;
     native-x64)
         for file in "$out/native" "$out/$library"; do
             require_build "Non-fat file: $file is architecture: x86_64" lipo -info "$file"
         done
-        arch -x86_64 "$out/native" "$input" "$expected"
+        arch -x86_64 "$out/native" "$input" "$expected" "$clusters" "$table"
         ;;
     *)
         if [[ "$target" == native-asan ]]; then
@@ -131,6 +131,6 @@ case "$target" in
                 fi
             done
         fi
-        "$out/native" "$input" "$expected"
+        "$out/native" "$input" "$expected" "$clusters" "$table"
         ;;
 esac

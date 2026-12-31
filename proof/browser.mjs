@@ -15,6 +15,8 @@ const files = new Map([
   ['bloodyrichtext.wasm', ['application/wasm', readFileSync(modulePath)]],
   ['input.json', ['application/json', source('fixture/input.json')]],
   ['expected.json', ['application/json', source('fixture/expected.json')]],
+  ['clusters.json', ['application/json', source('fixture/clusters.json')]],
+  ['clusters-expected.json', ['application/json', source('fixture/clusters-expected.json')]],
 ]);
 
 const mac = process.platform === 'darwin';

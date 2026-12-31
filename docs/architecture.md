@@ -4,7 +4,7 @@ Decisions cited as ADR-001 onward are recorded in the [decision log](decisions.m
 
 The [workspace](../workspace.blood) pins Blood 0.0.26. It has three members (ADR-001). Both [bloodyrichtext_bridge](../bridge/package.blood) and [bloodyrichtext_desktop](../proof/desktop/package.blood) depend directly on [bloodyrichtext](../core/package.blood). The core and its tests declare empty capability lists. The core has no dependencies, FFI, or host service requirements (ADR-002).
 
-Only the [proof bridge](bridge.md) declares FFI. It holds documents in shared boxes and exports the same byte and handle interface to C and Wasm (ADR-017). The Blood desktop proof calls the core without crossing that interface (ADR-007). All three hosts run one [fixture](../proof/fixture/README.md) and compare the saved bytes (ADR-018).
+Only the [proof bridge](bridge.md) declares FFI. It holds documents in shared boxes and exports the same byte and handle interface to C and Wasm (ADR-017). The Blood desktop proof calls the core without crossing that interface (ADR-007). All three hosts run the [edit and cluster fixtures](../proof/fixture/README.md) and compare the saved bytes (ADR-018, ADR-051).
 
 The npm package will use Wasm on the web and in JavaScript desktop apps. React Native will use a native module that links the bridge statically on iOS and loads it as a shared library on Android (ADR-019). The [platform proofs](platforms.md) exercise the library boundary. They do not test a React Native app or require Wasm in Hermes.
 
@@ -55,6 +55,14 @@ The application owns the [registry](../core/registry/registry.blood) and chooses
 [Validation](../core/registry/validate.blood) borrows the document and registry, checks only registered rules and stops at the first [violation](extensions.md#validate-a-document) (ADR-042). It visits blocks in preorder with one reusable index path, bounded by 32 block levels. Each kind and mark lookup takes logarithmic time in its category. Each registered attribute costs a binary search in the owner's sorted attributes. For a fixed registry the work is linear in document size. Only a failure copies the path and any relevant registered names.
 
 The registry depends on the model. The model and codec have no dependency on it. Both plain-text reads use [one traversal](../core/plain_text.blood) with an optional registry (ADR-043). A stored label wins. A missing label can cost one kind lookup, and writing the result costs time proportional to its byte length. The proof ABI and editing operations are unchanged (ADR-044).
+
+## Text
+
+The [text layer](../core/text/) depends only on the model (ADR-046). [Cluster reads](editing.md#grapheme-clusters) find the segment containing the byte offset, borrow a single run or copy just that segment once, and use Blood's UAX #29 implementation (ADR-049). Stepping back on the prefix finds a known boundary. Stepping forward from it on the full segment distinguishes a boundary from a scalar inside a cluster. Nodes end the search on either side. Work includes the inline elements through the segment, any copied bytes and the Unicode context needed for those steps. Extra space is constant for one run and linear in segment bytes for several.
+
+[Host conversions](editing.md#host-offsets) scan the prefix in linear time and constant extra space (ADR-050). Counting UTF-16 units adds one per four-byte scalar to Blood's scalar count. A reverse lookup counts successive disjoint prefixes that fit the remaining units, examining an individual scalar when necessary. Neither operation builds a block string or maintains an index.
+
+With 100,000 scalars on macOS arm64, release medians for a cluster read at the end were 11–12 ns for one ASCII run and 6.8–6.9 µs for 1,000. Repeating `aé中😀` gave 33–34 ns and 10.4–10.8 µs respectively. At the same offset on mixed text, converting bytes to UTF-16 and back took 18.5 and 17.0 µs as separate calls for one run, or 44.6 and 46.0 µs for 1,000 runs.
 
 ## Positions
 

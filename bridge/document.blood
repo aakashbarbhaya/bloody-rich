@@ -23,3 +23,34 @@ priv fn save(json: str, mut out: [u8], mut written: u64) -> i32 {
     written = std.slice.copy_bytes(mut out, json)
     OK
 }
+
+@derive(Copy)
+priv enum OffsetRead { ToHost, FromHost, Cluster }
+
+priv fn query_offset(doc: bloodyrichtext.Document, index: u64, at: u64, op: OffsetRead, code: u32) -> Result<u64, i32> {
+    let blocks = doc.blocks()
+    if op is .Cluster {
+        if code < DIRECTION_FLOOR || code > DIRECTION_NEXT { return .Err(INVALID_DIRECTION) }
+        if index >= blocks.len() { return .Err(EDIT_BLOCK_OUT_OF_RANGE) }
+        let block = blocks[index]
+        let n = read_boundary(block, at, code) catch { e => return .Err(offset_status(e)) }
+        return .Ok(n)
+    }
+    let unit: bloodyrichtext.HostUnit = if code == UNIT_UTF16 { .Utf16 }
+        else if code == UNIT_SCALARS { .Scalars }
+        else { return .Err(INVALID_UNIT) }
+    if index >= blocks.len() { return .Err(EDIT_BLOCK_OUT_OF_RANGE) }
+    let block = blocks[index]
+    if op is .ToHost {
+        .Ok(block.to_host_offset(at, unit) catch { e => return .Err(offset_status(e)) })
+    } else {
+        .Ok(block.from_host_offset(at, unit) catch { e => return .Err(offset_status(e)) })
+    }
+}
+
+priv fn read_boundary(block: bloodyrichtext.Block, at: u64, code: u32) -> u64 fails { bloodyrichtext.OffsetError } {
+    if code == DIRECTION_FLOOR { return block.cluster_floor(at)? }
+    if code == DIRECTION_CEIL { return block.cluster_ceil(at)? }
+    if code == DIRECTION_PREVIOUS { return block.prev_cluster(at)? ?? at }
+    block.next_cluster(at)? ?? at
+}

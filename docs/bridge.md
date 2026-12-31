@@ -1,12 +1,12 @@
 # Bridge proof
 
-Proof ABI **1** is unstable until Phase 4 (ADR-017, ADR-018). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
+Proof ABI **2** is unstable until Phase 4 (ADR-017, ADR-018). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
 
-No [extension registry](extensions.md) call crosses proof ABI 1.
+No [extension registry](extensions.md) call crosses proof ABI 2.
 
 ## Run from the workspace root
 
-Use Blood 0.0.26. The runner builds offline under `dist/proof/<target>/` once the toolchain is installed, applies the [fixture edits](../proof/fixture/README.md) and checks the exact output bytes. A mismatch exits nonzero.
+Use Blood 0.0.26. The runner builds offline under `dist/proof/<target>/` once the toolchain is installed, applies the [fixture edits](../proof/fixture/README.md) and checks the exact output bytes. Each host then loads the [cluster document](../proof/fixture/clusters.json), checks the [offset table](../proof/fixture/clusters-expected.json) and the unrecognized second block, and compares the saved bytes with the input (ADR-051). JavaScript also checks the UTF-16 column against its own string. A mismatch exits nonzero.
 
 ```sh
 proof/run.sh desktop
@@ -44,18 +44,30 @@ Each call returns an `int32_t` status. All pointers belong to the caller and are
 
 | Function | Contract |
 | --- | --- |
-| `bloodyrichtext_abi_version(version)` | Write 1 to a `uint32_t` and return 1 (`OK`). |
+| `bloodyrichtext_abi_version(version)` | Write 2 to a `uint32_t` and return 1 (`OK`). |
 | `bloodyrichtext_load(json_ptr, json_len, handle, offset)` | On success write a new nonzero `uint64_t` handle. On a decode error write only the zero-based byte offset as `uint64_t`. On status 6 write neither. |
 | `bloodyrichtext_insert_text(handle, block, offset, text_ptr, text_len)` | Insert validated UTF-8. An empty insertion still checks the position. |
 | `bloodyrichtext_add_mark(handle, block, start, end, mark)` | Add a mark to [start, end), preserving other marks and skipping inline nodes. |
 | `bloodyrichtext_remove_mark(handle, block, start, end, mark)` | Remove a mark from [start, end), preserving other marks and skipping inline nodes. |
+| `bloodyrichtext_host_offset(handle, block, offset, unit, result)` | Convert a UTF-8 byte offset to host units. |
+| `bloodyrichtext_byte_offset(handle, block, units, unit, result)` | Convert a host offset to UTF-8 bytes. |
+| `bloodyrichtext_cluster_boundary(handle, block, offset, direction, result)` | Find a cluster boundary in UTF-8 bytes. |
 | `bloodyrichtext_save_length(handle, length)` | On success write the current canonical JSON byte count to a `uint64_t`. |
 | `bloodyrichtext_save(handle, out_ptr, out_len, written)` | On success copy the canonical JSON and write the byte count to a `uint64_t`. Leave spare bytes untouched. A short or zero capacity returns 5 and changes neither output. |
 | `bloodyrichtext_free(handle)` | Release the document once. Later calls with that handle, including another free, return 2. |
 
 Handles, block indices and positions use `uint64_t`. Block indices are zero-based and address top-level blocks only. The core refuses edits inside an unrecognized block before validating offsets or ranges. Positions are UTF-8 byte offsets on scalar boundaries within that block. Count each inline node as the three UTF-8 bytes of U+FFFC, regardless of the label length. A position inside one gives status 203. Mark IDs use `uint32_t`, with `BLOODYRICHTEXT_MARK_BOLD` = 1 and `BLOODYRICHTEXT_MARK_ITALIC` = 2. Input pairs are `const uint8_t *` and `size_t`. The output pair is `uint8_t *` and `size_t`.
 
-Check the handle first, then text encoding or mark ID, then [core edit rules](../core/model/edit.blood). Failed edits leave the document unchanged. Load follows [decoder precedence](format.md#error-precedence), including malformed JSON for invalid UTF-8 within a string and trailing content for junk after a complete value. The [decoder](../core/codec/decode.blood) specifies offsets. The proof bridge calls strict `decode`. A newer version returns 129 and an older one returns 130, each with the offset of the first digit. Neither publishes a handle. Keep the original bytes and offer an application update for a newer document.
+The three [text reads](editing.md#grapheme-clusters) work on unrecognized blocks too. They take a `uint64_t` offset, a `uint32_t` unit or direction and a writable `uint64_t *result`. Only success writes the result. The document stays unchanged. Prefix these constants with `BLOODYRICHTEXT_` in C.
+
+| Selector | Values |
+| --- | --- |
+| Unit | `UNIT_UTF16` (1) counts UTF-16 code units. `UNIT_SCALARS` (2) counts Unicode scalars. A node counts as one in either. |
+| Direction | `DIRECTION_FLOOR` (1) and `DIRECTION_CEIL` (2) include the given boundary. `DIRECTION_PREVIOUS` (3) and `DIRECTION_NEXT` (4) move strictly, staying at 0 or the block length when there is nowhere to go. |
+
+Reads check the handle (2), unit (7) or direction (8), block index (200), then offset. Past the end gives 202. A byte inside a scalar or node, or a UTF-16 offset between surrogate halves, gives 203. A scalar boundary inside a cluster is valid. Marks leave clusters intact and inline nodes stand alone.
+
+For edits, check the handle first, then text encoding or mark ID, then [core edit rules](../core/model/edit.blood). Failed edits leave the document unchanged. Load follows [decoder precedence](format.md#error-precedence), including malformed JSON for invalid UTF-8 within a string and trailing content for junk after a complete value. The [decoder](../core/codec/decode.blood) specifies offsets. The proof bridge calls strict `decode`. A newer version returns 129 and an older one returns 130, each with the offset of the first digit. Neither publishes a handle. Keep the original bytes and offer an application update for a newer document.
 
 Query the length, allocate that many bytes and call save without editing between calls. Each call encodes the current document independently. After status 5, query again. There is no retained snapshot or buffer to release.
 
@@ -91,6 +103,8 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 4 | `INVALID_MARK` | Unknown numeric mark |
 | 5 | `BUFFER_TOO_SMALL` | Insufficient save capacity |
 | 6 | `HANDLE_UNAVAILABLE` | Could not publish the document |
+| 7 | `INVALID_UNIT` | Unknown numeric host unit |
+| 8 | `INVALID_DIRECTION` | Unknown numeric cluster direction |
 | 100 | `DECODE_MALFORMED_JSON` | `MalformedJson` |
 | 101 | `DECODE_LONE_SURROGATE` | `LoneSurrogate` |
 | 102 | `DECODE_TRAILING_CONTENT` | `TrailingContent` |
@@ -128,4 +142,4 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 
 Statuses 109 (`DECODE_UNSUPPORTED_VERSION`), 113 (`DECODE_UNKNOWN_ATTRIBUTE`), 119 (`DECODE_UNKNOWN_BLOCK`) and 120 (`DECODE_UNKNOWN_MARK`) are retired and will never be reused. The reader now keeps well-formed names it does not define.
 
-Edit status 201 reserves the core's duplicate paragraph ID error. ABI 1 has no paragraph insertion operation.
+Edit status 201 reserves the core's duplicate paragraph ID error. ABI 2 has no paragraph insertion operation.

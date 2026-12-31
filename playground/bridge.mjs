@@ -2,7 +2,7 @@ import codes from './status.mjs';
 
 const names = new Map();
 for (const [name, value] of Object.entries(codes)) {
-  if (!name.startsWith('MARK_')) names.set(value, name);
+  if (!/^(MARK|UNIT|DIRECTION)_/.test(name)) names.set(value, name);
 }
 
 export function statusName(status) {
@@ -42,7 +42,7 @@ export function createBridge(module) {
   }
 
   scratch(4, ptr => {
-    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 1) {
+    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 2) {
       throw new Error('Unsupported bridge ABI');
     }
   });

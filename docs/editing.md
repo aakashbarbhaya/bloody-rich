@@ -21,3 +21,29 @@ The check reports the first applicable `PositionError` in this order.
 ## Finding a block
 
 The document searches its [ID index](../core/model/index.blood) in logarithmic time. `doc.block(id)` lends the block and `doc.block_path(id)` returns its current zero-based path. For example, `[2, 0]` means the first child of the third top-level block. Both return `None` for an absent ID. `doc.contains_id(id)` includes descendants. Only a top-level block has a `doc.block_index(id)` for the model edits.
+
+## Grapheme clusters
+
+A scalar boundary can be inside a character. For example, in `e` followed by U+0301 the byte offsets are 0, 1 and 3. A caret moving by character skips 1. The [cluster reads](../core/text/cluster.blood) work on any block's own content, including unrecognized blocks. They leave position validation and the model's scalar-exact range edits unchanged.
+
+A text segment contains all adjacent text runs between inline nodes or block ends. Each segment follows Unicode extended grapheme boundaries (UAX #29, ADR-049). A mark may start in the middle of a cluster without breaking it. Every inline node is a cluster on its own, even before a combining mark. A literal U+FFFC in a run follows the ordinary text rules.
+
+| Read at byte offset `n` | At a cluster boundary | Inside a cluster |
+| --- | --- | --- |
+| `block.is_cluster_boundary(n)` | true | false |
+| `block.cluster_floor(n)` | `n` | start |
+| `block.cluster_ceil(n)` | `n` | end |
+| `block.prev_cluster(n)` | previous boundary, or `None` at 0 | start |
+| `block.next_cluster(n)` | next boundary, or `None` at the block end | end |
+
+An empty block has one boundary at 0. All five reads fail with `OffsetError.OutOfRange` past `block.text_len()` and `OffsetError.NotScalarBoundary` inside a UTF-8 scalar or either interior byte of a node.
+
+## Host offsets
+
+[Host offsets](../core/text/offsets.blood) count from the start of one block (ADR-050). Blood already uses UTF-8 bytes. Use `HostUnit.Utf16` for JavaScript strings or `HostUnit.Scalars` for hosts that count Unicode code points. A node takes one unit in either system, regardless of its label. A scalar above U+FFFF takes two UTF-16 units.
+
+- `block.host_len(unit)` counts the whole block.
+- `block.to_host_offset(n, unit)` converts a byte offset with the same refusals as the cluster reads.
+- `block.from_host_offset(n, unit)` returns the byte offset. It refuses an offset past the host length with `OutOfRange` and a position between surrogate halves with `NotScalarBoundary`.
+
+The conversions are inverses at scalar boundaries, including ones inside a cluster. Each walks the prefix up to the requested offset with constant extra space. For a caret, convert to bytes first and then choose a cluster boundary.

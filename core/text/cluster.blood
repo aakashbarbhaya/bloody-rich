@@ -1,0 +1,93 @@
+namespace bloodyrichtext
+
+/// Why an offset is not a place in a block's offset space.
+@derive(Copy, Eq, Show)
+pub enum OffsetError { OutOfRange, NotScalarBoundary }
+
+/// Whether a caret can stand at this offset without splitting a character.
+pub fn Block.is_cluster_boundary(block: Block, offset: u64) -> bool fails { OffsetError } {
+    around(block, offset)?.boundary
+}
+
+/// The cluster boundary at or before the offset.
+pub fn Block.cluster_floor(block: Block, offset: u64) -> u64 fails { OffsetError } {
+    let bounds = around(block, offset)?
+    if bounds.boundary { offset } else { bounds.prev ?? offset }
+}
+
+/// The cluster boundary at or after the offset.
+pub fn Block.cluster_ceil(block: Block, offset: u64) -> u64 fails { OffsetError } {
+    let bounds = around(block, offset)?
+    if bounds.boundary { offset } else { bounds.next ?? offset }
+}
+
+/// The nearest cluster boundary before the offset. None at the start of the block.
+pub fn Block.prev_cluster(block: Block, offset: u64) -> Option<u64> fails { OffsetError } {
+    around(block, offset)?.prev
+}
+
+/// The nearest cluster boundary after the offset. None at the end of the block.
+pub fn Block.next_cluster(block: Block, offset: u64) -> Option<u64> fails { OffsetError } {
+    around(block, offset)?.next
+}
+
+@derive(Copy)
+priv struct ClusterBounds {
+    boundary: bool = true
+    prev: Option<u64> = .None
+    next: Option<u64> = .None
+}
+
+// Include empty segments at the ends and between consecutive nodes. This
+// assigns every valid offset to exactly one segment, even in an empty block.
+priv fn around(block: Block, offset: u64) -> ClusterBounds fails { OffsetError } {
+    let items = block.content()
+    let first: u64 = 0
+    let base: u64 = 0
+    let end: u64 = 0
+    let i: u64 = 0
+    while i < items.len() {
+        match items[i].view() {
+            .Text(run) => end += run.text().len()
+            .Node(_) => {
+                if offset <= end { break }
+                end += INLINE_OBJECT.len()
+                if offset < end { fail .NotScalarBoundary }
+                base = end
+                first = i + 1
+            }
+        }
+        i += 1
+    }
+    if offset > end { fail .OutOfRange }
+    let bounds = ClusterBounds {}
+    if first > 0 { bounds.prev = .Some(base - INLINE_OBJECT.len()) }
+    if i < items.len() { bounds.next = .Some(end + INLINE_OBJECT.len()) }
+    if first == i { return bounds }
+    if i == first + 1 && items[first].view() is .Text(run) {
+        return segment_bounds(run.text(), base, offset - base, move bounds)?
+    }
+    let text = std.text.with_capacity(end - base)
+    for item in items[first..i] {
+        if item.view() is .Text(run) { text.push(run.text()) }
+    }
+    segment_bounds(text, base, offset - base, move bounds)?
+}
+
+priv fn segment_bounds(text: str, base: u64, at: u64, move bounds: ClusterBounds) -> ClusterBounds fails { OffsetError } {
+    if !text.is_char_boundary(at) { fail .NotScalarBoundary }
+    if at > 0 {
+        // The start of the last cluster of the prefix is a true boundary.
+        // Walking forward from at itself could miss the rest of a ZWJ sequence.
+        let start = std.text.prev_grapheme(text, at)
+        bounds.prev = .Some(base + start)
+        let end = std.text.next_grapheme(text, start)
+        if end > at {
+            bounds.boundary = false
+            bounds.next = .Some(base + end)
+            return bounds
+        }
+    }
+    if at < text.len() { bounds.next = .Some(base + std.text.next_grapheme(text, at)) }
+    bounds
+}

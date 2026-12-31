@@ -1,0 +1,64 @@
+namespace bloodyrichtext
+
+priv fn check_mapping(block: Block, byte: u64, utf16: u64, scalars: u64)
+    needs { std.r#test.Asserts } fails { OffsetError } {
+    assert block.to_host_offset(byte, .Utf16)? == utf16
+    assert block.to_host_offset(byte, .Scalars)? == scalars
+    assert block.from_host_offset(utf16, .Utf16)? == byte
+    assert block.from_host_offset(scalars, .Scalars)? == byte
+}
+
+test "host offsets count every scalar width and each node once" {
+    let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"app.card","content":[{"text":"aé中😀"},{"kind":"x","label":"long"},{"text":"😀z"}]},{"id":"b","kind":"paragraph"},{"id":"c","kind":"paragraph","content":[{"kind":"x"},{"kind":"y"}]}"#))?
+    let block = doc.blocks()[0]
+    let rows: Vec<(u64, u64, u64)> = [
+        (0, 0, 0), (1, 1, 1), (3, 2, 2), (6, 3, 3), (10, 5, 4),
+        (13, 6, 5), (17, 8, 6), (18, 9, 7),
+    ]
+    for (byte, utf16, scalars) in rows { check_mapping(block, byte, utf16, scalars)? }
+    assert block.host_len(.Utf16) == 9
+    assert block.host_len(.Scalars) == 7
+    for n in [4u64, 7] { assert (try block.from_host_offset(n, .Utf16)) == .Err(.NotScalarBoundary) }
+    assert (try block.from_host_offset(10, .Utf16)) == .Err(.OutOfRange)
+    assert (try block.from_host_offset(8, .Scalars)) == .Err(.OutOfRange)
+    for unit in [HostUnit.Utf16, HostUnit.Scalars] {
+        assert (try block.from_host_offset(std.u64.MAX, unit)) == .Err(.OutOfRange)
+        assert doc.blocks()[1].host_len(unit) == 0
+        assert doc.blocks()[2].host_len(unit) == 2
+    }
+    check_mapping(doc.blocks()[1], 0, 0, 0)?
+    for i in 0..=2 { check_mapping(doc.blocks()[2], i * 3, i, i)? }
+    let planes = paragraph("\u{10000}\u{40000}\u{80000}\u{c0000}\u{10ffff}")?
+    for i in 0..=5 { check_mapping(planes.blocks()[0], i * 4, i * 2, i)? }
+}
+
+priv fn text_run_json(text: str, bold: bool) -> str {
+    let marks = if bold { r#","marks":["bold"]"# } else { "" }
+    "{\"text\":${std.json.encode(text)}$marks}"
+}
+
+test "cluster and mapping scale at 100000 characters in one and a thousand runs" {
+    for mixed in [false, true] {
+        let pattern = if mixed { "aé中😀" } else { "abcd" }
+        for count in [1u64, 1000] {
+            let text = std.text.repeat(pattern, 25000 / count)
+            let runs = [text_run_json(text, i % 2 == 1) for i in 0..count]
+            let doc = checked_decode(with_runs(std.text.join(runs, ",")))?
+            let block = doc.blocks()[0]
+            assert block.content().len() == count
+            assert block.host_len(.Scalars) == 100000
+            assert block.host_len(.Utf16) == (if mixed { 125000 } else { 100000 })
+            for n in [0u64, 12500, 25000] {
+                let byte = n * (if mixed { 10 } else { 4 })
+                check_mapping(block, byte, n * (if mixed { 5 } else { 4 }), n * 4)?
+                assert block.is_cluster_boundary(byte)?
+                assert block.cluster_floor(byte)? == byte
+                assert block.cluster_ceil(byte)? == byte
+                let prev: Option<u64> = if n == 0 { .None } else { .Some(byte - (if mixed { 4 } else { 1 })) }
+                let next: Option<u64> = if n == 25000 { .None } else { .Some(byte + 1) }
+                assert block.prev_cluster(byte)? == prev
+                assert block.next_cluster(byte)? == next
+            }
+        }
+    }
+}

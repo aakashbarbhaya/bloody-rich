@@ -1,0 +1,72 @@
+namespace bloodyrichtext
+
+// Walk complete segments forward once, independently of the read's backward step.
+priv fn forward_breaks(segment: str, mut breaks: Vec<u64>) {
+    let base = breaks[breaks.len() - 1]
+    let at: u64 = 0
+    while at < segment.len() {
+        at = std.text.next_grapheme(segment, at)
+        breaks.push(base + at)
+    }
+}
+
+test "cluster and host reads agree with a forward walk and scalar counts" (seed: u64, mut t: std.Tape) {
+    let alphabet = ["a", "b", " ", "\r", "\n", "\u{301}", "\u{200d}", "🇮", "🇳", "👍", "🏽",
+        "\u{1100}", "\u{1161}", "\u{11a8}", "क", "्", "ष"]
+    let items: Vec<str> = []
+    let breaks: Vec<u64> = [0]
+    let text = ""
+    let segment = ""
+    let run = ""
+    let bold = t.pick(2) == 1
+    for _ in 0..t.pick(25) {
+        let node = t.pick(8) == 0
+        if !run.is_empty() && (node || t.pick(3) == 0) {
+            items.push(text_run_json(run, bold))
+            run = ""
+            bold = !bold
+        }
+        if node {
+            items.push(r#"{"kind":"x"}"#)
+            forward_breaks(segment, mut breaks)
+            segment = ""
+            text.push("\u{fffc}")
+            breaks.push(text.len())
+        } else {
+            let s = alphabet[t.pick(alphabet.len())]
+            run.push(s)
+            segment.push(s)
+            text.push(s)
+        }
+    }
+    if !run.is_empty() { items.push(text_run_json(run, bold)) }
+    forward_breaks(segment, mut breaks)
+    let json = if items.is_empty() { with_blocks(r#"{"id":"a","kind":"paragraph"}"#) }
+        else { with_runs(std.text.join(items, ",")) }
+    let doc = checked_decode(json)?
+    let block = doc.blocks()[0]
+    assert block.to_text() == text
+    let scalars: u64 = 0
+    let utf16: u64 = 0
+    for byte in 0..=text.len() + 1 {
+        if byte > text.len() { assert_bad_byte(block, byte, .OutOfRange) }
+        else if !text.is_char_boundary(byte) { assert_bad_byte(block, byte, .NotScalarBoundary) }
+        else {
+            check_cluster_at(block, byte, breaks)?
+            check_mapping(block, byte, utf16, scalars)?
+            if byte < text.len() {
+                if std.text.decode_char(text, byte).c > 0xffff {
+                    utf16 += 1
+                    assert (try block.from_host_offset(utf16, .Utf16)) == .Err(.NotScalarBoundary)
+                }
+                scalars += 1
+                utf16 += 1
+            }
+        }
+    }
+    assert block.host_len(.Scalars) == scalars
+    assert block.host_len(.Utf16) == utf16
+    for n in scalars + 1..=text.len() + 1 { assert (try block.from_host_offset(n, .Scalars)) == .Err(.OutOfRange) }
+    for n in utf16 + 1..=text.len() + 1 { assert (try block.from_host_offset(n, .Utf16)) == .Err(.OutOfRange) }
+    assert_valid(doc)
+}

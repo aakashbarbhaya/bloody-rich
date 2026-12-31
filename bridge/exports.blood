@@ -2,7 +2,7 @@ namespace bloodyrichtext_bridge
 
 @export("bloodyrichtext_abi_version")
 pub fn abi_version(mut version: u32) -> i32 {
-    version = 1
+    version = 2
     OK
 }
 
@@ -39,4 +39,19 @@ pub fn save_json(handle: u64, mut out: [u8], mut written: u64) -> i32 {
 @export("bloodyrichtext_free")
 pub fn free_document(handle: u64) -> i32 {
     free(handle)
+}
+
+@export("bloodyrichtext_host_offset")
+pub fn host_offset(handle: u64, block: u64, offset: u64, unit: u32, mut result: u64) -> i32 {
+    read_offset(handle, block, offset, .ToHost, unit, mut result)
+}
+
+@export("bloodyrichtext_byte_offset")
+pub fn byte_offset(handle: u64, block: u64, units: u64, unit: u32, mut result: u64) -> i32 {
+    read_offset(handle, block, units, .FromHost, unit, mut result)
+}
+
+@export("bloodyrichtext_cluster_boundary")
+pub fn cluster_boundary(handle: u64, block: u64, offset: u64, direction: u32, mut result: u64) -> i32 {
+    read_offset(handle, block, offset, .Cluster, direction, mut result)
 }

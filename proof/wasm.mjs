@@ -14,7 +14,7 @@ function expectThrow(error, call) {
   throw new Error(`expected ${error.name}`);
 }
 
-export async function checkBridge(moduleBytes, documentBytes, expected) {
+export async function checkBridge(moduleBytes, documentBytes, expected, clusters, table) {
   const { instance } = await WebAssembly.instantiate(moduleBytes);
   const api = instance.exports;
   api.__wasm_call_ctors?.();
@@ -49,7 +49,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
   scratch(16, result => {
     const offset = result + 8;
     equal(api.bloodyrichtext_abi_version(result), OK);
-    equal(view().getUint32(result, true), 1);
+    equal(view().getUint32(result, true), 2);
 
     function reject(data, status, at) {
       write64(result, 71n);
@@ -127,5 +127,54 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
     equal(api.bloodyrichtext_save_length(h, result), INVALID_HANDLE);
     equal(read64(result), 74n);
     equal(api.bloodyrichtext_free(h), INVALID_HANDLE);
+  });
+
+  scratch(16, result => {
+    const decode = data => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data));
+    const text = decode(clusters).blocks[0].content.map(item => item.text ?? '\ufffc').join('');
+    const rows = decode(table);
+    equal(rows.length, 37);
+    input(clusters, (p, n) => equal(api.bloodyrichtext_load(p, n, result, result + 8), OK));
+    const h = read64(result);
+    function check(call, block, at, code, status, answer) {
+      write64(result, 99n);
+      equal(call(h, block, BigInt(at), code, result), status);
+      equal(read64(result), status === OK ? BigInt(answer) : 99n);
+    }
+    const host = api.bloodyrichtext_host_offset;
+    const byte = api.bloodyrichtext_byte_offset;
+    const boundary = api.bloodyrichtext_cluster_boundary;
+    try {
+      // JavaScript indexes strings in UTF-16. Advance one scalar per valid row.
+      let index = 0;
+      for (const row of rows) {
+        equal(row.length, 8);
+        const [at, utf16, scalars, , , , , status] = row;
+        if (status === OK) {
+          equal(utf16, index);
+          equal(at, utf8.encode(text.slice(0, index)).length);
+          if (index < text.length) index += text.codePointAt(index) > 0xffff ? 2 : 1;
+          check(byte, 0n, scalars, 2, OK, at);
+        } else {
+          equal(status, INSIDE_SCALAR);
+          equal(text.slice(0, utf16).isWellFormed(), false);
+        }
+        check(host, 0n, at, 1, status, utf16);
+        check(host, 0n, at, 2, status, scalars);
+        check(byte, 0n, utf16, 1, status, at);
+        for (let dir = 1; dir <= 4; dir++) check(boundary, 0n, at, dir, status, row[dir + 2]);
+      }
+      equal(index, text.length);
+      check(host, 1n, 8, 1, OK, 4);
+      check(byte, 1n, 2, 2, OK, 8);
+      check(boundary, 1n, 4, 2, OK, 8);
+      scratch(clusters.length, out => {
+        equal(api.bloodyrichtext_save(h, out, clusters.length, result), OK);
+        equal(read64(result), BigInt(clusters.length));
+        equal(bytes(out, clusters.length).findIndex((b, i) => b !== clusters[i]), -1);
+      });
+    } finally {
+      equal(api.bloodyrichtext_free(h), OK);
+    }
   });
 }

@@ -1,0 +1,90 @@
+namespace bloodyrichtext
+
+/// The unit a host counts text in. A Blood host counts UTF-8 bytes and needs no mapping.
+@derive(Copy, Eq, Show)
+pub enum HostUnit { Utf16, Scalars }
+
+priv fn count_units(text: str, unit: HostUnit) -> u64 {
+    let n = std.text.char_count(text)
+    if unit == .Scalars || n == text.len() { return n }
+    // Exactly the four-byte scalars take a second UTF-16 code unit.
+    for lead in 0xf0..=0xf4 { n += std.bytes.count_byte(text, lead.to_u8()) }
+    n
+}
+
+/// The block's length in host units.
+pub fn Block.host_len(block: Block, unit: HostUnit) -> u64 {
+    let total: u64 = 0
+    for item in block.content() {
+        total += match item.view() {
+            .Node(_) => 1
+            .Text(run) => count_units(run.text(), unit)
+        }
+    }
+    total
+}
+
+/// The host offset of a UTF-8 byte offset.
+pub fn Block.to_host_offset(block: Block, offset: u64, unit: HostUnit) -> u64 fails { OffsetError } {
+    let left = offset
+    let total: u64 = 0
+    for item in block.content() {
+        if left == 0 { return total }
+        match item.view() {
+            .Node(_) => {
+                if left < INLINE_OBJECT.len() { fail .NotScalarBoundary }
+                left -= INLINE_OBJECT.len()
+                total += 1
+            }
+            .Text(run) => {
+                let text = run.text()
+                if left < text.len() {
+                    if !text.is_char_boundary(left) { fail .NotScalarBoundary }
+                    return total + count_units(text[..left], unit)
+                }
+                left -= text.len()
+                total += count_units(text, unit)
+            }
+        }
+    }
+    if left > 0 { fail .OutOfRange }
+    total
+}
+
+/// The UTF-8 byte offset of a host offset.
+pub fn Block.from_host_offset(block: Block, units: u64, unit: HostUnit) -> u64 fails { OffsetError } {
+    let left = units
+    let bytes: u64 = 0
+    for item in block.content() {
+        if left == 0 { return bytes }
+        match item.view() {
+            .Node(_) => {
+                left -= 1
+                bytes += INLINE_OBJECT.len()
+            }
+            .Text(run) => {
+                let text = run.text()
+                let at: u64 = 0
+                while at < text.len() && left > 0 {
+                    // Each unit needs at least one byte. Count a whole prefix
+                    // that fits, then repeat on the untouched suffix.
+                    let end = if left >= text.len() - at { text.len() }
+                        else { text.floor_char_boundary(at + left) }
+                    if end == at {
+                        let width = std.text.decode_char(text, at).len
+                        let cost: u64 = if unit == .Utf16 && width == 4 { 2 } else { 1 }
+                        if left < cost { fail .NotScalarBoundary }
+                        left -= cost
+                        at += width
+                    } else {
+                        left -= count_units(text[at..end], unit)
+                        at = end
+                    }
+                }
+                bytes += at
+            }
+        }
+    }
+    if left > 0 { fail .OutOfRange }
+    bytes
+}

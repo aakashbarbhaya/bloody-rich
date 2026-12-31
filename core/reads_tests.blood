@@ -96,6 +96,15 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], mut path: Vec<u64>, m
         }
         assert Block.to_text(block) == text
         assert Block.text_len(block) == text.len()
+        assert (try Block.is_cluster_boundary(block, 0)) == .Ok(true)
+        assert (try Block.cluster_floor(block, 0)) == .Ok(0)
+        assert (try Block.cluster_ceil(block, 0)) == .Ok(0)
+        assert (try Block.prev_cluster(block, 0)) == .Ok(.None)
+        assert (try Block.next_cluster(block, text.len())) == .Ok(.None)
+        let scalars = std.text.char_count(text)
+        assert Block.host_len(block, .Scalars) == scalars
+        assert (try Block.to_host_offset(block, text.len(), .Scalars)) == .Ok(scalars)
+        assert (try Block.from_host_offset(block, scalars, .Scalars)) == .Ok(text.len())
         assert (try Document.check_position(doc, Position.text(id, text.len()))).is_ok() == (top && paragraph)
         assert (try Document.check_position(doc, Position.before(id))).is_ok() == (top && !paragraph)
         assert (try Document.check_position(doc, Position.after(id))).is_ok() == (top && !paragraph)

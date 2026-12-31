@@ -66,6 +66,8 @@ out="dist/proof/$target"
 mkdir -p "$out"
 input=proof/fixture/input.json
 expected=proof/fixture/expected.json
+clusters=proof/fixture/clusters.json
+table=proof/fixture/clusters-expected.json
 case "$target" in
     desktop|desktop-x64)
         flags=(--offline --release)
@@ -77,13 +79,13 @@ case "$target" in
         blood build bloodyrichtext_desktop.main "${flags[@]}" -o "$out/desktop"
         if [[ "$target" == desktop-x64 ]]; then require_x86_64 "$out/desktop"; fi
         rm -f "$out/saved.json"
-        "${run[@]}" "$input" "$out/saved.json"
+        "${run[@]}" "$input" "$out/saved.json" "$clusters" "$table"
         cmp "$expected" "$out/saved.json"
         # A refused input must exit 1 and create nothing.
         printf '{"format":' > "$out/bad.json"
         rm -f "$out/refused.json"
         rc=0
-        "${run[@]}" "$out/bad.json" "$out/refused.json" 2> "$out/refused.txt" || rc=$?
+        "${run[@]}" "$out/bad.json" "$out/refused.json" "$clusters" "$table" 2> "$out/refused.txt" || rc=$?
         if ((rc != 1)) || [[ -e "$out/refused.json" ]]; then
             echo "Bad input exited $rc or left an output file" >&2
             exit 1
@@ -104,7 +106,7 @@ case "$target" in
         fi
         ;;
     native|native-asan|native-x64|ios-sim|android)
-        bash proof/native.sh "$target" "$out" "$input" "$expected"
+        bash proof/native.sh "$target" "$out" "$input" "$expected" "$clusters" "$table"
         ;;
     linux-arm64|linux-x64)
         bash proof/linux/run.sh "$target" "$out"

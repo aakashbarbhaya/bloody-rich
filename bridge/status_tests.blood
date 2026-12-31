@@ -1,6 +1,6 @@
 namespace bloodyrichtext_bridge
 
-test "proof ABI 1 pins every status and mark number" {
+test "proof ABI 2 pins every status, mark, unit and direction number" {
     assert CALL_NOT_COMPLETED == 0
     assert OK == 1
     assert INVALID_HANDLE == 2
@@ -8,6 +8,16 @@ test "proof ABI 1 pins every status and mark number" {
     assert INVALID_MARK == 4
     assert BUFFER_TOO_SMALL == 5
     assert HANDLE_UNAVAILABLE == 6
+    assert INVALID_UNIT == 7
+    assert INVALID_DIRECTION == 8
+    assert UNIT_UTF16 == 1
+    assert UNIT_SCALARS == 2
+    assert DIRECTION_FLOOR == 1
+    assert DIRECTION_CEIL == 2
+    assert DIRECTION_PREVIOUS == 3
+    assert DIRECTION_NEXT == 4
+    assert offset_status(.OutOfRange) == 202
+    assert offset_status(.NotScalarBoundary) == 203
     assert MARK_BOLD == 1
     assert MARK_ITALIC == 2
 
@@ -48,10 +58,10 @@ test "proof ABI 1 pins every status and mark number" {
     assert edit_status(.DocumentTooLarge) == 205
 }
 
-// The test above pins what both mappings return, so none of them yields zero either.
+// The test above pins what the mappings return, so none of them yields zero either.
 test "no status shares the number reserved for a call that did not complete" {
     let statuses = [
-        OK, INVALID_HANDLE, INVALID_UTF8, INVALID_MARK, BUFFER_TOO_SMALL, HANDLE_UNAVAILABLE,
+        OK, INVALID_HANDLE, INVALID_UTF8, INVALID_MARK, BUFFER_TOO_SMALL, HANDLE_UNAVAILABLE, INVALID_UNIT, INVALID_DIRECTION,
         DECODE_MALFORMED_JSON, DECODE_LONE_SURROGATE, DECODE_TRAILING_CONTENT, DECODE_WRONG_TYPE,
         DECODE_MISSING_MEMBER, DECODE_UNKNOWN_MEMBER, DECODE_DUPLICATE_KEY, DECODE_WRONG_FORMAT,
         DECODE_INVALID_VERSION, DECODE_INVALID_ID, DECODE_DUPLICATE_ID,

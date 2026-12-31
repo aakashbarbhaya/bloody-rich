@@ -9,6 +9,8 @@ priv const INVALID_UTF8: i32 = 3
 priv const INVALID_MARK: i32 = 4
 priv const BUFFER_TOO_SMALL: i32 = 5
 priv const HANDLE_UNAVAILABLE: i32 = 6
+priv const INVALID_UNIT: i32 = 7
+priv const INVALID_DIRECTION: i32 = 8
 
 priv const DECODE_MALFORMED_JSON: i32 = 100
 priv const DECODE_LONE_SURROGATE: i32 = 101
@@ -48,6 +50,20 @@ priv const EDIT_UNRECOGNIZED_BLOCK: i32 = 206
 
 priv const MARK_BOLD: u32 = 1
 priv const MARK_ITALIC: u32 = 2
+
+priv const UNIT_UTF16: u32 = 1
+priv const UNIT_SCALARS: u32 = 2
+priv const DIRECTION_FLOOR: u32 = 1
+priv const DIRECTION_CEIL: u32 = 2
+priv const DIRECTION_PREVIOUS: u32 = 3
+priv const DIRECTION_NEXT: u32 = 4
+
+priv fn offset_status(error: bloodyrichtext.OffsetError) -> i32 {
+    match error {
+        .OutOfRange => EDIT_OFFSET_OUT_OF_RANGE
+        .NotScalarBoundary => EDIT_NOT_SCALAR_BOUNDARY
+    }
+}
 
 priv fn decode_status(kind: bloodyrichtext.DecodeError.Kind) -> i32 {
     match kind {

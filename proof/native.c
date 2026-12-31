@@ -96,12 +96,69 @@ static void *edit(void *arg) {
     return NULL;
 }
 
+typedef int32_t (*offset_call)(uint64_t, uint64_t, uint64_t, uint32_t, uint64_t *);
+
+static void check_offset(offset_call call, uint64_t h, uint64_t block, uint64_t at,
+                         uint32_t code, int32_t expected, uint64_t answer) {
+    uint64_t result = UINT64_MAX;
+    EXPECT(call(h, block, at, code, &result), expected);
+    CHECK(result == (expected == BLOODYRICHTEXT_OK ? answer : UINT64_MAX));
+}
+
+static void check_clusters(const char *path, const char *table) {
+    size_t len;
+    uint8_t *input = read_file(path, &len);
+    uint64_t h = 0, offset = 0;
+    EXPECT(bloodyrichtext_load(input, len, &h, &offset), BLOODYRICHTEXT_OK);
+
+    // The fixture is an array of 37 rows of eight small unsigned integers.
+    FILE *file = fopen(table, "r");
+    CHECK(file);
+    char delimiter;
+    CHECK(fscanf(file, " %c", &delimiter) == 1 && delimiter == '[');
+    for (unsigned i = 0; i < 37; ++i) {
+        CHECK(fscanf(file, " %c", &delimiter) == 1 && delimiter == '[');
+        unsigned row[8];
+        for (unsigned j = 0; j < 8; ++j) {
+            CHECK(fscanf(file, " %3u %c", &row[j], &delimiter) == 2);
+            CHECK(delimiter == (j == 7 ? ']' : ','));
+        }
+        CHECK(fscanf(file, " %c", &delimiter) == 1 && delimiter == (i == 36 ? ']' : ','));
+        int32_t status = (int32_t)row[7];
+        CHECK(status == BLOODYRICHTEXT_OK || status == BLOODYRICHTEXT_EDIT_NOT_SCALAR_BOUNDARY);
+        check_offset(bloodyrichtext_host_offset, h, 0, row[0], BLOODYRICHTEXT_UNIT_UTF16, status, row[1]);
+        check_offset(bloodyrichtext_host_offset, h, 0, row[0], BLOODYRICHTEXT_UNIT_SCALARS, status, row[2]);
+        check_offset(bloodyrichtext_byte_offset, h, 0, row[1], BLOODYRICHTEXT_UNIT_UTF16, status, row[0]);
+        if (status == BLOODYRICHTEXT_OK) {
+            check_offset(bloodyrichtext_byte_offset, h, 0, row[2], BLOODYRICHTEXT_UNIT_SCALARS, status, row[0]);
+        }
+        for (uint32_t dir = BLOODYRICHTEXT_DIRECTION_FLOOR; dir <= BLOODYRICHTEXT_DIRECTION_NEXT; ++dir) {
+            check_offset(bloodyrichtext_cluster_boundary, h, 0, row[0], dir, status, row[dir + 2]);
+        }
+    }
+    CHECK(fscanf(file, " %c", &delimiter) == EOF && feof(file));
+    CHECK(fclose(file) == 0);
+
+    check_offset(bloodyrichtext_host_offset, h, 1, 8, BLOODYRICHTEXT_UNIT_UTF16, BLOODYRICHTEXT_OK, 4);
+    check_offset(bloodyrichtext_byte_offset, h, 1, 2, BLOODYRICHTEXT_UNIT_SCALARS, BLOODYRICHTEXT_OK, 8);
+    check_offset(bloodyrichtext_cluster_boundary, h, 1, 4, BLOODYRICHTEXT_DIRECTION_CEIL, BLOODYRICHTEXT_OK, 8);
+
+    uint8_t *out = malloc(len);
+    CHECK(out);
+    uint64_t written = 0;
+    EXPECT(bloodyrichtext_save(h, out, len, &written), BLOODYRICHTEXT_OK);
+    CHECK(written == len && memcmp(out, input, len) == 0);
+    free(out);
+    free(input);
+    EXPECT(bloodyrichtext_free(h), BLOODYRICHTEXT_OK);
+}
+
 int main(int argc, char **argv) {
-    CHECK(argc == 3);
+    CHECK(argc == 5);
     EXPECT(blood_thread_enter(), 0);
     uint32_t version = 0;
     EXPECT(bloodyrichtext_abi_version(&version), BLOODYRICHTEXT_OK);
-    CHECK(version == 1);
+    CHECK(version == 2);
     reject("{\"é\":", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 6);
     reject("\xff", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 0);
     reject("{\"version\":2,\"format\":\"bloodyrich\"}", BLOODYRICHTEXT_DECODE_NEWER_VERSION, 11);
@@ -152,6 +209,7 @@ int main(int argc, char **argv) {
     EXPECT(bloodyrichtext_save_length(h, &n), BLOODYRICHTEXT_INVALID_HANDLE);
     CHECK(n == 74);
     EXPECT(bloodyrichtext_free(h), BLOODYRICHTEXT_INVALID_HANDLE);
+    check_clusters(argv[3], argv[4]);
     leave_thread();
     return 0;
 }

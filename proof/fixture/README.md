@@ -16,3 +16,17 @@ title intact. Keep the final `e` and combining acute accent separate. Compare th
 bytes with [expected.json](expected.json), including the absence of a final
 newline. From the workspace root, `blood test -k 'core derives'` checks the
 file against the desktop program's edits and the core encoder.
+
+## Cluster reads
+
+After the edit script, load [clusters.json](clusters.json). Block 0 has a bold boundary at byte 8 inside the family emoji (4–29). The regional indicators form a pair and a single (30–38 and 38–42). The node (75–78) and the following accent (78–80) stand alone. CR and LF form one cluster (82–84).
+
+[clusters-expected.json](clusters-expected.json) contains eight numbers per row in this order.
+
+| Byte | UTF-16 | Scalar | Floor | Ceiling | Previous | Next | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 5 | 4 | 4 | 29 | 4 | 29 | 1 |
+
+The first 35 rows cover every scalar boundary. Check both conversions in both directions and all four cluster answers in bytes. Previous and next stay at the block ends. The final two rows pair invalid byte offsets (2 inside the accent and 76 inside the node) with independent invalid UTF-16 offsets (4 and 7 inside surrogate pairs). Check status 203 and untouched outputs. The remaining zero columns are unused.
+
+The table was calculated independently with JavaScript string lengths, scalar iteration, `TextEncoder` and `Intl.Segmenter` on the text on either side of the node, forcing both node boundaries. The Wasm host checks the UTF-16 column again against the paragraph with U+FFFC for the node. Also read the unrecognized second block, then save and compare with the original bytes including the absence of a final newline.

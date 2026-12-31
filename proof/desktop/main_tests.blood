@@ -24,11 +24,14 @@ test "the core derives the exact expected fixture from the input" {
 
 test "the program saves exactly the expected fixture" {
     let (input, expected) = provide { std.sys.SystemFs } { (fixture("input")?.to_str()?, fixture("expected")?) }
+    let (clusters, table) = provide { std.sys.SystemFs } { cluster_files()? }
     for old in ["", std.text.repeat("old", 400)] {
         provide { std.sys.MemFs, std.sys.Stdio.Capture } {
             std.sys.write_text("in.json", input)?
             if !old.is_empty() { std.sys.write_text("out.json", old)? }
-            assert run(["in.json", "out.json"]) == 0
+            std.sys.write_text("clusters", clusters)?
+            std.sys.write_text("table", table)?
+            assert run(["in.json", "out.json", "clusters", "table"]) == 0
             assert std.sys.Fs.read("out.json")? == expected
             assert std.sys.Fs.read_text("in.json")? == input
             assert std.sys.Stdio.Capture.stderr_text()? == ""
@@ -41,12 +44,15 @@ priv const OLD: str = "previous output"
 // Run once with an output file in place and once without. Neither run may
 // touch it, create it or leave any other file behind.
 priv fn assert_refused(args: [str], input: str, message: str)
-    needs { std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    needs { std.r#test.Asserts, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let (clusters, table) = cluster_files()?
     for exists in [true, false] {
         provide { std.sys.MemFs, std.sys.Stdio.Capture } {
             std.sys.write_text("in.json", input)?
             std.sys.Fs.make_dir_all("dir")?
             if exists { std.sys.write_text("out.json", OLD)? }
+            std.sys.write_text("clusters", clusters)?
+            std.sys.write_text("table", table)?
             let before = std.sys.Fs.list(".")?.len()
             assert run(args) == 1
             assert std.sys.Stdio.Capture.stderr_text()?.starts_with(message)
@@ -67,26 +73,32 @@ test "every failure exits 1 and leaves the output alone" {
     let partial = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"01234"}]}]}"#
     let future = r#"{"format":"bloodyrich","version":2,"blocks":[]}"#
 
-    let usage = "Usage: desktop INPUT OUTPUT"
-    assert_refused([], valid, usage)?
-    assert_refused(["in.json"], valid, usage)?
-    assert_refused(["in.json", "out.json", "extra"], valid, usage)?
-    assert_refused(["missing.json", "out.json"], valid, "Cannot read input")?
-    assert_refused(["in.json", "out.json"], "{\"format\":", "Cannot decode input at byte 10")?
-    assert_refused(["in.json", "out.json"], future, "Cannot decode input at byte 33")?
-    let old = r#"{"version":0,"format":"bloodyrich","blocks":[]}"#
-    assert_refused(["in.json", "out.json"], old, "Cannot decode input at byte 11")?
-    assert (try bloodyrichtext.decode(future)).err() == .Some(bloodyrichtext.DecodeError { kind: .NewerVersion(2), offset: 33 })
-    assert (try bloodyrichtext.decode(old)).err() == .Some(bloodyrichtext.DecodeError { kind: .OlderVersion(0), offset: 11 })
-    assert_refused(["in.json", "out.json"], short, "Cannot apply fixture edits")?
-    assert_refused(["in.json", "out.json"], partial, "Cannot apply fixture edits")?
-    assert_refused(["in.json", "out.json"], missing, "Expected a node boundary refusal")?
-    let no_node = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdefghij"}]},{"id":"b","kind":"paragraph"},{"id":"c","kind":"paragraph"},{"id":"d","kind":"card"}]}"#
-    assert_refused(["in.json", "out.json"], no_node, "Expected a node boundary refusal")?
-    let no_fourth = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789ab"},{"kind":"x"},{"text":"cd"}]}]}"#
-    assert_refused(["in.json", "out.json"], no_fourth, "Expected a node boundary refusal")?
-    assert_refused(["in.json", "dir"], valid, "Cannot write output")?
-    assert_refused(["in.json", "no/out.json"], valid, "Cannot write output")?
+    provide { std.sys.SystemFs } {
+        let usage = "Usage: desktop INPUT OUTPUT CLUSTERS TABLE"
+        let args = ["in.json", "out.json", "clusters", "table"]
+        assert_refused(["in.json", "out.json", "absent", "table"], valid, "Cannot read cluster fixture")?
+        assert_refused(["in.json", "out.json", "clusters", "absent"], valid, "Cannot read cluster table")?
+        assert_refused(["in.json", "out.json", "clusters", "in.json"], valid, "Cluster fixture failed")?
+        assert_refused([], valid, usage)?
+        assert_refused(["in.json"], valid, usage)?
+        assert_refused(["in.json", "out.json", "extra"], valid, usage)?
+        assert_refused(["missing.json", "out.json", "clusters", "table"], valid, "Cannot read input")?
+        assert_refused(args, "{\"format\":", "Cannot decode input at byte 10")?
+        assert_refused(args, future, "Cannot decode input at byte 33")?
+        let old = r#"{"version":0,"format":"bloodyrich","blocks":[]}"#
+        assert_refused(args, old, "Cannot decode input at byte 11")?
+        assert (try bloodyrichtext.decode(future)).err() == .Some(bloodyrichtext.DecodeError { kind: .NewerVersion(2), offset: 33 })
+        assert (try bloodyrichtext.decode(old)).err() == .Some(bloodyrichtext.DecodeError { kind: .OlderVersion(0), offset: 11 })
+        assert_refused(args, short, "Cannot apply fixture edits")?
+        assert_refused(args, partial, "Cannot apply fixture edits")?
+        assert_refused(args, missing, "Expected a node boundary refusal")?
+        let no_node = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdefghij"}]},{"id":"b","kind":"paragraph"},{"id":"c","kind":"paragraph"},{"id":"d","kind":"card"}]}"#
+        assert_refused(args, no_node, "Expected a node boundary refusal")?
+        let no_fourth = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789ab"},{"kind":"x"},{"text":"cd"}]}]}"#
+        assert_refused(args, no_fourth, "Expected a node boundary refusal")?
+        assert_refused(["in.json", "dir", "clusters", "table"], valid, "Cannot write output")?
+        assert_refused(["in.json", "no/out.json", "clusters", "table"], valid, "Cannot write output")?
+    }
 }
 
 // A caller in a different package can pass a matched payload on to its caller.
@@ -167,4 +179,17 @@ test "registry specs and fallback labels lend across the package boundary" {
     assert spec.attributes[0].shape == .Integer(0, 100)
     let bad = bloodyrichtext.decode(r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"app.poll"}]}"#)?
     assert (try registry.validate(bad)).err() is .Some(v) && v.kind == .MissingAttribute
+}
+
+priv fn cluster_files() -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    (fixture("clusters")?.to_str()?, fixture("clusters-expected")?.to_str()?)
+}
+
+test "cluster fixture checks the full table and refuses a changed answer" {
+    let (clusters, table) = provide { std.sys.SystemFs } { cluster_files()? }
+    assert check_clusters(clusters, table)?
+    let rows = std.json.decode<Vec<Vec<u64>>>(table)?
+    rows[4][3] = 8
+    assert !check_clusters(clusters, std.json.encode(rows))?
+    assert !check_clusters(clusters, "[]")?
 }

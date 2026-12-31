@@ -1,0 +1,113 @@
+namespace bloodyrichtext
+
+priv fn check_cluster_at(block: Block, at: u64, breaks: [u64]) needs { std.r#test.Asserts } fails { OffsetError } {
+    let prev: Option<u64> = .None
+    let next: Option<u64> = .None
+    let boundary = false
+    for n in breaks {
+        if n < at { prev = .Some(n) }
+        if n == at { boundary = true }
+        if n > at {
+            next = .Some(n)
+            break
+        }
+    }
+    assert block.is_cluster_boundary(at)? == boundary
+    assert block.cluster_floor(at)? == (if boundary { at } else { prev ?? std.u64.MAX })
+    assert block.cluster_ceil(at)? == (if boundary { at } else { next ?? std.u64.MAX })
+    assert block.prev_cluster(at)? == prev
+    assert block.next_cluster(at)? == next
+}
+
+priv fn check_clusters(block: Block, breaks: [u64]) needs { std.r#test.Asserts } fails { OffsetError } {
+    let text = block.to_text()
+    assert text.len() == breaks[breaks.len() - 1]
+    for at in 0..=text.len() {
+        if text.is_char_boundary(at) { check_cluster_at(block, at, breaks)? }
+    }
+}
+
+test "cluster boundaries survive every mark split and stop at nodes" {
+    assert std.text.unicode_version() == "18.0.0"
+    let accents = std.text.repeat("\u{301}", 20)
+    let cases: Vec<(str, Vec<u64>)> = [
+        ("ab", [0, 1, 2]),
+        ("a\r\nb", [0, 1, 3, 4]),
+        ("e\u{301}x", [0, 3, 4]),
+        ("a${accents}b", [0, 41, 42]),
+        ("👨‍👩‍👧‍👦!", [0, 25, 26]),
+        ("🇮🇳🇺", [0, 8, 12]),
+        ("🇮🇳🇺🇸🇫", [0, 8, 16, 20]),
+        ("👍🏽a", [0, 8, 9]),
+        ("क्षि", [0, 12]),
+        ("क्\u{200d}ष", [0, 12]),
+        ("நிக்", [0, 6, 12]),
+        ("กำกิ", [0, 6, 12]),
+        ("\u{1100}\u{1161}\u{11a8}가\u{11a8}", [0, 9, 15]),
+        ("1\u{fe0f}\u{20e3}", [0, 7]),
+        ("a\u{200d}b", [0, 4, 5]),
+        ("\u{fffc}\u{301}a", [0, 5, 6]),
+        ("\u{301}a", [0, 2, 3]),
+        ("\u{600}a", [0, 3]),
+        ("🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}", [0, 28]),
+        ("\u{2764}\u{fe0f}\u{200d}🔥", [0, 13]),
+    ]
+    for (text, breaks) in cases {
+        let doc = paragraph(text)?
+        check_clusters(doc.blocks()[0], breaks)?
+        for split in 1..text.len() {
+            if !text.is_char_boundary(split) { continue }
+            let marked = doc.clone()
+            marked.add_mark(0, split, text.len(), .Bold)?
+            assert_valid(marked)
+            assert marked.blocks()[0].content().len() == 2
+            check_clusters(marked.blocks()[0], breaks)?
+        }
+        // Surround each cluster with nodes, including both outer edges.
+        let items = r#"{"kind":"x"}"#
+        let separated: Vec<u64> = [0, 3]
+        for i in 1..breaks.len() {
+            let part = text[breaks[i - 1]..breaks[i]]
+            items.push(",{\"text\":${std.json.encode(part)}},{\"kind\":\"x\"}")
+            separated.push(breaks[i] + 3 * i)
+            separated.push(breaks[i] + 3 * (i + 1))
+        }
+        let nodes = checked_decode(with_runs(items))?
+        check_clusters(nodes.blocks()[0], separated)?
+    }
+}
+
+priv fn assert_bad_byte(block: Block, at: u64, reason: OffsetError) needs { std.r#test.Asserts } {
+    assert (try block.is_cluster_boundary(at)) == .Err(reason)
+    assert (try block.cluster_floor(at)) == .Err(reason)
+    assert (try block.cluster_ceil(at)) == .Err(reason)
+    assert (try block.prev_cluster(at)) == .Err(reason)
+    assert (try block.next_cluster(at)) == .Err(reason)
+    assert (try block.to_host_offset(at, .Utf16)) == .Err(reason)
+    assert (try block.to_host_offset(at, .Scalars)) == .Err(reason)
+}
+
+test "cluster and host reads refuse every scalar and node interior and past the end" {
+    let doc = checked_decode(with_runs(r#"{"text":"é中😀"},{"kind":"x"}"#))?
+    let block = doc.blocks()[0]
+    for at in [1u64, 3, 4, 6, 7, 8, 10, 11] { assert_bad_byte(block, at, .NotScalarBoundary) }
+    assert_bad_byte(block, 13, .OutOfRange)
+    assert_bad_byte(block, std.u64.MAX, .OutOfRange)
+    let empty = paragraph("")?
+    check_clusters(empty.blocks()[0], [0])?
+    assert_bad_byte(empty.blocks()[0], 1, .OutOfRange)
+    let nodes = checked_decode(with_runs(r#"{"kind":"x"},{"kind":"y"}"#))?
+    check_clusters(nodes.blocks()[0], [0, 3, 6])?
+    let inert = checked_decode(with_blocks(r#"{"id":"i","kind":"app.x","content":[{"text":"🇮"},{"kind":"x"},{"text":"🇳"}]}"#))?
+    check_clusters(inert.blocks()[0], [0, 4, 7, 11])?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn single_run_floor(block: Block, at: u64) -> u64 fails { OffsetError } {
+    block.cluster_floor(at)?
+}
+
+test "cluster reads borrow a single run even between other segments" {
+    let doc = checked_decode(with_runs(r#"{"text":"a"},{"text":"b","marks":["bold"]},{"kind":"x"},{"text":"👨‍👩‍👧‍👦"},{"kind":"x"},{"text":"abc"}"#))?
+    assert single_run_floor(doc.blocks()[0], 9)? == 5
+}
