@@ -143,6 +143,17 @@ static void check_clusters(const char *path, const char *table) {
     check_offset(bloodyrichtext_byte_offset, h, 1, 2, BLOODYRICHTEXT_UNIT_SCALARS, BLOODYRICHTEXT_OK, 8);
     check_offset(bloodyrichtext_cluster_boundary, h, 1, 4, BLOODYRICHTEXT_DIRECTION_CEIL, BLOODYRICHTEXT_OK, 8);
 
+    // The document has two blocks. A bad code is refused before a bad block, and that before a bad offset.
+    const offset_call calls[] = {bloodyrichtext_host_offset, bloodyrichtext_byte_offset, bloodyrichtext_cluster_boundary};
+    for (unsigned i = 0; i < 3; ++i) {
+        const int32_t invalid = i < 2 ? BLOODYRICHTEXT_INVALID_UNIT : BLOODYRICHTEXT_INVALID_DIRECTION;
+        const uint32_t last = i < 2 ? BLOODYRICHTEXT_UNIT_SCALARS : BLOODYRICHTEXT_DIRECTION_NEXT;
+        check_offset(calls[i], h, 0, 0, 0, invalid, 0);
+        check_offset(calls[i], h, 2, UINT64_MAX, last + 1, invalid, 0);
+        check_offset(calls[i], h, 2, UINT64_MAX, last, BLOODYRICHTEXT_EDIT_BLOCK_OUT_OF_RANGE, 0);
+        check_offset(calls[i], h, 0, UINT64_MAX, last, BLOODYRICHTEXT_EDIT_OFFSET_OUT_OF_RANGE, 0);
+    }
+
     uint8_t *out = malloc(len);
     CHECK(out);
     uint64_t written = 0;

@@ -123,6 +123,14 @@ test "migration starts at the source version and chains only the remaining steps
     assert_chain("{", never, 5, 512, .Err(.Decode(DecodeError { kind: .MalformedJson, offset: 1 })))?
 }
 
+test "migration starts at version 0 when there are as many steps as versions" {
+    let document = paragraph("keep")?
+    let steps = [Migration { apply: advance }]
+    for version in [0u64, 1] {
+        assert_chain(versioned(document, version), steps, 1, 512, .Ok(Loaded { document: document.clone(), source_version: version }))?
+    }
+}
+
 test "migration attributes failures to the producing step and stops before the next" {
     let cases: Vec<(Migration, MigrationError.Cause)> = [
         (Migration { apply: refuse_step }, .Input(DecodeError { kind: .InvalidId, offset: 17 })),
