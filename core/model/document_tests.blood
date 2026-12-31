@@ -28,7 +28,7 @@ test "paragraphs retain order and empty lines through insertion and removal" {
     assert doc.block_count() == 5
     assert doc.to_plain_text() == "\none\n\ntwo\n"
     assert doc.blocks()[2].kind() == PARAGRAPH
-    assert doc.blocks()[2].runs().is_empty()
+    assert doc.blocks()[2].content().is_empty()
     assert doc.blocks()[3].to_text() == "two"
     doc.remove_block(4)?
     assert_valid(doc)

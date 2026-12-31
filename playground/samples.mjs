@@ -50,6 +50,15 @@ export const samples = [
     },
     paragraph('reply', 'I’ll bring the postcards.', { align: 'start' }),
   ], { color: 'red' }),
+  sample('Mention and link', [
+    paragraph('meet', [
+      { text: 'Meet ' },
+      { kind: 'app.mention', label: '@Zoë', attrs: { 'app.user': 42 }, marks: ['app.pin'] },
+      { text: ' at the ' },
+      { text: 'riverside café', marks: [{ kind: 'link', attrs: { href: 'https://example.org/café' } }, 'underline'] },
+      { text: ' at noon.' },
+    ]),
+  ]),
   sample('Empty document', []),
 ];
 

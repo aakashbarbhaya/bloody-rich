@@ -87,10 +87,10 @@ test "generic block and child errors precede closing brace rules" {
         (r#""children":[{"kind":"a","kind":^"b"}]"#, .DuplicateKey),
         (r#""children":[{"id":"c"^}]"#, .MissingMember),
         (r#""children":[{"id":"c","label":^"x","kind":"paragraph"}]"#, .UnexpectedMember),
-        (r#""label":"x","content":[{"kind":^"icon"}]"#, .UnknownMember),
+        (r#""label":"x","content":[{"kind":^"Icon"}]"#, .InvalidName),
         (r#""content":[{^}]"#, .MissingMember),
-        (r#""content":[{"text":"a","marks":[^"strike"]}]"#, .UnknownMark),
-        (r#""content":[{"text":"a","marks":[^{"kind":"bold"}]}]"#, .WrongType),
+        (r#""content":[{"text":"a","marks":[^"Strike"]}]"#, .InvalidName),
+        (r#""content":[{"text":"a","marks":[{"kind":"bold"^}]}]"#, .MissingMember),
     ]
     for (members, error) in cases {
         for kind in ["paragraph", "note", "app.card"] {

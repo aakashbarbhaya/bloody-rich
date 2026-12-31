@@ -1,0 +1,142 @@
+namespace bloodyrichtext
+
+priv fn reject_inline(items: str, error: DecodeError.Kind) needs { std.r#test.Asserts }
+    fails { NotFound, InvalidBlockId, EditError } {
+    for kind in ["paragraph", "app.card"] {
+        let block = "{\"id\":\"end\",\"kind\":\"$kind\",\"content\":[$items]}"
+        assert_rejected(with_blocks(block), error)?
+        assert_rejected(with_blocks(wrap_tree(block, 2, true)), error)?
+    }
+}
+
+test "inline member errors precede shape and adjacency checks in every block" {
+    let cases: Vec<(str, DecodeError.Kind)> = [
+        ("^false", .WrongType), ("{^}", .MissingMember),
+        (r#"{"attrs":{"a":1},"label":"x","marks":["link"]^}"#, .MissingMember),
+        (r#"{"kind":"a","text":^false}"#, .WrongType),
+        (r#"{"kind":"a","text":^""}"#, .EmptyRun),
+        (r#"{"text":"a","te\u0078t":^null}"#, .DuplicateKey),
+        (r#"{"text":"a","kind":^[]}"#, .WrongType),
+        (r#"{"kind":^"app..x","text":"t"}"#, .InvalidName),
+        (r#"{"kind":"x","k\u0069nd":^null}"#, .DuplicateKey),
+        (r#"{"kind":"x","label":^true}"#, .WrongType),
+        (r#"{"label":^"","kind":"x"}"#, .EmptyOptional),
+        (r#"{"label":"1","kind":"x","l\u0061bel":^""}"#, .DuplicateKey),
+        (r#"{"attrs":{"a":true},"attr\u0073":^[]}"#, .DuplicateKey),
+        (r#"{"marks":["bold"],"kind":"x","m\u0061rks":^1}"#, .DuplicateKey),
+        (r#"{"kind":"x","children":^[]}"#, .UnknownMember),
+        (r#"{"text":"t","kind":"a","other":^null}"#, .UnknownMember),
+        (r#"{"text":"t","label":^"x","attrs":{"x":1}}"#, .UnexpectedMember),
+        (r#"{"attrs":{"x":1},"label":^"x","text":"t"}"#, .UnexpectedMember),
+        (r#"{"text":"t","attrs":^{"x":1}}"#, .UnexpectedMember),
+        (r#"{"attrs":^{"x":1},"text":"t"}"#, .UnexpectedMember),
+        (r#"{"text":"a"},{"text":"b","kind":^"n"}"#, .UnexpectedMember),
+        (r#"{"text":"a"},{"text":"b","marks":^[]}"#, .EmptyOptional),
+    ]
+    for (items, error) in cases { reject_inline(items, error)? }
+    for reverse in [false, true] {
+        for k in 0..3 {
+            for t in 0..4 {
+                let fields: Vec<str> = [r#""label":"x""#, r#""attrs":{"x":1}"#]
+                if reverse { fields.reverse() }
+                fields.insert(k, r#""kind": ^"n""#)?
+                fields.insert(t, r#""text":"t""#)?
+                reject_inline("{${std.text.join(fields, ",")}}", .UnexpectedMember)?
+            }
+        }
+    }
+}
+
+test "inline marks validate both forms before checking for repeats and order" {
+    let cases: Vec<(str, DecodeError.Kind)> = [
+        ("^null", .WrongType), ("^[]", .EmptyOptional),
+        ("[^true]", .WrongType), ("[^[]]", .WrongType),
+        (r#"[^""]"#, .InvalidName), (r#"[{"kind":^"A"}]"#, .InvalidName),
+        (r#"[{"attrs":{"x":1},"kind":^null}]"#, .WrongType),
+        (r#"[{"kind":"a","k\u0069nd":^null}]"#, .DuplicateKey),
+        (r#"[{"attrs":{"x":1},"kind":"a","att\u0072s":^null}]"#, .DuplicateKey),
+        (r#"[{"label":^"x"}]"#, .UnknownMember),
+        ("[{^}]", .MissingMember), (r#"[{"kind":"bold"^}]"#, .MissingMember),
+        (r#"[{"attrs":{"dir":true}^}]"#, .MissingMember),
+        (r#"[{"kind":"bold","attrs":^{"x":1}}]"#, .UnexpectedMember),
+        (r#"[{"attrs":^{"x":1},"kind":"bold"}]"#, .UnexpectedMember),
+        (r#"[{"kind":"italic","attrs":^{"x":1}}]"#, .UnexpectedMember),
+        (r#"[{"attrs":^{"x":1},"kind":"italic"}]"#, .UnexpectedMember),
+        (r#"["bold",{"kind":"bold","attrs":^{"x":1}}]"#, .UnexpectedMember),
+        (r#"["bold","z",^"bold"]"#, .DuplicateMark), (r#"["italic",^"italic"]"#, .DuplicateMark),
+        (r#"["italic",^"bold"]"#, .MarkOrder), (r#"["z",^"italic"]"#, .MarkOrder),
+        (r#"["a","z",^"b"]"#, .MarkOrder),
+        (r#"["bold",^"a"]"#, .MarkOrder), (r#"["a","italic",^"b"]"#, .MarkOrder),
+        (r#"["app.x","y","z",^"app\u002ex"]"#, .DuplicateMark),
+        (r#"["a","bold","z",^{"kind":"a","attrs":{"x":1}}]"#, .DuplicateMark),
+        (r#"[{"kind":"x","attrs":{"x":1}},"z",^"x"]"#, .DuplicateMark),
+        (r#"[{"kind":"x","attrs":{"x":1}},^{"attrs":{"x":2},"kind":"x"}]"#, .DuplicateMark),
+        (r#"["z",^{"attrs":{"x":2},"kind":"x"}]"#, .MarkOrder),
+        (r#"[{"kind":"x","attrs":{"a":1}},^"b"]"#, .MarkOrder),
+        (r#"["z",{"attrs":{"x":^1.1},"kind":"z"}]"#, .InvalidNumber),
+    ]
+    for (marks, error) in cases {
+        for owner in [r#""kind":"x""#, r#""text":"t""#] {
+            reject_inline("{$owner,\"marks\":$marks}", error)?
+            reject_inline("{\"marks\":$marks,$owner}", error)?
+        }
+    }
+}
+
+test "inline node and mark attributes enforce the complete opaque value grammar" {
+    let cases: Vec<(str, DecodeError.Kind)> = [
+        ("^null", .WrongType), ("^{}", .EmptyOptional),
+        (r#"{"a.":^1}"#, .InvalidName), (r#"{"x":1,"\u0078":^1.5}"#, .DuplicateKey),
+        (r#"{"dir":^-0}"#, .InvalidNumber), (r#"{"lang":[{"q":1,"q":^false}]}"#, .DuplicateKey),
+        ("{\"dir\":${"[".repeat(32)}^[]${"]".repeat(32)}}", .ValueTooDeep),
+    ]
+    for (attrs, error) in cases {
+        for node in ["{\"kind\":\"n\",\"attrs\":$attrs}", "{\"attrs\":$attrs,\"kind\":\"n\"}"] {
+            reject_inline(node, error)?
+            reject_inline("{\"text\":\"x\",\"marks\":[$node]}", error)?
+        }
+    }
+}
+
+test "inline canonical bytes merge both mark forms with core names and preserve node identity" {
+    let tail = with_runs(r#"{"kind":"icon","marks":["a","bold","italic"]}"#)
+    assert encode(checked_decode(tail)?) == tail
+    let raw = r#"{"marks":["a","bold",{"attrs":{"lang":false,"dir":[{"z":0,"a":1}]},"kind":"code"},"italic","z"],"text":"é"},{"marks":["a","bold","italic",{"attrs":{"x":true},"kind":"link"}],"attrs":{"lang":1,"dir":null},"label":"a\n\"","kind":"app.user"},{"kind":"icon"},{"kind":"icon"},{"text":"\ufffc"}"#
+    let canonical = r#"{"text":"é","marks":["a","bold",{"kind":"code","attrs":{"dir":[{"a":1,"z":0}],"lang":false}},"italic","z"]},{"kind":"app.user","label":"a\n\"","attrs":{"dir":null,"lang":1},"marks":["a","bold","italic",{"kind":"link","attrs":{"x":true}}]},{"kind":"icon"},{"kind":"icon"},{"text":"￼"}"#
+    let escaped_input = raw
+    for key in ["kind", "label", "marks", "attrs", "text", "a", "bold", "italic", "code", "z", "link", "dir", "lang", "x", "app.user", "icon"] {
+        escaped_input = escaped_input.replace("\"$key\"", "\"${escaped(key)}\"")
+    }
+    for kind in ["paragraph", "card"] {
+        let input = with_blocks("{\"id\":\"end\",\"kind\":\"$kind\",\"content\":[$escaped_input]}")
+        let expected = with_blocks("{\"id\":\"end\",\"kind\":\"$kind\",\"content\":[$canonical]}")
+        let doc = checked_decode(input)?
+        assert encode(doc) == expected
+        assert checked_decode(expected)? == doc
+        assert_wire_shape(expected, doc)?
+        assert_reads(doc)
+        assert doc.blocks()[0].to_text() == "é\u{fffc}\u{fffc}\u{fffc}\u{fffc}"
+        assert doc.to_plain_text() == "éa\n\"iconicon\u{fffc}"
+    }
+    let nested = checked_decode(with_blocks(wrap_tree(r#"{"id":"leaf","kind":"note","label":"ignore","content":[{"kind":"icon"}]}"#, 2, true)))?
+    assert nested.to_plain_text() == "icon"
+}
+
+test "inline adjacency compares attribute values after normalization" {
+    let a = r#"{"text":"a","marks":[{"kind":"x","attrs":{"k":[1,null],"j":2}}]}"#
+    let b = r#"{"marks":[{"attrs":{"j":2,"k":[1,null]},"kind":"x"}],"text":"b"}"#
+    reject_inline("$a,^$b", .AdjacentEqualMarks)?
+    let other = b.replace("1,null", "1,true")
+    assert checked_decode(with_runs("$a,$other"))?.blocks()[0].content().len() == 2
+    assert checked_decode(with_runs("$a,{\"kind\":\"x\"},$b"))?.blocks()[0].content().len() == 3
+}
+
+test "inline attributed mark at 102 containers loads and one more gives a schema error" {
+    for depth in [32u64, 33] {
+        let value = "${"[".repeat(32)}${if depth == 32 { "null" } else { "^[]" }}${"]".repeat(32)}"
+        let leaf = "{\"id\":\"end\",\"kind\":\"note\",\"content\":[{\"kind\":\"x\",\"marks\":[{\"kind\":\"link\",\"attrs\":{\"x\":$value}}]}]}"
+        let input = with_blocks(wrap_tree(leaf, 31, false))
+        if depth == 32 { assert encode(checked_decode(input)?) == input }
+        else { assert_rejected(input, .ValueTooDeep)? }
+    }
+}

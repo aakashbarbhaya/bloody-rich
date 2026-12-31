@@ -45,13 +45,13 @@ Each call returns an `int32_t` status. All pointers belong to the caller and are
 | `bloodyrichtext_abi_version(version)` | Write 1 to a `uint32_t` and return 1 (`OK`). |
 | `bloodyrichtext_load(json_ptr, json_len, handle, offset)` | On success write a new nonzero `uint64_t` handle. On a decode error write only the zero-based byte offset as `uint64_t`. On status 6 write neither. |
 | `bloodyrichtext_insert_text(handle, block, offset, text_ptr, text_len)` | Insert validated UTF-8. An empty insertion still checks the position. |
-| `bloodyrichtext_add_mark(handle, block, start, end, mark)` | Add a mark to [start, end), preserving the other mark. |
-| `bloodyrichtext_remove_mark(handle, block, start, end, mark)` | Remove a mark from [start, end), preserving the other mark. |
+| `bloodyrichtext_add_mark(handle, block, start, end, mark)` | Add a mark to [start, end), preserving other marks and skipping inline nodes. |
+| `bloodyrichtext_remove_mark(handle, block, start, end, mark)` | Remove a mark from [start, end), preserving other marks and skipping inline nodes. |
 | `bloodyrichtext_save_length(handle, length)` | On success write the current canonical JSON byte count to a `uint64_t`. |
 | `bloodyrichtext_save(handle, out_ptr, out_len, written)` | On success copy the canonical JSON and write the byte count to a `uint64_t`. Leave spare bytes untouched. A short or zero capacity returns 5 and changes neither output. |
 | `bloodyrichtext_free(handle)` | Release the document once. Later calls with that handle, including another free, return 2. |
 
-Handles, block indices and positions use `uint64_t`. Block indices are zero-based and address top-level blocks only. The core refuses edits inside an unrecognized block before validating offsets or ranges. Positions are UTF-8 byte offsets on scalar boundaries within that block. Mark IDs use `uint32_t`, with `BLOODYRICHTEXT_MARK_BOLD` = 1 and `BLOODYRICHTEXT_MARK_ITALIC` = 2. Input pairs are `const uint8_t *` and `size_t`. The output pair is `uint8_t *` and `size_t`.
+Handles, block indices and positions use `uint64_t`. Block indices are zero-based and address top-level blocks only. The core refuses edits inside an unrecognized block before validating offsets or ranges. Positions are UTF-8 byte offsets on scalar boundaries within that block. Count each inline node as the three UTF-8 bytes of U+FFFC, regardless of the label length. A position inside one gives status 203. Mark IDs use `uint32_t`, with `BLOODYRICHTEXT_MARK_BOLD` = 1 and `BLOODYRICHTEXT_MARK_ITALIC` = 2. Input pairs are `const uint8_t *` and `size_t`. The output pair is `uint8_t *` and `size_t`.
 
 Check the handle first, then text encoding or mark ID, then [core edit rules](../core/model/edit.blood). Failed edits leave the document unchanged. Load follows [decoder precedence](format.md#error-precedence), including malformed JSON for invalid UTF-8 within a string and trailing content for junk after a complete value. The [decoder](../core/codec/decode.blood) specifies offsets. An unsupported version returns its status and offset only.
 
@@ -107,7 +107,6 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 116 | `DECODE_INVALID_LANGUAGE` | `InvalidLanguage` |
 | 117 | `DECODE_INVALID_NUMBER` | `InvalidNumber` |
 | 118 | `DECODE_VALUE_TOO_DEEP` | `ValueTooDeep` |
-| 120 | `DECODE_UNKNOWN_MARK` | `UnknownMark` |
 | 121 | `DECODE_DUPLICATE_MARK` | `DuplicateMark` |
 | 122 | `DECODE_MARK_ORDER` | `MarkOrder` |
 | 123 | `DECODE_EMPTY_RUN` | `EmptyRun` |
@@ -124,6 +123,6 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 205 | `EDIT_DOCUMENT_TOO_LARGE` | `DocumentTooLarge` |
 | 206 | `EDIT_UNRECOGNIZED_BLOCK` | `UnrecognizedBlock` |
 
-Statuses 113 (`DECODE_UNKNOWN_ATTRIBUTE`) and 119 (`DECODE_UNKNOWN_BLOCK`) are retired and will never be reused. The reader now keeps well-formed names it does not define.
+Statuses 113 (`DECODE_UNKNOWN_ATTRIBUTE`), 119 (`DECODE_UNKNOWN_BLOCK`) and 120 (`DECODE_UNKNOWN_MARK`) are retired and will never be reused. The reader now keeps well-formed names it does not define.
 
 Edit status 201 reserves the core's duplicate paragraph ID error. ABI 1 has no paragraph insertion operation.

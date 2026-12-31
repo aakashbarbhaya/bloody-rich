@@ -1,7 +1,7 @@
 namespace bloodyrichtext
 
 @derive(Copy)
-priv enum AttrOwner { Document, Block }
+priv enum AttrOwner { Document, Block, Inline }
 
 priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes) -> Option<Direction> fails { DecodeError, std.json.Bad } {
     let start = p.offset()
@@ -12,7 +12,7 @@ priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes
     while p.next_field_key()? is .Some(raw) {
         let offset = p.offset()
         let key = std.json.key_str(raw)?
-        if key == "lang" {
+        if key == "lang" && !(owner is .Inline) {
             if attrs.lang.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
             expect_kind(p, .Str)?
             let text = p.read_str()?

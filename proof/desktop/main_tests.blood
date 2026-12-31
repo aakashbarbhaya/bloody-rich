@@ -60,7 +60,7 @@ priv fn assert_refused(args: [str], input: str, message: str)
 }
 
 test "every failure exits 1 and leaves the output alone" {
-    let missing = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdef"}]}]}"#
+    let missing = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdefghij"}]}]}"#
     let valid = provide { std.sys.SystemFs } { fixture("input")?.to_str()? }
     let short = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph"}]}"#
     // The insertion fits this text, but its first mark range ends past it.
@@ -76,7 +76,27 @@ test "every failure exits 1 and leaves the output alone" {
     assert_refused(["in.json", "out.json"], future, "Cannot decode input at byte 33")?
     assert_refused(["in.json", "out.json"], short, "Cannot apply fixture edits")?
     assert_refused(["in.json", "out.json"], partial, "Cannot apply fixture edits")?
-    assert_refused(["in.json", "out.json"], missing, "Expected an unrecognized block")?
+    assert_refused(["in.json", "out.json"], missing, "Expected a node boundary refusal")?
+    let no_node = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdefghij"}]},{"id":"b","kind":"paragraph"},{"id":"c","kind":"paragraph"},{"id":"d","kind":"card"}]}"#
+    assert_refused(["in.json", "out.json"], no_node, "Expected a node boundary refusal")?
+    let no_fourth = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789ab"},{"kind":"x"},{"text":"cd"}]}]}"#
+    assert_refused(["in.json", "out.json"], no_fourth, "Expected a node boundary refusal")?
     assert_refused(["in.json", "dir"], valid, "Cannot write output")?
     assert_refused(["in.json", "no/out.json"], valid, "Cannot write output")?
+}
+
+// A caller in a different package can pass a matched payload on to its caller.
+priv fn first_label(block: bloodyrichtext.Block) -> view str from { block } {
+    let items = block.content()
+    match items[0].view() {
+        .Text(run) => run.text()
+        .Node(node) => node.fallback_label()
+    }
+}
+
+test "inline views lend across the package boundary" {
+    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"text"}]},{"id":"b","kind":"paragraph","content":[{"kind":"x","label":"node"}]}]}"#
+    let doc = bloodyrichtext.decode(input)?
+    assert first_label(doc.blocks()[0]) == "text"
+    assert first_label(doc.blocks()[1]) == "node"
 }

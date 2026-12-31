@@ -39,7 +39,7 @@ pub struct Block {
     priv children: Vec<Block> = []
     priv attrs: Attributes = Attributes {}
     priv dir: Option<Direction> = .None
-    priv runs: Vec<Run>
+    priv content: Vec<Inline>
     priv encoded_len: u64
 }
 
@@ -54,36 +54,6 @@ pub const PARAGRAPH: Block.Kind = Block.Kind { name: Name { value: "paragraph" }
 pub fn Block.Kind.name(kind: Block.Kind) -> view Name { kind.name }
 
 pub fn Block.Kind.is_recognized(kind: Block.Kind) -> bool { kind == PARAGRAPH }
-
-@derive(Eq)
-pub struct Run {
-    priv text: str
-    priv marks: Marks
-}
-
-@derive(Copy, Eq, Show)
-pub enum Mark { Bold, Italic }
-
-/// Each mark is independently present or absent, regardless of application order.
-@derive(Copy, Eq, Show)
-pub struct Marks {
-    priv bold: bool = false
-    priv italic: bool = false
-}
-
-pub fn Marks.contains(marks: Marks, mark: Mark) -> bool {
-    match mark {
-        .Bold => marks.bold
-        .Italic => marks.italic
-    }
-}
-
-priv fn set_mark(mut marks: Marks, mark: Mark, present: bool) {
-    match mark {
-        .Bold => marks.bold = present
-        .Italic => marks.italic = present
-    }
-}
 
 pub fn Document.new() -> Document { Document { blocks: [], encoded_len: empty_document_bytes() } }
 
@@ -125,31 +95,36 @@ pub fn Block.fallback_label(block: Block) -> view str {
 
 pub fn Block.children(block: Block) -> [Block] { block.children.view_of() }
 
-pub fn Block.runs(block: Block) -> [Run] { block.runs.view_of() }
+pub fn Block.content(block: Block) -> [Inline] { block.content.view_of() }
 
-pub fn Run.text(run: Run) -> view str { run.text }
-
-pub fn Run.marks(run: Run) -> Marks { run.marks }
-
-priv fn append_text(mut out: str, block: Block) {
-    for run in block.runs { out.push(run.text) }
+priv fn append_text(mut out: str, block: Block, plain: bool) {
+    for item in block.content {
+        match item.view() {
+            .Text(run) => out.push(run.text)
+            .Node(node) => {
+                if plain { out.push(node.fallback_label()) }
+                else { out.push(INLINE_OBJECT) }
+            }
+        }
+    }
 }
 
+/// The offset space for edits. Each inline node occupies one INLINE_OBJECT.
 pub fn Block.to_text(block: Block) -> str {
     let out = ""
-    append_text(mut out, block)
+    append_text(mut out, block, false)
     out
 }
 
 // Track emitted lines separately because the first one can be empty.
 priv fn append_lines(mut out: str, mut started: bool, blocks: [Block]) {
     for block in blocks {
-        if !block.runs.is_empty() || block.children.is_empty() {
+        if !block.content.is_empty() || block.children.is_empty() {
             if started { out.push("\n") }
             started = true
-            if block.runs.is_empty() && !block.kind.is_recognized() {
+            if block.content.is_empty() && !block.kind.is_recognized() {
                 out.push(block.fallback_label())
-            } else { append_text(mut out, block) }
+            } else { append_text(mut out, block, true) }
         }
         append_lines(mut out, mut started, block.children())
     }

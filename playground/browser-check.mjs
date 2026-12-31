@@ -334,8 +334,12 @@ async function besideReadOnlyBlocks() {
     content: [{ text: 'Vote by noon.' }], children: [editable('a', 'Soup')] };
   const first = editable('p', 'Déjà vu 🌍');
   const drag = async (from, to) => {
+    // Scrolling a second time would invalidate the first point.
     const [x, y] = await point(from);
-    const [endX, endY] = await point(to);
+    const [endX, endY] = await evaluate(selector => {
+      const box = document.querySelector(selector).getBoundingClientRect();
+      return [box.left + 20, box.top + 12];
+    }, to);
     await mouse('mousePressed', x, y, 1);
     await mouse('mouseMoved', (x + endX) / 2, (y + endY) / 2, 1);
     await mouse('mouseMoved', endX + 60, endY, 1);
@@ -957,6 +961,93 @@ async function readOnlyLabels() {
   }
 }
 
+async function inlineChips() {
+  await pickSample('Mention and link');
+  const original = JSON.parse(await text('#json')).blocks[0].content;
+  equal(await text('#view p'), 'Meet \ufffc at the riverside café at noon.');
+  equal(await evaluate(() => [...document.querySelectorAll('#view p span')].map(run => run.className)),
+    ['', 'chip', '', '', ''], 'no styling for link or underline');
+  equal(await evaluate(() => {
+    const chip = document.querySelector('#view .chip');
+    return [chip.dataset.label, chip.ariaLabel, getComputedStyle(chip, '::before').content, chip.children.length];
+  }), ['@Zoë', '@Zoë', '"@Zoë"', 0]);
+
+  const clickChip = async (edge, byte) => {
+    const [x, y] = await evaluate(edge => {
+      const chip = document.querySelector('#view .chip');
+      chip.scrollIntoView({ block: 'center' });
+      const rect = chip.getBoundingClientRect();
+      return [rect[edge] + (edge === 'left' ? 3 : -3), rect.top + rect.height / 2];
+    }, edge);
+    await mouse('mousePressed', x, y, 1);
+    await mouse('mouseReleased', x, y, 1);
+    await settled();
+    equal(await text('#position'), at(0, byte), 'click ' + edge + ' of chip');
+  };
+  await clickChip('left', 5);
+  await clickChip('right', 8);
+
+  const beside = (index, edge) => evaluate(async (index, edge) => {
+    await selected([0, index]);
+    const caret = document.getElementById('caret').getBoundingClientRect();
+    const chip = document.querySelector('#view .chip').getBoundingClientRect();
+    return [Math.abs(caret.left - chip[edge]) < 1.5, caret.height > 10, caret.top < chip.bottom && caret.bottom > chip.top];
+  }, index, edge);
+  for (const [index, edge, byte] of [[5, 'left', 5], [6, 'right', 8]]) {
+    await pickSample('Mention and link');
+    equal(await beside(index, edge), [true, true, true], edge + ' edge of chip');
+    equal(await text('#position'), at(0, byte));
+    await insert('中');
+    const expected = structuredClone(original);
+    expected[index === 5 ? 0 : 2].text = index === 5 ? 'Meet 中' : '中 at the ';
+    equal(JSON.parse(await text('#json')).blocks[0].content, expected);
+    equal(await text('#position'), at(0, byte + 3));
+  }
+
+  await pickSample('Mention and link');
+  await evaluate(() => selected([0, 5]));
+  await evaluate(() => press('ArrowRight'));
+  equal(await text('#position'), at(0, 8), 'one arrow crosses one node');
+  await evaluate(() => press('ArrowLeft'));
+  equal(await text('#position'), at(0, 5));
+  await evaluate(() => selected([0, 5], [0, 6]));
+  await click('#italic');
+  equal(await text('#call'), 'add_mark(block 0, 5, 8, italic) → OK');
+  equal(JSON.parse(await text('#json')).blocks[0].content, original);
+  await evaluate(() => selected([0, 5], [0, 8]));
+  await click('#bold');
+  equal(await text('#call'), 'add_mark(block 0, 5, 10, bold) → OK');
+  const marked = JSON.parse(await text('#json')).blocks[0].content;
+  equal(marked[1], original[1]);
+  equal(marked[2], { text: ' a', marks: ['bold'] });
+  equal(await evaluate(() => document.getElementById('bold').ariaPressed), 'true');
+  await click('#bold');
+  equal(JSON.parse(await text('#json')).blocks[0].content, original);
+
+  const label = '<b onclick="bad()">x</b>';
+  await loadSource(documentOf(editable('x', [
+    { kind: 'clock', marks: ['bold', 'italic'] }, { kind: 'app.user', label }, { text: '\ufffc' },
+  ])));
+  equal(await text('#view p'), '\ufffc\ufffc\ufffc');
+  equal(await evaluate(() => [...document.querySelectorAll('#view p span')].map(run =>
+    [run.className, run.getAttribute('data-label'), run.childElementCount])),
+    [['chip', 'clock', 0], ['chip', label, 0], ['', null, 0]]);
+  equal(await beside(0, 'left'), [true, true, true], 'before a leading chip');
+  equal(await beside(1, 'right'), [true, true, true], 'between chips');
+  await insert('!');
+  equal(await text('#view p'), '\ufffc!\ufffc\ufffc');
+  await loadSource(documentOf(editable('rtl', [{ kind: 'clock' }], { dir: 'rtl' })));
+  equal(await beside(0, 'right'), [true, true, true], 'before the node in RTL');
+  equal(await beside(1, 'left'), [true, true, true], 'after the node in RTL');
+  await clickChip('right', 0);
+  await clickChip('left', 3);
+  await loadSource(documentOf(editable('safe', [{ text: '<em>é</em>' }, { kind: 'icon' }])));
+  equal(await text('#view p'), '<em>é</em>\ufffc');
+  await evaluate(() => selected([0, 1]));
+  equal(await look(), [at(0, 1), true]);
+  await clean();
+}
+
 async function readOnlyBlocks() {
   for (const [scheme, pixels] of [['light', 1280], ['dark', 1280], ['light', 360]]) {
     await media(scheme);
@@ -1233,6 +1324,7 @@ async function run() {
   await savedJSON();
   await languages();
   await readOnlyLabels();
+  await inlineChips();
   await readOnlyBlocks();
   await refusals();
   await clean();

@@ -24,7 +24,7 @@ These limits are part of the format and fixed across devices. Hosts cannot raise
 | Input and canonical encoding | 16,777,216 UTF-8 bytes (16 MiB) each | `DocumentTooLarge` | `DocumentTooLarge` |
 | JSON nesting, counting the root | 128 open arrays and objects | `JsonTooDeep` | Unreachable with this schema |
 | Block levels, counting a top-level block as 1 | 32 | `BlockTooDeep` | No edit nests blocks |
-| Kind or attribute name length | 1–64 bytes | `InvalidName` | `InvalidName` |
+| Kind, mark or attribute name length | 1–64 bytes | `InvalidName` | `InvalidName` |
 | Containers on a path in an extension value | 32 | `ValueTooDeep` | `ValueTooDeep` |
 | Block ID length | 1–64 bytes | `InvalidId` | `InvalidBlockId` |
 | Language length | 1–64 bytes | `InvalidLanguage` | `InvalidLanguage` |
@@ -37,9 +37,11 @@ These limits are part of the format and fixed across devices. Hosts cannot raise
 
 String limits count decoded bytes. Document size counts the complete JSON, including escaping and punctuation. The reader checks the input length before parsing, even if removing whitespace would make the document fit. Edits check the exact resulting canonical size after validating the arguments. A refused edit changes nothing. Even removing a mark can increase the size by splitting a run.
 
+The deepest valid path uses 102 JSON containers. The envelope and `blocks` take two. At level 32 there are 32 block objects and 31 `children` arrays. Add the `content` array, one element, its `marks` array, a mark object, its `attrs` object and 32 containers in a value. Exceeding either schema depth by one still fits the parser and gives `BlockTooDeep` or `ValueTooDeep`.
+
 ## Names
 
-Block kinds and attribute names use the same grammar. After unescaping, a name has 1 to 64 bytes from `a-z`, `0-9`, `_`, `-` and `.`. A dot cannot be first, last or adjacent to another dot. A name without a dot is core vocabulary. A name with a dot belongs to an extension. A reader keeps well-formed names it does not define. Object members are fixed by the format version.
+Block kinds, inline kinds, marks and attribute names use the same grammar. After unescaping, a name has 1 to 64 bytes from `a-z`, `0-9`, `_`, `-` and `.`. A dot cannot be first, last or adjacent to another dot. A name without a dot is core vocabulary. A name with a dot belongs to an extension. A reader keeps well-formed names it does not define. Object members are fixed by the format version.
 
 ## Blocks and IDs
 
@@ -51,7 +53,7 @@ Each block is an object with the following members. Only `id` and `kind` are req
 | `kind` | A name string |
 | `label` | A nonempty string of Unicode scalars for readers that do not recognize the kind |
 | `attrs` | A nonempty attributes object |
-| `content` | A nonempty array of inline nodes in reading order |
+| `content` | A nonempty array of inline elements in reading order |
 | `children` | A nonempty array of blocks, each following all these rules |
 
 The only recognized kind is `paragraph`. It allows neither `label` nor `children`. An empty paragraph omits `content`. Any other well-formed kind, including a future core kind, can carry all six members. Keep the block and its descendants as inert data. An edit inside one fails with `UnrecognizedBlock`. A caller can remove the whole top-level block.
@@ -66,7 +68,7 @@ Blocks occur by value. There are no references between blocks, so cycles cannot 
 
 ## Attributes
 
-The document and each block may carry one nonempty `attrs` object. Omit it when there are no attributes. Compare names after unescaping. They must be unique within the object.
+The document, a block, an inline node or an attributed mark can carry one nonempty `attrs` object. Omit it when there are no attributes. Compare names after unescaping. They must be unique within the object.
 
 Validate these names on the indicated owners, including blocks of every kind.
 
@@ -77,7 +79,7 @@ Validate these names on the indicated owners, including blocks of every kind.
 
 Check only the shape of a BCP 47 tag, without consulting the IANA registry. The string contains one or more subtags joined by single hyphens, at most 64 bytes in all. Each subtag has 1 to 8 characters. The first uses only `a-z`. Later subtags may also use `0-9`. Preserve an explicit block tag even when it matches the document's.
 
-Every other well-formed name holds an [extension value](#extension-values). Keep it intact without interpretation, including `dir` on the document. An extension writes its own attributes under dotted names.
+Every other well-formed name holds an [extension value](#extension-values). Keep it intact without interpretation, including `dir` on the document and both `dir` and `lang` on nodes and marks. An extension writes its own attributes under dotted names.
 
 ## Extension values
 
@@ -93,15 +95,28 @@ Arrays and maps may be empty. Each path through a value may contain at most 32 a
 
 ## Inline content
 
-The only inline node is a text run. Each run is an object with a required nonempty string `text`. Preserve the exact sequence of Unicode scalars. The optional `marks` array applies to the entire run. The format stores no text offsets or ranges.
+Each element of `content` is one object. There are two forms in every kind of block.
 
-An unmarked run omits `marks`. Otherwise the array contains one or both of the strings `"bold"` and `"italic"`. Names must be unique and in ascending byte order, so `"bold"` comes first when both are present. Adjacent runs in one block must have different mark sets.
+| Form | Required member | Optional members |
+| --- | --- | --- |
+| Text run | `text`, a nonempty string of Unicode scalars | `marks` |
+| Inline node | `kind`, a name string | `label`, a nonempty string of Unicode scalars, `attrs` and `marks` |
 
-Stored spans are runs. The reader rejects empty runs, adjacent runs with equal marks and malformed mark lists. Edit spans are half-open UTF-8 byte ranges within a single block. Inverted ranges give `InvertedRange`, offsets past the end give `OffsetOutOfRange` and offsets inside a scalar give `NotScalarBoundary`.
+Preserve text exactly, including a literal U+FFFC. No inline kind is recognized yet. Keep the entire node as inert data. Its fallback label is its explicit label if present, otherwise the kind name. In plain text, substitute this label for the node, including in a block whose only content is nodes.
+
+Omit `marks` when there are none. Otherwise it is a nonempty array applying to the whole element. A mark without attributes is a name string. A mark with attributes is an object with exactly two required members, `kind` (its name string) and `attrs` (a nonempty attributes object). The recognized marks `bold` and `italic` are always plain strings. Keep all other well-formed names in either form, including their attributes, without interpretation.
+
+Compare the decoded names in ascending byte order across both forms. Each name may appear once per array. Adjacent text runs must have different marks. Compare the full sets, including attribute names and values. Inline nodes never merge and separate the runs on their two sides.
+
+### Offsets and edits
+
+The format stores no offsets. Edit spans are half-open UTF-8 byte ranges within one block. `Block.to_text` writes one U+FFFC (three bytes) per node. Inverted ranges give `InvertedRange`, offsets past the end give `OffsetOutOfRange` and offsets inside a scalar, including either interior byte of a node, give `NotScalarBoundary`.
+
+In a paragraph, insert inside a run or join the run ending at the boundary, otherwise the run starting there. Take the whole mark set of the joined run. With no adjacent run, insert a new unmarked run. Deletion removes any covered node whole. Adding or removing bold or italic affects only the text in range, leaving every node and its marks intact. A split retains all other marks on both parts. Join neighboring text runs whenever their mark sets become equal.
 
 ## Canonical form
 
-Input may vary in JSON whitespace, object member order and escape spelling of keys and strings. Compare names after decoding escapes. Reject repeated keys, unknown members, unsupported marks, empty optional members and any other violation of the schema. Never silently discard or repair data.
+Input may vary in JSON whitespace, object member order and escape spelling of keys and strings. Compare names after decoding escapes. Reject repeated keys, unknown members, empty optional members and any other violation of the schema. Never silently discard or repair data.
 
 The encoder writes compact UTF-8 JSON with no extra whitespace. It writes members in the following order and omits absent optional members.
 
@@ -109,7 +124,10 @@ The encoder writes compact UTF-8 JSON with no extra whitespace. It writes member
 | --- | --- |
 | Document | `format`, `version`, `attrs`, `blocks` |
 | Block | `id`, `kind`, `label`, `attrs`, `content`, `children` |
-| Run | `text`, `marks` |
+| Text run | `text`, `marks` |
+| Inline node | `kind`, `label`, `attrs`, `marks` |
+| Attributed mark | `kind`, `attrs` |
+| Marks array | Ascending byte order of decoded names, plain strings and attributed marks together |
 | Attributes | Ascending UTF-8 byte order of unescaped names, core and extension names together |
 | Extension map | Ascending UTF-8 byte order of unescaped keys |
 
@@ -130,21 +148,29 @@ The reader returns one error with a zero-based byte offset. See the offset table
 1. **Size.** More than 16,777,216 input bytes gives `DocumentTooLarge` at offset 16,777,216, the first excess byte. This check precedes even invalid UTF-8.
 2. **Syntax.** Validate the whole input as one RFC 8259 value in UTF-8. Require paired surrogate escapes and at most 128 nested containers, counting the root. Report the first error in reading order. The opening bracket or brace of container 129 gives `JsonTooDeep`, even in an unknown member. A string or key whose only fault is an unpaired surrogate gives `LoneSurrogate`. Anything but whitespace after the root value gives `TrailingContent`, even invalid UTF-8. Every other fault gives `MalformedJson`, including a leading byte order mark. Only this stage reports these four errors. A number or literal that runs straight into another byte that is not whitespace, as in `1x` or a root `1]`, may be reported as `MalformedJson` at its first byte and not as trailing content. That boundary follows the JSON parser and is not part of the format, so treat both as invalid syntax.
 3. **Envelope.** Check the root object, then `format`, then `version`, regardless of their order. Only members of the root object count. For each field, validate its first value, then report a duplicate at its second occurrence, never at a later one. A different format string gives `WrongFormat`. A non-number version gives `WrongType`. A number with a minus sign (including `-0`), fraction or exponent, or above 18446744073709551615, gives `InvalidVersion`. Every other unsigned integer except 1 gives `UnsupportedVersion` carrying that integer, including 0.
-4. **Schema.** Report the first error in reading order. Check members as they come, without resolving `kind` first. An unknown member gives `UnknownMember` without checking its value. A malformed kind gives `InvalidName` at the opening quote. A block at level 33 gives `BlockTooDeep` at its opening brace. An unsupported mark gives `UnknownMark` and an empty `text` gives `EmptyRun`. Check an ID at its value. An invalid string gives `InvalidId` and a repeated ID gives `DuplicateId` at the second occurrence. Empty `attrs`, `content`, `marks`, `label` or `children` gives `EmptyOptional` at the opening brace, bracket or quote. Check each mark in turn: first its name, then whether it repeats an earlier mark (`DuplicateMark`), then whether it is out of order (`MarkOrder`). Compare adjacent runs only after validating the second run. Equal mark sets give `AdjacentEqualMarks`.
+4. **Schema.** Report the first error in reading order. Check members as they come, without resolving `kind` first. An unknown member gives `UnknownMember` at the start of its value without checking that value. A malformed kind gives `InvalidName` at the opening quote. A block at level 33 gives `BlockTooDeep` at its opening brace. Empty `text` gives `EmptyRun` at its opening quote. Check an ID at its value. An invalid string gives `InvalidId` and a repeated ID gives `DuplicateId` at the second occurrence. Empty `attrs`, `content`, `marks`, `label` or `children` gives `EmptyOptional` at the opening brace, bracket or quote.
+
+Within a content element, check each member in reading order, including the contents of `attrs` and `marks`. A non-object element gives `WrongType` at its first byte. At the closing brace, if `text` was present, report `UnexpectedMember` at the first byte of the value of `kind` if present, otherwise `label` if present, otherwise `attrs` if present. Without `text` require `kind`, giving `MissingMember` at the closing brace. Compare neighboring text runs only after the second element is valid. Equal marks give `AdjacentEqualMarks` at the second opening brace.
+
+Within `marks` take one element at a time.
+
+1. Require a string or object. Any other element gives `WrongType` at its first byte. An invalid name in either form gives `InvalidName` at its opening quote.
+2. In an object check members in reading order. At its closing brace report `MissingMember` there if either `kind` or `attrs` is absent. Then for `bold` or `italic` report `UnexpectedMember` at the opening brace of the `attrs` value.
+3. After validating the element, report `DuplicateMark` if any earlier name matches, otherwise `MarkOrder` if the name sorts before its predecessor. Both point to the opening quote or brace of the offending element.
 
 Within `attrs`, check each name first, then uniqueness, then its value. A malformed name gives `InvalidName` at the first byte of the member’s value. An invalid direction or language string gives `InvalidDirection` or `InvalidLanguage` at its opening quote.
 
 In an extension value, an invalid number gives `InvalidNumber` at its first byte. Report `ValueTooDeep` at the opening bracket or brace of the 33rd container on a path. Check each map key for repetition before reading its value.
 
-At every level, a wrong JSON type gives `WrongType`. A missing required member gives `MissingMember` at the closing brace. A repeated key gives `DuplicateKey` at the first byte of the second value, before checking that value.
+At every level, a wrong JSON type gives `WrongType` at the first byte of the value. A missing required member gives `MissingMember` at the closing brace. A repeated key gives `DuplicateKey` at the first byte of the second value, before checking that value.
 
 At a block's closing brace check for missing required members first. Then check restrictions of the kind in canonical member order. For a paragraph report `UnexpectedMember` at the first byte of the `label` value if present, otherwise at the opening bracket of `children` if present. An earlier error inside the block, including a child's closing-brace error, wins even when the parent kind appears first.
 
-The former errors `UnknownBlock` (at the kind's opening quote) and `UnknownAttribute` (at the start of its value) are retired. A valid new name alone is never a reason to refuse a document.
+The former errors `UnknownBlock` (at the kind's opening quote), `UnknownAttribute` (at the start of its value) and `UnknownMark` (at its opening quote) are retired. A valid new name alone is never a reason to refuse a document.
 
 ## Reserved vocabulary
 
-A future mark with attributes will use an object such as `{"kind":"…","attrs":{…}}` in place of a name. An inline node with `text` is a text run. A future non-text inline node will carry `kind`, optional `attrs` and no `text`. In every block this reader refuses attributed marks, `kind` or `attrs` on inline nodes and marks other than `bold` and `italic`. It treats `ext` and the provisional block member `runs` as unknown members.
+Undotted names remain reserved for the core. Extensions use dotted names. Future kinds and marks must fit the shapes above. No additional inline members are reserved. The old `runs` and `ext` members still give `UnknownMember`.
 
 The value of every future attribute, core or extension, must be one of the [extension values](#extension-values), within the same limits. `dir` and `lang` already are. A later reader can then keep the value of a core attribute it does not recognize.
 
@@ -190,4 +216,16 @@ A refused block. The error points at the quote before `Lunch?`, even though `chi
 
 ```json
 {"id":"q","children":[{"id":"a","kind":"paragraph"}],"label":"Lunch?","kind":"paragraph"}
+```
+
+A paragraph with a link and a mention. The node occupies bytes [3, 6) and plain text reads `Hi @Zoë`. Both marks on the text survive a split.
+
+```json
+{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi ","marks":[{"kind":"link","attrs":{"href":"https://example.org/café"}},"underline"]},{"kind":"app.mention","label":"@Zoë","attrs":{"app.user":42},"marks":["app.pin"]}]}]}
+```
+
+A refused content element. The reader reports `UnexpectedMember` at the opening brace of the mark’s `attrs` value because `bold` must be a string.
+
+```json
+{"text":"Hi","marks":[{"attrs":{"weight":700},"kind":"bold"}]}
 ```

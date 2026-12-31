@@ -43,11 +43,35 @@ priv fn attributes_bytes(attrs: Attributes, dir: Option<Direction>) -> u64 {
 // Escaping is additive across scalar boundaries. Exclude the surrounding quotes.
 priv fn text_bytes(text: str) -> u64 { std.json.str_encoded_len(text) - 2 }
 
-priv fn run_bytes(marks: Marks, first: bool) -> u64 {
-    let prefix = if first { r#","content":[]"#.len() } else { 1 }
-    let names = if marks.bold && marks.italic { r#","marks":["bold","italic"]"#.len() }
-        else if marks.bold { r#","marks":["bold"]"#.len() }
-        else if marks.italic { r#","marks":["italic"]"#.len() }
-        else { 0 }
-    prefix + r#"{"text":""}"#.len() + names
+priv fn content_prefix(first: bool) -> u64 {
+    if first { r#","content":[]"#.len() } else { 1 }
+}
+
+priv fn label_bytes(label: str) -> u64 {
+    if label.is_empty() { 0 } else { r#","label":"#.len() + std.json.str_encoded_len(label) }
+}
+
+priv fn opaque_mark_bytes(name: Name, attrs: Attributes) -> u64 {
+    if attrs.opaque.is_empty() { return name.value.len() + 2 }
+    r#"{"kind":""}"#.len() + name.value.len() + attributes_bytes(attrs, .None)
+}
+
+// The editable bits can differ from the stored ones during size preflight.
+priv fn marks_bytes(marks: Marks, core: CoreMarks) -> u64 {
+    let size = marks.opaque_len
+    let count = marks.opaque.len()
+    if core.bold {
+        size += r#""bold""#.len()
+        count += 1
+    }
+    if core.italic {
+        size += r#""italic""#.len()
+        count += 1
+    }
+    if count == 0 { return 0 }
+    r#","marks":[]"#.len() + size + separators(count)
+}
+
+priv fn run_bytes(marks: Marks, core: CoreMarks, first: bool) -> u64 {
+    content_prefix(first) + r#"{"text":""}"#.len() + marks_bytes(marks, core)
 }

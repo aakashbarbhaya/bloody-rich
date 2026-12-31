@@ -95,13 +95,14 @@ test "every growing edit fits exactly and fails atomically one byte short" {
 // then exactly on it.
 test "every public growing edit stops at the real document limit" {
     let limit: u64 = 16_777_216
-    let doc = checked_decode(r#"{"format":"bloodyrich","version":1,"attrs":{"a":null},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"b":1},"content":[{"text":"abc"}]},{"id":"x","kind":"card","label":"☕","children":[{"id":"child","kind":"app.note","attrs":{"a":true}}]}]}"#)?
+    let doc = checked_decode(r#"{"format":"bloodyrich","version":1,"attrs":{"a":null},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"b":1},"content":[{"text":"abc","marks":[{"kind":"link","attrs":{"href":"LARGE"}},"underline"]},{"kind":"app.user","label":"Zoë","marks":["pin"]},{"kind":"icon"}]},{"id":"x","kind":"card","label":"☕","children":[{"id":"child","kind":"app.note","attrs":{"a":true}}]}]}"#.replace("LARGE", "y".repeat(1_000_000)))?
     doc.add_mark(0, 0, 3, .Bold)?
     doc.insert_paragraph(1, BlockId.from_str("fill")?)?
     doc.insert_text(1, 0, "x")?
     let edits: Vec<Trial> = [
         .Paragraph(1, BlockId.from_str("b2")?),
         .Insert(0, 1, "\0\"\\☕"),
+        .Insert(0, 6, "é"),
         .Range(0, 1, 2, .Set(.Italic, true)),
         .Range(0, 1, 2, .Set(.Bold, false)),
         .Language(.None, .Some(Language.from_str("en")?)),
@@ -113,14 +114,14 @@ test "every public growing edit stops at the real document limit" {
     for edit in edits {
         let copy = doc.clone()
         apply_trial(mut copy, edit)?
-        let growth = copy.encoded_len - doc.encoded_len
+        let growth = encode(copy).len() - encode(doc).len()
         assert growth > 0
         let trial = doc.clone()
         trial.insert_text(1, 0, "x".repeat(limit - growth + 1 - trial.encoded_len))?
         assert trial.encoded_len == limit - growth + 1
-        let blocks = trial.block_count()
+        let before = trial.clone()
         assert (try apply_trial(mut trial, edit)).err() == .Some(.DocumentTooLarge)
-        assert trial.encoded_len == limit - growth + 1 && trial.block_count() == blocks
+        assert trial == before
         trial.delete_text(1, 0, 1)?
         apply_trial(mut trial, edit)?
         assert trial.encoded_len == limit

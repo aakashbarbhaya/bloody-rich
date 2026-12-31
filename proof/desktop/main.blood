@@ -4,6 +4,8 @@ priv fn edit(mut doc: bloodyrichtext.Document) -> bool fails { bloodyrichtext.Ed
     doc.insert_text(0, 5, "中")?
     doc.add_mark(0, 3, 12, .Italic)?
     doc.remove_mark(0, 8, 12, .Bold)?
+    doc.add_mark(0, 15, 20, .Bold)?
+    if (try doc.add_mark(0, 16, 20, .Italic)).err() != .Some(.NotScalarBoundary) { return false }
     (try doc.insert_text(3, 0, "中")).err() == .Some(.UnrecognizedBlock)
 }
 
@@ -22,7 +24,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         e => return error("Cannot decode input at byte ${e.offset}: ${e.kind}")
     }
     let refused = edit(mut doc) catch { e => return error("Cannot apply fixture edits: $e") }
-    if !refused { return error("Expected an unrecognized block at index 3") }
+    if !refused { return error("Expected a node boundary refusal and an unrecognized block") }
     std.sys.write_text(args[1], bloodyrichtext.encode(doc)) catch {
         e => return error("Cannot write output: $e")
     }

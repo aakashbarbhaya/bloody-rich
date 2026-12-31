@@ -136,3 +136,32 @@ test "deep wide trees with kind last at every level load up to the size limit" {
         assert doc.contains_id(BlockId.from_str("${99999 + count}")?)
     }
 }
+
+priv fn many_marks(count: u64) -> str {
+    let marks = ""
+    for i in 0..count {
+        if i > 0 { marks.push(",") }
+        marks.push("\"m${100_000 + i}\"")
+    }
+    with_runs("{\"text\":\"abc\",\"marks\":[$marks]}")
+}
+
+priv fn many_nodes(count: u64) -> str {
+    with_runs("${r#"{"kind":"x"},"#.repeat(count - 1)}{\"kind\":\"x\"}")
+}
+
+test "large sorted mark lists and node sequences round trip and take edits" {
+    let input = many_marks(50_000)
+    let marked = checked_decode(input)?
+    assert encode(marked) == input
+    marked.add_mark(0, 0, 3, .Bold)?
+    assert_valid(marked)
+    assert encode(marked) == input.replace("[\"m100000\"", "[\"bold\",\"m100000\"")
+    let nodes = many_nodes(100_000)
+    let doc = checked_decode(nodes)?
+    assert encode(doc) == nodes
+    doc.insert_text(0, 150_000, "a")?
+    assert_valid(doc)
+    assert doc.blocks()[0].content().len() == 100_001
+    assert_run(doc.blocks()[0].content()[50_000], "a", false, false)
+}

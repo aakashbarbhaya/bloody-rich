@@ -89,6 +89,8 @@ static void *edit(void *arg) {
     EXPECT(bloodyrichtext_insert_text(h, 0, 5, text, sizeof text - 1), BLOODYRICHTEXT_OK);
     EXPECT(bloodyrichtext_add_mark(h, 0, 3, 12, BLOODYRICHTEXT_MARK_ITALIC), BLOODYRICHTEXT_OK);
     EXPECT(bloodyrichtext_remove_mark(h, 0, 8, 12, BLOODYRICHTEXT_MARK_BOLD), BLOODYRICHTEXT_OK);
+    EXPECT(bloodyrichtext_add_mark(h, 0, 15, 20, BLOODYRICHTEXT_MARK_BOLD), BLOODYRICHTEXT_OK);
+    EXPECT(bloodyrichtext_add_mark(h, 0, 16, 20, BLOODYRICHTEXT_MARK_ITALIC), BLOODYRICHTEXT_EDIT_NOT_SCALAR_BOUNDARY);
     EXPECT(bloodyrichtext_insert_text(h, 3, 0, text, sizeof text - 1), BLOODYRICHTEXT_EDIT_UNRECOGNIZED_BLOCK);
     leave_thread();
     return NULL;

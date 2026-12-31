@@ -1,0 +1,112 @@
+namespace bloodyrichtext
+
+/// U+FFFC counts as one scalar in a block's edit offsets.
+pub const INLINE_OBJECT: str = "\u{fffc}"
+
+/// One element of a block's content. Match on view() to inspect it.
+@derive(Eq)
+pub struct Inline { priv data: InlineData }
+
+@derive(Eq)
+priv enum InlineData { Text(Run), Node(InlineNode) }
+
+@derive(Copy)
+pub enum Inline.View { Text(view Run), Node(view InlineNode) }
+
+pub fn Inline.view(item: Inline) -> Inline.View from { item } {
+    match item.data {
+        .Text(run) => .Text(run)
+        .Node(node) => .Node(node)
+    }
+}
+
+priv fn text_item(move run: Run) -> Inline { Inline { data: .Text(move run) } }
+
+@derive(Eq)
+pub struct Run {
+    priv text: str
+    priv marks: Marks = Marks {}
+}
+
+pub fn Run.text(run: Run) -> view str { run.text }
+
+pub fn Run.marks(run: Run) -> view Marks { run.marks }
+
+/// Inert content. Its attributes, including dir and lang, have no core semantics.
+@derive(Eq)
+pub struct InlineNode {
+    priv kind: Name
+    priv label: Option<str>
+    priv attrs: Attributes
+    priv marks: Marks
+    priv encoded_len: u64
+}
+
+pub fn InlineNode.kind(node: InlineNode) -> view Name { node.kind }
+
+pub fn InlineNode.label(node: InlineNode) -> Option<view str> from { node } {
+    if node.label is .Some(label) { return .Some(label) }
+    .None
+}
+
+pub fn InlineNode.fallback_label(node: InlineNode) -> view str {
+    if node.label is .Some(label) { return label }
+    node.kind.as_str()
+}
+
+pub fn InlineNode.opaque_attributes(node: InlineNode) -> [(Name, Value)] { node.attrs.opaque.view_of() }
+
+pub fn InlineNode.opaque_attribute(node: InlineNode, name: Name) -> Option<view Value> from { node } {
+    lookup_opaque(node.attrs, name)
+}
+
+pub fn InlineNode.marks(node: InlineNode) -> view Marks { node.marks }
+
+@derive(Copy, Eq, Show)
+pub enum Mark { Bold, Italic }
+
+@derive(Copy, Eq)
+priv struct CoreMarks {
+    bold: bool = false
+    italic: bool = false
+}
+
+@derive(Eq)
+pub struct Marks {
+    priv core: CoreMarks = CoreMarks {}
+    priv opaque: Vec<OpaqueMark> = []
+    priv opaque_len: u64 = 0
+}
+
+pub fn Marks.contains(marks: Marks, mark: Mark) -> bool {
+    match mark {
+        .Bold => marks.core.bold
+        .Italic => marks.core.italic
+    }
+}
+
+/// Unrecognized marks in ascending name order.
+pub fn Marks.opaque(marks: Marks) -> [OpaqueMark] { marks.opaque.view_of() }
+
+priv fn set_mark(mut core: CoreMarks, mark: Mark, present: bool) {
+    match mark {
+        .Bold => core.bold = present
+        .Italic => core.italic = present
+    }
+}
+
+@derive(Eq)
+pub struct OpaqueMark {
+    priv name: Name
+    priv attrs: Attributes
+    priv encoded_len: u64
+}
+
+pub fn OpaqueMark.name(mark: OpaqueMark) -> view Name { mark.name }
+
+/// Empty for a plain mark. Otherwise sorted by attribute name.
+pub fn OpaqueMark.attributes(mark: OpaqueMark) -> [(Name, Value)] { mark.attrs.opaque.view_of() }
+
+pub fn OpaqueMark.attribute(mark: OpaqueMark, name: Name) -> Option<view Value> from { mark } {
+    lookup_opaque(mark.attrs, name)
+}

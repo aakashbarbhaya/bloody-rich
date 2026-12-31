@@ -10,19 +10,27 @@ export function viewModel(saved) {
     children: block.children?.map(read) ?? [],
     lang: block.attrs?.lang ?? attrs?.lang ?? '',
     dir: block.attrs?.dir ?? 'auto',
-    runs: block.content ?? [],
+    // Keep the DOM offset space identical to Block.to_text(). The chip's
+    // label is generated content, outside the selectable string.
+    runs: (block.content ?? []).map(item => item.text === undefined
+      ? { text: '\ufffc', kind: item.kind, label: item.label }
+      : item),
   });
   return blocks.map(read);
 }
 
 export function hasMark(runs, start, end, mark) {
   let position = 0;
+  let found = false;
   for (const run of runs) {
     const next = position + run.text.length;
-    if (position < end && next > start && !run.marks?.includes(mark)) return false;
+    if (!run.kind && position < end && next > start) {
+      if (!run.marks?.includes(mark)) return false;
+      found = true;
+    }
     position = next;
   }
-  return start < end;
+  return start < end && found;
 }
 
 // Rendering a document near the size limit would freeze the page, so the view shows its start.
@@ -117,9 +125,14 @@ export function renderDocument(view, blocks) {
         element.append(label);
       }
     }
-    for (const { text, marks = [] } of block.runs) {
+    for (const { text, marks = [], kind, label } of block.runs) {
       const run = document.createElement('span');
       run.textContent = text;
+      if (kind) {
+        run.className = 'chip';
+        run.dataset.label = label ?? kind;
+        run.setAttribute('aria-label', run.dataset.label);
+      }
       if (marks.includes('bold')) run.classList.add('bold');
       if (marks.includes('italic')) run.classList.add('italic');
       element.append(run);

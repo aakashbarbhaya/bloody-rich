@@ -56,16 +56,39 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], top: bool, mut lines:
         }
         assert Block.opaque_attribute(block, unused_name(block.attrs)).is_none()
         let text = ""
-        assert Block.runs(block).len() == block.runs.len()
-        for run in Block.runs(block) {
-            assert Run.text(run) == run.text
-            let marks = Run.marks(run)
-            assert Marks.contains(marks, .Bold) == run.marks.bold
-            assert Marks.contains(marks, .Italic) == run.marks.italic
-            text.push(Run.text(run))
+        let plain = ""
+        assert Block.content(block).len() == block.content.len()
+        for item in Block.content(block) {
+            match Inline.view(item) {
+                .Text(run) => {
+                    assert Run.text(run) == run.text
+                    assert_mark_reads(Run.marks(run), run.marks)
+                    text.push(Run.text(run))
+                    plain.push(run.text)
+                }
+                .Node(node) => {
+                    assert InlineNode.kind(node) == node.kind
+                    if node.label is .Some(label) {
+                        assert InlineNode.label(node) is .Some(actual) && actual == label
+                        assert InlineNode.fallback_label(node) == label
+                    } else {
+                        assert InlineNode.label(node).is_none()
+                        assert InlineNode.fallback_label(node) == node.kind.value
+                    }
+                    assert InlineNode.opaque_attributes(node).len() == node.attrs.opaque.len()
+                    for (name, value) in InlineNode.opaque_attributes(node) {
+                        assert InlineNode.opaque_attribute(node, name) is .Some(found) && found == value
+                        assert_value_reads(value)
+                    }
+                    assert InlineNode.opaque_attribute(node, unused_name(node.attrs)).is_none()
+                    assert_mark_reads(InlineNode.marks(node), node.marks)
+                    text.push("\u{fffc}")
+                    plain.push(InlineNode.fallback_label(node))
+                }
+            }
         }
         assert Block.to_text(block) == text
-        if paragraph || !text.is_empty() { lines.push(move text) }
+        if paragraph || !text.is_empty() { lines.push(move plain) }
         else if block.children.is_empty() {
             if !block.label.is_empty() { lines.push(block.label.clone()) }
             else { lines.push(block.kind.name.value.clone()) }
@@ -149,4 +172,28 @@ test "absent lookups avoid block IDs and extension names in use" {
     assert unused_name(doc.attrs).value == "absent.2"
     assert unused_name(doc.blocks[1].attrs).value == "absent.1"
     assert_reads(doc)
+}
+
+priv fn assert_mark_reads(marks: Marks, stored: Marks) needs { std.r#test.Asserts } {
+    assert Marks.contains(marks, .Bold) == stored.core.bold
+    assert Marks.contains(marks, .Italic) == stored.core.italic
+    let others = Marks.opaque(marks)
+    assert others.len() == stored.opaque.len()
+    for i in 0..others.len() {
+        let mark = others[i]
+        assert OpaqueMark.name(mark) == stored.opaque[i].name
+        assert OpaqueMark.attributes(mark).len() == stored.opaque[i].attrs.opaque.len()
+        for (name, value) in OpaqueMark.attributes(mark) {
+            assert OpaqueMark.attribute(mark, name) is .Some(found) && found == value
+            assert_value_reads(value)
+        }
+        assert OpaqueMark.attribute(mark, unused_name(mark.attrs)).is_none()
+    }
+}
+
+test "public reads lend nodes and both forms of opaque mark" {
+    assert INLINE_OBJECT == "\u{fffc}"
+    let doc = checked_decode(with_runs(r#"{"kind":"clock"},{"kind":"app.user","label":"Zoë","attrs":{"dir":false,"lang":null},"marks":["bold","italic","pin"]},{"text":"hi","marks":["a",{"kind":"link","attrs":{"href":"é","x":[true]}}]}"#))?
+    assert_reads(doc)
+    assert doc.to_plain_text() == "clockZoëhi"
 }

@@ -25,6 +25,8 @@ test "exports apply the fixture edits" {
         assert insert_text(h, 0, 5, "中") == 1
         assert add_mark(h, 0, 3, 12, 2) == 1
         assert remove_mark(h, 0, 8, 12, 1) == 1
+        assert add_mark(h, 0, 15, 20, 1) == 1
+        assert add_mark(h, 0, 16, 20, 2) == 203
         assert insert_text(h, 3, 0, "中") == 206
         let n: u64 = 0
         assert save_length(h, mut n) == 1
@@ -191,6 +193,6 @@ test "all three edit exports refuse inert blocks without changing the saved byte
     assert remove_mark(h, 2, 1, 0, 2) == 206
     assert_saved(h, MIXED)
     assert insert_text(h, 0, 0, "!") == OK
-    assert_saved(h, MIXED.replace("é", "!é"))
+    assert_saved(h, MIXED.replace("é🌍", "!é🌍"))
     assert free_document(h) == OK
 }

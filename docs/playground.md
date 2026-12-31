@@ -17,6 +17,8 @@ node playground/serve.mjs           # serves the build on a loopback port and pr
 
 Try **Read-only poll**. The box shows the kind, the label if the block has one, its text and its children. Only top-level paragraphs accept a caret or selection. Insert text into the paragraph below the poll and check that the saved poll is intact. **Paragraph with children** and **Blocks too deep** show the two block refusals.
 
+Try **Mention and link**. The chip shows `@Zoë`, or the node kind when the writer supplies no label. The paragraph contains one U+FFFC per chip, so crossing the mention moves from byte 5 to byte 8. Insert text on either side or select across it and apply bold. The node stays intact. The link and underline have no styling or controls. Inspect the saved JSON to see their names and attributes on each text fragment.
+
 ## Keep it current
 
 Bring the page up to date after every work item, in the same change or the one after. When the bridge gains a call, the page gains the control for it, and the notice at the top that lists what a visitor can and cannot do yet is checked against [bridge/exports.blood](../bridge/exports.blood). Status names and numbers are generated from [bridge/status.blood](../bridge/status.blood) by the build and are never typed by hand. Look at the page in a browser, in light and dark and at a narrow width, before calling a change done.

@@ -1,7 +1,11 @@
 namespace bloodyrichtext
 
 // Reference paragraph: one flag per mark for every byte, and no notion of runs.
+@derive(Copy, Eq, Show)
+priv enum Extra { Plain, Link(i64), Node }
+
 priv struct ModelBlock {
+    extra: Vec<Extra> = []
     id: str
     inert: bool = false
     attrs: ModelAttrs = ModelAttrs {}
@@ -10,16 +14,16 @@ priv struct ModelBlock {
     italic: Vec<bool> = []
 }
 
-// The documented inheritance rule: the byte before, else the first byte, else none.
-priv fn inherited(flags: Vec<bool>, at: u64) -> bool {
-    if flags.is_empty() { false } else if at == 0 { flags[0] } else { flags[at - 1] }
-}
-
 priv fn model_insert(mut block: ModelBlock, at: u64, value: str) fails { NotFound } {
-    let bold = inherited(block.bold, at)
-    let italic = inherited(block.italic, at)
+    let from: Option<u64> = .None
+    if at > 0 && block.extra[at - 1] != .Node { from = .Some(at - 1) }
+    else if at < block.extra.len() && block.extra[at] != .Node { from = .Some(at) }
+    let bold = from is .Some(i) && block.bold[i]
+    let italic = from is .Some(i) && block.italic[i]
+    let extra: Extra = if from is .Some(i) { block.extra[i] } else { .Plain }
     block.text = "${block.text[..at]}$value${block.text[at..]}"
     for _ in 0..value.len() {
+        block.extra.insert(at, extra)?
         block.bold.insert(at, bold)?
         block.italic.insert(at, italic)?
     }
@@ -28,6 +32,7 @@ priv fn model_insert(mut block: ModelBlock, at: u64, value: str) fails { NotFoun
 priv fn model_delete(mut block: ModelBlock, start: u64, end: u64) fails { NotFound } {
     block.text = "${block.text[..start]}${block.text[end..]}"
     for _ in start..end {
+        let _ = block.extra.remove(start)?
         let _ = block.bold.remove(start)?
         let _ = block.italic.remove(start)?
     }
@@ -35,11 +40,27 @@ priv fn model_delete(mut block: ModelBlock, start: u64, end: u64) fails { NotFou
 
 priv fn model_mark(mut block: ModelBlock, start: u64, end: u64, mark: Mark, present: bool) {
     for i in start..end {
+        if block.extra[i] == .Node { continue }
         match mark {
             .Bold => block.bold[i] = present
             .Italic => block.italic[i] = present
         }
     }
+}
+
+priv fn model_plain(block: ModelBlock) -> str {
+    if block.inert { return "own\n" }
+    let out = ""
+    let start: u64 = 0
+    for i in 0..block.extra.len() {
+        if i >= start && block.extra[i] == .Node {
+            out.push(block.text[start..i])
+            out.push("@Zoë")
+            start = i + 3
+        }
+    }
+    out.push(block.text[start..])
+    out
 }
 
 priv fn assert_matches_model(doc: Document, model: Vec<ModelBlock>) needs { std.r#test.Asserts } {
@@ -54,12 +75,41 @@ priv fn assert_matches_model(doc: Document, model: Vec<ModelBlock>) needs { std.
         assert block.to_text() == model[i].text
         let bold: Vec<bool> = []
         let italic: Vec<bool> = []
-        for run in block.runs() {
-            for _ in 0..run.text().len() {
-                bold.push(run.marks().contains(.Bold))
-                italic.push(run.marks().contains(.Italic))
+        let extras: Vec<Extra> = []
+        for item in block.content() {
+            match item.view() {
+                .Text(run) => {
+                    let others = run.marks().opaque()
+                    let extra: Extra = .Plain
+                    if !others.is_empty() {
+                        assert others.len() == 2 && others[0].name().as_str() == "link" && others[1].name().as_str() == "underline"
+                        assert others[1].attributes().is_empty()
+                        let attrs = others[0].attributes()
+                        assert attrs.len() == 1 && attrs[0].0.as_str() == "ref"
+                        if attrs[0].1.view() is .Integer(n) { extra = .Link(n) }
+                        else { assert false }
+                    }
+                    for _ in 0..run.text().len() {
+                        extras.push(extra)
+                        bold.push(run.marks().contains(.Bold))
+                        italic.push(run.marks().contains(.Italic))
+                    }
+                }
+                .Node(node) => {
+                    assert node.kind().as_str() == "app.user" && node.fallback_label() == "@Zoë"
+                    let attrs = node.opaque_attributes()
+                    assert attrs.len() == 1 && attrs[0].0.as_str() == "id" && attrs[0].1.view() is .Integer(3)
+                    let others = node.marks().opaque()
+                    assert others.len() == 1 && others[0].name().as_str() == "pin" && others[0].attributes().is_empty()
+                    for _ in 0..3 {
+                        extras.push(.Node)
+                        bold.push(node.marks().contains(.Bold))
+                        italic.push(node.marks().contains(.Italic))
+                    }
+                }
             }
         }
+        assert extras == model[i].extra
         assert bold == model[i].bold
         assert italic == model[i].italic
     }
@@ -159,6 +209,31 @@ test "edit sequences match IDs, text, marks and canonical JSON after each step" 
     }
     if t.bool() {
         let saved = encode(doc)
+        let item = ModelBlock { id: "inline" }
+        let parts: Vec<str> = []
+        for j in 0..(3 + t.pick(5)) {
+            let node = j == 1 || t.bool()
+            if node {
+                parts.push(r#"{"kind":"app.user","label":"@Zoë","attrs":{"id":3},"marks":["bold","pin"]}"#)
+                item.text.push("\u{fffc}")
+            } else {
+                parts.push("{\"text\":\"éa\",\"marks\":[{\"kind\":\"link\",\"attrs\":{\"ref\":$j}},\"underline\"]}")
+                item.text.push("éa")
+            }
+            for _ in 0..3 {
+                item.extra.push(if node { .Node } else { .Link(j.to_i64()) })
+                item.bold.push(node)
+                item.italic.push(false)
+            }
+        }
+        let comma = if model.is_empty() { "" } else { "," }
+        let content = std.text.join(parts, ",")
+        doc = checked_decode("${saved[..saved.len() - 2]}$comma{\"id\":\"inline\",\"kind\":\"paragraph\",\"content\":[$content]}]}")?
+        model.push(move item)
+        assert_matches_model(doc, model)
+    }
+    if t.bool() {
+        let saved = encode(doc)
         let card = r#"{"id":"card","kind":"card","attrs":{"x":["kept"]},"content":[{"text":"own"}],"children":[{"id":"nested","kind":"paragraph"}]}"#
         let comma = if model.is_empty() { "" } else { "," }
         doc = checked_decode("${saved[..saved.len() - 2]}$comma$card]}")?
@@ -173,7 +248,7 @@ test "edit sequences match IDs, text, marks and canonical JSON after each step" 
         assert_valid(doc)
         assert_matches_model(doc, model)
         assert_model_attrs(root, doc.language(), doc.opaque_attributes())
-        assert doc.to_plain_text() == std.text.join([if block.inert { "own\n" } else { block.text.clone() } for block in model], "\n")
+        assert doc.to_plain_text() == std.text.join([model_plain(block) for block in model], "\n")
         let saved = encode(doc)
         assert_wire_shape(saved, doc)?
         assert_reads(doc)

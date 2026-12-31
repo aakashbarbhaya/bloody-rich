@@ -42,10 +42,12 @@ export function selectionController(view, caret, changed) {
     caret.hidden = !range?.collapsed;
     if (caret.hidden) return;
     const p = view.children[position.block];
-    const line = range.getClientRects()[0];
+    const chip = range.startContainer.parentElement?.closest('.chip');
+    const line = chip?.getBoundingClientRect() ?? range.getClientRects()[0];
     const box = p.getBoundingClientRect();
     const origin = sheet.getBoundingClientRect();
-    const x = line?.left ?? (getComputedStyle(p).direction === 'rtl' ? box.right : box.left);
+    const after = chip && (range.startOffset === 1) !== (getComputedStyle(p).direction === 'rtl');
+    const x = after ? line.right : line?.left ?? (getComputedStyle(p).direction === 'rtl' ? box.right : box.left);
     caret.style.left = x - origin.left + 'px';
     caret.style.top = (line?.top ?? box.top) - origin.top + sheet.scrollTop + 'px';
     caret.style.height = (line?.height || box.height) + 'px';
@@ -114,6 +116,12 @@ export function selectionController(view, caret, changed) {
     const p = event.target.closest('p');
     if (!p) return;
     const { clientX: x, clientY: y } = event;
+    if (event.target.matches('.chip')) {
+      const box = event.target.getBoundingClientRect();
+      const after = (x > box.left + box.width / 2) !== (getComputedStyle(p).direction === 'rtl');
+      selection.collapse(event.target.firstChild, Number(after));
+      return capture();
+    }
     const hit = document.caretPositionFromPoint?.(x, y);
     const fallback = hit ? null : document.caretRangeFromPoint?.(x, y);
     const node = hit?.offsetNode ?? fallback?.startContainer;

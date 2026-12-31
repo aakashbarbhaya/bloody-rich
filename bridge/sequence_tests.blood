@@ -1,6 +1,6 @@
 namespace bloodyrichtext_bridge
 
-priv const MIXED: str = r#"{"format":"bloodyrich","version":1,"attrs":{"dir":1},"blocks":[{"id":"a","kind":"paragraph","attrs":{"x":true},"content":[{"text":"é🌍"}]},{"id":"b","kind":"paragraph"},{"id":"c","kind":"app.card","label":"Poll","attrs":{"v":1},"children":[{"id":"d","kind":"paragraph"}]}]}"#
+priv const MIXED: str = r#"{"format":"bloodyrich","version":1,"attrs":{"dir":1},"blocks":[{"id":"a","kind":"paragraph","attrs":{"x":true},"content":[{"text":"é🌍","marks":["code",{"kind":"link","attrs":{"href":"é"}}]},{"kind":"app.user","label":"Zoë","marks":["bold","pin"]}]},{"id":"b","kind":"paragraph"},{"id":"c","kind":"app.card","label":"Poll","attrs":{"v":1},"children":[{"id":"d","kind":"paragraph"}]}]}"#
 
 priv struct Step {
     action: u64

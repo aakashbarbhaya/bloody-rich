@@ -4,7 +4,8 @@
   "attrs": {"lang":"fr","col\u006fr":"blue","app.meta":{"tags":["été",{"z":true,"a":null}],"level":2}},
   "blocks": [
     {"id":"title","kind":"paragraph","attrs":{"ali\u0067n":"left"},"content":[
-      {"text":"Café🌍é","marks":["bold"]},
+      {"marks":["bold",{"attrs":{"href":"https://example.org/café","app.tags":[1,"été"]},"kind":"l\u0069nk"},"underl\u0069ne"],"text":"Café🌍é"},
+      {"marks":["app.pin"],"attrs":{"app.user":42},"label":"@Zo\u00eb","kind":"app\u002emention"},
       {"text":" fin","marks":["italic"]}
     ]},
     {"id":"gap","kind":"paragraph"},

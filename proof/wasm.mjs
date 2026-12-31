@@ -97,6 +97,8 @@ export async function checkBridge(moduleBytes, documentBytes, expected) {
       input(utf8.encode('中'), (p, n) => equal(api.bloodyrichtext_insert_text(h, 0n, 5n, p, n), OK));
       equal(api.bloodyrichtext_add_mark(h, 0n, 3n, 12n, ITALIC), OK);
       equal(api.bloodyrichtext_remove_mark(h, 0n, 8n, 12n, BOLD), OK);
+      equal(api.bloodyrichtext_add_mark(h, 0n, 15n, 20n, BOLD), OK);
+      equal(api.bloodyrichtext_add_mark(h, 0n, 16n, 20n, ITALIC), INSIDE_SCALAR);
 
       input(utf8.encode('中'), (p, n) => equal(api.bloodyrichtext_insert_text(h, 3n, 0n, p, n), UNRECOGNIZED_BLOCK));
 

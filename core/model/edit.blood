@@ -51,7 +51,7 @@ priv fn insert_paragraph_with_limit(mut doc: Document, index: u64, id: BlockId, 
     let comma: u64 = if doc.blocks.is_empty() { 0 } else { 1 }
     resize(mut doc, .None, 0, encoded_len + comma, limit)?
     // The index has already been validated.
-    let inserted = try doc.blocks.insert(index, Block { id: id.clone(), runs: [], encoded_len })
+    let inserted = try doc.blocks.insert(index, Block { id: id.clone(), content: [], encoded_len })
     assert inserted.is_ok()
 }
 
@@ -63,53 +63,78 @@ pub fn Document.remove_block(mut doc: Document, index: u64) fails { EditError } 
     if !doc.blocks.is_empty() { doc.encoded_len -= 1 }
 }
 
-// Resolve a block byte offset to a run and local byte offset. At a shared
-// boundary the left run wins. (0, 0) also denotes the empty block's sole gap.
-priv fn locate(block: Block, offset: u64) -> (u64, u64) fails { EditError } {
+// A shared boundary belongs to the run on the left, then the one on
+// the right. A gap has no adjacent text and needs a new run.
+@derive(Copy)
+priv enum Position { Run(u64, u64), Gap(u64) }
+
+priv fn locate(block: Block, offset: u64) -> Position fails { EditError } {
     let remaining = offset
-    for i in 0..block.runs.len() {
-        let text = block.runs[i].text
-        if remaining <= text.len() {
-            if !text.is_char_boundary(remaining) { fail .NotScalarBoundary }
-            return (i, remaining)
+    for i in 0..block.content.len() {
+        match block.content[i].view() {
+            .Text(run) => {
+                if remaining <= run.text.len() {
+                    if !run.text.is_char_boundary(remaining) { fail .NotScalarBoundary }
+                    return .Run(i, remaining)
+                }
+                remaining -= run.text.len()
+            }
+            .Node(_) => {
+                if remaining == 0 { return .Gap(i) }
+                if remaining < INLINE_OBJECT.len() { fail .NotScalarBoundary }
+                remaining -= INLINE_OBJECT.len()
+            }
         }
-        remaining -= text.len()
     }
-    if offset == 0 { return (0, 0) }
+    if remaining == 0 { return .Gap(block.content.len()) }
     fail .OffsetOutOfRange
 }
 
-/// Offsets are UTF-8 bytes. Inherit the preceding run's marks at a boundary,
-/// the first run's at offset zero, and none in an empty block. Validate even
-/// an empty insertion, which leaves the document unchanged.
+/// Inherit all marks from the run ending here, else the one starting
+/// here. Insert unmarked text when neither neighbor is text.
 pub fn Document.insert_text(mut doc: Document, index: u64, offset: u64, text: str) fails { EditError } {
     insert_text_with_limit(mut doc, index, offset, text, MAX_DOCUMENT_BYTES)?
 }
 
 priv fn insert_text_with_limit(mut doc: Document, index: u64, offset: u64, text: str, limit: u64) fails { EditError } {
     require_editable(doc, index)?
-    let (i, at) = locate(doc.blocks[index], offset)?
+    let position = locate(doc.blocks[index], offset)?
     if text.is_empty() { return }
     let added = text_bytes(text)
-    if doc.blocks[index].runs.is_empty() { added += run_bytes(Marks {}, true) }
+    if position is .Gap(_) {
+        added += run_bytes(Marks {}, CoreMarks {}, doc.blocks[index].content.is_empty())
+    }
     resize(mut doc, .Some(index), 0, added, limit)?
-    insert_text(mut doc.blocks[index], i, at, text)
+    match position {
+        .Gap(i) => {
+            // locate returns an index in 0..=len.
+            let inserted = try doc.blocks[index].content.insert(i, text_item(Run { text: text.clone() }))
+            assert inserted.is_ok()
+        }
+        .Run(i, at) => insert_in_run(mut doc.blocks[index].content[i], at, text)
+    }
 }
 
-priv fn insert_text(mut block: Block, i: u64, at: u64, text: str) {
-    if block.runs.is_empty() {
-        block.runs.push(Run { text: text.clone(), marks: Marks {} })
-        return
+// Both callers have already matched this element as text. Move the
+// payload out to edit it without cloning the text or its marks.
+priv fn insert_in_run(mut item: Inline, at: u64, text: str) {
+    let data = std.mem.replace(mut item.data, .Text(Run { text: "" }))
+    let run = match move data {
+        .Text(value) => move value
+        .Node(node) => {
+            item.data = .Node(move node)
+            return
+        }
     }
-    let old = block.runs[i].text
-    if at == old.len() {
-        block.runs[i].text.push(text)
+    if at == run.text.len() {
+        run.text.push(text)
     } else {
-        let next = old[..at].clone()
+        let next = run.text[..at].clone()
         next.push(text)
-        next.push(old[at..])
-        block.runs[i].text = next
+        next.push(run.text[at..])
+        run.text = next
     }
+    item.data = .Text(move run)
 }
 
 /// Delete [start, end) in UTF-8 bytes. Valid empty ranges are no-ops for all range edits.
@@ -139,81 +164,129 @@ priv fn edit_range(mut doc: Document, index: u64, start: u64, end: u64, change: 
     let (removed, added) = range_bytes(doc.blocks[index], start, end, change)
     resize(mut doc, .Some(index), removed, added, byte_limit)?
 
-    // No fallible work after taking ownership. Move whole runs, splitting only
-    // at the two validated endpoints. All fragments pass through the same join.
-    let runs = std.mem.take(mut doc.blocks[index].runs)
-    let out: Vec<Run> = []
+    // Move whole elements, splitting only at the two validated endpoints.
+    let items = std.mem.take(mut doc.blocks[index].content)
+    let out: Vec<Inline> = []
     let base: u64 = 0
-    for run in move runs {
-        let limit = base + run.text.len()
-        if limit <= start || base >= end {
-            append_run(mut out, move run)
-        } else if start <= base && limit <= end {
-            if change is .Set(mark, present) {
-                set_mark(mut run.marks, mark, present)
-                append_run(mut out, move run)
+    for item in move items {
+        match move item.data {
+            .Node(node) => {
+                if !deletes_node(change, base, start, end) {
+                    out.push(Inline { data: .Node(move node) })
+                }
+                base += INLINE_OBJECT.len()
             }
-        } else {
-            let left = std.num.max(start, base) - base
-            let right = std.num.min(end, limit) - base
-            if left > 0 {
-                append_run(mut out, Run { text: run.text[..left].clone(), marks: run.marks })
-            }
-            if change is .Set(mark, present) {
-                let marks = run.marks
-                set_mark(mut marks, mark, present)
-                append_run(mut out, Run { text: run.text[left..right].clone(), marks })
-            }
-            if right < run.text.len() {
-                append_run(mut out, Run { text: run.text[right..].clone(), marks: run.marks })
+            .Text(run) => {
+                let limit = base + run.text.len()
+                if limit <= start || base >= end {
+                    append_run(mut out, move run)
+                } else {
+                    let left = std.num.max(start, base) - base
+                    let right = std.num.min(end, limit) - base
+                    change_run(mut out, move run, left, right, change)
+                }
+                base = limit
             }
         }
-        base = limit
     }
-    doc.blocks[index].runs = out
+    doc.blocks[index].content = move out
 }
 
-// Only nonempty fragments reach this point.
-priv fn append_run(mut runs: Vec<Run>, move run: Run) {
-    let n = runs.len()
-    if n > 0 && runs[n - 1].marks == run.marks {
-        runs[n - 1].text.push(run.text)
+// A validated endpoint can never cut a node.
+priv fn deletes_node(change: Change, base: u64, start: u64, end: u64) -> bool {
+    change is .Delete && start <= base && base < end
+}
+
+priv fn change_run(mut out: Vec<Inline>, move run: Run, left: u64, right: u64, change: Change) {
+    if change is .Set(mark, present) {
+        if run.marks.contains(mark) == present {
+            append_run(mut out, move run)
+            return
+        }
+        if left > 0 {
+            append_run(mut out, Run { text: run.text[..left].clone(), marks: run.marks.clone() })
+        }
+        if right < run.text.len() {
+            let tail = run.text[right..].clone()
+            let marks = run.marks.clone()
+            set_mark(mut marks.core, mark, present)
+            append_run(mut out, Run { text: run.text[left..right].clone(), marks })
+            append_run(mut out, Run { text: tail, marks: move run.marks })
+        } else {
+            set_mark(mut run.marks.core, mark, present)
+            if left > 0 { run.text = run.text[left..].clone() }
+            append_run(mut out, move run)
+        }
+    } else if left > 0 || right < run.text.len() {
+        // Keep the two owned fragments used by the original join. On Blood
+        // 0.0.26 borrowing the tail slows alternating insert/delete in long runs.
+        let text = run.text[..left].clone()
+        let tail = run.text[right..].clone()
+        text.push(tail)
+        append_run(mut out, Run { text, marks: move run.marks })
+    }
+}
+
+priv fn append_run(mut out: Vec<Inline>, move run: Run) {
+    let n = out.len()
+    if n > 0 && out[n - 1].view() is .Text(last) && last.marks == run.marks {
+        let at = last.text.len()
+        insert_in_run(mut out[n - 1], at, run.text)
     } else {
-        runs.push(move run)
+        out.push(text_item(move run))
     }
 }
 
-// Compare the old and new run boundaries before moving any text. Mark
-// edits preserve all text bytes. Deletion measures only the discarded text.
+// Remember where the previous fragment's opaque marks live and only
+// copy the two editable bits. A surviving node resets the join candidate.
+@derive(Copy)
+priv struct Boundaries {
+    added: u64 = 0
+    previous: Option<(u64, CoreMarks)> = .None
+}
+
+priv fn count_run(mut result: Boundaries, block: Block, i: u64, marks: Marks, core: CoreMarks) {
+    if result.previous is .Some((j, bits)) && bits == core
+        && block.content[j].view() is .Text(last) && last.marks.opaque == marks.opaque { return }
+    result.added += run_bytes(marks, core, result.added == 0)
+    result.previous = .Some((i, core))
+}
+
+// Mark edits preserve all text bytes. Deletion measures only discarded text.
 priv fn range_bytes(block: Block, start: u64, end: u64, change: Change) -> (u64, u64) {
     let removed: u64 = 0
-    let added: u64 = 0
-    let previous: Option<Marks> = .None
+    let result = Boundaries {}
     let base: u64 = 0
-    for run in block.runs {
-        let limit = base + run.text.len()
-        removed += run_bytes(run.marks, base == 0)
-        if base < start { added += boundary_bytes(mut previous, run.marks) }
-        if limit > start && base < end {
-            if change is .Set(mark, present) {
-                let marks = run.marks
-                set_mark(mut marks, mark, present)
-                added += boundary_bytes(mut previous, marks)
-            } else {
-                let left = std.num.max(start, base) - base
-                let right = std.num.min(end, limit) - base
-                removed += text_bytes(run.text[left..right])
+    for i in 0..block.content.len() {
+        match block.content[i].view() {
+            .Node(node) => {
+                removed += content_prefix(i == 0) + node.encoded_len
+                if !deletes_node(change, base, start, end) {
+                    result.added += content_prefix(result.added == 0) + node.encoded_len
+                    result.previous = .None
+                }
+                base += INLINE_OBJECT.len()
+            }
+            .Text(run) => {
+                let limit = base + run.text.len()
+                let core = run.marks.core
+                removed += run_bytes(run.marks, core, i == 0)
+                if base < start { count_run(mut result, block, i, run.marks, core) }
+                if limit > start && base < end {
+                    if change is .Set(mark, present) {
+                        let next = core
+                        set_mark(mut next, mark, present)
+                        count_run(mut result, block, i, run.marks, next)
+                    } else {
+                        let left = std.num.max(start, base) - base
+                        let right = std.num.min(end, limit) - base
+                        removed += text_bytes(run.text[left..right])
+                    }
+                }
+                if limit > end { count_run(mut result, block, i, run.marks, core) }
+                base = limit
             }
         }
-        if limit > end { added += boundary_bytes(mut previous, run.marks) }
-        base = limit
     }
-    (removed, added)
-}
-
-priv fn boundary_bytes(mut previous: Option<Marks>, marks: Marks) -> u64 {
-    if previous == .Some(marks) { return 0 }
-    let size = run_bytes(marks, previous.is_none())
-    previous = .Some(marks)
-    size
+    (removed, result.added)
 }

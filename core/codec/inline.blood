@@ -1,0 +1,134 @@
+namespace bloodyrichtext
+
+priv fn read_name(mut p: std.json.Pull) -> Name fails { DecodeError, std.json.Bad } {
+    let offset = p.offset()
+    expect_kind(p, .Str)?
+    let value = p.read_str()?
+    Name.from_str(value) catch { InvalidName {} => fail DecodeError { kind: .InvalidName, offset } }
+}
+
+priv fn read_label(mut p: std.json.Pull) -> str fails { DecodeError, std.json.Bad } {
+    let offset = p.offset()
+    expect_kind(p, .Str)?
+    let value = p.read_str()?
+    if value.is_empty() { fail DecodeError { kind: .EmptyOptional, offset } }
+    value
+}
+
+priv fn read_inline(mut p: std.json.Pull) -> Inline fails { DecodeError, std.json.Bad } {
+    expect_kind(p, .Object)?
+    p.enter_object()?
+    let text: Option<str> = .None
+    let kind: Option<Name> = .None
+    let label: Option<str> = .None
+    let attrs = Attributes {}
+    let marks: Option<Marks> = .None
+    // Member values inside an object always start beyond byte zero.
+    let kind_at: u64 = 0
+    let label_at: u64 = 0
+    let attrs_at: u64 = 0
+    while p.next_field_key()? is .Some(key) {
+        let offset = p.offset()
+        if std.json.key_eq(key, "text") {
+            if text.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            expect_kind(p, .Str)?
+            let value = p.read_str()?
+            if value.is_empty() { fail DecodeError { kind: .EmptyRun, offset } }
+            text = .Some(move value)
+        } else if std.json.key_eq(key, "kind") {
+            if kind_at != 0 { fail DecodeError { kind: .DuplicateKey, offset } }
+            kind_at = offset
+            kind = .Some(read_name(mut p)?)
+        } else if std.json.key_eq(key, "label") {
+            if label_at != 0 { fail DecodeError { kind: .DuplicateKey, offset } }
+            label_at = offset
+            label = .Some(read_label(mut p)?)
+        } else if std.json.key_eq(key, "attrs") {
+            if attrs_at != 0 { fail DecodeError { kind: .DuplicateKey, offset } }
+            attrs_at = offset
+            let _ = read_attrs(mut p, .Inline, mut attrs)?
+        } else if std.json.key_eq(key, "marks") {
+            if marks.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            marks = .Some(read_marks(mut p)?)
+        } else {
+            fail DecodeError { kind: .UnknownMember, offset }
+        }
+    }
+    let marks = marks.unwrap_or(Marks {})
+    if move text is .Some(value) {
+        for offset in [kind_at, label_at, attrs_at] {
+            if offset != 0 { fail DecodeError { kind: .UnexpectedMember, offset } }
+        }
+        return text_item(Run { text: move value, marks })
+    }
+    let .Some(name) = move kind else { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
+    let encoded_len = r#"{"kind":""}"#.len() + name.value.len()
+        + attributes_bytes(attrs, .None) + marks_bytes(marks, marks.core)
+    if label is .Some(value) { encoded_len += label_bytes(value) }
+    Inline { data: .Node(InlineNode { kind: name, label, attrs, marks, encoded_len }) }
+}
+
+priv fn read_attributed_mark(mut p: std.json.Pull, mut attrs: Attributes) -> Name fails { DecodeError, std.json.Bad } {
+    p.enter_object()?
+    let kind: Option<Name> = .None
+    let attrs_at: u64 = 0
+    while p.next_field_key()? is .Some(key) {
+        let offset = p.offset()
+        if std.json.key_eq(key, "kind") {
+            if kind.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
+            kind = .Some(read_name(mut p)?)
+        } else if std.json.key_eq(key, "attrs") {
+            if attrs_at != 0 { fail DecodeError { kind: .DuplicateKey, offset } }
+            attrs_at = offset
+            let _ = read_attrs(mut p, .Inline, mut attrs)?
+        } else {
+            fail DecodeError { kind: .UnknownMember, offset }
+        }
+    }
+    let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
+    let .Some(name) = move kind else { fail missing }
+    if attrs_at == 0 { fail missing }
+    if name.value == "bold" || name.value == "italic" {
+        fail DecodeError { kind: .UnexpectedMember, offset: attrs_at }
+    }
+    name
+}
+
+// Only a non-increasing name can repeat. Search the sorted prefix once on error.
+priv fn repeated_mark(marks: Marks, name: Name) -> bool {
+    if name.value == "bold" { return marks.core.bold }
+    if name.value == "italic" { return marks.core.italic }
+    let i = marks.opaque.view_of().partition_point { mark => mark.name < name }
+    i < marks.opaque.len() && marks.opaque[i].name == name
+}
+
+priv fn read_marks(mut p: std.json.Pull) -> Marks fails { DecodeError, std.json.Bad } {
+    let start = p.offset()
+    expect_kind(p, .Array)?
+    p.enter_array()?
+    let marks = Marks {}
+    let previous = ""
+    while p.next_elem_kind()? is .Some(kind) {
+        let offset = p.offset()
+        let attrs = Attributes {}
+        let name = match kind {
+            .Str => read_name(mut p)?
+            .Object => read_attributed_mark(mut p, mut attrs)?
+            _ => fail DecodeError { kind: .WrongType, offset }
+        }
+        if name.value <= previous {
+            if repeated_mark(marks, name) { fail DecodeError { kind: .DuplicateMark, offset } }
+            fail DecodeError { kind: .MarkOrder, offset }
+        }
+        previous = name.value.clone()
+        if name.value == "bold" { marks.core.bold = true }
+        else if name.value == "italic" { marks.core.italic = true }
+        else {
+            let encoded_len = opaque_mark_bytes(name, attrs)
+            marks.opaque_len += encoded_len
+            marks.opaque.push(OpaqueMark { name, attrs, encoded_len })
+        }
+    }
+    if previous.is_empty() { fail DecodeError { kind: .EmptyOptional, offset: start } }
+    marks
+}

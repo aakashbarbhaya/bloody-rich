@@ -13,7 +13,7 @@ Phases 1–4: MVP (`P0`) · Phase 5: Rich authoring (`P1`) · Phase 6: Publishin
 - [ ] **Platform bridge proof** — Prove loading, editing, and saving one document on every target: inside a Blood desktop application on macOS, Linux, and Windows, and through a minimal Blood bridge on web (Wasm), iOS, and Android; record supported architectures and build types.
 - [ ] **Safe load validation** — Validate before editing or rendering; reading or selecting must trigger zero writes, and failed loads must never overwrite data with an empty document.
 - [x] **Schema bounds and load fuzzing** — Enforce limits on document size, nesting depth, duplicate IDs, invalid spans, and cycles with typed errors; fuzz load, validation, and serialization with zero crashes.
-- [ ] **Unknown content preservation** — Keep unrecognized blocks, marks, and attributes intact as inert data with a plain-text fallback label; block edits that would corrupt them.
+- [x] **Unknown content preservation** — Keep unrecognized blocks, marks, and attributes intact as inert data with a plain-text fallback label; block edits that would corrupt them.
 - [ ] **Version and migration handling** — Separate unknown nodes in a known schema from unsupported format versions; run migrations on a copy so failures leave the original recoverable.
 - [ ] **Extension registry** — Register custom blocks, inline objects, marks, attributes, and command hooks by stable IDs with validation, serialization, and fallbacks; reject duplicates.
 

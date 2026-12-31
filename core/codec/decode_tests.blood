@@ -52,7 +52,7 @@ priv fn escaped(text: str) -> str {
 test "field order and escaped keys or paired surrogates are valid" {
     let doc = checked_decode(r#"{"bl\u006fcks":[{"content":[{"marks":["b\u006fld"],"te\u0078t":"\ud83d\ude00"}],"kind":"paragraph","id":"b1"}],"version":1,"format":"bloodyrich"}"#)?
     assert doc.block_count() == 1
-    assert_run(doc.blocks()[0].runs()[0], "😀", true, false)
+    assert_run(doc.blocks()[0].content()[0], "😀", true, false)
     assert encode(doc) == r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"😀","marks":["bold"]}]}]}"#
 }
 
@@ -290,8 +290,9 @@ test "unknown members and names fail without echoing text" {
     assert_schema_error(with_runs(r#"{"text":"a","extra":^0}"#), .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"kind":"heading"^}"#), .MissingMember)?
     assert_schema_error(with_blocks(r#"{"kind": ^""}"#), .InvalidName)?
-    assert_schema_error(with_runs(r#"{"text":"a","marks":[^"underline"]}"#), .UnknownMark)?
-    assert_schema_error(with_runs(r#"{"text":"a","marks":["bold", ^"Italic"]}"#), .UnknownMark)?
+    let underline = with_runs(r#"{"text":"a","marks":["underline"]}"#)
+    assert encode(checked_decode(underline)?) == underline
+    assert_schema_error(with_runs(r#"{"text":"a","marks":["bold", ^"Italic"]}"#), .InvalidName)?
     assert_schema_error(r#"{"version":1,"format":"bloodyrich","private user content":^42}"#, .UnknownMember)?
 }
 
@@ -303,14 +304,11 @@ test "reserved forms and the old runs member are refused" {
     assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","runs":^[]}"#), .UnknownMember)?
     let card = with_blocks(r#"{"id":"x","kind":"app.card"}"#)
     assert encode(checked_decode(card)?) == card
-    assert_schema_error(with_runs(r#"{"text":"x","marks":[^"app.link"]}"#), .UnknownMark)?
-    assert_schema_error(with_runs(r#"{"text":"x","marks":[^{"kind":"bold","attrs":{}}]}"#), .WrongType)?
-    // The unknown member comes before the closing brace, where text would be missing.
-    assert_schema_error(with_runs(r#"{"kind":^"app.mention"}"#), .UnknownMember)?
-    assert_schema_error(with_runs(r#"{"kind":^"app.mention","attrs":{}}"#), .UnknownMember)?
-    assert_schema_error(with_runs(r#"{"attrs":^{},"kind":"app.mention"}"#), .UnknownMember)?
-    assert_schema_error(with_runs(r#"{"text":"x","kind":^"text"}"#), .UnknownMember)?
-    assert_schema_error(with_runs(r#"{"text":"x","attrs":^{}}"#), .UnknownMember)?
+    assert_schema_error(with_runs(r#"{"text":"x","marks":[{"kind":"bold","attrs":^{}}]}"#), .EmptyOptional)?
+    assert_schema_error(with_runs(r#"{"kind":"app.mention","attrs":^{}}"#), .EmptyOptional)?
+    assert_schema_error(with_runs(r#"{"attrs":^{},"kind":"app.mention"}"#), .EmptyOptional)?
+    assert_schema_error(with_runs(r#"{"text":"x","kind":^"text"}"#), .UnexpectedMember)?
+    assert_schema_error(with_runs(r#"{"text":"x","attrs":^{}}"#), .EmptyOptional)?
 }
 
 test "duplicate keys including escaped spellings are rejected" {
@@ -398,7 +396,7 @@ test "adjacent runs must differ in marks" {
                 let prior = if i == 0 { r#"{"text":"x","marks":["bold"]}"# } else { r#"{"text":"x"}"# }
                 assert_schema_error(with_runs("$prior,$first,^$second"), .AdjacentEqualMarks)?
             } else {
-                assert checked_decode(with_runs("$first,$second,$first"))?.blocks()[0].runs().len() == 3
+                assert checked_decode(with_runs("$first,$second,$first"))?.blocks()[0].content().len() == 3
             }
         }
     }
@@ -410,7 +408,7 @@ test "adjacent runs must differ in marks" {
 test "the first schema error in reading order is reported" {
     assert_schema_error(r#"{"extra":^1,"blocks":{},"version":1,"format":"bloodyrich"}"#, .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"kind":"heading","extra":^1}, 2"#), .UnknownMember)?
-    assert_schema_error(with_runs(r#"{"marks":[^"code","code"],"text":""}"#), .UnknownMark)?
+    assert_schema_error(with_runs(r#"{"marks":["code",^"code"],"text":""}"#), .DuplicateMark)?
     // Members are checked as they come. The kind is not resolved ahead of them.
     assert_schema_error(with_blocks(r#"{"attrs":^{},"kind":"app.card"}"#), .EmptyOptional)?
     assert_schema_error(with_blocks(r#"{"kind":"app.card","attrs":^{}}"#), .EmptyOptional)?

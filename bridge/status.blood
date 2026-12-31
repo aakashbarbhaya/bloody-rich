@@ -28,7 +28,6 @@ priv const DECODE_INVALID_DIRECTION: i32 = 115
 priv const DECODE_INVALID_LANGUAGE: i32 = 116
 priv const DECODE_INVALID_NUMBER: i32 = 117
 priv const DECODE_VALUE_TOO_DEEP: i32 = 118
-priv const DECODE_UNKNOWN_MARK: i32 = 120
 priv const DECODE_DUPLICATE_MARK: i32 = 121
 priv const DECODE_MARK_ORDER: i32 = 122
 priv const DECODE_EMPTY_RUN: i32 = 123
@@ -69,7 +68,6 @@ priv fn decode_status(kind: bloodyrichtext.DecodeError.Kind) -> i32 {
         .InvalidLanguage => DECODE_INVALID_LANGUAGE
         .InvalidNumber => DECODE_INVALID_NUMBER
         .ValueTooDeep => DECODE_VALUE_TOO_DEEP
-        .UnknownMark => DECODE_UNKNOWN_MARK
         .DuplicateMark => DECODE_DUPLICATE_MARK
         .MarkOrder => DECODE_MARK_ORDER
         .EmptyRun => DECODE_EMPTY_RUN

@@ -204,7 +204,7 @@ priv fn put_marks(mut t: std.Tape, mut d: Draft, marks: u64) {
         // All are refused, so marks stays the set this run has.
         let fault = t.pick(3)
         if fault == 0 || marks == 0 {
-            names.push(["code", "", "Bold"][t.pick(3)].clone())
+            names.push([".code", "", "Bold"][t.pick(3)].clone())
         } else if fault == 1 || marks == 1 {
             names.push(names[t.pick(names.len())].clone())
         } else {
@@ -215,10 +215,14 @@ priv fn put_marks(mut t: std.Tape, mut d: Draft, marks: u64) {
     put_token(mut t, mut d, "[")
     for i in 0..names.len() {
         if i > 0 { put_token(mut t, mut d, ",") }
-        if put_wrong_type(mut t, mut d, 3) { continue }
+        if rarely(mut t) {
+            note_error(mut d, .WrongType, d.text.len())
+            put_junk(mut t, mut d, t.pick(3), 0)
+            continue
+        }
         let name = names[i]
         if name != "bold" && name != "italic" {
-            note_error(mut d, .UnknownMark, d.text.len())
+            note_error(mut d, .InvalidName, d.text.len())
         } else if names.slice(0, i).contains(name) {
             note_error(mut d, .DuplicateMark, d.text.len())
         } else if name == "bold" && i > 0 {
@@ -392,6 +396,11 @@ priv fn put_block(mut t: std.Tape, mut d: Draft, level: u64) {
             let last: u64 = 4
             for j in 0..count {
                 if j > 0 { put_token(mut t, mut d, ",") }
+                if t.pick(4) == 0 {
+                    put_token(mut t, mut d, r#"{"kind":"app.user","attrs":{"lang":false},"marks":["app.pin",{"attrs":{"href":"é"},"kind":"link"}]}"#)
+                    last = 4
+                    continue
+                }
                 let marks = if last == 4 { t.pick(4) } else if t.pick(16) == 15 { last } else { (last + 1 + t.pick(3)) % 4 }
                 let at = d.text.len()
                 put_run(mut t, mut d, marks)

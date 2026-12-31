@@ -7,6 +7,18 @@ priv enum ValueFault { InvalidInteger, DuplicateKey, KeyOrder, WrongDepth, TooDe
 
 @derive(Eq, Show)
 priv enum Violation {
+    InvalidNodeKind(u64, u64)
+    EmptyNodeLabel(u64, u64)
+    WrongNodeSize(u64, u64)
+    InvalidMark(u64, u64, u64)
+    DefinedMark(u64, u64, u64)
+    UnsortedMarks(u64, u64, u64)
+    WrongMarkSize(u64, u64, u64)
+    WrongMarksSize(u64, u64)
+    InlineLanguage(u64, u64, Option<u64>)
+    InvalidInlineName(u64, u64, Option<u64>, u64)
+    UnsortedInlineAttrs(u64, u64, Option<u64>, u64)
+    InvalidInlineValue(u64, u64, Option<u64>, u64, Vec<u64>, ValueFault)
     InvalidKind(u64)
     ForbiddenLabel(u64)
     ForbiddenChildren(u64)
@@ -121,6 +133,37 @@ priv fn check_attrs(attrs: Attributes, block: Option<u64>) fails { Violation } {
     }
 }
 
+// None identifies a node attribute. Some(k) identifies the kth opaque mark.
+priv fn check_inline_attrs(attrs: Attributes, i: u64, j: u64, k: Option<u64>) fails { Violation } {
+    if attrs.lang.is_some() { fail .InlineLanguage(i, j, k) }
+    for a in 0..attrs.opaque.len() {
+        let name = attrs.opaque[a].0.value
+        if !valid_name(name) { fail .InvalidInlineName(i, j, k, a) }
+        if a > 0 && attrs.opaque[a - 1].0.value >= name { fail .UnsortedInlineAttrs(i, j, k, a) }
+        let path: Vec<u64> = []
+        let _ = measured_depth(attrs.opaque[a].1, mut path) catch {
+            fault => fail .InvalidInlineValue(i, j, k, a, move path, fault)
+        }
+    }
+}
+
+priv fn check_marks(marks: Marks, i: u64, j: u64) fails { Violation } {
+    let sum: u64 = 0
+    for k in 0..marks.opaque.len() {
+        let mark = marks.opaque[k]
+        let name = mark.name.value
+        if !valid_name(name) { fail .InvalidMark(i, j, k) }
+        if name == "bold" || name == "italic" { fail .DefinedMark(i, j, k) }
+        if k > 0 && marks.opaque[k - 1].name.value >= name { fail .UnsortedMarks(i, j, k) }
+        check_inline_attrs(mark.attrs, i, j, .Some(k))?
+        let writer = std.json.Writer.new()
+        write_opaque_mark(mut writer, mark)
+        if mark.encoded_len != writer.len() { fail .WrongMarkSize(i, j, k) }
+        sum += writer.len()
+    }
+    if marks.opaque_len != sum { fail .WrongMarksSize(i, j) }
+}
+
 priv fn check_structure(doc: Document) fails { Violation } {
     check_attrs(doc.attrs, .None)?
     let ids = std.BTreeSet.new<str>()
@@ -139,10 +182,25 @@ priv fn check_blocks(blocks: Vec<Block>, mut ids: std.BTreeSet<str>, mut next: u
         if !valid_id(block.id.value) { fail .InvalidId(i) }
         if !ids.insert(block.id.value.clone()) { fail .DuplicateId(i) }
         check_attrs(block.attrs, .Some(i))?
-        for j in 0..block.runs.len() {
-            let run = block.runs[j]
-            if run.text.is_empty() { fail .EmptyRun(i, j) }
-            if j > 0 && block.runs[j - 1].marks == run.marks { fail .AdjacentEqualMarks(i, j) }
+        for j in 0..block.content.len() {
+            match block.content[j].view() {
+                .Text(run) => {
+                    if run.text.is_empty() { fail .EmptyRun(i, j) }
+                    if j > 0 && block.content[j - 1].view() is .Text(last) && last.marks == run.marks {
+                        fail .AdjacentEqualMarks(i, j)
+                    }
+                    check_marks(run.marks, i, j)?
+                }
+                .Node(node) => {
+                    if !valid_name(node.kind.value) { fail .InvalidNodeKind(i, j) }
+                    if node.label is .Some(label) && label.is_empty() { fail .EmptyNodeLabel(i, j) }
+                    check_inline_attrs(node.attrs, i, j, .None)?
+                    check_marks(node.marks, i, j)?
+                    let writer = std.json.Writer.new()
+                    write_inline(mut writer, block.content[j])
+                    if node.encoded_len != writer.len() { fail .WrongNodeSize(i, j) }
+                }
+            }
         }
         if !block.children.is_empty() && name == "paragraph" { fail .ForbiddenChildren(i) }
         check_blocks(block.children, mut ids, mut next, level + 1)?
@@ -256,13 +314,13 @@ test "invariants accept extension values at every limit on both owners" {
 }
 
 test "invariants accept every change of marks between one-byte runs" {
-    let sets = [Marks {}, Marks { bold: true }, Marks { italic: true }, Marks { bold: true, italic: true }]
+    let sets = [CoreMarks {}, CoreMarks { bold: true }, CoreMarks { italic: true }, CoreMarks { bold: true, italic: true }]
     for left in sets {
         for right in sets {
             if left == right { continue }
             let doc = Document.new()
             doc.insert_paragraph(0, BlockId.from_str("a")?)?
-            doc.blocks[0].runs = [Run { text: "x", marks: left }, Run { text: "x", marks: right }, Run { text: "x", marks: left }]
+            doc.blocks[0].content = [text_item(Run { text: "x", marks: Marks { core } }) for core in [left, right, left]]
             doc.blocks[0].encoded_len = written_block_bytes(doc.blocks[0])
             doc.encoded_len = encode(doc).len()
             assert_accepted(doc)?
@@ -293,12 +351,11 @@ test "invariants locate the first invalid block or run" {
         assert (try check_invariants(doc)).err() == .Some(.InvalidId(2))
     }
     doc.blocks[2].id.value = "b1"
-    doc.blocks[2].runs[1].text = ""
+    doc.blocks[2].content[1] = text_item(Run { text: "" })
     assert (try check_invariants(doc)).err() == .Some(.DuplicateId(2))
     doc.blocks[2].id.value = "b3"
     assert (try check_invariants(doc)).err() == .Some(.EmptyRun(2, 1))
-    doc.blocks[2].runs[1].text = "d"
-    doc.blocks[2].runs[1].marks = Marks { bold: true }
+    doc.blocks[2].content[1] = doc.blocks[2].content[0].clone()
     assert (try check_invariants(doc)).err() == .Some(.AdjacentEqualMarks(2, 1))
 }
 
@@ -306,7 +363,7 @@ priv fn corrupt_attrs(attrs: Attributes, owner: Option<u64>) -> Document {
     let doc = Document.new()
     if owner is .Some(i) {
         for j in 0..=i {
-            let block = Block { id: BlockId { value: "b$j" }, runs: [], encoded_len: 0 }
+            let block = Block { id: BlockId { value: "b$j" }, content: [], encoded_len: 0 }
             block.encoded_len = written_block_bytes(block)
             doc.blocks.push(move block)
         }
@@ -390,7 +447,7 @@ test "invariants locate incorrect cached lengths at every level" {
 test "invariants reject an oversized encoding even with an accurate length" {
     let doc = paragraph("x")?
     let extra = 16_777_217 - encode(doc).len()
-    doc.blocks[0].runs[0].text.push("a".repeat(extra))
+    doc.blocks[0].content[0] = text_item(Run { text: "a".repeat(extra + 1) })
     doc.blocks[0].encoded_len += extra
     doc.encoded_len += extra
     assert (try check_invariants(doc)).err() == .Some(.DocumentTooLarge)
@@ -428,8 +485,69 @@ test "invariants locate invalid kinds, labels, child lists and nested IDs and si
     tree.children = []
     for i in 1..=32 {
         tree = Block { id: BlockId { value: "n$i" }, kind: Block.Kind { name: Name { value: "nest" } },
-            children: [move tree], runs: [], encoded_len: 0 }
+            children: [move tree], content: [], encoded_len: 0 }
     }
     doc.blocks.push(move tree)
     assert (try check_invariants(doc)).err() == .Some(.BlockTooDeep(32))
+}
+
+// Store the damage in a nested block, after a valid text element. The
+// corruption must be reported before any enclosing length mismatch.
+priv fn expect_node_fault(doc: Document, node: InlineNode, expected: Violation) needs { std.r#test.Asserts } {
+    let damaged = doc.clone()
+    damaged.blocks[0].children[0].content[1].data = .Node(node.clone())
+    assert (try check_invariants(damaged)).err() == .Some(expected.clone())
+}
+
+test "inline invariants locate forged node and mark data and every cached length" {
+    let leaf = r#"{"id":"x","kind":"paragraph","content":[{"text":"ok"},{"kind":"app.x","label":"n","attrs":{"c":0,"d":1},"marks":["a",{"kind":"z","attrs":{"c":0,"d":1}}]}]}"#
+    let doc = checked_decode(with_blocks(wrap_tree(leaf, 1, false)))?
+    let .Node(good) = doc.blocks[0].children[0].content[1].data else { fail NotFound {} }
+    let node = good.clone()
+    node.kind.value = "X"
+    expect_node_fault(doc, node, .InvalidNodeKind(1, 1))
+    node = good.clone()
+    node.label = .Some("")
+    expect_node_fault(doc, node, .EmptyNodeLabel(1, 1))
+    node = good.clone()
+    node.encoded_len += 1
+    expect_node_fault(doc, node, .WrongNodeSize(1, 1))
+    node = good.clone()
+    node.marks.opaque_len += 1
+    expect_node_fault(doc, node, .WrongMarksSize(1, 1))
+    for k in 0..2 {
+        node = good.clone()
+        node.marks.opaque[k].encoded_len += 1
+        expect_node_fault(doc, node, .WrongMarkSize(1, 1, k))
+    }
+    for name in ["a.", "bold", "italic", "a", "0"] {
+        node = good.clone()
+        node.marks.opaque[1].name.value = name.clone()
+        let expected: Violation = if name == "a." { .InvalidMark(1, 1, 1) }
+            else if name == "bold" || name == "italic" { .DefinedMark(1, 1, 1) }
+            else { .UnsortedMarks(1, 1, 1) }
+        expect_node_fault(doc, node, expected)
+    }
+    for mark in [false, true] {
+        let owner: Option<u64> = if mark { .Some(1) } else { .None }
+        for fault in ["lang", "bad.", "c", "a", "value"] {
+            node = good.clone()
+            let attrs = good.attrs.clone()
+            let expected: Violation = if fault == "lang" {
+                attrs.lang = .Some(Language.from_str("en")?)
+                .InlineLanguage(1, 1, owner)
+            } else if fault == "value" {
+                attrs.opaque[1].1 = Value.list([Value.null()])?
+                attrs.opaque[1].1.encoded_len += 1
+                .InvalidInlineValue(1, 1, owner, 1, [], .WrongSize)
+            } else {
+                attrs.opaque[1].0.value = fault.clone()
+                if fault == "bad." { .InvalidInlineName(1, 1, owner, 1) }
+                else { .UnsortedInlineAttrs(1, 1, owner, 1) }
+            }
+            if mark { node.marks.opaque[1].attrs = move attrs }
+            else { node.attrs = move attrs }
+            expect_node_fault(doc, node, expected)
+        }
+    }
 }

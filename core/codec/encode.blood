@@ -1,6 +1,6 @@
 namespace bloodyrichtext
 
-/// Write canonical version 1 JSON. Preserve block and run order, omit empty
+/// Write canonical version 1 JSON. Preserve block and content order, omit empty
 /// optional members and emit attribute and mark names in ascending byte order.
 pub fn encode(doc: Document) -> str {
     let writer = std.json.Writer.new()
@@ -22,10 +22,10 @@ priv fn write_block(mut writer: std.json.Writer, block: Block) {
     writer.field_str("kind", block.kind().name().as_str())
     if block.label() is .Some(label) { writer.field_str("label", label) }
     write_attrs(mut writer, block.attrs, block.direction())
-    if !block.runs().is_empty() {
+    if !block.content().is_empty() {
         writer.key("content")
         writer.begin_array()
-        for run in block.runs() { write_run(mut writer, run) }
+        for item in block.content() { write_inline(mut writer, item) }
         writer.end_array()
     }
     if !block.children().is_empty() {
@@ -37,17 +37,54 @@ priv fn write_block(mut writer: std.json.Writer, block: Block) {
     writer.end_object()
 }
 
-priv fn write_run(mut writer: std.json.Writer, run: Run) {
+priv fn write_inline(mut writer: std.json.Writer, item: Inline) {
     writer.begin_object()
-    writer.field_str("text", run.text())
-    if (run.marks() != Marks {}) {
-        writer.key("marks")
-        writer.begin_array()
-        if run.marks().contains(.Bold) { writer.str("bold") }
-        if run.marks().contains(.Italic) { writer.str("italic") }
-        writer.end_array()
+    match item.view() {
+        .Text(run) => {
+            writer.field_str("text", run.text())
+            write_marks(mut writer, run.marks())
+        }
+        .Node(node) => {
+            writer.field_str("kind", node.kind().as_str())
+            if node.label() is .Some(label) { writer.field_str("label", label) }
+            write_attrs(mut writer, node.attrs, .None)
+            write_marks(mut writer, node.marks())
+        }
     }
     writer.end_object()
+}
+
+priv fn write_marks(mut writer: std.json.Writer, marks: Marks) {
+    if (marks == Marks {}) { return }
+    writer.key("marks")
+    writer.begin_array()
+    let bold = marks.contains(.Bold)
+    let italic = marks.contains(.Italic)
+    for mark in marks.opaque() {
+        if bold && mark.name.value > "bold" {
+            writer.str("bold")
+            bold = false
+        }
+        if italic && mark.name.value > "italic" {
+            writer.str("italic")
+            italic = false
+        }
+        write_opaque_mark(mut writer, mark)
+    }
+    if bold { writer.str("bold") }
+    if italic { writer.str("italic") }
+    writer.end_array()
+}
+
+priv fn write_opaque_mark(mut writer: std.json.Writer, mark: OpaqueMark) {
+    if mark.attributes().is_empty() {
+        writer.str(mark.name.value)
+    } else {
+        writer.begin_object()
+        writer.field_str("kind", mark.name.value)
+        write_attrs(mut writer, mark.attrs, .None)
+        writer.end_object()
+    }
 }
 
 // Merge the two core names into the sorted opaque attributes without copying values.

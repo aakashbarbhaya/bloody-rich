@@ -85,7 +85,7 @@ test "escaping and scalar sequences survive editing and reopening" {
     let reopened = checked_decode(encode(doc))?
     assert reopened == doc
     assert reopened.blocks()[0].to_text() == text
-    assert_run(reopened.blocks()[0].runs()[1], "́👩", true, true)
+    assert_run(reopened.blocks()[0].content()[1], "́👩", true, true)
     reopened.insert_text(1, 3, "!")?
     assert_valid(reopened)
     let again = checked_decode(encode(reopened))?
@@ -144,35 +144,71 @@ priv fn assert_wire_blocks(blocks: std.json.DocNode, items: [Block]) needs { std
             assert value.as_str_bytes() is .Some(bytes) && bytes.eq(label)
         }
         assert_wire_attrs(block, mut fields, expected.direction(), expected.language(), expected.opaque_attributes())?
-        if !expected.runs().is_empty() { fields.push("content") }
+        if !expected.content().is_empty() { fields.push("content") }
         if !expected.children().is_empty() {
             fields.push("children")
             let .Some(array) = block.get("children") else { fail NotFound {} }
             assert_wire_blocks(array, expected.children())?
         }
         assert keys(block) == fields
-        if expected.runs().is_empty() { continue }
+        if expected.content().is_empty() { continue }
         let .Some(content) = block.get("content") else { fail NotFound {} }
-        assert content.is_array() && content.len() == expected.runs().len()
-        for j in 0..expected.runs().len() {
-            let .Some(run) = content.at(j) else { fail NotFound {} }
-            let .Some(text) = run.get("text") else { fail NotFound {} }
-            assert text.as_str_bytes() is .Some(value) && value.eq(expected.runs()[j].text())
-            let marks = expected.runs()[j].marks()
-            let names: Vec<str> = []
-            if marks.contains(.Bold) { names.push("bold") }
-            if marks.contains(.Italic) { names.push("italic") }
-            if names.is_empty() {
-                assert keys(run) == ["text"]
-            } else {
-                assert keys(run) == ["text", "marks"]
-                let .Some(array) = run.get("marks") else { fail NotFound {} }
-                assert array.is_array() && array.len() == names.len()
-                for k in 0..names.len() {
-                    let .Some(mark) = array.at(k) else { fail NotFound {} }
-                    assert mark.as_str() == .Some(names[k].clone())
+        assert content.is_array() && content.len() == expected.content().len()
+        for j in 0..expected.content().len() {
+            let .Some(item) = content.at(j) else { fail NotFound {} }
+            let fields: Vec<str> = []
+            match expected.content()[j].view() {
+                .Text(run) => {
+                    fields.push("text")
+                    let .Some(text) = item.get("text") else { fail NotFound {} }
+                    assert text.as_str_bytes() is .Some(value) && value.eq(run.text())
+                    assert_wire_marks(item, mut fields, run.marks())?
+                }
+                .Node(node) => {
+                    fields.push("kind")
+                    let .Some(kind) = item.get("kind") else { fail NotFound {} }
+                    assert kind.as_str_bytes() is .Some(value) && value.eq(node.kind().as_str())
+                    if node.label() is .Some(label) {
+                        fields.push("label")
+                        let .Some(field) = item.get("label") else { fail NotFound {} }
+                        assert field.as_str_bytes() is .Some(value) && value.eq(label)
+                    }
+                    assert_wire_attrs(item, mut fields, .None, .None, node.opaque_attributes())?
+                    assert_wire_marks(item, mut fields, node.marks())?
                 }
             }
+            assert keys(item) == fields
+        }
+    }
+}
+
+priv fn assert_wire_marks(item: std.json.DocNode, mut fields: Vec<str>, marks: Marks)
+    needs { std.r#test.Asserts } fails { NotFound } {
+    let names = [mark.name().as_str().to_owned() for mark in marks.opaque()]
+    if marks.contains(.Bold) { names.push("bold") }
+    if marks.contains(.Italic) { names.push("italic") }
+    if names.is_empty() { return }
+    names.sort()
+    fields.push("marks")
+    let .Some(array) = item.get("marks") else { fail NotFound {} }
+    assert array.is_array() && array.len() == names.len()
+    let index: u64 = 0
+    for k in 0..names.len() {
+        let .Some(mark) = array.at(k) else { fail NotFound {} }
+        let name = names[k]
+        if name == "bold" || name == "italic" {
+            assert mark.as_str() == .Some(name.clone())
+            continue
+        }
+        let attrs = marks.opaque()[index].attributes()
+        index += 1
+        if attrs.is_empty() { assert mark.as_str() == .Some(name.clone()) }
+        else {
+            let .Some(kind) = mark.get("kind") else { fail NotFound {} }
+            assert kind.as_str() == .Some(name.clone())
+            let members: Vec<str> = ["kind"]
+            assert_wire_attrs(mark, mut members, .None, .None, attrs)?
+            assert keys(mark) == members
         }
     }
 }

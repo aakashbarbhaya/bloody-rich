@@ -24,7 +24,7 @@ for (const line of source.split('\n')) {
   if (type === 'i32') equal(statusName(Number(number)), name);
 }
 equal(statusName(-99), 'UNKNOWN_STATUS(-99)');
-for (const n of [113, 119]) equal(statusName(n), 'UNKNOWN_STATUS(' + n + ')');
+for (const n of [113, 119, 120]) equal(statusName(n), 'UNKNOWN_STATUS(' + n + ')');
 
 const mixed = 'aé中🌍𝄞e\u0301';
 for (const [index, byte] of [[0, 0], [1, 1], [2, 3], [3, 6], [5, 10], [7, 14], [8, 15], [9, 17]]) {
@@ -192,12 +192,29 @@ for (const { source } of samples) {
   const blocks = viewModel(json);
   equal(blocks.length, document.blocks.length);
   for (const [i, block] of document.blocks.entries()) {
-    equal(blocks[i].runs, block.content ?? []);
+    equal(blocks[i].runs, (block.content ?? []).map(item =>
+      'kind' in item ? { text: '\ufffc', kind: item.kind, label: item.label } : item));
     equal(blocks[i].dir, block.attrs?.dir ?? 'auto');
     equal(blocks[i].lang, block.attrs?.lang ?? document.attrs?.lang ?? '');
   }
   equal(bridge.free(handle), OK);
 }
+
+const mention = viewModel(samples.find(item => item.name === 'Mention and link').source);
+equal(mention[0].runs[1], { text: '\ufffc', kind: 'app.mention', label: '@Zoë' });
+equal(excerpt(mention), { blocks: mention, complete: true });
+const around = [{ text: 'é', marks: ['bold'] }, mention[0].runs[1], { text: '中', marks: ['bold'] }];
+equal(hasMark(around, 0, 3, 'bold'), true);
+equal(hasMark(around, 1, 2, 'bold'), false);
+equal(hasMark(around, 1, 3, 'italic'), false);
+equal(hasMark(around, 2, 2, 'bold'), false);
+equal(hasMark([{ text: 'ab', marks: ['bold'] }], 1, 1, 'bold'), false);
+equal(hasMark([{ text: 'a' }, ...around], 1, 4, 'bold'), true);
+equal(hasMark([...around, { text: 'b' }], 0, 3, 'bold'), true);
+equal(hasMark(around, 0, 1, 'italic'), false);
+equal(hasMark(around, 1, 3, 'bold'), true);
+equal(toByte(around.map(run => run.text).join(''), 2), 5);
+equal(excerpt([{ runs: [{ text: 'a'.repeat(VIEW_LIMIT - 97) }, ...around.slice(1)] }]).blocks[0].runs[1], around[1]);
 
 const poll = viewModel(samples.find(item => item.name === 'Read-only poll').source);
 equal([poll[0].kind, poll[0].label, poll[1].kind], ['app.poll', 'Where should we meet?', 'paragraph']);
@@ -313,6 +330,8 @@ equal(save(handle), before);
 equal(bridge.insertText(handle, 0, 5, encode('中')), OK);
 equal(bridge.addMark(handle, 0, 3, 12, MARK_ITALIC), OK);
 equal(bridge.removeMark(handle, 0, 8, 12, MARK_BOLD), OK);
+equal(bridge.addMark(handle, 0, 15, 20, MARK_BOLD), OK);
+equal(bridge.addMark(handle, 0, 16, 20, MARK_ITALIC), codes.EDIT_NOT_SCALAR_BOUNDARY);
 equal(bridge.insertText(handle, 3, 0, encode('中')), codes.EDIT_UNRECOGNIZED_BLOCK);
 const edited = save(handle);
 equal(edited, (await read('../proof/fixture/expected.json')).toString().trimEnd());

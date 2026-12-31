@@ -29,7 +29,6 @@ test "proof ABI 1 pins every status and mark number" {
     assert decode_status(.InvalidLanguage) == 116
     assert decode_status(.InvalidNumber) == 117
     assert decode_status(.ValueTooDeep) == 118
-    assert decode_status(.UnknownMark) == 120
     assert decode_status(.DuplicateMark) == 121
     assert decode_status(.MarkOrder) == 122
     assert decode_status(.EmptyRun) == 123
@@ -57,7 +56,7 @@ test "no status shares the number reserved for a call that did not complete" {
         DECODE_INVALID_VERSION, DECODE_UNSUPPORTED_VERSION, DECODE_INVALID_ID, DECODE_DUPLICATE_ID,
         DECODE_EMPTY_OPTIONAL, DECODE_INVALID_NAME, DECODE_INVALID_DIRECTION,
         DECODE_INVALID_LANGUAGE, DECODE_INVALID_NUMBER, DECODE_VALUE_TOO_DEEP,
-        DECODE_UNKNOWN_MARK, DECODE_DUPLICATE_MARK, DECODE_MARK_ORDER, DECODE_EMPTY_RUN,
+        DECODE_DUPLICATE_MARK, DECODE_MARK_ORDER, DECODE_EMPTY_RUN,
         DECODE_ADJACENT_EQUAL_MARKS, DECODE_DOCUMENT_TOO_LARGE, DECODE_JSON_TOO_DEEP,
         DECODE_BLOCK_TOO_DEEP, DECODE_UNEXPECTED_MEMBER, EDIT_UNRECOGNIZED_BLOCK,
         EDIT_BLOCK_OUT_OF_RANGE, EDIT_DUPLICATE_ID,
@@ -65,7 +64,7 @@ test "no status shares the number reserved for a call that did not complete" {
     ]
     for status in statuses {
         assert status != CALL_NOT_COMPLETED
-        assert status != 113 && status != 119
+        assert status != 113 && status != 119 && status != 120
     }
 }
 
@@ -134,7 +133,6 @@ test "load returns every decode status and byte offset without publishing a hand
     assert_bad(blocks(r#"{"attrs":{"a.b":^-0}}"#), 117)?
     let nested = "${std.text.repeat("[", 32)}^[]${std.text.repeat("]", 32)}"
     assert_bad(blocks("{\"attrs\":{\"a.b\":$nested}}"), 118)?
-    assert_bad(runs(r#"{"marks":[^"link"]}"#), 120)?
     assert_bad(runs(r#"{"marks":["bold",^"bold"]}"#), 121)?
     assert_bad(runs(r#"{"marks":["italic",^"bold"]}"#), 122)?
     assert_bad(runs(r#"{"text":^""}"#), 123)?
@@ -174,6 +172,16 @@ test "previously unknown names now survive an exported load and save" {
     let offset: u64 = 42
     assert load_json(input, mut h, mut offset) == OK
     assert offset == 42
+    assert_saved(h, input)
+    assert free_document(h) == OK
+}
+
+test "exported load preserves formerly unknown marks and leaves the offset alone" {
+    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["link","underline"]}]}]}"#
+    let h: u64 = 0
+    let offset: u64 = 123
+    assert load_json(input, mut h, mut offset) == 1
+    assert h != 0 && offset == 123
     assert_saved(h, input)
     assert free_document(h) == OK
 }

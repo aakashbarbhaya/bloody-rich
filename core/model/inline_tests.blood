@@ -1,0 +1,121 @@
+namespace bloodyrichtext
+
+priv const CHIP: str = r#"{"kind":"app.user","label":"Zoë","attrs":{"id":1},"marks":["bold","pin"]}"#
+priv const LINK: str = r#"{"kind":"link","attrs":{"href":"é"}},"underline""#
+
+priv fn linked(text: str) -> str { "{\"text\":\"$text\",\"marks\":[$LINK]}" }
+
+priv fn expect_content(doc: Document, items: str) needs { std.r#test.Asserts } {
+    assert_valid(doc)
+    assert encode(doc) == with_runs(items)
+}
+
+test "inline insertion joins the left run then the right or opens a gap between nodes" {
+    let a = linked("ab")
+    let b = r#"{"text":"x","marks":["bold"]}"#
+    let plain = r#"{"text":"!"}"#
+    let cases: Vec<(str, u64, str)> = [
+        ("$CHIP", 0, "$plain,$CHIP"),
+        ("$CHIP,$CHIP", 3, "$CHIP,$plain,$CHIP"),
+        ("$CHIP", 3, "$CHIP,$plain"),
+        ("$a,$CHIP", 0, "${linked("!ab")},$CHIP"),
+        ("$a,$CHIP", 1, "${linked("a!b")},$CHIP"),
+        ("$a,$CHIP", 2, "${linked("ab!")},$CHIP"),
+        ("$CHIP,$a", 3, "$CHIP,${linked("!ab")}"),
+        ("$a,$b", 2, "${linked("ab!")},$b"),
+    ]
+    for (before, at, after) in cases {
+        let doc = checked_decode(with_runs(before))?
+        doc.insert_text(0, at, "")?
+        expect_content(doc, before)
+        doc.insert_text(0, at, "!")?
+        expect_content(doc, after)
+    }
+    let empty = paragraph("")?
+    empty.insert_text(0, 0, "!")?
+    expect_content(empty, plain)
+}
+
+test "inline deletion removes only covered nodes and joins only equal surviving runs" {
+    let a = linked("ab")
+    let b = linked("cd")
+    let other = b.replace("é", "z")
+    let cases: Vec<(str, u64, u64, str)> = [
+        ("$a,$CHIP,$b", 2, 5, linked("abcd")),
+        ("$a,$CHIP,$CHIP,$b", 2, 8, linked("abcd")),
+        ("$a,$CHIP,$CHIP,$b", 1, 9, linked("ad")),
+        ("$a,$CHIP,$CHIP,$b", 2, 5, "$a,$CHIP,$b"),
+        ("$a,$CHIP,$CHIP,$b", 5, 8, "$a,$CHIP,$b"),
+        ("$a,$CHIP,$other", 2, 5, "$a,$other"),
+        ("$a,$CHIP,$b", 0, 2, "$CHIP,$b"),
+        ("$a,$CHIP,$b", 5, 7, "$a,$CHIP"),
+        ("$a,$CHIP,$b", 1, 2, "${linked("a")},$CHIP,$b"),
+        ("$a,$CHIP,$b", 5, 6, "$a,$CHIP,${linked("d")}"),
+        ("$CHIP,$a", 0, 3, a.clone()),
+        ("$b,$CHIP", 2, 5, b.clone()),
+    ]
+    for (before, start, end, after) in cases {
+        let doc = checked_decode(with_runs(before))?
+        doc.delete_text(0, start, end)?
+        expect_content(doc, after)
+    }
+    let doc = checked_decode(with_runs("$CHIP,$CHIP"))?
+    doc.delete_text(0, 0, 6)?
+    assert_valid(doc)
+    assert encode(doc) == with_blocks(r#"{"id":"b1","kind":"paragraph"}"#)
+}
+
+test "inline marks skip nodes and keep an attributed set through every split and join" {
+    let original = "${linked("abc")},$CHIP,${linked("def")}"
+    let doc = checked_decode(with_runs(original))?
+    doc.remove_mark(0, 3, 6, .Bold)?
+    expect_content(doc, original)
+    doc.add_mark(0, 3, 6, .Italic)?
+    expect_content(doc, original)
+    doc.add_mark(0, 1, 2, .Bold)?
+    let middle = "{\"text\":\"b\",\"marks\":[\"bold\",$LINK]}"
+    expect_content(doc, "${linked("a")},$middle,${linked("c")},$CHIP,${linked("def")}")
+    doc.remove_mark(0, 1, 2, .Bold)?
+    expect_content(doc, original)
+    doc.add_mark(0, 1, 8, .Italic)?
+    let left = "{\"text\":\"bc\",\"marks\":[\"italic\",$LINK]}"
+    let right = "{\"text\":\"de\",\"marks\":[\"italic\",$LINK]}"
+    let split = "${linked("a")},$left,$CHIP,$right,${linked("f")}"
+    expect_content(doc, split)
+    doc.add_mark(0, 2, 7, .Italic)?
+    expect_content(doc, split)
+    doc.remove_mark(0, 0, 9, .Italic)?
+    expect_content(doc, original)
+    doc.add_mark(0, 0, 9, .Bold)?
+    expect_content(doc, original.replace("[$LINK]", "[\"bold\",$LINK]"))
+    doc.remove_mark(0, 1, 8, .Bold)?
+    assert_valid(doc)
+    doc.remove_mark(0, 0, 9, .Bold)?
+    expect_content(doc, original)
+}
+
+test "inline offsets count bytes around a node and all four edits refuse partial scalars atomically" {
+    let input = "${linked("é")},$CHIP,${linked("🌍")}"
+    let doc = checked_decode(with_runs(input))?
+    let before = doc.clone()
+    assert doc.blocks()[0].to_text() == "é\u{fffc}🌍"
+    for at in [1u64, 3, 4, 6, 7, 8, 10, std.u64.MAX] {
+        let error: EditError = if at < 9 { .NotScalarBoundary } else { .OffsetOutOfRange }
+        assert (try doc.insert_text(0, at, "!")).err() == .Some(error)
+        assert (try doc.insert_text(0, at, "")).err() == .Some(error)
+        for start in [0u64, at] {
+            assert (try doc.delete_text(0, start, at)).err() == .Some(error)
+            assert (try doc.add_mark(0, start, at, .Italic)).err() == .Some(error)
+            assert (try doc.remove_mark(0, start, at, .Bold)).err() == .Some(error)
+            assert doc == before
+            expect_content(doc, input)
+        }
+    }
+    assert (try doc.delete_text(0, 4, 3)).err() == .Some(.InvertedRange)
+    assert (try doc.delete_text(0, 3, 10)).err() == .Some(.NotScalarBoundary)
+    doc.delete_text(0, 2, 5)?
+    expect_content(doc, linked("é🌍"))
+    doc.insert_text(0, 2, "\u{fffc}")?
+    doc.add_mark(0, 2, 5, .Bold)?
+    expect_content(doc, "${linked("é")},{\"text\":\"\u{fffc}\",\"marks\":[\"bold\",$LINK]},${linked("🌍")}")
+}

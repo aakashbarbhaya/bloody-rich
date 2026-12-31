@@ -10,11 +10,14 @@ priv fn draw_tree(mut t: std.Tape) -> str {
     for i in 0..t.pick(4) {
         leaf = "{\"id\":\"n$i\",\"kind\":\"group\",\"children\":[$leaf]}"
     }
-    let child = r#"{"id":"child","kind":"paragraph","content":[{"text":"hi","marks":["italic"]}]}"#
+    let marks = "[\"a\",\"bold\",{\"kind\":\"link\",\"attrs\":{\"app.data\":[$text],\"href\":$text}},\"underline\"]"
+    let node = "{\"kind\":\"app.user\",\"label\":$text,\"attrs\":{\"dir\":null,\"lang\":[$text]},\"marks\":$marks}"
+    let content = "{\"text\":$text,\"marks\":$marks},$node"
+    let child = "{\"id\":\"child\",\"kind\":\"paragraph\",\"content\":[$node,{\"text\":\"hi\",\"marks\":[\"italic\"]}]}"
     let children = if t.bool() { "$leaf,$child" } else { "$child,$leaf" }
     let own = if t.bool() { ",\"content\":[{\"text\":$text}]" } else { "" }
     let card = "{\"id\":\"card\",\"kind\":\"$kind\",\"label\":$text,\"attrs\":{\"a.b\":true,\"z\":${t.pick(10)}}$own,\"children\":[$children]}"
-    let first = "{\"id\":\"p\",\"kind\":\"paragraph\",\"attrs\":{\"align\":[$text],\"dir\":\"rtl\"},\"content\":[{\"text\":$text,\"marks\":[\"bold\"]}]}"
+    let first = "{\"id\":\"p\",\"kind\":\"paragraph\",\"attrs\":{\"align\":[$text],\"dir\":\"rtl\"},\"content\":[$content]}"
     let blocks = if t.bool() { "$first,$card" } else { "$card,$first" }
     "{\"format\":\"bloodyrich\",\"version\":1,\"attrs\":{\"dir\":{\"/😀\":$text,\"z\":null}},\"blocks\":[$blocks,{\"id\":\"q\",\"kind\":\"paragraph\"}]}"
 }
@@ -115,6 +118,10 @@ test "member order and whitespace preserve trees and locate forbidden values" (s
     for _ in 0..3 {
         let marked = with_blocks(shuffle_members(mut t, fields.clone())?)
         assert_rejected(marked, .UnexpectedMember)?
+        let run: Vec<str> = [r#""text":"hi""#, r#""kind":^"node""#, r#""attrs":{"k":false}"#, r#""label":"x""#]
+        assert_rejected(with_runs(shuffle_members(mut t, move run)?), .UnexpectedMember)?
+        let mark = shuffle_members(mut t, [r#""attrs":^{"x":0}"#, r#""kind":"italic""#])?
+        assert_rejected(with_runs("{\"kind\":\"x\",\"marks\":[$mark]}"), .UnexpectedMember)?
     }
 }
 
@@ -165,6 +172,31 @@ priv fn check_survivors(original: std.json.DocNode, saved: str, ids: Vec<str>) n
                 let .Some(x) = a.get("align") else { fail NotFound {} }
                 let .Some(y) = b.get("align") else { fail NotFound {} }
                 assert x.raw_bytes().eq(y.raw_bytes())
+                let .Some(now) = item.get("content") else { fail NotFound {} }
+                let .Some(prior) = old.get("content") else { fail NotFound {} }
+                let .Some(node) = prior.at(1) else { fail NotFound {} }
+                let .Some(first) = prior.at(0) else { fail NotFound {} }
+                let .Some(marks) = first.get("marks") else { fail NotFound {} }
+                let nodes: u64 = 0
+                for n in 0..now.len() {
+                    let .Some(elem) = now.at(n) else { fail NotFound {} }
+                    if elem.get("kind").is_some() {
+                        assert elem.raw_bytes().eq(node.raw_bytes())
+                        nodes += 1
+                    } else if nodes == 0 {
+                        let .Some(set) = elem.get("marks") else { fail NotFound {} }
+                        for k in [0u64, 2, 3] {
+                            let .Some(kept) = marks.at(k) else { fail NotFound {} }
+                            let found = false
+                            for m in 0..set.len() {
+                                let .Some(value) = set.at(m) else { fail NotFound {} }
+                                if value.raw_bytes().eq(kept.raw_bytes()) { found = true }
+                            }
+                            assert found
+                        }
+                    }
+                }
+                assert nodes == 1
             }
         }
         assert matched
@@ -189,6 +221,11 @@ test "unrecognized content survives edits and refusals byte for byte" (seed: u64
             let edit: Trial = if turn == 1 {
                 .Insert(if ids[0] == "p" { 0 } else { 1 }, 0, "!")
             } else { draw_trial(mut t, doc, turn)? }
+            // Keep the sentinel node and its marked prefix for byte comparisons.
+            // The sequence model covers deletions through both.
+            if edit is .Range(i, a, b, .Delete) && ids[i] == "p" {
+                edit = .Range(i, a, b, .Set(.Italic, true))
+            }
             if edit is .Remove(i) { let _ = ids.remove(i)? }
             if edit is .Paragraph(i, id) { ids.insert(i, id.as_str().to_owned())? }
             apply_trial(mut doc, edit)?
