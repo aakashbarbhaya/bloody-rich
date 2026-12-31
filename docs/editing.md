@@ -38,6 +38,22 @@ A text segment contains all adjacent text runs between inline nodes or block end
 
 An empty block has one boundary at 0. All five reads fail with `OffsetError.OutOfRange` past `block.text_len()` and `OffsetError.NotScalarBoundary` inside a UTF-8 scalar or either interior byte of a node.
 
+## Words and logical lines
+
+The [word reads](../core/text/word.blood) and [line reads](../core/text/line.blood) take byte offsets in the block's own content and report the same two offset errors as the cluster reads.
+
+A word consists of consecutive clusters whose first scalar is alphanumeric or `_`. A single straight or curly apostrophe (U+0027 or U+2019) between two such clusters joins them. Mark changes do not split a word. Each inline node other than a hard break counts as a word of its own.
+
+- `block.next_word_end(n)` skips white space, hard breaks and other separators, then passes one word. It stops at the block end if only separators remain and returns `None` if already there.
+- `block.prev_word_start(n)` does the same backward, returning `None` at 0.
+- From inside a cluster, begin the search at its end going forward or its start going backward.
+
+For example, moving forward through `foo, bar` visits offsets 3 and 8. Moving backward visits 5 and 0. In `it's 5 o’clock` there are three words. The closing quote in `'quoted'` is left for the next move. The letters of `日本語のテキスト` form one word. Hosts with a language-specific tokenizer can use its result with `state.select`.
+
+Only an inline node whose `is_break()` is true ends a logical line. `block.line_start(n)` returns the end of the preceding break or 0. `block.line_end(n)` returns the start of the next break or the block length. With `ab`, a break and `c`, the first line spans offsets 0 to 2 and the second spans 5 to 6. Consecutive breaks enclose an empty line. A raw newline in paragraph text is white space.
+
+`Document.to_plain_text` and `Registry.plain_text` write one LF for a break even if it carries a label. In `Block.to_text` it still occupies the three bytes of U+FFFC and counts as one host unit.
+
 ## Host offsets
 
 [Host offsets](../core/text/offsets.blood) count from the start of one block (ADR-050). Blood already uses UTF-8 bytes. Use `HostUnit.Utf16` for JavaScript strings or `HostUnit.Scalars` for hosts that count Unicode code points. A node takes one unit in either system, regardless of its label. A scalar above U+FFFF takes two UTF-16 units.
@@ -118,6 +134,28 @@ if command.is_available(state, registry) {
 ```
 
 `tx.set_selection(.Some(selection))` sets the selection in the result, even for a transaction with zero steps. Otherwise `state.apply` maps both ends with `After` and clears the selection if either disappears. Its inverse restores the previous selection, including absence. A refused transaction preserves the whole state. `doc.apply` only validates the supplied selection and returns an inverse without one.
+
+## Selection and movement
+
+`doc.position_order(a, b)` checks the two positions in argument order and returns `Less`, `Equal` or `Greater`. Compare block paths by the first differing index. When one path is a prefix of the other, the shorter comes first. Within a block, `Before` precedes ascending offsets and `After` comes last. `doc.selection_range(selection)` checks the anchor then the head and returns a `SelectionRange` with ordered `start` and `end`. Its `backward` flag is true only when the head precedes the anchor. A caret has equal ends. `state.selection_range()` returns `None` without a selection.
+
+A text block runs from offset 0 to its byte length. An atomic block runs from `Before` to `After`. `doc.first_position()` and `doc.last_position()` return the outermost positions, or `None` for a document with zero blocks. [Movement](../core/edit/navigate.blood) uses logical document order even in right-to-left text. The host maps its keys to directions. For wrapped lines, vertical movement and visual order, the host computes a target from layout and calls `state.select`.
+
+`doc.move_position(position, unit, way)` checks its starting position and returns it unchanged when there is nowhere to go.
+
+| Motion unit | Backward | Forward |
+| --- | --- | --- |
+| `Cluster` | Previous cluster boundary. From the block start, the previous block's end. | Next cluster boundary. From the block end, the next block's start. |
+| `Word` | Previous word start. Cross a block edge as for `Cluster`. | Next word end. Cross a block edge as for `Cluster`. |
+| `Line` | Logical line start or `Before` on an atomic block. | Logical line end or `After` on an atomic block. |
+| `Block` | Block start. From there, the previous block's start. | Block end. From there, the next block's end. |
+| `Document` | First position. | Last position. |
+
+On an atomic block, `Cluster` and `Word` cross the object in one step. For example, moving forward from the preceding paragraph's end visits `Before`, then `After`, then the following block's start.
+
+Pass a `Motion` with `unit`, `way` and optional `extend` to `state.moved_selection` to preview the result. With `extend: true` the anchor stays and only the head moves. Otherwise a caret moves directly. A range collapses at its start going backward or its end going forward. For `Cluster` that completes the move. The other units then move from that edge. `state.move_selection` stores the result and returns whether the selection changed. With no selection, preview returns `None` and movement returns false. Movement never writes to the document, runs a command hook or creates a transaction.
+
+`Selection.block(id)` spans an atomic block from `Before` to `After`. `Selection.node(id, n)` spans three bytes starting at offset `n`. Both just construct values. `select` validates their endpoints. In either direction `state.selected_object()` returns `SelectedObject.Block(id)` or `SelectedObject.Node(id, n)` only for an exact object selection. A break, a literal U+FFFC, any other text or a wider range gives `None`.
 
 ## Commands and queries
 

@@ -62,7 +62,7 @@ priv fn anchor_place(draft: WorkingCopy, doc: Document, before: Option<BlockId>)
 }
 
 priv fn check_target(block: Block, attribute: bool, registry: Registry, inverse: bool) fails { StepError } {
-    if block.kind.is_recognized() { return }
+    if is_text_block(block) { return }
     if attribute {
         if inverse || registry.block(block.kind.name()).is_some() { return }
     }

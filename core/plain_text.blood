@@ -42,7 +42,8 @@ priv fn append_lines(mut out: str, mut started: bool, blocks: [Block], registry:
                 match item.view() {
                     .Text(run) => out.push(run.text())
                     .Node(node) => {
-                        if registry is .Some(r) { out.push(r.inline_fallback_label(node)) }
+                        if node.is_break() { out.push("\n") }
+                        else if registry is .Some(r) { out.push(r.inline_fallback_label(node)) }
                         else { out.push(node.fallback_label()) }
                     }
                 }

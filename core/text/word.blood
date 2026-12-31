@@ -1,0 +1,78 @@
+namespace bloodyrichtext
+
+/// The end of the next word after the offset. None at the end of the block.
+pub fn Block.next_word_end(block: Block, offset: u64) -> Option<u64> fails { OffsetError } {
+    let items = block.content()
+    let segment = segment_at(items, offset)?
+    let at = offset
+    loop {
+        let joined = ""
+        let text = segment_text(items, segment, mut joined)
+        let local = at - segment.base
+        if !text.is_char_boundary(local) { fail .NotScalarBoundary }
+        let start = local
+        if local > 0 && local < text.len() {
+            start = std.text.next_grapheme(text, std.text.prev_grapheme(text, local))
+        }
+        if word_in_segment(text, start, text.len(), true) is .Some(end) { return .Some(segment.base + end) }
+        if segment.limit == items.len() { return if offset == segment.end { .None } else { .Some(segment.end) } }
+        at = segment.end + INLINE_OBJECT.len()
+        if items[segment.limit].view() is .Node(node) && !node.is_break() { return .Some(at) }
+        segment = segment_from(items, segment.limit + 1, at)
+    }
+}
+
+/// The start of the previous word before the offset. None at the start of the block.
+pub fn Block.prev_word_start(block: Block, offset: u64) -> Option<u64> fails { OffsetError } {
+    let items = block.content()
+    let segment = segment_at(items, offset)?
+    if offset == 0 { return .None }
+    let at = offset
+    loop {
+        let joined = ""
+        let text = segment_text(items, segment, mut joined)
+        let local = at - segment.base
+        if !text.is_char_boundary(local) { fail .NotScalarBoundary }
+        if word_in_segment(text, 0, local, false) is .Some(start) { return .Some(segment.base + start) }
+        if segment.first == 0 { return .Some(0) }
+        at = segment.base - INLINE_OBJECT.len()
+        let limit = segment.first - 1
+        if items[limit].view() is .Node(node) && !node.is_break() { return .Some(at) }
+        let first = limit
+        let base = at
+        while first > 0 && items[first - 1].view() is .Text(run) {
+            first -= 1
+            base -= run.text().len()
+        }
+        segment = TextSegment { first, limit, base, end: at }
+    }
+}
+
+// Return the first word's end or the last word's start. Walk forward in
+// both cases: repeated backward steps can rescan a run of regional indicators.
+// Ignore a partial final cluster. A quote extends a word only when the next
+// cluster is also a word unit. Space and other punctuation both separate.
+priv fn word_in_segment(text: str, start: u64, limit: u64, forward: bool) -> Option<u64> {
+    let at = start
+    let result: Option<u64> = .None
+    let in_word = false
+    let quote = false
+    while at < limit {
+        let end = std.text.next_grapheme(text, at)
+        if end > limit { break }
+        let scalar = std.text.decode_char(text, at)
+        if scalar.c == '_' || std.text.is_alphanumeric(scalar.c) {
+            if forward { result = .Some(end) }
+            else if !in_word { result = .Some(at) }
+            in_word = true
+            quote = false
+        } else if in_word && !quote && end - at == scalar.len && (scalar.c == '\'' || scalar.c == 0x2019) {
+            quote = true
+        } else {
+            if forward && in_word { break }
+            in_word = false
+        }
+        at = end
+    }
+    result
+}

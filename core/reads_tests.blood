@@ -90,7 +90,9 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], mut path: Vec<u64>, m
                     assert InlineNode.opaque_attribute(node, unused_name(node.attrs)).is_none()
                     assert_mark_reads(InlineNode.marks(node), node.marks)
                     text.push("\u{fffc}")
-                    plain.push(InlineNode.fallback_label(node))
+                    assert InlineNode.is_break(node) == (node.kind.value == "break")
+                    if node.kind.value == "break" { plain.push("\n") }
+                    else { plain.push(InlineNode.fallback_label(node)) }
                 }
             }
         }
@@ -323,4 +325,82 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     assert command.data == saved_command.data
     assert state == saved && same_registrations(registry, saved_registry) && doc == before
     assert id == saved_id && lang == saved_name && pos == saved_pos && selection == saved_selection && mark == .Bold
+}
+
+priv fn unchanged_document(state: EditorState, before: Document, bytes: str) needs { std.r#test.Asserts } {
+    assert state.document() == before
+    assert encode(state.document()) == bytes
+    assert_valid(state.document())
+}
+
+test "navigation reads and selection changes preserve opaque content canonical bytes and index" {
+    let state = EditorState.new(navigation_doc()?)
+    let before = state.document().to_owned()
+    let bytes = encode(before)
+    let p = BlockId.from_str("p")?
+    let z = BlockId.from_str("z")?
+    let a = BlockId.from_str("a")?
+    let start = Position.before(z)
+    let end = Position.after(a)
+    let pos = Position.text(p, 9)
+    let block = state.document().blocks()[1]
+    let .Node(node) = block.content()[4].view() else { fail NotFound {} }
+    assert InlineNode.is_break(node)
+    unchanged_document(state, before, bytes)
+    assert Document.to_plain_text(state.document()) == "\nabcéxde\nf\n\ncard\ncard"
+    unchanged_document(state, before, bytes)
+    assert Registry.plain_text(Registry.new(), state.document()) == "\nabcéxde\nf\n\ncard\ncard"
+    unchanged_document(state, before, bytes)
+    assert Block.next_word_end(block, 11)? == .Some(15)
+    unchanged_document(state, before, bytes)
+    assert Block.prev_word_start(block, 14)? == .Some(9)
+    unchanged_document(state, before, bytes)
+    assert Block.line_start(block, 14)? == 14
+    unchanged_document(state, before, bytes)
+    assert Block.line_end(block, 9)? == 11
+    unchanged_document(state, before, bytes)
+    assert Document.first_position(state.document()) == .Some(start.clone())
+    unchanged_document(state, before, bytes)
+    assert Document.last_position(state.document()) == .Some(end.clone())
+    unchanged_document(state, before, bytes)
+    assert Document.position_order(state.document(), end, start)? == .Greater
+    unchanged_document(state, before, bytes)
+    let atomic = Selection.block(z)
+    unchanged_document(state, before, bytes)
+    let inline = Selection.node(p, 6)
+    unchanged_document(state, before, bytes)
+    let range = Document.selection_range(state.document(), inline)?
+    unchanged_document(state, before, bytes)
+    state.select(.Some(atomic))?
+    unchanged_document(state, before, bytes)
+    assert EditorState.selected_object(state) == .Some(.Block(z.clone()))
+    unchanged_document(state, before, bytes)
+    state.select(.Some(inline))?
+    unchanged_document(state, before, bytes)
+    assert EditorState.selection_range(state) == .Some(range)
+    unchanged_document(state, before, bytes)
+    assert EditorState.selected_object(state) == .Some(.Node(p.clone(), 6))
+    unchanged_document(state, before, bytes)
+    for unit in MOTION_UNITS {
+        for way in MOTION_WAYS {
+            let target = Document.move_position(state.document(), pos, unit, way)?
+            unchanged_document(state, before, bytes)
+            for extend in [false, true] {
+                let motion = Motion { unit, way, extend }
+                state.select(.Some(Selection.caret(pos)))?
+                unchanged_document(state, before, bytes)
+                let preview = EditorState.moved_selection(state, motion)
+                unchanged_document(state, before, bytes)
+                assert preview is .Some(s) && s.head == target
+                assert state.move_selection(motion)
+                unchanged_document(state, before, bytes)
+            }
+        }
+    }
+    assert (try state.select(.Some(Selection.block(p)))) == .Err(.NotAtomic)
+    unchanged_document(state, before, bytes)
+    state.select(.None)?
+    unchanged_document(state, before, bytes)
+    assert !state.move_selection(Motion { unit: .Cluster, way: .Forward })
+    unchanged_document(state, before, bytes)
 }

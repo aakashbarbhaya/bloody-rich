@@ -38,40 +38,54 @@ priv struct ClusterBounds {
     next: Option<u64> = .None
 }
 
+@derive(Copy)
+priv struct TextSegment { first: u64, limit: u64, base: u64, end: u64 }
+
+priv fn segment_from(items: [Inline], first: u64, base: u64) -> TextSegment {
+    let limit = first
+    let end = base
+    while limit < items.len() && items[limit].view() is .Text(run) {
+        end += run.text().len()
+        limit += 1
+    }
+    TextSegment { first, limit, base, end }
+}
+
 // Include empty segments at the ends and between consecutive nodes. This
 // assigns every valid offset to exactly one segment, even in an empty block.
+priv fn segment_at(items: [Inline], offset: u64) -> TextSegment fails { OffsetError } {
+    let segment = segment_from(items, 0, 0)
+    while offset > segment.end {
+        if segment.limit == items.len() { fail .OutOfRange }
+        let base = segment.end + INLINE_OBJECT.len()
+        if offset < base { fail .NotScalarBoundary }
+        segment = segment_from(items, segment.limit + 1, base)
+    }
+    segment
+}
+
+// Borrow a single run in place. Only a mark split needs a temporary string.
+priv fn segment_text(items: [Inline], segment: TextSegment, mut joined: str) -> view str from { items, joined } {
+    if segment.limit == segment.first + 1 && items[segment.first].view() is .Text(run) {
+        return run.text()
+    }
+    joined = std.text.with_capacity(segment.end - segment.base)
+    for item in items[segment.first..segment.limit] {
+        if item.view() is .Text(run) { joined.push(run.text()) }
+    }
+    joined
+}
+
 priv fn around(block: Block, offset: u64) -> ClusterBounds fails { OffsetError } {
     let items = block.content()
-    let first: u64 = 0
-    let base: u64 = 0
-    let end: u64 = 0
-    let i: u64 = 0
-    while i < items.len() {
-        match items[i].view() {
-            .Text(run) => end += run.text().len()
-            .Node(_) => {
-                if offset <= end { break }
-                end += INLINE_OBJECT.len()
-                if offset < end { fail .NotScalarBoundary }
-                base = end
-                first = i + 1
-            }
-        }
-        i += 1
-    }
-    if offset > end { fail .OutOfRange }
+    let segment = segment_at(items, offset)?
     let bounds = ClusterBounds {}
-    if first > 0 { bounds.prev = .Some(base - INLINE_OBJECT.len()) }
-    if i < items.len() { bounds.next = .Some(end + INLINE_OBJECT.len()) }
-    if first == i { return bounds }
-    if i == first + 1 && items[first].view() is .Text(run) {
-        return segment_bounds(run.text(), base, offset - base, move bounds)?
-    }
-    let text = std.text.with_capacity(end - base)
-    for item in items[first..i] {
-        if item.view() is .Text(run) { text.push(run.text()) }
-    }
-    segment_bounds(text, base, offset - base, move bounds)?
+    if segment.first > 0 { bounds.prev = .Some(segment.base - INLINE_OBJECT.len()) }
+    if segment.limit < items.len() { bounds.next = .Some(segment.end + INLINE_OBJECT.len()) }
+    if segment.first == segment.limit { return bounds }
+    let joined = ""
+    let text = segment_text(items, segment, mut joined)
+    segment_bounds(text, segment.base, offset - segment.base, move bounds)?
 }
 
 priv fn segment_bounds(text: str, base: u64, at: u64, move bounds: ClusterBounds) -> ClusterBounds fails { OffsetError } {

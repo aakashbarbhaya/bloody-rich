@@ -1,0 +1,69 @@
+namespace bloodyrichtext
+
+// Time only the reads. Take the best of several samples per direction
+// to keep scheduler delays from deciding the growth check.
+priv fn word_times(block: Block, size: u64) -> (u64, u64) needs { std.r#test.Asserts } fails { OffsetError } {
+    let forward = std.u64.MAX
+    let backward = std.u64.MAX
+    for _ in 0..5 {
+        let first = std.perf.now_ns()
+        let end = block.next_word_end(0)?
+        let middle = std.perf.now_ns()
+        let start = block.prev_word_start(size)?
+        let last = std.perf.now_ns()
+        assert end == .Some(size) && start == .Some(0)
+        forward = std.num.min(forward, middle - first)
+        backward = std.num.min(backward, last - middle)
+    }
+    (forward, backward)
+}
+
+priv fn check_word_growth(times: [u64]) needs { std.r#test.Asserts } {
+    // Four times the letters should cost about 4x. Allow noise well below
+    // the 16x of scanning the word once per cluster.
+    assert times[0] > 0
+    assert times[1] < 5 * times[0]
+    assert times[2] < 5 * times[1]
+    assert times[2] < 10 * times[0]
+}
+
+test "navigation scale reads one word in one or a thousand runs with linear growth" {
+    for count in [1u64, 1000] {
+        let forward: Vec<u64> = []
+        let backward: Vec<u64> = []
+        for size in [25_000u64, 50_000, 100_000] {
+            let text = "a".repeat(size / count)
+            let runs = [text_run_json(text, i % 2 == 1) for i in 0..count]
+            let doc = checked_decode(with_runs(std.text.join(runs, ",")))?
+            let block = doc.blocks()[0]
+            assert block.content().len() == count
+            let (next, prev) = word_times(block, size)?
+            forward.push(next)
+            backward.push(prev)
+        }
+        check_word_growth(forward)
+        check_word_growth(backward)
+    }
+}
+
+test "navigation scale takes document and block edges among ten thousand paragraphs" {
+    let ids = numbered("p", 10_000)?
+    let blocks = ["{\"id\":\"p$i\",\"kind\":\"paragraph\",\"content\":[{\"text\":\"ab\"}]}" for i in 0..10_000]
+    let doc = checked_decode(with_blocks(std.text.join(blocks, ",")))?
+    assert doc.block_count() == 10_000
+    let first = Position.text(ids[0], 0)
+    let last = Position.text(ids[9999], 2)
+    for i in 0..10_000 {
+        let middle = Position.text(ids[i], 1)
+        assert doc.move_position(middle, .Document, .Backward)? == first
+        assert doc.move_position(middle, .Document, .Forward)? == last
+        let left = Position.text(ids[i], 0)
+        let right = Position.text(ids[i], 2)
+        assert doc.move_position(middle, .Block, .Backward)? == left
+        assert doc.move_position(middle, .Block, .Forward)? == right
+        let prev = if i == 0 { 0 } else { i - 1 }
+        let next = if i == 9999 { 9999 } else { i + 1 }
+        assert doc.move_position(left, .Block, .Backward)? == Position.text(ids[prev], 0)
+        assert doc.move_position(right, .Block, .Forward)? == Position.text(ids[next], 2)
+    }
+}

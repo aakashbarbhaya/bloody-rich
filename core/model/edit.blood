@@ -27,7 +27,7 @@ pub enum EditError {
 
 priv fn require_editable(doc: Document, index: u64) fails { EditError } {
     if index >= doc.blocks.len() { fail .BlockOutOfRange }
-    if !doc.blocks[index].kind.is_recognized() { fail .UnrecognizedBlock }
+    if !is_text_block(doc.blocks[index]) { fail .UnrecognizedBlock }
 }
 
 // The last check before committing a change. A block's length excludes

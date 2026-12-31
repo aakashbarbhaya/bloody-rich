@@ -1,0 +1,104 @@
+namespace bloodyrichtext
+
+// Both walks start at a block edge. The lists include every landing,
+// including an edge reached through trailing or leading separators.
+priv fn word_walk(block: Block, forward: [u64], backward: [u64]) needs { std.r#test.Asserts } fails { OffsetError } {
+    let at: u64 = 0
+    for next in forward {
+        assert block.next_word_end(at)? == .Some(next)
+        at = next
+    }
+    assert block.next_word_end(at)?.is_none()
+    for prev in backward {
+        assert block.prev_word_start(at)? == .Some(prev)
+        at = prev
+    }
+    assert block.prev_word_start(at)?.is_none()
+    assert at == 0
+}
+
+test "word navigation follows clusters digits scripts and internal apostrophes" {
+    let cases: Vec<(str, Vec<u64>, Vec<u64>)> = [
+        ("", [], []),
+        ("foo, bar", [3, 8], [5, 0]),
+        ("a   ", [1, 4], [0]),
+        ("!?... ", [6], [0]),
+        ("  a!?...\t\u{a0}_53b", [3, 15], [11, 2, 0]),
+        ("don't", [5], [0]),
+        ("it's 5 o’clock", [4, 6, 16], [7, 5, 0]),
+        ("'quoted'", [7, 8], [1, 0]),
+        ("a''b", [1, 4], [3, 0]),
+        ("a’'b", [1, 6], [5, 0]),
+        ("a'\u{301}b", [1, 5], [4, 0]),
+        ("e\u{301}x", [4], [0]),
+        ("\u{301}a", [3], [2, 0]),
+        ("a😀b👨‍👩‍👧‍👦c", [1, 6, 32], [31, 5, 0]),
+        ("क्षि", [12], [0]),
+        ("مرحبا", [10], [0]),
+        ("กำกิ", [12], [0]),
+        ("日本語のテキスト", [24], [0]),
+        ("a\r\nb\u{2028}c\u{2029}d", [1, 4, 8, 12], [11, 7, 3, 0]),
+    ]
+    for (text, ends, starts) in cases {
+        let doc = paragraph(text)?
+        word_walk(doc.blocks()[0], ends, starts)?
+    }
+}
+
+test "word navigation stops at each node and passes breaks and mark changes" {
+    let cases: Vec<(str, Vec<u64>, Vec<u64>)> = [
+        (r#"{"kind":"x"},{"text":"abc"},{"kind":"x"},{"kind":"x"}"#, [3, 6, 9, 12], [9, 6, 3, 0]),
+        (r#"{"text":"foo"},{"kind":"x"},{"text":"bar"}"#, [3, 6, 9], [6, 3, 0]),
+        (r#"{"text":"a, "},{"kind":"x"},{"text":" !b"}"#, [1, 6, 9], [8, 3, 0]),
+        (r#"{"text":"foo"},{"kind":"break"},{"text":"bar"}"#, [3, 9], [6, 0]),
+        (r#"{"kind":"break"},{"text":"a "},{"kind":"break"},{"kind":"break"},{"text":" b"},{"kind":"break"}"#,
+            [4, 13, 16], [12, 3, 0]),
+        (r#"{"kind":"x"},{"kind":"break"},{"text":"..."},{"kind":"break"},{"kind":"x"}"#, [3, 15], [12, 0]),
+        (r#"{"text":"don"},{"text":"'t","marks":["bold"]}"#, [5], [0]),
+        (r#"{"text":"xe"},{"text":"́y","marks":["bold"]}"#, [5], [0]),
+    ]
+    for (items, ends, starts) in cases {
+        let doc = checked_decode(with_runs(items))?
+        word_walk(doc.blocks()[0], ends, starts)?
+    }
+}
+
+test "word navigation starts at the far side of a partial cluster" {
+    let cases: Vec<(str, Vec<u64>, u64, u64)> = [
+        ("a e\u{301} b", [3], 0, 7),
+        ("a 👨‍👩‍👧‍👦 b", [6, 9, 13, 16, 20, 23], 0, 29),
+        ("a क्षि b", [5, 8, 11], 0, 16),
+        ("ae\u{301}b", [1, 2, 4], 0, 5),
+        ("don't", [1, 2, 3, 4], 0, 5),
+        ("e\u{301}", [1], 0, 3),
+    ]
+    for (text, offsets, start, end) in cases {
+        let doc = paragraph(text)?
+        for at in offsets {
+            assert doc.blocks()[0].prev_word_start(at)? == .Some(start)
+            assert doc.blocks()[0].next_word_end(at)? == .Some(end)
+        }
+    }
+}
+
+test "word and line reads refuse scalar and node interiors and out of range offsets" {
+    let doc = checked_decode(with_runs(r#"{"text":"é"},{"kind":"break"},{"kind":"x"},{"text":"😀"}"#))?
+    let block = doc.blocks()[0]
+    for at in [1u64, 3, 4, 6, 7, 9, 10, 11, 13, std.u64.MAX] {
+        let error: OffsetError = if at > 12 { .OutOfRange } else { .NotScalarBoundary }
+        assert (try block.next_word_end(at)) == .Err(error)
+        assert (try block.prev_word_start(at)) == .Err(error)
+        assert (try block.line_start(at)) == .Err(error)
+        assert (try block.line_end(at)) == .Err(error)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn single_run_word(block: Block) -> (Option<u64>, Option<u64>) fails { OffsetError } {
+    (block.next_word_end(0)?, block.prev_word_start(32)?)
+}
+
+test "word navigation borrows a single run across both scans" {
+    let doc = paragraph("abcdefghijklmnopqrstuvwxyz012345")?
+    assert single_run_word(doc.blocks()[0])? == (.Some(32), .Some(0))
+}

@@ -132,8 +132,9 @@ priv fn build_command(command: Command, state: EditorState, registry: Registry) 
         .InsertBlock(id, kind, label, attributes) => {
             let s = single_selection(state)?
             let doc = state.document()
-            let .Some(i) = doc.block_index(s.anchor.block) else { fail .NotText }
-            let before: Option<BlockId> = if i + 1 < doc.block_count() { .Some(doc.blocks()[i + 1].id.clone()) } else { .None }
+            let before: Option<BlockId> = if neighbour(doc, .Some(s.anchor.block), .Forward) is .Some(next) {
+                .Some(next.id.clone())
+            } else { .None }
             tx.push(Step.insert_block(id, kind, label, attributes.clone(), before))
             s.to_owned()
         }

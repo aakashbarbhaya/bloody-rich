@@ -34,15 +34,15 @@ pub fn Document.check_position(doc: Document, position: Position) fails { Positi
 }
 
 priv fn check_place(block: Block, rest: [u32], at: Position.At) fails { PositionError } {
-    let recognized = block.kind.is_recognized()
+    let text = is_text_block(block)
     if !rest.is_empty() {
-        if !recognized { fail .InertAncestor }
+        if !text { fail .InertAncestor }
         return check_place(block.children[rest[0].to_u64()], rest[1..], at)?
     }
     match at {
-        .Before | .After => if recognized { fail .NotAtomic }
+        .Before | .After => if text { fail .NotAtomic }
         .Offset(n) => {
-            if !recognized { fail .NotText }
+            if !text { fail .NotText }
             // The model's locator checks both range and scalar boundaries in one pass.
             let _ = locate(block, n) catch {
                 EditError.NotScalarBoundary => fail PositionError.NotScalarBoundary

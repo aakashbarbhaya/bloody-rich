@@ -1,0 +1,96 @@
+namespace bloodyrichtext
+
+// Build stops directly from the stored elements. Only adjacent text runs
+// share a grapheme walk. Atomic blocks hide their whole subtree.
+priv fn model_stops(doc: Document) -> Vec<Position> {
+    let stops: Vec<Position> = []
+    for block in doc.blocks() {
+        let id = block.id()
+        if block.kind().name().as_str() != "paragraph" {
+            stops.push(Position.before(id))
+            stops.push(Position.after(id))
+            continue
+        }
+        let offsets: Vec<u64> = [0]
+        let segment = ""
+        for item in block.content() {
+            match item.view() {
+                .Text(run) => segment.push(run.text())
+                .Node(_) => {
+                    forward_breaks(segment, mut offsets)
+                    segment = ""
+                    let after = offsets[offsets.len() - 1] + 3
+                    offsets.push(after)
+                }
+            }
+        }
+        forward_breaks(segment, mut offsets)
+        for at in offsets { stops.push(Position.text(id, at)) }
+    }
+    stops
+}
+
+priv fn draw_caret(mut t: std.Tape, doc: Document) -> Position {
+    let block = doc.blocks()[t.pick(doc.block_count())]
+    if block.kind().name().as_str() != "paragraph" {
+        return if t.bool() { Position.before(block.id()) } else { Position.after(block.id()) }
+    }
+    let text = block.to_text()
+    Position.text(block.id(), text.floor_char_boundary(t.pick(text.len() + 1)))
+}
+
+test "random navigation agrees with model stops and preserves every document and anchor" (seed: u64, mut t: std.Tape) {
+    let input = draw_tree(mut t)
+    if t.bool() { input = input.replace(r#""kind":"app.user""#, r#""kind":"break""#) }
+    let doc = checked_decode(input)?
+    if t.bool() {
+        let parts = ["e\u{301}", "👨‍👩‍👧‍👦", "क्षि", "🇮🇳🇺", "a\r\nb"]
+        let text = parts[t.pick(parts.len())]
+        let index = doc.block_count() - 1
+        doc.insert_text(index, 0, text)?
+        doc.add_mark(index, text.floor_char_boundary(t.pick(text.len())), text.len(), .Bold)?
+    }
+    let before = doc.clone()
+    let bytes = encode(doc)
+    let stops = model_stops(doc)
+    let .Some(pos) = doc.first_position() else { fail NotFound {} }
+    for i in 0..stops.len() {
+        assert pos == stops[i]
+        let j = t.pick(stops.len())
+        assert doc.position_order(pos, stops[j])? == i.cmp(j)
+        let next = doc.move_position(pos, .Cluster, .Forward)?
+        if i + 1 == stops.len() {
+            assert next == pos && doc.last_position() == .Some(pos.clone())
+        } else {
+            assert doc.move_position(next, .Cluster, .Backward)? == pos
+        }
+        pos = move next
+    }
+    let anchor = draw_caret(mut t, doc)
+    let head = if t.bool() { anchor.clone() } else { draw_caret(mut t, doc) }
+    let state = EditorState.new(move doc)
+    state.select(.Some(Selection { anchor, head }))?
+    unchanged_document(state, before, bytes)
+    for _ in 0..(1 + t.pick(24)) {
+        let unit = MOTION_UNITS[t.pick(MOTION_UNITS.len())]
+        let way = MOTION_WAYS[t.pick(MOTION_WAYS.len())]
+        let motion = Motion { unit, way, extend: t.bool() }
+        let .Some(old) = state.selection() else { fail NotFound {} }
+        let previous = old.to_owned()
+        let expected = state.moved_selection(motion)
+        let changed = state.move_selection(motion)
+        unchanged_document(state, before, bytes)
+        let .Some(current) = state.selection() else { fail NotFound {} }
+        assert expected is .Some(s) && s == current
+        assert changed == (previous != current)
+        state.document().check_position(current.anchor)?
+        state.document().check_position(current.head)?
+        if motion.extend { assert current.anchor == previous.anchor }
+        else { assert current.is_collapsed() }
+        let order = state.document().position_order(previous.head, current.head)?
+        if way == .Forward { assert order != .Greater } else { assert order != .Less }
+        if !(unit == .Cluster && !motion.extend && !previous.is_collapsed()) {
+            assert stops.contains(current.head)
+        }
+    }
+}

@@ -1,0 +1,175 @@
+namespace bloodyrichtext
+
+/// The unit and logical direction of one caret movement, and whether the anchor stays.
+@derive(Copy, Eq, Show)
+pub struct Motion { pub unit: Motion.Unit, pub way: Motion.Way, pub extend: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Motion.Unit { Cluster, Word, Line, Block, Document }
+
+/// Backward is toward the start of the document, whatever the direction of the script.
+@derive(Copy, Eq, Show)
+pub enum Motion.Way { Backward, Forward }
+
+/// A selection's two ends in document order.
+@derive(Eq)
+pub struct SelectionRange { pub start: Position, pub end: Position, pub backward: bool }
+
+/// The one object a selection covers exactly, at block level or inside a text block.
+@derive(Eq)
+pub enum SelectedObject { Block(BlockId), Node(BlockId, u64) }
+
+priv fn location_order(a: Location, b: Location) -> Ordering {
+    a.top.cmp(b.top).then(std.slice.cmp(a.rest, b.rest))
+}
+
+priv fn place_key(at: Position.At) -> (u64, u64) {
+    match at {
+        .Before => (0, 0)
+        .Offset(n) => (1, n)
+        .After => (2, 0)
+    }
+}
+
+/// The order of two positions of this document. Both are checked first, a before b.
+pub fn Document.position_order(doc: Document, a: Position, b: Position) -> Ordering fails { PositionError } {
+    doc.check_position(a)?
+    doc.check_position(b)?
+    if a.block == b.block { return place_key(a.at).cmp(place_key(b.at)) }
+    let .Some(left) = find_location(doc, a.block) else { fail .UnknownBlock }
+    let .Some(right) = find_location(doc, b.block) else { fail .UnknownBlock }
+    location_order(left, right)
+}
+
+/// The two ends in document order. Check the anchor before the head.
+pub fn Document.selection_range(doc: Document, selection: Selection) -> SelectionRange fails { PositionError } {
+    let backward = doc.position_order(selection.anchor, selection.head)? == .Greater
+    if backward { return SelectionRange { start: selection.head.clone(), end: selection.anchor.clone(), backward } }
+    SelectionRange { start: selection.anchor.clone(), end: selection.head.clone(), backward }
+}
+
+// With no starting block, enter the document from the corresponding edge.
+// Only this walk needs to know that all reachable blocks are top-level.
+priv fn neighbour(doc: Document, from_id: Option<view BlockId>, way: Motion.Way) -> Option<view Block> from { doc } {
+    let forward = way == .Forward
+    let i = if forward { 0u64 } else { doc.block_count() }
+    if from_id is .Some(id) {
+        i = doc.block_index(id)?
+        if forward { i += 1 }
+    }
+    if !forward {
+        if i == 0 { return .None }
+        i -= 1
+    }
+    doc.blocks.get_view(i)
+}
+
+priv fn block_edge(block: Block, way: Motion.Way) -> Position {
+    if is_text_block(block) {
+        return Position.text(block.id(), if way == .Forward { block.text_len() } else { 0 })
+    }
+    if way == .Forward { Position.after(block.id()) } else { Position.before(block.id()) }
+}
+
+/// The first place a caret can stand in the document. None when it has no block.
+pub fn Document.first_position(doc: Document) -> Option<Position> {
+    .Some(block_edge(neighbour(doc, .None, .Forward)?, .Backward))
+}
+
+/// The last place a caret can stand in the document. None when it has no block.
+pub fn Document.last_position(doc: Document) -> Option<Position> {
+    .Some(block_edge(neighbour(doc, .None, .Backward)?, .Forward))
+}
+
+priv fn text_move(block: Block, offset: u64, unit: Motion.Unit, way: Motion.Way) -> Option<u64> fails { OffsetError } {
+    let forward = way == .Forward
+    match unit {
+        .Cluster => if forward { block.next_cluster(offset)? } else { block.prev_cluster(offset)? }
+        .Word => if forward { block.next_word_end(offset)? } else { block.prev_word_start(offset)? }
+        .Line => .Some(if forward { block.line_end(offset)? } else { block.line_start(offset)? })
+        .Block | .Document => .None
+    }
+}
+
+/// Where a caret goes by one unit. The position itself when there is nowhere to go.
+pub fn Document.move_position(doc: Document, position: Position, unit: Motion.Unit, way: Motion.Way) -> Position fails { PositionError } {
+    doc.check_position(position)?
+    if unit == .Document {
+        let edge = if way == .Forward { doc.last_position() } else { doc.first_position() }
+        return edge ?? position.clone()
+    }
+    let .Some(block) = doc.block(position.block) else { fail .UnknownBlock }
+    if unit != .Block && position.at is .Offset(n) {
+        let target = text_move(block, n, unit, way) catch {
+            OffsetError.OutOfRange => fail PositionError.OffsetOutOfRange
+            OffsetError.NotScalarBoundary => fail PositionError.NotScalarBoundary
+        }
+        if target is .Some(at) { return Position.text(position.block, at) }
+    } else {
+        let edge = block_edge(block, way)
+        if unit == .Line || edge != position { return edge }
+    }
+    let .Some(next) = neighbour(doc, .Some(position.block), way) else { return position.clone() }
+    if unit == .Block { return block_edge(next, way) }
+    block_edge(next, if way == .Forward { .Backward } else { .Forward })
+}
+
+/// From Before to After an atomic block.
+pub fn Selection.block(id: BlockId) -> Selection {
+    Selection { anchor: Position.before(id), head: Position.after(id) }
+}
+
+/// The three bytes of the inline node starting at this offset. An overflowing
+/// offset is already out of range and will be refused by select.
+pub fn Selection.node(block: BlockId, offset: u64) -> Selection {
+    Selection { anchor: Position.text(block, offset), head: Position.text(block, offset.saturating_add(INLINE_OBJECT.len())) }
+}
+
+/// The state's selection in document order. None without a selection.
+pub fn EditorState.selection_range(state: EditorState) -> Option<SelectionRange> {
+    let selection = state.selection()?
+    (try state.document.selection_range(selection)).ok()
+}
+
+/// The object the selection covers exactly, in either direction. None for anything else.
+pub fn EditorState.selected_object(state: EditorState) -> Option<SelectedObject> {
+    let range = state.selection_range()?
+    if range.start.block != range.end.block { return .None }
+    if range.start.at == .Before && range.end.at == .After { return .Some(.Block(move range.start.block)) }
+    let .Offset(start) = range.start.at else { return .None }
+    let .Offset(end) = range.end.at else { return .None }
+    if end - start != INLINE_OBJECT.len() { return .None }
+    let block = state.document.block(range.start.block)?
+    let items = block.content()
+    let segment = (try segment_at(items, start)).ok()?
+    if segment.end == start && segment.limit < items.len() &&
+        items[segment.limit].view() is .Node(node) && !node.is_break() {
+        return .Some(.Node(move range.start.block, start))
+    }
+    .None
+}
+
+/// The selection this motion would leave. None without a selection. A read.
+pub fn EditorState.moved_selection(state: EditorState, motion: Motion) -> Option<Selection> {
+    let selection = state.selection()?
+    if motion.extend {
+        let head = (try state.document.move_position(selection.head, motion.unit, motion.way)).ok()?
+        return .Some(Selection { anchor: selection.anchor.clone(), head })
+    }
+    let edge = selection.head.clone()
+    if !selection.is_collapsed() {
+        let range = state.selection_range()?
+        edge = if motion.way == .Forward { move range.end } else { move range.start }
+        if motion.unit == .Cluster { return .Some(Selection.caret(edge)) }
+    }
+    let head = (try state.document.move_position(edge, motion.unit, motion.way)).ok()?
+    .Some(Selection.caret(head))
+}
+
+/// Replace the selection by the moved one and say whether it changed. Never touches the document.
+pub fn EditorState.move_selection(mut state: EditorState, motion: Motion) -> bool {
+    let next = state.moved_selection(motion)
+    if next == state.selection { return false }
+    state.selection = move next
+    true
+}

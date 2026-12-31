@@ -1,0 +1,252 @@
+namespace bloodyrichtext
+
+test "navigation crosses blocks and returns to its anchor" {
+    let state = EditorState.new(checked_decode(with_blocks(r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"card"}"#))?)
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let caret = Position.text(a, 0)
+    state.select(.Some(Selection.caret(caret)))?
+    let forward = Motion { unit: .Cluster, way: .Forward, extend: true }
+    let backward = Motion { unit: .Cluster, way: .Backward, extend: true }
+    for pos in [Position.before(b), Position.after(b)] {
+        assert state.move_selection(forward)
+        assert state.selection() is .Some(s) && s.anchor == caret && s.head == pos
+    }
+    assert state.selected_object().is_none()
+    assert state.move_selection(backward)
+    assert state.move_selection(backward)
+    assert state.selection() is .Some(s) && s == Selection.caret(caret)
+}
+
+priv fn navigation_doc() -> Document needs { std.r#test.Asserts } fails { DecodeError } {
+    let first = r#"{"id":"z","kind":"box","children":[{"id":"child","kind":"paragraph"}]}"#
+    let text = r#"{"id":"p","kind":"paragraph","attrs":{"dir":"rtl"},"content":[{"text":"ab"},{"text":"cé","marks":["bold"]},{"kind":"x"},{"text":"de"},{"kind":"break"},{"text":"f"}]}"#
+    let rest = r#"{"id":"e","kind":"paragraph"},{"id":"c","kind":"card"},{"id":"a","kind":"card"}"#
+    checked_decode(with_blocks("$first,$text,$rest"))?
+}
+
+// All scalar positions, including byte 4 inside e + accent. IDs deliberately
+// sort in a different order from their blocks.
+priv fn navigation_places() -> Vec<Position> fails { InvalidBlockId } {
+    let z = BlockId.from_str("z")?
+    let p = BlockId.from_str("p")?
+    let e = BlockId.from_str("e")?
+    let c = BlockId.from_str("c")?
+    let a = BlockId.from_str("a")?
+    [
+        Position.before(z), Position.after(z),
+        Position.text(p, 0), Position.text(p, 1), Position.text(p, 2), Position.text(p, 3),
+        Position.text(p, 4), Position.text(p, 6), Position.text(p, 9), Position.text(p, 10),
+        Position.text(p, 11), Position.text(p, 14), Position.text(p, 15), Position.text(e, 0),
+        Position.before(c), Position.after(c), Position.before(a), Position.after(a),
+    ]
+}
+
+test "navigation orders every pair and both forms of selection range" {
+    let doc = navigation_doc()?
+    let places = navigation_places()?
+    let state = EditorState.new(doc.clone())
+    assert state.selection_range().is_none()
+    for i in 0..places.len() {
+        for j in 0..places.len() {
+            let selection = Selection { anchor: places[i].clone(), head: places[j].clone() }
+            assert doc.position_order(selection.anchor, selection.head)? == i.cmp(j)
+            let expected = SelectionRange { start: places[std.num.min(i, j)].clone(),
+                end: places[std.num.max(i, j)].clone(), backward: i > j }
+            assert doc.selection_range(selection)? == expected
+            state.select(.Some(move selection))?
+            assert state.selection_range() == .Some(expected)
+        }
+    }
+}
+
+test "navigation checks both arguments left to right and refuses every invalid place" {
+    let doc = navigation_doc()?
+    let p = BlockId.from_str("p")?
+    let valid = Position.text(p, 2)
+    let cases: Vec<(Position, PositionError)> = [
+        (Position.after(BlockId.from_str("absent")?), .UnknownBlock),
+        (Position.before(BlockId.from_str("child")?), .InertAncestor),
+        (Position.text(BlockId.from_str("z")?, 0), .NotText),
+        (Position.before(p), .NotAtomic),
+        (Position.text(p, 16), .OffsetOutOfRange),
+        (Position.text(p, 5), .NotScalarBoundary),
+        (Position.text(p, 7), .NotScalarBoundary),
+    ]
+    for (bad, error) in cases {
+        assert (try doc.move_position(bad, .Document, .Forward)).err() == .Some(error)
+        assert (try doc.position_order(valid, bad)).err() == .Some(error)
+        assert (try doc.position_order(bad, valid)).err() == .Some(error)
+        assert (try doc.selection_range(Selection { anchor: valid.clone(), head: bad.clone() })).err() == .Some(error)
+        for (other, _) in cases {
+            assert (try doc.position_order(bad, other)).err() == .Some(error)
+            assert (try doc.selection_range(Selection { anchor: bad.clone(), head: other.clone() })).err() == .Some(error)
+        }
+    }
+}
+
+priv const MOTION_UNITS: [Motion.Unit; 5] = [.Cluster, .Word, .Line, .Block, .Document]
+priv const MOTION_WAYS: [Motion.Way; 2] = [.Backward, .Forward]
+
+test "navigation moves every unit from each text and atomic place in logical order" {
+    let doc = navigation_doc()?
+    let places = navigation_places()?
+    assert doc.first_position() == .Some(places[0].clone())
+    assert doc.last_position() == .Some(places[17].clone())
+    // Indexes in navigation_places, backward then forward for each unit.
+    let rows: Vec<[u64; 10]> = [
+        // Cluster  Word   Line    Block  Document
+        [ 0, 1,   0, 1,   0, 1,   0, 1,   0,17], // Before z
+        [ 0, 2,   0, 2,   0, 1,   0,12,   0,17], // After z
+        [ 1, 3,   1, 7,   2,10,   0,12,   0,17], // p 0
+        [ 2, 4,   2, 7,   2,10,   2,12,   0,17], // p 1
+        [ 3, 5,   2, 7,   2,10,   2,12,   0,17], // p 2, mark boundary
+        [ 4, 7,   2, 7,   2,10,   2,12,   0,17], // p 3
+        [ 5, 7,   2, 8,   2,10,   2,12,   0,17], // p 4, inside cluster
+        [ 5, 8,   2, 8,   2,10,   2,12,   0,17], // p 6, before node
+        [ 7, 9,   7,10,   2,10,   2,12,   0,17], // p 9, after node
+        [ 8,10,   8,10,   2,10,   2,12,   0,17], // p 10
+        [ 9,11,   8,12,   2,10,   2,12,   0,17], // p 11, before break
+        [10,12,   8,12,  11,12,   2,12,   0,17], // p 14, after break
+        [11,13,  11,13,  11,12,   2,13,   0,17], // p 15
+        [12,14,  12,14,  13,13,   2,15,   0,17], // empty
+        [13,15,  13,15,  14,15,  13,15,   0,17], // Before c
+        [14,16,  14,16,  14,15,  14,17,   0,17], // After c
+        [15,17,  15,17,  16,17,  14,17,   0,17], // Before a
+        [16,17,  16,17,  16,17,  16,17,   0,17], // After a
+    ]
+    assert rows.len() == places.len()
+    for i in 0..rows.len() {
+        for j in 0..MOTION_UNITS.len() {
+            let unit = MOTION_UNITS[j]
+            assert doc.move_position(places[i], unit, .Backward)? == places[rows[i][j * 2]]
+            assert doc.move_position(places[i], unit, .Forward)? == places[rows[i][j * 2 + 1]]
+        }
+    }
+}
+
+test "navigation distinguishes zero blocks from one empty paragraph" {
+    let blank = Document.new()
+    assert blank.first_position().is_none() && blank.last_position().is_none()
+    let doc = paragraph("")?
+    let pos = Position.text(BlockId.from_str("b1")?, 0)
+    assert doc.first_position() == .Some(pos.clone()) && doc.last_position() == .Some(pos.clone())
+    let state = EditorState.new(move doc)
+    for unit in MOTION_UNITS {
+        for way in MOTION_WAYS {
+            assert state.document().move_position(pos, unit, way)? == pos
+            for extend in [false, true] {
+                let motion = Motion { unit, way, extend }
+                assert state.moved_selection(motion).is_none()
+                assert !state.move_selection(motion)
+            }
+        }
+    }
+    state.select(.Some(Selection.caret(pos)))?
+    assert !state.move_selection(Motion { unit: .Cluster, way: .Forward })
+    assert !state.move_selection(Motion { unit: .Document, way: .Backward, extend: true })
+}
+
+test "navigation visits the cluster fixture stops in both directions across marks and nodes" {
+    let items = r#"{"text":"é 👨"},{"text":"‍👩‍👧‍👦","marks":["bold"]},{"text":" 🇮🇳🇺 👍🏽 क्षि 각 "},{"kind":"app.user","label":"Zoë"},{"text":"́ a\r\nb"}"#
+    let doc = checked_decode(with_runs(items))?
+    let p = BlockId.from_str("b1")?
+    let stops: Vec<u64> = [0, 3, 4, 29, 30, 38, 42, 43, 51, 52, 64, 65, 74, 75, 78, 80, 81, 82, 84, 85]
+    for i in 1..stops.len() {
+        let left = Position.text(p, stops[i - 1])
+        let right = Position.text(p, stops[i])
+        assert doc.move_position(left, .Cluster, .Forward)? == right
+        assert doc.move_position(right, .Cluster, .Backward)? == left
+    }
+    assert doc.last_position() == .Some(Position.text(p, 85))
+}
+
+priv fn check_motion(mut state: EditorState, before: Selection, motion: Motion, expected: Selection)
+    needs { std.r#test.Asserts } fails { PositionError } {
+    state.select(.Some(before.clone()))?
+    assert state.moved_selection(motion) == .Some(expected.clone())
+    assert state.selection() is .Some(s) && s == before
+    assert state.move_selection(motion) == (expected != before)
+    assert state.selection() is .Some(s) && s == expected
+}
+
+test "navigation previews and stores every collapse and extension for both range directions" {
+    let state = EditorState.new(navigation_doc()?)
+    let places = navigation_places()?
+    // Targets from p 1 and p 14 respectively, then the target of a
+    // non-extending range spanning those places in either direction.
+    let rows: Vec<(Motion.Unit, Motion.Way, u64, u64, u64)> = [
+        (.Cluster, .Backward, 2, 10, 3), (.Cluster, .Forward, 4, 12, 11),
+        (.Word, .Backward, 2, 8, 2), (.Word, .Forward, 7, 12, 12),
+        (.Line, .Backward, 2, 11, 2), (.Line, .Forward, 10, 12, 12),
+        (.Block, .Backward, 2, 2, 2), (.Block, .Forward, 12, 12, 12),
+        (.Document, .Backward, 0, 0, 0), (.Document, .Forward, 17, 17, 17),
+    ]
+    for (unit, way, left, right, target) in rows {
+        let move_caret = Motion { unit, way }
+        let extend = Motion { unit, way, extend: true }
+        let cases: Vec<(u64, u64, u64)> = [(3, 11, right), (11, 3, left)]
+        for (a, h, moved) in cases {
+            let range = Selection { anchor: places[a].clone(), head: places[h].clone() }
+            let caret = Selection.caret(places[h])
+            check_motion(mut state, caret, move_caret, Selection.caret(places[moved]))?
+            check_motion(mut state, range, move_caret, Selection.caret(places[target]))?
+            check_motion(mut state, caret, extend, Selection { anchor: places[h].clone(), head: places[moved].clone() })?
+            check_motion(mut state, range, extend, Selection { anchor: places[a].clone(), head: places[moved].clone() })?
+        }
+    }
+}
+
+test "navigation reports only an exact object in either direction" {
+    let p = BlockId.from_str("p")?
+    let a = BlockId.from_str("a")?
+    let c = BlockId.from_str("c")?
+    let text = r#"{"id":"p","kind":"paragraph","content":[{"text":"abc\ufffc"},{"kind":"x"},{"kind":"break"},{"kind":"y"},{"kind":"z"}]}"#
+    let atoms = r#"{"id":"a","kind":"card"},{"id":"c","kind":"card"}"#
+    let state = EditorState.new(checked_decode(with_blocks("$text,$atoms"))?)
+    assert state.selected_object().is_none()
+    assert Selection.block(a) == Selection { anchor: Position.before(a), head: Position.after(a) }
+    assert Selection.node(p, 6) == span(p, 6, 9)
+    let cases: Vec<(Selection, Option<SelectedObject>)> = [
+        (Selection.block(a), .Some(.Block(a.clone()))),
+        (Selection.node(p, 6), .Some(.Node(p.clone(), 6))),
+        (Selection.node(p, 12), .Some(.Node(p.clone(), 12))),
+        (Selection.node(p, 15), .Some(.Node(p.clone(), 15))),
+        (span(p, 9, 12), .None), (span(p, 0, 3), .None), (span(p, 3, 6), .None),
+        (span(p, 6, 6), .None), (span(p, 12, 18), .None),
+        (Selection.caret(Position.before(a)), .None),
+        (Selection { anchor: Position.before(a), head: Position.after(c) }, .None),
+    ]
+    for (range, object) in cases {
+        state.select(.Some(range.clone()))?
+        assert state.selected_object() == object
+        state.select(.Some(Selection { anchor: range.head.clone(), head: range.anchor.clone() }))?
+        assert state.selected_object() == object
+    }
+    assert (try state.select(.Some(Selection.block(p)))) == .Err(.NotAtomic)
+    for at in [18u64, 19, std.u64.MAX - 2, std.u64.MAX] {
+        assert (try state.select(.Some(Selection.node(p, at)))) == .Err(.OffsetOutOfRange)
+    }
+    let other = EditorState.new(navigation_doc()?)
+    other.select(.Some(span(p, 6, 10)))?
+    assert other.selected_object().is_none()
+    other.select(.Some(span(p, 10, 6)))?
+    assert other.selected_object().is_none()
+}
+
+test "navigation collapses a cross block range at its travel edge before moving" {
+    let state = EditorState.new(navigation_doc()?)
+    let places = navigation_places()?
+    let a = places[6] // scalar boundary inside the accented cluster
+    let b = places[14] // Before the first of two cards
+    let rows: Vec<(Motion.Unit, u64, u64)> = [
+        (.Cluster, 6, 14), (.Word, 2, 15), (.Line, 2, 15), (.Block, 2, 15), (.Document, 0, 17),
+    ]
+    for (unit, left, right) in rows {
+        let pairs = [Selection { anchor: a.clone(), head: b.clone() }, Selection { anchor: b.clone(), head: a.clone() }]
+        for pair in pairs {
+            check_motion(mut state, pair, Motion { unit, way: .Backward }, Selection.caret(places[left]))?
+            check_motion(mut state, pair, Motion { unit, way: .Forward }, Selection.caret(places[right]))?
+        }
+    }
+}

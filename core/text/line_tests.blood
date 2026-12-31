@@ -1,0 +1,19 @@
+namespace bloodyrichtext
+
+@budget(max_heap_allocs: 0)
+priv fn line_edges(block: Block, at: u64) -> (u64, u64) fails { OffsetError } {
+    (block.line_start(at)?, block.line_end(at)?)
+}
+
+test "logical lines stop only at hard breaks even with raw newlines and other nodes" {
+    let doc = checked_decode(with_runs(r#"{"kind":"break"},{"text":"a\nb"},{"kind":"x.n"},{"kind":"break"},{"kind":"break","label":"ignored"},{"text":"z"},{"kind":"break"}"#))?
+    let rows: Vec<(u64, u64, u64)> = [
+        (0, 0, 0), (3, 3, 9), (4, 3, 9), (5, 3, 9), (6, 3, 9), (9, 3, 9),
+        (12, 12, 12), (15, 15, 16), (16, 15, 16), (19, 19, 19),
+    ]
+    for (at, start, end) in rows { assert line_edges(doc.blocks()[0], at)? == (start, end) }
+    let raw = paragraph("a\r\n\u{2028}\u{2029}b")?
+    for at in [0u64, 1, 2, 3, 6, 9, 10] { assert line_edges(raw.blocks()[0], at)? == (0, 10) }
+    let empty = paragraph("")?
+    assert line_edges(empty.blocks()[0], 0)? == (0, 0)
+}

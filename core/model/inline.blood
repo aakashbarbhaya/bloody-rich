@@ -32,7 +32,7 @@ pub fn Run.text(run: Run) -> view str { run.text }
 
 pub fn Run.marks(run: Run) -> view Marks { run.marks }
 
-/// Inert content. Its attributes, including dir and lang, have no core semantics.
+/// One inline node. Its attributes, including dir and lang, have no core semantics.
 @derive(Eq)
 pub struct InlineNode {
     priv kind: Name
@@ -41,6 +41,11 @@ pub struct InlineNode {
     priv marks: Marks
     priv encoded_len: u64
 }
+
+priv const BREAK_KIND: Name = Name { value: "break" }
+
+/// Whether this node is a hard line break, whatever else it carries.
+pub fn InlineNode.is_break(node: InlineNode) -> bool { node.kind == BREAK_KIND }
 
 pub fn InlineNode.kind(node: InlineNode) -> view Name { node.kind }
 

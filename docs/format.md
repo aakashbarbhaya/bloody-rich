@@ -121,7 +121,11 @@ Each element of `content` is one object. There are two forms in every kind of bl
 | Text run | `text`, a nonempty string of Unicode scalars | `marks` |
 | Inline node | `kind`, a name string | `label`, a nonempty string of Unicode scalars, `attrs` and `marks` |
 
-Preserve text exactly, including a literal U+FFFC. No inline kind is recognized yet. Keep the entire node as inert data. Its fallback label is its explicit label if present, otherwise the kind name. In plain text, substitute this label for the node, including in a block whose only content is nodes.
+Preserve text exactly, including a literal U+FFFC. In paragraph text a raw U+000A, U+000D, U+2028 or U+2029 is white space. Render it as a space. It never ends a logical line.
+
+For a hard line break write the bare inline node `{"kind":"break"}` without a label, attributes or marks. A reader recognizes the kind alone and preserves any label, attributes and marks already stored on it. Plain text writes one LF (`\n`) for each break in any block, regardless of its label.
+
+Keep all other inline kinds as inert data. A node's fallback label is its explicit label if present, otherwise its kind name. In plain text substitute this label for each node other than a break, including in a block whose only content is nodes.
 
 Omit `marks` when there are none. Otherwise it is a nonempty array applying to the whole element. A mark without attributes is a name string. A mark with attributes is an object with exactly two required members, `kind` (its name string) and `attrs` (a nonempty attributes object). The recognized marks `bold` and `italic` are always plain strings. Keep all other well-formed names in either form, including their attributes, without interpretation.
 
