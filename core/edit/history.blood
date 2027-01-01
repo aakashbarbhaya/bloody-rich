@@ -8,7 +8,7 @@ pub struct HistoryLimits { pub depth: u64 = 100, pub bytes: u64 = DEFAULT_HISTOR
 
 /// A composition blocks playback. A refused stored edit clears both stacks.
 @derive(Copy, Eq, Show)
-pub enum HistoryError { Composing, Refused(TransactionError) }
+pub enum HistoryError { Composing, Refused(TransactionError), ReadOnly }
 
 // Only the newest undo entry can be open. Typing remembers whether the
 // last cluster started with white space. Isolated also means closed.
@@ -38,14 +38,14 @@ priv struct History {
     limits: HistoryLimits = HistoryLimits {}
 }
 
-/// Whether there is an edit to undo. False while composing.
+/// Whether there is an edit to undo. False while composing or read-only.
 pub fn EditorState.can_undo(state: EditorState) -> bool {
-    state.composition.is_none() && state.undo_depth() > 0
+    !state.policy().is_read_only() && state.composition.is_none() && state.undo_depth() > 0
 }
 
-/// Whether there is an edit to redo. False while composing.
+/// Whether there is an edit to redo. False while composing or read-only.
 pub fn EditorState.can_redo(state: EditorState) -> bool {
-    state.composition.is_none() && state.redo_depth() > 0
+    !state.policy().is_read_only() && state.composition.is_none() && state.redo_depth() > 0
 }
 
 /// Number of undo entries, including any open group.
@@ -135,6 +135,7 @@ pub fn EditorState.redo(mut state: EditorState, registry: Registry) -> Option<Ma
 }
 
 priv fn replay(mut state: EditorState, registry: Registry, redo: bool) -> Option<Mapping> fails { HistoryError } {
+    if state.policy().is_read_only() { fail .ReadOnly }
     if state.composition.is_some() { fail .Composing }
     state.close_history_group()
     let item = if redo { pop_entry(mut state.history.redo) } else { pop_entry(mut state.history.undo) }

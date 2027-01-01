@@ -13,6 +13,7 @@ priv struct HistoryPair {
 }
 
 priv struct HistoryModel {
+    read_only: bool = false
     past: Vec<HistoryPair> = []
     future: Vec<HistoryPair> = []
     open: Option<Command.Id> = .None
@@ -50,6 +51,7 @@ priv fn check_stack_weight(stack: HistoryStack) -> u64 needs { std.r#test.Assert
 // joins and discarded branches first. The default trials must lose none.
 priv fn check_history_model(mut state: EditorState, mut model: HistoryModel)
     needs { std.r#test.Asserts } fails { NotFound } {
+    assert state.policy().is_read_only() == model.read_only
     if model.epoch == 0 { assert state.document_id() is .Some(id) && id.as_str() == "history" }
     else { assert state.document_id().is_none() }
     expect_change(mut state, model.epoch, model.taken, if model.taken == model.revision { .None } else { model.origin })
@@ -72,6 +74,14 @@ priv fn check_history_model(mut state: EditorState, mut model: HistoryModel)
 priv fn model_playback(mut state: EditorState, mut model: HistoryModel, redo: bool)
     needs { std.r#test.Asserts } fails { HistoryError, NotFound } {
     let registry = Registry.new()
+    if model.read_only {
+        let saved = state.clone()
+        let result = if redo { try state.redo(registry) } else { try state.undo(registry) }
+        assert result.err() == .Some(.ReadOnly)
+        assert_session_unchanged(state, saved)
+        check_history_model(mut state, mut model)?
+        return
+    }
     model.open = .None
     if redo {
         assert state.redo(registry)?.is_some() == !model.future.is_empty()
@@ -146,6 +156,11 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
     let registry = Registry.new()
     if target.is_none() && t.pick(6) == 0 {
         let tx = draw_outside(mut t, state.document(), before.selection, turn)?
+        if model.read_only {
+            assert (try state.apply(tx, registry)).err() == .Some(.ReadOnly)
+            assert_session_unchanged(state, saved)
+            return
+        }
         if (try state.apply(tx, registry)).is_err() {
             assert same_state(state, saved)
             return
@@ -177,6 +192,10 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         else if i == 29 { Command.outdent() }
         else if i == 30 { Command.toggle_task() }
         else { Command.set_mark(extension, []) }
+    if model.read_only {
+        assert_unavailable(state, command, .ReadOnly, registry)
+        return
+    }
     if check_disabled(state, command, registry) { return }
     let prepared = try command.prepare(state, registry)
     let .Ok(result) = try state.run(command, registry) else {
@@ -238,7 +257,13 @@ test "random history replays each retained snapshot across branches grouping and
         assert state.policy() == policy
         if t.pick(5) == 0 {
             policy = draw_policy(mut t)?
+            model.read_only = t.bool()
+            policy.set_read_only(model.read_only)
             state.set_policy(policy.clone())
+            if model.read_only {
+                model.open = .None
+                assert state.pending_marks().is_none()
+            }
         }
         let action = t.pick(16)
         if action < 4 {
@@ -252,11 +277,14 @@ test "random history replays each retained snapshot across branches grouping and
             if t.bool() { assert state.load(input)? == 1 }
             else { let _ = state.replace_document(move next) }
             assert encode(state.document()) == input
-            model = HistoryModel { epoch: model.epoch + 1 }
+            model = HistoryModel { epoch: model.epoch + 1, read_only: model.read_only }
         } else if action == 14 {
             let tx = draw_outside(mut t, state.document(), state.selection, turn)?
             let saved = state.clone()
-            if (try state.apply_host(tx, Registry.new())).is_ok() {
+            if model.read_only {
+                assert (try state.apply_host(tx, Registry.new())).err() == .Some(.ReadOnly)
+                assert_session_unchanged(state, saved)
+            } else if (try state.apply_host(tx, Registry.new())).is_ok() {
                 // The host value is the new baseline for the final undo walk.
                 input = encode(state.document())
                 model = HistoryModel { epoch: model.epoch, taken: model.taken, revision: model.revision + 1, origin: .Some(.Host) }
@@ -270,16 +298,23 @@ test "random history replays each retained snapshot across branches grouping and
         } else if action == 5 || state.selection().is_none() && state.document().block_count() > 0 {
             let next = draw_composition_selection(mut t, state.document())
             if next != state.selection { model.open = .None }
-            state.select(move next)?
+            state.select(next.clone())?
+            assert state.selection == next
         } else if action == 6 {
             let motion = Motion { unit: .Cluster, way: if t.bool() { .Forward } else { .Backward }, extend: t.bool() }
-            if state.move_selection(motion) { model.open = .None }
+            let previous = state.selection.clone()
+            let changed = state.move_selection(motion)
+            assert changed == (state.selection != previous)
+            if changed { model.open = .None }
         } else { draw_history_edit(mut t, mut state, mut model, turn)? }
         check_history_model(mut state, mut model)?
         assert_session(bystander, snapshot)
     }
     // Reach the tip before saving the end. Give the retained branch room
     // for heavier reverse steps so neither final walk loses an endpoint.
+    model.read_only = false
+    policy.set_read_only(false)
+    state.set_policy(policy.clone())
     state.set_history_limits(HistoryLimits {})
     while state.can_redo() { model_playback(mut state, mut model, true)? }
     let end = encode(state.document())

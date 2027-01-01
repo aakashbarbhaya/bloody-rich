@@ -1,0 +1,353 @@
+namespace bloodyrichtext
+
+priv fn with_read_only(policy: Policy, value: bool) -> Policy {
+    let next = policy.clone()
+    next.set_read_only(value)
+    next
+}
+
+priv fn assert_session_unchanged(state: EditorState, before: EditorState) needs { std.r#test.Asserts } {
+    assert state.snapshot() == before.snapshot()
+    assert same_state(state, before)
+    assert_state_valid(state)
+}
+
+// Exercise both selection and movement without disturbing the generated case.
+// The reference walks runs and atomic blocks independently of the editor.
+priv fn assert_reader_navigation(state: EditorState) needs { std.r#test.Asserts } {
+    let copy = state.clone()
+    let stops = model_stops(state.document())
+    if stops.is_empty() {
+        assert !copy.select_all() && copy.selection().is_none()
+        return
+    }
+    let first = stops[0]
+    let last = stops[stops.len() - 1]
+    let _ = copy.select_all()
+    assert copy.selection() is .Some(s) && s.anchor == first && s.head == last
+    let _ = copy.move_selection(Motion { unit: .Document, way: .Backward })
+    assert copy.selection() is .Some(s) && s.anchor == first && s.head == first
+    assert copy.snapshot() == state.snapshot() && copy.queued_changes() == state.queued_changes()
+    assert copy.undo_depth() == state.undo_depth() && copy.redo_depth() == state.redo_depth()
+}
+
+// One row per pair from blood map --sig core/ | grep -E "mut (state|editor): "
+@derive(Copy, Eq)
+priv enum SessionCall {
+    Apply, ApplyHost, Run, Undo, Redo, UpdateDocument, BeginComposition, UpdateComposition, CommitComposition,
+    CancelComposition, Select, MoveSelection, SelectAll, SetPolicy, SetDocumentId, TakeChange, ClearHistory,
+    CloseHistoryGroup, SetHistoryLimits, SeedBlockIds, ReplaceDocument, Load
+}
+
+test "read-only table covers every state mutation and editor forwarder" {
+    let rows: Vec<SessionCall> = [
+        .Apply, .ApplyHost, .Run, .Undo, .Redo, .UpdateDocument, .BeginComposition, .UpdateComposition, .CommitComposition,
+        .CancelComposition, .Select, .MoveSelection, .SelectAll, .SetPolicy, .SetDocumentId, .TakeChange, .ClearHistory,
+        .CloseHistoryGroup, .SetHistoryLimits, .SeedBlockIds, .ReplaceDocument, .Load]
+    let registry = Registry.new()
+    let id = BlockId.from_str("b1")?
+    let key = Command.insert_text("k")
+    let tx = single_step(Step.insert_text(id, 1, "k"))
+    let input = with_runs(r#"{"text":"ab","marks":["bold"]}"#)
+    let next = with_runs(r#"{"text":"next"}"#)
+    let seen: Vec<SessionCall> = []
+    for call in rows {
+        assert !seen.contains(call)
+        seen.push(call)
+        let editor = Editor.with_document(checked_decode(input)?, Registry.new())
+        editor.set_document_id(.Some(DocumentId.from_str("draft")?))
+        editor.select(.Some(span(id, 1, 1)))?
+        let _ = editor.run(Command.insert_text("x"))?
+        editor.close_history_group()
+        let _ = editor.run(Command.insert_text("y"))?
+        assert editor.undo()?.is_some()
+        let _ = editor.run(Command.toggle_mark(.Italic))?
+        assert editor.state().pending_marks() is .Some(m) && m.contains(.Italic)
+        let state = editor.state().to_owned()
+        let snapshot = state.snapshot()
+        let policy = with_read_only(state.policy(), true)
+        editor.set_policy(policy.clone())
+        state.set_policy(move policy)
+        assert_twin(editor, state, registry)
+        assert state.snapshot() == snapshot && state.pending_marks().is_none()
+        assert state.selection() is .Some(s) && s == span(id, 2, 2)
+        assert state.mark_coverage(.Bold) == .Active && state.queued_changes() == 3
+        assert state.undo_depth() == 1 && state.redo_depth() == 1
+        assert !state.can_undo() && !state.can_redo()
+        let before = state.clone()
+        let motion = Motion { unit: .Cluster, way: .Backward }
+        let limits = HistoryLimits { depth: 1 }
+        let first = ChangeEvent { id: ChangeId { epoch: 0, revision: 1 }, base_revision: 0, origin: .Command, count: 1 }
+        match call {
+            .Apply => {
+                assert (try state.apply(tx, registry)).err() == .Some(.ReadOnly)
+                assert (try editor.apply(tx)).err() == .Some(.ReadOnly)
+            }
+            .ApplyHost => {
+                assert (try state.apply_host(tx, registry)).err() == .Some(.ReadOnly)
+                assert (try editor.apply_host(tx)).err() == .Some(.ReadOnly)
+            }
+            .Run => {
+                assert (try state.run(key, registry)).err() == .Some(.ReadOnly)
+                assert (try editor.run(key)).err() == .Some(.ReadOnly)
+            }
+            .Undo => {
+                assert (try state.undo(registry)).err() == .Some(.ReadOnly)
+                assert (try editor.undo()).err() == .Some(.ReadOnly)
+            }
+            .Redo => {
+                assert (try state.redo(registry)).err() == .Some(.ReadOnly)
+                assert (try editor.redo()).err() == .Some(.ReadOnly)
+            }
+            .UpdateDocument => {
+                assert (try state.update_document(Document.new())).err() == .Some(ReadOnly {})
+                assert (try editor.update_document(Document.new())).err() == .Some(ReadOnly {})
+            }
+            .BeginComposition => {
+                assert (try state.begin_composition()).err() == .Some(.ReadOnly)
+                assert (try editor.begin_composition()).err() == .Some(.ReadOnly)
+            }
+            .UpdateComposition => {
+                assert (try state.update_composition("仮")).err() == .Some(.NotComposing)
+                assert (try editor.update_composition("仮")).err() == .Some(.NotComposing)
+            }
+            .CommitComposition => {
+                assert (try state.commit_composition(registry)).err() == .Some(.NotComposing)
+                assert (try editor.commit_composition()).err() == .Some(.NotComposing)
+            }
+            .CancelComposition => {
+                assert !state.cancel_composition() && !editor.cancel_composition()
+                assert_session_unchanged(state, before)
+            }
+            .Select => {
+                state.select(.Some(span(id, 1, 2)))?
+                editor.select(.Some(span(id, 1, 2)))?
+                assert state.selection() is .Some(s) && s == span(id, 1, 2)
+            }
+            .MoveSelection => {
+                assert state.move_selection(motion) && editor.move_selection(motion)
+                assert state.selection() is .Some(s) && s == span(id, 1, 1)
+            }
+            .SelectAll => {
+                assert state.select_all() && editor.select_all()
+                assert state.selection() is .Some(s) && s == span(id, 0, 3)
+            }
+            .SetPolicy => {
+                state.set_policy(Policy.new())
+                editor.set_policy(Policy.new())
+                assert state.can_undo() && state.can_redo()
+            }
+            .SetDocumentId => {
+                state.set_document_id(.None)
+                editor.set_document_id(.None)
+                assert state.document_id().is_none()
+            }
+            .TakeChange => {
+                assert state.take_change() == .Some(first) && editor.take_change() == .Some(first)
+                assert state.queued_changes() == 2
+            }
+            .ClearHistory => {
+                state.clear_history()
+                editor.clear_history()
+                assert_depths(state, 0, 0)
+            }
+            .CloseHistoryGroup => {
+                state.close_history_group()
+                editor.close_history_group()
+                assert same_state(state, before)
+            }
+            .SetHistoryLimits => {
+                state.set_history_limits(limits)
+                editor.set_history_limits(limits)
+                assert state.history_limits() == limits
+                assert_depths(state, 0, 1)
+            }
+            .SeedBlockIds => {
+                state.seed_block_ids("new")?
+                editor.seed_block_ids("new")?
+                assert state.next_block_id().as_str() == "new-0"
+            }
+            .ReplaceDocument => {
+                assert state.replace_document(checked_decode(next)?) == before.document()
+                assert editor.replace_document(checked_decode(next)?) == before.document()
+            }
+            .Load => {
+                assert (try state.load("{")).is_err() && (try editor.load("{")).is_err()
+                assert_session_unchanged(state, before)
+                assert_session_unchanged(editor.state(), before)
+                assert state.load(next)? == 1 && editor.load(next)? == 1
+            }
+        }
+        assert_twin(editor, state, registry)
+        assert state.policy().is_read_only() == (call != .SetPolicy)
+        if call is .ReplaceDocument | .Load {
+            assert state.change_id() == ChangeId { epoch: 1, revision: 0 }
+            assert state.snapshot().bytes == next && state.last_origin().is_none()
+            assert state.pending_marks().is_none() && state.selection().is_none()
+            assert state.document_id().is_none() && state.queued_changes() == 0
+            assert_depths(state, 0, 0)
+            continue
+        }
+        assert state.change_id() == snapshot.change && state.snapshot().bytes == snapshot.bytes
+        if call != .TakeChange { assert state.queued_changes() == 3 }
+        if !(call is .Apply | .ApplyHost | .Run | .Undo | .Redo | .UpdateDocument |
+            .BeginComposition | .UpdateComposition | .CommitComposition) { continue }
+        assert_session_unchanged(state, before)
+        assert_session_unchanged(editor.state(), before)
+        state.set_policy(Policy.new())
+        editor.set_policy(Policy.new())
+        assert state.can_undo() && state.can_redo()
+        match call {
+            .Apply => assert_same_application(state.apply(tx, registry)?, editor.apply(tx)?)
+            .ApplyHost => assert_same_application(state.apply_host(tx, registry)?, editor.apply_host(tx)?)
+            .Run => assert_same_application(state.run(key, registry)?, editor.run(key)?)
+            .Undo => {
+                assert state.undo(registry)?.is_some() && editor.undo()?.is_some()
+                assert state.snapshot().bytes == input
+                assert state.selection() is .Some(s) && s == span(id, 1, 1)
+            }
+            .Redo => {
+                assert state.redo(registry)?.is_some() && editor.redo()?.is_some()
+                assert state.document().to_plain_text() == "axyb"
+            }
+            .UpdateDocument => {
+                assert state.update_document(Document.new())? == .Some(before.document().to_owned())
+                assert editor.update_document(Document.new())? == .Some(before.document().to_owned())
+            }
+            .BeginComposition | .UpdateComposition | .CommitComposition => {
+                state.begin_composition()?
+                editor.begin_composition()?
+                state.update_composition("仮")?
+                editor.update_composition("仮")?
+                assert state.commit_composition(registry)?.is_some() && editor.commit_composition()?.is_some()
+            }
+            _ => fail NotFound {}
+        }
+        assert_twin(editor, state, registry)
+        assert state.queued_changes() == 4 && state.revision() == 4
+    }
+    assert rows.len() == 22 && seen.len() == 22
+}
+
+test "read-only precedes transaction validation and whole document equality" {
+    let editor = Editor.new(Registry.new())
+    editor.set_policy(with_read_only(Policy.new(), true))
+    let state = editor.state().to_owned()
+    let before = state.clone()
+    let id = BlockId.from_str("b-0")?
+    let selection = Transaction.new()
+    selection.set_selection(.Some(span(id, 0, 0)))
+    for tx in [Transaction.new(), selection, single_step(Step.insert_text(id, 99, "x"))] {
+        assert (try state.apply(tx, Registry.new())).err() == .Some(.ReadOnly)
+        assert (try state.apply_host(tx, Registry.new())).err() == .Some(.ReadOnly)
+        assert (try editor.apply(tx)).err() == .Some(.ReadOnly)
+        assert (try editor.apply_host(tx)).err() == .Some(.ReadOnly)
+        assert_session_unchanged(state, before)
+        assert_session_unchanged(editor.state(), before)
+    }
+    assert (try state.update_document(before.document().to_owned())).err() == .Some(ReadOnly {})
+    assert (try editor.update_document(before.document().to_owned())).err() == .Some(ReadOnly {})
+    assert (try state.undo(Registry.new())).err() == .Some(.ReadOnly)
+    assert (try state.redo(Registry.new())).err() == .Some(.ReadOnly)
+    assert_session_unchanged(state, before)
+    assert_session_unchanged(editor.state(), before)
+    state.select(.None)?
+    assert (try state.begin_composition()).err() == .Some(.ReadOnly)
+}
+
+test "read-only refuses all command IDs before feature and selection checks" {
+    let name = ExtensionName.from_str("app.x")?
+    let href = Href.from_str("/go")?
+    let id = BlockId.from_str("new")?
+    let commands: Vec<(Command.Id, Command)> = [
+        (.InsertText, Command.insert_text("x")), (.DeleteSelection, Command.delete_selection()),
+        (.DeleteBackward, Command.delete_backward()), (.DeleteForward, Command.delete_forward()),
+        (.ToggleMark, Command.toggle_mark(.Bold)), (.SetMark, Command.set_mark(name, [])),
+        (.ClearMark, Command.clear_mark(name)), (.ClearFormatting, Command.clear_formatting()),
+        (.InsertNode, Command.insert_node(name, .None, [])), (.InsertBlock, Command.insert_block(id, name, .None, [])),
+        (.SplitBlock, Command.split_block()), (.InsertBreak, Command.insert_break()),
+        (.SetLink, Command.set_link(href)), (.InsertLink, Command.insert_link(href, "x")), (.RemoveLink, Command.remove_link()),
+        (.SetBlockType, Command.set_block_type(.Quote)), (.InsertDivider, Command.insert_divider()),
+        (.InsertParagraph, Command.insert_paragraph()), (.Indent, Command.indent()),
+        (.Outdent, Command.outdent()), (.ToggleTask, Command.toggle_task())]
+    assert commands.len() == 21
+    for disabled in [false, true] {
+        let editor = Editor.with_document(paragraph("ab")?, Registry.new())
+        let policy = Policy.new()
+        if disabled {
+            for feature in CORE_FEATURES { policy.disable(feature) }
+            policy.disable(.Extension(name.clone()))
+        }
+        policy.set_read_only(true)
+        editor.set_policy(move policy)
+        for selected in [false, true] {
+            if selected { assert editor.select_all() }
+            let before = editor.state().to_owned()
+            for (kind, command) in commands {
+                assert command.id() == kind
+                assert_unavailable(before, command, .ReadOnly, editor.registry())
+                assert !editor.is_available(command)
+                assert (try editor.prepare(command)).err() == .Some(.ReadOnly)
+                assert (try editor.run(command)).err() == .Some(.ReadOnly)
+                assert_session_unchanged(editor.state(), before)
+            }
+        }
+    }
+}
+
+test "revocation drops provisional text and pending marks but keeps selection and events" {
+    let state = active_session()?
+    let snapshot = state.snapshot()
+    let id = BlockId.from_str("b-0")?
+    for _ in 0..2 {
+        state.set_policy(with_read_only(state.policy(), true))
+        assert state.composition().is_none() && state.pending_marks().is_none()
+        assert state.selection() is .Some(s) && s == span(id, 2, 2)
+        assert (try state.commit_composition(Registry.new())).err() == .Some(.NotComposing)
+        assert state.document().to_plain_text() == "ab" && state.snapshot() == snapshot
+        assert state.queued_changes() == 2
+    }
+    for i in 0..2 {
+        assert state.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: i + 1 },
+            base_revision: i, count: 1, origin: .Command })
+    }
+    assert state.take_change().is_none()
+}
+
+test "revocation ends a typing group even when no key was refused" {
+    let state = EditorState.blank()
+    history_key(mut state, Command.insert_text("a"))?
+    history_key(mut state, Command.insert_text("b"))?
+    assert_depths(state, 1, 0)
+    state.set_policy(with_read_only(state.policy(), true))
+    state.set_policy(with_read_only(state.policy(), false))
+    history_key(mut state, Command.insert_text("c"))?
+    assert_depths(state, 2, 0)
+    assert state.undo(Registry.new())?.is_some()
+    assert state.document().to_plain_text() == "ab"
+}
+
+priv fn save_waiting_changes(mut state: EditorState) -> SaveController needs { std.r#test.Asserts } fails { SaveError, InvalidHostRevision } {
+    let controller = SaveController.new(ChangeId { epoch: 0, revision: 0 }, HostRevision.from_str("r1")?)
+    while state.take_change() is .Some(event) { assert controller.record(event, 10) }
+    assert controller.status() == .Edited
+    let snapshot = state.snapshot()
+    let attempt = controller.begin(snapshot.change)?
+    assert attempt.change() == snapshot.change && controller.status() == .Pending
+    assert controller.finish(attempt, .Confirmed(HostRevision.from_str("r2")?), state.change_id())
+    assert controller.status() == .Confirmed && controller.confirmed() == .Some(snapshot.change)
+    assert controller.base() == .Some(HostRevision.from_str("r2")?)
+    controller
+}
+
+test "read-only keeps committed edits available for a host authorized save" {
+    let state = EditorState.blank()
+    history_key(mut state, Command.insert_text("a"))?
+    history_key(mut state, Command.insert_text("b"))?
+    let writer = state.clone()
+    state.set_policy(with_read_only(state.policy(), true))
+    assert state.snapshot().bytes == with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"ab"}]}"#)
+    assert state.snapshot() == writer.snapshot() && state.queued_changes() == 2
+    assert save_waiting_changes(mut state)? == save_waiting_changes(mut writer)?
+    assert state.queued_changes() == 0 && state.policy().is_read_only()
+}

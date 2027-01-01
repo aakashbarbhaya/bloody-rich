@@ -37,7 +37,7 @@ priv fn isolated_editor(veto: bool) -> Editor fails { InvalidExtensionName, Regi
 // transaction and use every other command, including undoing that edit.
 priv fn instance_turn(mut editor: Editor, veto: bool, turn: u64) needs { std.r#test.Asserts }
     fails { InvalidBlockId, InvalidExtensionName, CommandError, CompositionError, HistoryError,
-        PositionError, TransactionError, LoadError, EditError, InvalidDocumentId } {
+        PositionError, TransactionError, LoadError, EditError, InvalidDocumentId, ReadOnly } {
     let id = BlockId.from_str("b-0")?
     let key = Command.insert_text("k")
     match turn {
@@ -67,12 +67,12 @@ priv fn instance_turn(mut editor: Editor, veto: bool, turn: u64) needs { std.r#t
             else { assert editor.take_change() is .Some(event) && event.origin == .Command }
         }
         14 => {
-            if veto { assert editor.update_document(paragraph("other")?).is_some() }
+            if veto { assert editor.update_document(paragraph("other")?)?.is_some() }
             else { let _ = editor.apply_host(single_step(Step.insert_text(id, 0, "x")))? }
         }
         15 => {
             if veto { assert editor.take_change() is .Some(event) && event.origin == .Transaction }
-            else { assert editor.update_document(paragraph("other")?).is_some() }
+            else { assert editor.update_document(paragraph("other")?)?.is_some() }
         }
         // Replace the writer while the guard still holds its original events.
         16 => {
@@ -155,4 +155,18 @@ priv fn history_bystander() -> Editor needs { std.r#test.Asserts } fails { Inval
     assert_depths(editor.state(), 1, 0)
     assert editor.state().selection().is_some() && editor.state().pending_marks().is_some()
     editor
+}
+
+test "revoking one editor leaves the other writable" {
+    let viewer = Editor.new(Registry.new())
+    let writer = Editor.new(Registry.new())
+    let policy = Policy.new()
+    policy.set_read_only(true)
+    viewer.set_policy(move policy)
+    let key = Command.insert_text("a")
+    assert (try viewer.run(key)).err() == .Some(.ReadOnly)
+    assert !writer.state().policy().is_read_only()
+    let _ = writer.run(key)?
+    assert writer.state().document().to_plain_text() == "a"
+    assert viewer.state().policy().is_read_only() && viewer.state().queued_changes() == 0
 }

@@ -61,7 +61,7 @@ test "policy survives direct transactions host changes load and replacement" {
     assert_state_valid(state)
     let quote = with_blocks(r#"{"id":"b1","kind":"quote","content":[{"text":"ab","marks":["bold"]}]}"#)
     assert encode(state.document()) == quote && state.policy() == policy
-    assert state.update_document(checked_decode(marked)?).is_some()
+    assert state.update_document(checked_decode(marked)?)?.is_some()
     assert_state_valid(state)
     assert encode(state.document()) == marked && state.policy() == policy
     let _ = state.replace_document(checked_decode(quote)?)
@@ -73,4 +73,27 @@ test "policy survives direct transactions host changes load and replacement" {
     let saved = state.clone()
     assert (try state.load("{")).is_err()
     assert same_state(state, saved)
+}
+
+test "read-only is independent of feature permissions and visibility" {
+    let policy = Policy.new()
+    assert !policy.is_read_only()
+    policy.disable(.Link)
+    policy.hide(.Heading)
+    let writable = policy.clone()
+    policy.set_read_only(true)
+    assert policy.is_read_only() && policy != writable
+    assert !policy.permits(.Link) && policy.shows(.Link)
+    assert policy.permits(.Heading) && !policy.shows(.Heading)
+    policy.set_read_only(false)
+    assert policy == writable
+    policy.set_read_only(true)
+    policy.enable(.Link)
+    policy.show(.Heading)
+    policy.disable(.Quote)
+    policy.hide(.CodeBlock)
+    assert policy.is_read_only()
+    policy.set_read_only(false)
+    assert !policy.is_read_only() && policy.permits(.Link) && policy.shows(.Heading)
+    assert !policy.permits(.Quote) && !policy.shows(.CodeBlock)
 }

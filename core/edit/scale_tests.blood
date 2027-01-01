@@ -258,8 +258,8 @@ test "paragraph scale splits a hundred thousand characters in the middle" {
 
 // The host already owns its value. Count only work done after the handoff.
 @budget(max_heap_allocs: 0)
-priv fn accept_echo(mut state: EditorState, move document: Document) -> bool {
-    state.update_document(move document).is_none()
+priv fn accept_echo(mut state: EditorState, move document: Document) -> bool fails { ReadOnly } {
+    state.update_document(move document)?.is_none()
 }
 
 test "host scale accepts ten thousand equal paragraphs without allocating" {
@@ -269,7 +269,7 @@ test "host scale accepts ten thousand equal paragraphs without allocating" {
     let input = with_blocks(std.text.join(blocks, ","))
     let state = EditorState.new(checked_decode(input)?)
     let echo = checked_decode(input)?
-    assert accept_echo(mut state, move echo)
+    assert accept_echo(mut state, move echo)?
     assert_revision(state, 0, .None)
     assert encode(state.document()) == input
 }

@@ -89,13 +89,43 @@ test "random composition keeps bytes in step with outside edits and one command 
     let registry = Registry.new()
     let place: Option<Selection> = .None
     let text = ""
+    let read_only = false
     let origin: Option<Origin> = .None
     let revision: u64 = 0
     select_both(mut state, mut twin, draw_composition_selection(mut t, twin.document()))?
     for turn in 0..(12 + t.pick(21)) {
         let change: Option<Origin> = .None
+        if t.pick(8) == 0 {
+            let undo = state.undo_depth()
+            let redo = state.redo_depth()
+            read_only = !read_only
+            let policy = with_read_only(Policy.new(), read_only)
+            state.set_policy(policy.clone())
+            twin.set_policy(move policy)
+            assert state.undo_depth() == undo && state.redo_depth() == redo
+            if read_only {
+                place = .None
+                text = ""
+                assert state.composition().is_none() && state.pending_marks().is_none()
+            }
+        }
+        assert state.policy().is_read_only() == read_only && state.policy() == twin.policy()
         let action = t.pick(10)
-        if action == 0 || (place.is_none() && action >= 4) {
+        if read_only && action != 1 && action != 2 {
+            let saved = state.clone()
+            match action {
+                0 => assert (try state.begin_composition()).err() == .Some(.ReadOnly)
+                3 | 4 => {
+                    let tx = draw_outside(mut t, twin.document(), place, turn)?
+                    if action == 3 { assert (try state.apply(tx, registry)).err() == .Some(.ReadOnly) }
+                    else { assert (try state.apply_host(tx, registry)).err() == .Some(.ReadOnly) }
+                }
+                5 | 6 => assert (try state.update_composition(t.utf8(8))).err() == .Some(.NotComposing)
+                7 => assert !state.cancel_composition()
+                _ => assert (try state.commit_composition(registry)).err() == .Some(.NotComposing)
+            }
+            assert_session_unchanged(state, saved)
+        } else if action == 0 || (place.is_none() && action >= 4) {
             if place.is_some() {
                 assert (try state.begin_composition()).err() == .Some(.AlreadyComposing)
             } else if state.selection() is .Some(s) {

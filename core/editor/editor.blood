@@ -32,8 +32,8 @@ pub fn Editor.set_document_id(mut editor: Editor, move id: Option<DocumentId>) {
 
 pub fn Editor.take_change(mut editor: Editor) -> Option<ChangeEvent> { editor.state.take_change() }
 
-pub fn Editor.update_document(mut editor: Editor, move document: Document) -> Option<Document> {
-    editor.state.update_document(move document)
+pub fn Editor.update_document(mut editor: Editor, move document: Document) -> Option<Document> fails { ReadOnly } {
+    editor.state.update_document(move document)?
 }
 
 pub fn Editor.apply_host(mut editor: Editor, transaction: Transaction) -> Applied fails { TransactionError } {

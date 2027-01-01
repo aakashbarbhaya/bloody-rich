@@ -108,7 +108,7 @@ test "editor forwards every operation to its state with the bound registry" {
     let outside = single_step(Step.insert_node(id, 0, ExtensionName.from_str("x.n")?, .None, []))
     assert_same_application(editor.apply_host(outside)?, state.apply_host(outside, registry)?)
     assert_twin(editor, state, registry)
-    assert editor.update_document(Document.new()) == state.update_document(Document.new())
+    assert editor.update_document(Document.new())? == state.update_document(Document.new())?
     assert_twin(editor, state, registry)
     let bytes = with_runs(r#"{"text":"open"}"#)
     assert editor.load(bytes)? == state.load(bytes)?

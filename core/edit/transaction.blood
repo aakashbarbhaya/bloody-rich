@@ -17,7 +17,7 @@ pub struct Applied {
 
 /// The zero-based failing step and its cause, or an invalid final selection.
 @derive(Copy, Eq, Show)
-pub enum TransactionError { Step(u64, StepError), Selection(PositionError) }
+pub enum TransactionError { Step(u64, StepError), Selection(PositionError), ReadOnly }
 
 /// Start with no steps and no explicit selection.
 pub fn Transaction.new() -> Transaction { Transaction {} }

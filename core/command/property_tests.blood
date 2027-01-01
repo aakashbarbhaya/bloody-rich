@@ -782,11 +782,26 @@ test "random commands match a scalar model for availability selection marks and 
     let hook = ExtensionName.from_str("app.guard")?
     registry.register_hook(CommandHook { name: hook.clone(), command: watched, check: veto_p })?
     let policy = draw_policy(mut t)?
+    let read_only = t.bool()
+    policy.set_read_only(read_only)
     state.set_policy(policy.clone())
-    assert state.policy() == policy
+    assert state.policy() == policy && state.policy().is_read_only() == read_only
     let selection = Selection { anchor: cell_position(blocks, a), head: cell_position(blocks, h) }
     let veto = watched == kind && selection.anchor.block == p
-    if mode != 0 { state.select(.Some(move selection))? }
+    if mode != 0 {
+        state.select(.Some(selection.clone()))?
+        assert state.selection() is .Some(s) && s == selection
+    }
+    if read_only {
+        assert_reader_navigation(state)
+        assert_unavailable(state, command, .ReadOnly, registry)
+        assert cell_blocks(state.document()) == blocks && state.pending_marks().is_none()
+        assert_depths(state, 0, 0)
+        // Retry the same request against the original scalar model.
+        policy.set_read_only(false)
+        state.set_policy(policy.clone())
+        assert state.policy() == policy
+    }
     check_command_changes(mut state, mut changes, .None, t.pick(3))?
     check_cell_coverage(state, blocks, extension, registry)?
     // Exercise every drawn feature under a refusal as well as the random
@@ -917,6 +932,15 @@ test "random commands match a scalar model for availability selection marks and 
         assert replay.redo(registry)?.is_some()
         check_command_changes(mut replay, mut playback, .Some(.Redo), t.pick(3))?
         assert same_content(replay, state)
+    }
+    if t.bool() {
+        let writable = state.policy().to_owned()
+        state.set_policy(with_read_only(writable, true))
+        let saved = state.clone()
+        assert (try state.apply(applied.inverse, Registry.new())).err() == .Some(.ReadOnly)
+        assert_session_unchanged(state, saved)
+        check_command_changes(mut state, mut changes, .None, 0)?
+        state.set_policy(move writable)
     }
     let _ = state.apply(applied.inverse, Registry.new())?
     check_command_changes(mut state, mut changes, if commits { .Some(.Transaction) } else { .None }, t.pick(3))?

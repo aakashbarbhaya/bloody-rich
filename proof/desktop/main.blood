@@ -422,7 +422,8 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext
         "host" if f.len() >= 3 => {
             if f[1] != "0" && f[1] != "1" { fail BadScript {} }
             let .Ok(doc) = try bloodyrichtext.decode(argument(line, op.len() + 3)) else { fail BadScript {} }
-            if editor.update_document(move doc).is_some() != (f[1] == "1") { fail BadScript {} }
+            let old = editor.update_document(move doc) catch { _ => fail BadScript {} }
+            if old.is_some() != (f[1] == "1") { fail BadScript {} }
         }
         "rejected" if f.len() >= 3 => {
             let bytes = argument(line, op.len() + f[1].len() + 2)

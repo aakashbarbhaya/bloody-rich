@@ -154,6 +154,7 @@
 - `std.Vec.remove` can fail with `NotFound` even for an index drawn from the vector's own range. Use `remove(i)?`. Run `blood show --docs std.Vec.remove` or omit the question mark in the draft member table and run `blood test -k 'draft requires each member'` for `unhandled_failure`.
 - An allocation check proves nothing when its input is on the cheap side of the bound. `"é".repeat(128)` needs no JSON escape, so a draft sized by `text.len()` instead of `std.json.str_encoded_len(text)` passed with one allocation. U+0001 repeated 256 times grows sixfold and takes four. A revision such as `r1` is stored inline, so copying it costs nothing under `@budget(max_heap_allocs: 0)`: use text over 23 bytes. Run `blood test -k 'draft encoding allocates' -k 'heap backed revisions'`.
 - `text.replace("null", value)` changes every `null`. A test meant to send one oversized draft member filled all three and the first one was refused, so the bounds on the document ID and the base were never reached. Replace the name together with the value, one member per case. Run `blood test -k 'draft enforces the real byte limit'`.
+- In a `std.hot` lease, a fallible method can take ownership of a document inside `match try`. Bind both branches to a `Result`, restore the box with the session, then return the result. This keeps one exit for the lease even when the change is refused. Run `blood check` on `set_document` in `bridge/session.blood` and `blood test -k 'session lifecycle'` for updates and replacements.
 
 ## How the work runs
 

@@ -13,13 +13,31 @@ priv struct FeatureSet {
 pub struct Policy {
     priv disabled: FeatureSet = FeatureSet {}
     priv hidden: FeatureSet = FeatureSet {}
+    priv read_only: bool = false
 }
 
 /// Permit and show every feature.
 pub fn Policy.new() -> Policy { Policy {} }
 
-/// Borrow the current feature policy.
+/// Refuse every change to the document, whoever asks. Visibility and features stay as they are.
+pub fn Policy.set_read_only(mut policy: Policy, read_only: bool) { policy.read_only = read_only }
+
+/// Whether this session refuses changes to its document.
+pub fn Policy.is_read_only(policy: Policy) -> bool { policy.read_only }
+
+/// The session is read-only. Nothing was changed.
+@derive(Copy, Eq, Show)
+pub struct ReadOnly {}
+
+/// Borrow the current policy.
 pub fn EditorState.policy(state: EditorState) -> view Policy { state.policy }
 
-/// Replace only the policy, even during composition or an open typing group.
-pub fn EditorState.set_policy(mut state: EditorState, move policy: Policy) { state.policy = move policy }
+/// A read-only policy ends provisional input and the current typing or deletion group.
+pub fn EditorState.set_policy(mut state: EditorState, move policy: Policy) {
+    if policy.is_read_only() {
+        let _ = state.cancel_composition()
+        state.close_history_group()
+        state.pending = .None
+    }
+    state.policy = move policy
+}

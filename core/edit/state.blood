@@ -100,6 +100,7 @@ priv enum PendingChange { Keep, Set(Option<Marks>) }
 // All transactions, including playback and host edits, commit here.
 priv fn apply_to_state(mut state: EditorState, transaction: Transaction, registry: Registry,
     origin: Origin, group: HistoryGroup, move pending: PendingChange) -> Applied fails { TransactionError } {
+    if state.policy().is_read_only() { fail .ReadOnly }
     // Order the ends while their original blocks still exist.
     let host = origin == .Host
     let range: Option<SelectionRange> = if host && !transaction.is_empty() { state.selection_range() } else { .None }

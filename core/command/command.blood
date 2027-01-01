@@ -46,7 +46,7 @@ priv enum MarkCommand {
 
 /// The first reason a command cannot run. Refused includes the transaction error.
 @derive(Eq)
-pub enum CommandError { Composing, Disabled(Feature), NoSelection, SelectionSpansBlocks, NotText, NotAllowed, NothingToChange, Vetoed(ExtensionName), Refused(TransactionError) }
+pub enum CommandError { Composing, Disabled(Feature), NoSelection, SelectionSpansBlocks, NotText, NotAllowed, NothingToChange, Vetoed(ExtensionName), Refused(TransactionError), ReadOnly }
 
 priv fn edit_command(move data: EditCommand) -> Command { Command { data: .Edit(move data) } }
 
@@ -165,6 +165,7 @@ pub fn EditorState.run(mut state: EditorState, command: Command, registry: Regis
 }
 
 priv fn build_command(command: Command, state: EditorState, registry: Registry) -> (Transaction, PendingChange) fails { CommandError } {
+    if state.policy().is_read_only() { fail .ReadOnly }
     if state.composition().is_some() { fail .Composing }
     if command.feature() is .Some(feature) && !state.policy().permits(feature) { fail .Disabled(feature) }
     let .Some(s) = state.selection() else { fail .NoSelection }

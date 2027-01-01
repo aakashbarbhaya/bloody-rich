@@ -82,7 +82,8 @@ pub fn EditorState.apply_host(mut state: EditorState, transaction: Transaction, 
 }
 
 /// Accept the host's value for this document. Return the old one only on change.
-pub fn EditorState.update_document(mut state: EditorState, move document: Document) -> Option<Document> {
+pub fn EditorState.update_document(mut state: EditorState, move document: Document) -> Option<Document> fails { ReadOnly } {
+    if state.policy().is_read_only() { fail ReadOnly {} }
     if state.document.encoded_len == document.encoded_len && state.document.block_count() == document.block_count() &&
         state.document == document { return .None }
     if state.selection() is .Some(s) &&

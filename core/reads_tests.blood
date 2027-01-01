@@ -324,6 +324,7 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     assert Command.feature(command) == .Some(.Mark(mark))
     let policy = EditorState.policy(state)
     assert policy == Policy.new()
+    assert !Policy.is_read_only(policy)
     assert Policy.permits(policy, .Mark(mark)) && Policy.shows(policy, .Mark(mark))
     assert Command.is_available(command, state, registry)
     assert Command.prepare(command, state, registry)?.is_empty()

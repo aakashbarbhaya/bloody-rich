@@ -9,7 +9,7 @@ priv enum ChangeCall {
 
 priv fn change_call(mut state: EditorState, call: ChangeCall) needs { std.r#test.Asserts }
     fails { CommandError, CompositionError, HistoryError, TransactionError, InvalidBlockId, PositionError,
-        InvalidDocumentId, LoadError } {
+        InvalidDocumentId, LoadError, ReadOnly } {
     let registry = Registry.new()
     let id = BlockId.from_str("b-0")?
     let invalid = single_step(Step.insert_text(id, 99, "x"))
@@ -26,7 +26,7 @@ priv fn change_call(mut state: EditorState, call: ChangeCall) needs { std.r#test
         .Undo => assert state.undo(registry)?.is_some()
         .Redo => assert state.redo(registry)?.is_some()
         .ApplyHost => { let _ = state.apply_host(single_step(Step.set_language(.None)), registry)? }
-        .UpdateDocument => assert state.update_document(Document.new()).is_some()
+        .UpdateDocument => assert state.update_document(Document.new())?.is_some()
         .Select => state.select(.Some(span(id, 2, 2)))?
         .Move => assert state.move_selection(Motion { unit: .Cluster, way: .Backward })
         .SelectAll => assert state.select_all()
@@ -34,7 +34,7 @@ priv fn change_call(mut state: EditorState, call: ChangeCall) needs { std.r#test
         .Empty => { let _ = state.apply(Transaction.new(), registry)? }
         .SelectionOnly => { let _ = state.apply(only, registry)? }
         .HostSelection => { let _ = state.apply_host(only, registry)? }
-        .Equal => assert state.update_document(state.document().to_owned()).is_none()
+        .Equal => assert state.update_document(state.document().to_owned())?.is_none()
         .Policy => {
             let policy = Policy.new()
             policy.disable(.Link)
@@ -122,7 +122,7 @@ test "change events reset identity only on replacement or successful load" {
     change_call(mut state, .ApplyHost)?
     assert state.document_id() is .Some(id) && id.as_str() == "A"
     assert state.change_id() == ChangeId { epoch: 0, revision: 1 }
-    assert state.update_document(paragraph("x")?).is_some()
+    assert state.update_document(paragraph("x")?)?.is_some()
     assert_state_valid(state)
     assert state.document_id() is .Some(id) && id.as_str() == "A"
     assert state.change_id() == ChangeId { epoch: 0, revision: 2 } && state.queued_changes() == 2

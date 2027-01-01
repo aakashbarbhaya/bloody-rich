@@ -57,6 +57,7 @@ priv fn assert_state_valid(state: EditorState) needs { std.r#test.Asserts } {
     }
     assert !state.document().contains_id(BlockId { value: "${state.ids.prefix}-${state.ids.next}" })
     if state.composition() is .Some(value) {
+        assert !state.policy().is_read_only()
         assert (try state.document().check_position(value.start())).is_ok()
         assert (try state.document().check_position(value.end())).is_ok()
         assert (try state.document().position_order(value.start(), value.end())) is .Ok(order) && order != .Greater

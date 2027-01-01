@@ -19,11 +19,11 @@ Hold [`EditorState`](../core/edit/state.blood) directly when the host supplies t
 
 ### Host updates
 
-Use a host update for a change to the **same document**, such as a remote edit or a controlled component's value. Both forms work during composition and bypass command hooks.
+Use a host update for a change to the **same document**, such as a remote edit or a controlled component's value. Both forms work during composition and bypass command hooks. A [read-only session](#read-only-sessions) refuses both forms before checking the request.
 
 | Effect | `apply_host(transaction, registry)` | `update_document(move document)` |
 | --- | --- | --- |
-| Result | `Applied` with inverse and mapping. A `TransactionError` leaves everything unchanged. | `Some(old_document)` on change, otherwise `None`. |
+| Result | `Applied` with inverse and mapping. A `TransactionError` leaves everything unchanged. | `Some(old_document)` on change, `None` on equality. Fails with `ReadOnly` even for an equal document in a read-only session. |
 | No change | No steps. A supplied selection is still validated and always ignored. | Equal documents, including different JSON spellings of the same value. |
 | Selection | Map in the old document's order, preserving direction. Drop if either end disappears. | Keep anchor and head if both positions are valid, otherwise clear. |
 | Composition | Map its place like the selection, preserving provisional text. Drop if an end disappears. | Keep when both ends are valid and still in order, otherwise drop. |
@@ -378,7 +378,7 @@ A document with zero blocks is valid and saves with `"blocks":[]`. It has no pos
 
 An input method can show several candidates before the user accepts one. The [composition](../core/edit/composition.blood) holds the current candidate and the place it would replace. A new state has none. `state.composition()` lends it as `Some(value)` or returns `None`. Read `value.start()`, `value.end()` and `value.text()` to draw it. The document and its canonical bytes never include provisional text. Saving during composition writes only committed content.
 
-- `state.begin_composition()` takes the current selection in document order and widens it to whole clusters. A caret inside a cluster goes to its end. The selection itself stays put. The initial text is empty. The first applicable `CompositionError` is `AlreadyComposing`, then `NoSelection`.
+- `state.begin_composition()` takes the current selection in document order and widens it to whole clusters. A caret inside a cluster goes to its end. The selection itself stays put. The initial text is empty. The first applicable `CompositionError` is `ReadOnly`, then `AlreadyComposing`, then `NoSelection`.
 - `state.update_composition(text)` copies the entire candidate, including empty text and raw line terminators. Only commit checks the document size limit. Updating or committing without a composition gives `NotComposing`.
 - `state.cancel_composition()` discards the candidate and returns true, or false when there was none. It preserves the current selection.
 - [`state.commit_composition(registry)`](../core/command/compose.blood) ends the composition and returns `Some(applied)` for one transaction. Nonempty text acts exactly like `insert_text(text)` at the saved place, including replacement across blocks, conversion of line terminators to LF in code or hard breaks elsewhere and creation of a paragraph at an atomic caret. Empty text acts like `delete_selection()`. At a caret or a gap covering nothing, empty text ends the composition with `None` and leaves the selection alone.
@@ -435,11 +435,11 @@ assert current.permits(.Mark(.Bold)) && !current.shows(.Mark(.Bold))
 assert !current.permits(.Link) && current.shows(.Link)
 ```
 
-For a toolbar, read `state.policy().permits(feature)` for enabled and `state.policy().shows(feature)` for shown. Neither needs a dry run. Use `command.is_available(state, registry)` when the control also needs to reflect the current selection, composition, hooks and transaction checks.
+For a toolbar, use `!state.policy().is_read_only() && state.policy().permits(feature)` for enabled and `state.policy().shows(feature)` for shown. Neither needs a dry run. Use `command.is_available(state, registry)` when the control also needs to reflect the current selection, composition, hooks and transaction checks.
 
 ### Which feature a command names
 
-[`command.feature()`](../core/command/policy.blood) uses only the command and its arguments. A command with no named feature passes the policy check.
+[`command.feature()`](../core/command/policy.blood) uses only the command and its arguments. A command with no named feature passes the feature check.
 
 | Command | Feature |
 | --- | --- |
@@ -462,9 +462,29 @@ Continuation means an edit derives formatting or structure from existing content
 - With lists disabled, Enter between `a` and `b` in a checked task leaves a checked item containing `a` and an open item containing `b` at the same level. Tab and Shift+Tab still change indentation. Empty items still follow the [exit rules](#enter-and-backspace-by-block-type).
 - Remove a link, then disable links. Undo restores the linked text and its destination. Redo removes the link again. Both operations leave links disabled.
 
-Changing policy preserves the document, selection, pending marks, provisional input, history including the open group, next ID, revision and origin. Direct transactions, host updates, document replacement, loading, undo, redo and composition commits bypass the feature check. All keep the instance's policy.
+Setting a writable policy preserves the document, selection, pending marks, provisional input, history including the open group, next ID, revision and origin. Direct transactions, host updates, document replacement, loading, undo, redo and composition commits bypass the feature check. All keep the instance's policy.
 
-Disabling all features still allows plain editing. Read-only enforcement belongs to P3-07. P3-10 will apply the policy to incoming rich paste by dropping disabled marks, retaining link text and flattening disabled block types to paragraphs (ADR-087).
+Disabling all features in a writable session still allows plain editing. P3-10 will apply the policy to incoming rich paste by dropping disabled marks, retaining link text and flattening disabled block types to paragraphs (ADR-087).
+
+## Read-only sessions
+
+New sessions are writable. To revoke write access, take `state.policy().to_owned()`, call `policy.set_read_only(true)` and install it with `state.set_policy(move policy)`. Read the switch with `state.policy().is_read_only()`. It leaves feature permissions and visibility alone.
+
+Installing a read-only policy drops any provisional input, closes the open history group and clears pending marks. It keeps the document, selection, history entries and waiting events. A refusal changes nothing and emits no event. These checks come before argument checks, feature checks and hooks.
+
+| Call | Result while read-only |
+| --- | --- |
+| `apply`, `apply_host` | `TransactionError.ReadOnly`, including empty and selection-only transactions. Use `select` to set the selection. |
+| `prepare`, `run` | `CommandError.ReadOnly` for every command, including shortcuts. `is_available` returns false. |
+| `undo`, `redo` | `HistoryError.ReadOnly`. Both availability reads return false. The depths still count the entries. |
+| `begin_composition` | `CompositionError.ReadOnly`. There is no composition to update or commit, so both give `NotComposing`. Cancellation returns false. |
+| `update_document` | `ReadOnly`, even for the current value. |
+
+All reads, including `snapshot`, still work. So do `select`, `move_selection`, `select_all`, `set_policy`, `set_document_id`, `take_change`, `clear_history`, `close_history_group`, `set_history_limits` and `seed_block_ids`. Both `replace_document` and `load` open another document and keep the policy. A failed load leaves the session intact.
+
+To resume editing, install the policy with `set_read_only(false)`. A host that mirrors a live document can do this just for its own [update](#host-updates). Restore the read-only policy before handling other input, including when the update fails.
+
+Saving is independent. The host can drain waiting events and save a snapshot of edits committed before revocation. The save controller never checks the policy. The host authorizes and performs every durable write.
 
 ## Commands and queries
 
@@ -651,15 +671,16 @@ The first applicable `CommandError` wins for `prepare` and `run`. Any refusal ma
 
 | Order | Error | When it applies |
 | --- | --- | --- |
-| 1 | `Composing` | A composition is in progress. |
-| 2 | `Disabled(feature)` | The command names a disabled feature. |
-| 3 | `NoSelection` | The state has no selection. |
-| 4 | `SelectionSpansBlocks` | Only `insert_block`, when the ends name different blocks. |
-| 5 | `NotText` | No suitable block, such as no recognized block for conversion or no text block for formatting. |
-| 6 | `NotAllowed` | For example, all text blocks are code for a mark or link change, or conversion to a divider would discard content. |
-| 7 | `NothingToChange` | For example, all recognized blocks already match the target, no eligible text is selected, or the mark to clear is absent. |
-| 8 | `Vetoed(name)` | The first matching [hook](extensions.md#allow-or-veto-a-command) to veto the command. |
-| 9 | `Refused(cause)` | The transaction fails its checks. |
+| 1 | `ReadOnly` | The session is [read-only](#read-only-sessions). |
+| 2 | `Composing` | A composition is in progress. |
+| 3 | `Disabled(feature)` | The command names a disabled feature. |
+| 4 | `NoSelection` | The state has no selection. |
+| 5 | `SelectionSpansBlocks` | Only `insert_block`, when the ends name different blocks. |
+| 6 | `NotText` | No suitable block, such as no recognized block for conversion or no text block for formatting. |
+| 7 | `NotAllowed` | For example, all text blocks are code for a mark or link change, or conversion to a divider would discard content. |
+| 8 | `NothingToChange` | For example, all recognized blocks already match the target, no eligible text is selected, or the mark to clear is absent. |
+| 9 | `Vetoed(name)` | The first matching [hook](extensions.md#allow-or-veto-a-command) to veto the command. |
+| 10 | `Refused(cause)` | The transaction fails its checks. |
 
 [EditorState.mark_coverage](../core/command/query.blood) uses the same widened range across blocks. It reports `Active` for all eligible text marked, `Mixed` for some and `Inactive` for none. With no selection, a range without eligible text, a code caret or an atomic caret, the answer is `Inactive`. A text caret reports pending marks or what typing would take.
 

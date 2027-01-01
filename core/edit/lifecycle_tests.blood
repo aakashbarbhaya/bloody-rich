@@ -101,7 +101,7 @@ test "lifecycle counts each committed change once including playback and byte pr
     assert_revision(state, 6, .Some(.Host))
     assert encode(state.document()) == bytes
     assert_depths(state, 0, 0)
-    assert state.update_document(Document.new()) is .Some(old) && encode(old) == bytes
+    assert state.update_document(Document.new())? is .Some(old) && encode(old) == bytes
     assert_revision(state, 7, .Some(.Host))
     assert state.selection().is_none()
     assert state.undo(registry)?.is_none()

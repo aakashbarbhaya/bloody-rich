@@ -23,6 +23,7 @@ pub fn EditorState.composition(state: EditorState) -> Option<view Composition> f
 
 /// Start a composition at the selection without moving it or changing the document.
 pub fn EditorState.begin_composition(mut state: EditorState) fails { CompositionError } {
+    if state.policy().is_read_only() { fail .ReadOnly }
     if state.composition.is_some() { fail .AlreadyComposing }
     let .Some(s) = state.selection() else { fail .NoSelection }
     let .Some(range) = cluster_range(state.document, s) else { fail .NoSelection }

@@ -3,8 +3,8 @@ namespace bloodyrichtext
 priv fn assert_depths(state: EditorState, undo: u64, redo: u64) needs { std.r#test.Asserts } {
     assert_state_valid(state)
     assert state.undo_depth() == undo && state.redo_depth() == redo
-    assert state.can_undo() == (undo > 0 && state.composition().is_none())
-    assert state.can_redo() == (redo > 0 && state.composition().is_none())
+    assert state.can_undo() == (undo > 0 && state.composition().is_none() && !state.policy().is_read_only())
+    assert state.can_redo() == (redo > 0 && state.composition().is_none() && !state.policy().is_read_only())
     let limits = state.history_limits()
     assert undo + redo <= limits.depth
     assert state.history.undo.weight + state.history.redo.weight <= limits.bytes

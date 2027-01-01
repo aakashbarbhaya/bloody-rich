@@ -672,7 +672,7 @@ priv fn host_value(mut b: std.perf.Bencher, many: bool, change: bool) -> u64 {
         let state = EditorState.new(doc.clone())
         let incoming = next.clone()
         let t = std.perf.now_ns()
-        let old = state.update_document(move incoming)
+        let old = state.update_document(move incoming) ?? .None
         times.push(std.perf.now_ns() - t)
         assert old.is_some() == change && state.document() == next
         if old is .Some(previous) { assert previous == doc }

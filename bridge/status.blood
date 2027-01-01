@@ -24,6 +24,7 @@ priv const NO_LINK: i32 = 18
 priv const INVALID_FEATURE: i32 = 19
 priv const INVALID_DOCUMENT_ID: i32 = 20
 priv const INVALID_OUTCOME: i32 = 21
+priv const READ_ONLY: i32 = 22
 
 priv const DECODE_MALFORMED_JSON: i32 = 100
 priv const DECODE_LONE_SURROGATE: i32 = 101
@@ -272,6 +273,7 @@ priv fn position_status(error: bloodyrichtext.PositionError) -> i32 {
 priv fn command_status(error: bloodyrichtext.CommandError) -> i32 {
     match error {
         .Composing => COMMAND_COMPOSING
+        .ReadOnly => READ_ONLY
         .Disabled(_) => COMMAND_DISABLED
         .NoSelection => COMMAND_NO_SELECTION
         .SelectionSpansBlocks => COMMAND_SELECTION_SPANS_BLOCKS
@@ -286,6 +288,7 @@ priv fn command_status(error: bloodyrichtext.CommandError) -> i32 {
 priv fn composition_status(error: bloodyrichtext.CompositionError) -> i32 {
     match error {
         .AlreadyComposing => COMPOSITION_ALREADY_COMPOSING
+        .ReadOnly => READ_ONLY
         .NoSelection => COMPOSITION_NO_SELECTION
         .NotComposing => COMPOSITION_NOT_COMPOSING
         .Refused(_) => COMPOSITION_REFUSED
@@ -295,6 +298,7 @@ priv fn composition_status(error: bloodyrichtext.CompositionError) -> i32 {
 priv fn history_status(error: bloodyrichtext.HistoryError) -> i32 {
     match error {
         .Composing => HISTORY_COMPOSING
+        .ReadOnly => READ_ONLY
         .Refused(_) => HISTORY_REFUSED
     }
 }

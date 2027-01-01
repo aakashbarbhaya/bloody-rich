@@ -233,7 +233,7 @@ priv fn expected_host_selection(before: Document, after: Document, mapping: Mapp
     .Some(Selection { anchor, head })
 }
 
-priv fn check_host_transaction(move selection: Option<Selection>, before: Document, after: Document, tx: Transaction,
+priv fn check_host_transaction(read_only: bool, move selection: Option<Selection>, before: Document, after: Document, tx: Transaction,
     registry: Registry, result: Result<Applied, TransactionError>) needs { std.r#test.Asserts }
     fails { TransactionError, PositionError, CommandError, InvalidDocumentId } {
     let state = EditorState.new(before.clone())
@@ -245,6 +245,18 @@ priv fn check_host_transaction(move selection: Option<Selection>, before: Docume
     state.select(move selection)?
     if state.selection() is .Some(s) && s.is_collapsed() && s.head.at is .Offset(_) {
         history_key(mut state, Command.toggle_mark(.Italic))?
+    }
+    if read_only {
+        state.set_policy(with_read_only(Policy.new(), true))
+        assert state.policy().is_read_only() && state.pending_marks().is_none()
+        assert_reader_navigation(state)
+        let saved = state.clone()
+        assert (try state.apply(tx, registry)).err() == .Some(.ReadOnly)
+        assert_session_unchanged(state, saved)
+        assert (try state.apply_host(tx, registry)).err() == .Some(.ReadOnly)
+        assert_session_unchanged(state, saved)
+        state.set_policy(Policy.new())
+        assert !state.policy().is_read_only() && state.can_undo()
     }
     let saved = state.clone()
     let local = state.clone()
@@ -365,7 +377,7 @@ test "random transactions agree with sequential edits check inverse redo and all
     let selection: Option<Selection> = if replace {
         .Some(if t.bool() { span(p, 1, 0) } else { span(p, 0, 1) })
     } else if t.pick(12) == 0 { .None } else { draw_composition_selection(mut t, before) }
-    check_host_transaction(move selection, before, doc, tx, registry, result)?
+    check_host_transaction(t.bool(), move selection, before, doc, tx, registry, result)?
     assert_valid(doc)
     let .Ok(applied) = result else {
         assert doc == before && encode(doc) == saved

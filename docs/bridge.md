@@ -259,6 +259,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 19 | `INVALID_FEATURE` | Unassigned bit in either policy mask |
 | 20 | `INVALID_DOCUMENT_ID` | Present document ID outside 1–256 bytes |
 | 21 | `INVALID_OUTCOME` | Unknown save outcome |
+| 22 | `READ_ONLY` | Session is read-only (reserved in ABI 5) |
 | 100 | `DECODE_MALFORMED_JSON` | `MalformedJson` |
 | 101 | `DECODE_LONE_SURROGATE` | `LoneSurrogate` |
 | 102 | `DECODE_TRAILING_CONTENT` | `TrailingContent` |

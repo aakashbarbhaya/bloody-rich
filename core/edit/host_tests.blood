@@ -144,7 +144,7 @@ test "host changes clear both stacks or an open typing group and the next key st
                 assert_depths(state, 1, 1)
             }
             if whole {
-                assert state.update_document(checked_decode(with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"xyz"}]}"#))?).is_some()
+                assert state.update_document(checked_decode(with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"xyz"}]}"#))?)?.is_some()
             } else {
                 let _ = state.apply_host(single_step(Step.set_language(.None)), registry)?
             }
@@ -164,7 +164,7 @@ test "host value equality ignores JSON spelling and retains every field includin
     let state = active_session()?
     let before = state.clone()
     let bytes = r#" { "blocks": [ {"kind":"paragraph","id":"b-0","content":[{"text":"\u0061"},{"marks":["bold"],"text":"b"}]} ], "version":1,"format":"bloodyrichtext"}"#
-    assert state.update_document(checked_decode(bytes)?).is_none()
+    assert state.update_document(checked_decode(bytes)?)?.is_none()
     assert_state_valid(state)
     assert same_state(state, before)
     assert state.cancel_composition()
@@ -184,7 +184,7 @@ test "host values check both positions at scalar boundaries and recompute IDs wi
         let state = active_session()?
         let before = state.clone()
         let bytes = with_blocks(blocks)
-        assert state.update_document(checked_decode(bytes)?) is .Some(old) && old == before.document()
+        assert state.update_document(checked_decode(bytes)?)? is .Some(old) && old == before.document()
         assert_revision(state, 3, .Some(.Host))
         assert encode(state.document()) == bytes
         assert_depths(state, 0, 0)
@@ -194,7 +194,7 @@ test "host values check both positions at scalar boundaries and recompute IDs wi
         if marks { assert state.pending == before.pending }
         else { assert state.pending_marks().is_none() }
         assert state.next_block_id().as_str() == next
-        assert state.update_document(Document.new()).is_some() == !blocks.is_empty()
+        assert state.update_document(Document.new())?.is_some() == !blocks.is_empty()
         assert_state_valid(state)
         assert state.next_block_id().as_str() == "mine-0"
         assert state.undo(Registry.new())?.is_none()
@@ -214,7 +214,7 @@ test "host values retain a reversed selection but require the composition to sta
         state.select(.Some(selection.clone()))?
         state.begin_composition()?
         state.update_composition("候")?
-        assert state.update_document(checked_decode(with_blocks(blocks))?).is_some()
+        assert state.update_document(checked_decode(with_blocks(blocks))?)?.is_some()
         assert_revision(state, 1, .Some(.Host))
         assert state.composition().is_none()
         if state.document().block_count() == 2 { assert state.selection() is .Some(s) && s == selection }
@@ -230,15 +230,15 @@ test "host values distinguish same length edits and check composition separately
     state.update_composition("仮")?
     state.select(.Some(span(id, 3, 3)))?
     let before = with_runs(r#"{"text":"abc"}"#)
-    assert state.update_document(paragraph("xyz")?) is .Some(old) && encode(old) == before
+    assert state.update_document(paragraph("xyz")?)? is .Some(old) && encode(old) == before
     assert_revision(state, 1, .Some(.Host))
     assert_composing(state, span(id, 0, 2), "仮")
     assert state.selection() is .Some(s) && s == span(id, 3, 3)
-    assert state.update_document(paragraph("xy")?).is_some()
+    assert state.update_document(paragraph("xy")?)?.is_some()
     assert_composing(state, span(id, 0, 2), "仮")
     assert state.selection().is_none()
     state.select(.Some(span(id, 0, 0)))?
-    assert state.update_document(paragraph("x")?).is_some()
+    assert state.update_document(paragraph("x")?)?.is_some()
     assert_revision(state, 3, .Some(.Host))
     assert state.selection() is .Some(s) && s == span(id, 0, 0)
     assert state.composition().is_none()

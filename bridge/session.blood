@@ -228,15 +228,18 @@ priv fn set_document(handle: u64, json: [u8], mut offset: u64, update: bool) -> 
         .Busy | .Invalid => .Err(INVALID_HANDLE)
         .Claimed(pair) => {
             let (lease, session) = move pair
-            let changed = if update {
-                session.state.update_document(move doc).is_some()
+            let result: Result<bool, i32> = if update {
+                match try session.state.update_document(move doc) {
+                    .Ok(old) => .Ok(old.is_some())
+                    .Err(bloodyrichtext.ReadOnly {}) => .Err(READ_ONLY)
+                }
             } else {
                 let _ = session.state.replace_document(move doc)
                 session.saver.restart(session.state.change_id(), move revision)
-                true
+                .Ok(true)
             }
             std.hot.box_restore(move lease, move session)
-            .Ok(changed)
+            result
         }
     }
 }
