@@ -322,7 +322,7 @@ dialog .row { margin-top: 16px; }
 }
 @media (max-width: 480px) {
   #loader label:not([for=format]) { flex-basis: 100%; }
-  #loader .row:has(#open-html) button { flex: 1; }
+  #loader .row:has(#open-html) button { flex: 1 0 auto; }
 }
 @media (scripting: none) {
   #startup { display: none; }

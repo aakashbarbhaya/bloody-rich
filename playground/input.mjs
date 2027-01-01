@@ -1,5 +1,5 @@
 // Keys and beforeinput share actions. A cancelled keydown normally suppresses
-// beforeinput, but some hosts deliver both before the matching keyup.
+// beforeinput, but some hosts deliver both in one task.
 export const inputs = new Map(Object.entries({
   insertText: 'insert_text',
   insertFromPaste: 'paste',
@@ -74,6 +74,11 @@ export function keyAction(event, mac, rtl) {
   return visual.get(key);
 }
 
+// Exactly Shift with the platform's paste shortcut.
+export function plainPaste({ key, shiftKey, ctrlKey, altKey, metaKey }, mac) {
+  return key.toLowerCase() === 'v' && shiftKey && !altKey && metaKey === mac && ctrlKey === !mac;
+}
+
 export function visualMove(view, unit, way, extend) {
   const selection = getSelection();
   const change = extend ? 'extend' : 'move';
@@ -137,7 +142,14 @@ export async function writeClipboard(clip) {
 export function listen(view, run, editor) {
   const mac = navigator.platform.startsWith('Mac');
   let escape = false;
-  let handled;
+  let handled, expiry;
+  // What one event tells the next one holds only for the rest of its task. No keyup can be relied on:
+  // macOS withholds the one of a letter while Command is held, and a menu action has none.
+  function remember(action) {
+    handled = action;
+    clearTimeout(expiry);
+    expiry = setTimeout(() => { handled = undefined; });
+  }
   // A native checkbox owns its Space key and input events. A modal
   // dialog owns all editing until it returns focus to the document.
   function on(type, handler) {
@@ -154,16 +166,15 @@ export function listen(view, run, editor) {
       return;
     }
     escape = event.key === 'Escape';
-    // Let the browser raise paste. Chrome already filters pasteAndMatchStyle to text.
-    if (event.shiftKey && (mac ? event.metaKey : event.ctrlKey) && event.key.toLowerCase() === 'v') {
-      handled = 'plain paste';
-    }
+    // Let the browser raise paste. Chrome's pasteAndMatchStyle already offers only text. A paste with
+    // every flavour counts as this key's only in the same task.
+    if (plainPaste(event, mac)) remember('plain paste');
     run(() => {
       editor.capture();
       const action = keyAction(event, mac, editor.rtl());
       if (!action) return;
       event.preventDefault();
-      handled = action;
+      remember(action);
       editor.act(action, '', event.shiftKey);
     });
   });
@@ -194,9 +205,7 @@ export function listen(view, run, editor) {
       editor.capture();
       if (type === 'paste') editor.paste(offer(event.clipboardData, handled === 'plain paste'));
       else editor.copy(type === 'cut', event.clipboardData);
-      // A context-menu action has no matching keyup. Suppress only its immediate echo.
-      handled = type;
-      setTimeout(() => { if (handled === type) handled = undefined; });
+      remember(type);
     });
   });
   // On a non-cancellable edit the browser may have changed the DOM after beforeinput.

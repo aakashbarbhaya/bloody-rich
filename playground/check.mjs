@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import codes from '../dist/playground/status.mjs';
 import { mapping, first } from '../dist/playground/selection.mjs';
-import { keyAction, inputs } from '../dist/playground/input.mjs';
+import { keyAction, plainPaste, inputs } from '../dist/playground/input.mjs';
 import { describeLosses, exchangeLog, lossKinds } from '../dist/playground/interchange.mjs';
 import { createBridge, statusName } from '../dist/playground/bridge.mjs';
 import { cut, toIndex } from '../dist/playground/offsets.mjs';
@@ -123,6 +123,12 @@ for (const mac of [false, true]) {
   equal(keyAction({ key: 'c', ...mod }, mac), undefined);
   equal(keyAction({ key: 'e', ...mod, altKey: true }, mac), undefined);
   equal(keyAction({ key: 'a', metaKey: !mac, ctrlKey: mac }, mac), undefined);
+  for (let held = 0; held < 16; held++) {
+    const [shiftKey, ctrlKey, altKey, metaKey] = [1, 2, 4, 8].map(bit => Boolean(held & bit));
+    for (const key of ['v', 'V', 'c']) {
+      equal(plainPaste({ key, shiftKey, ctrlKey, altKey, metaKey }, mac), key !== 'c' && held === (mac ? 9 : 3));
+    }
+  }
   equal(keyAction({ key: 'Delete', ...word }, mac), 'word forward');
   equal(keyAction({ key: 'Backspace', ...word }, mac), 'word backward');
   equal(keyAction({ key: 'Backspace', metaKey: true }, mac), mac ? 'line backward' : 'delete_backward');
@@ -641,7 +647,24 @@ equal(type(handle, 'x'), codes.INVALID_HANDLE);
   equal(lossKinds.map(([key]) => key), ['script', 'embed', 'element', 'table', 'unsafe_url', 'unknown_mark',
     'unknown_node', 'unknown_block', 'disabled_mark', 'disabled_link', 'disabled_block', 'disabled_extension', 'code_target']);
   equal(lossKinds.length * 4, codes.LOSS_RECORD_BYTES);
+  // Written out, so a wrong word in the table cannot agree with itself.
+  for (const [kind, one, two] of [
+    ['script', 'Skipped 1 script or style.', 'Skipped 2 scripts or styles.'],
+    ['embed', 'Skipped 1 embedded object.', 'Skipped 2 embedded objects.'],
+    ['element', 'Flattened 1 unsupported element.', 'Flattened 2 unsupported elements.'],
+    ['table', 'Flattened 1 table.', 'Flattened 2 tables.'],
+    ['unsafe_url', 'Removed 1 unsafe link.', 'Removed 2 unsafe links.'],
+    ['unknown_mark', 'Removed 1 unrecognized mark.', 'Removed 2 unrecognized marks.'],
+    ['unknown_node', 'Flattened 1 unrecognized inline node.', 'Flattened 2 unrecognized inline nodes.'],
+    ['unknown_block', 'Flattened 1 unrecognized block.', 'Flattened 2 unrecognized blocks.'],
+    ['disabled_mark', 'Removed 1 disabled mark.', 'Removed 2 disabled marks.'],
+    ['disabled_link', 'Removed 1 disabled link.', 'Removed 2 disabled links.'],
+    ['disabled_block', 'Flattened 1 disabled block.', 'Flattened 2 disabled blocks.'],
+    ['disabled_extension', 'Skipped 1 disabled extension.', 'Skipped 2 disabled extensions.'],
+    ['code_target', 'Flattened 1 block for code.', 'Flattened 2 blocks for code.'],
+  ]) equal([1, 2].map(n => describeLosses({ [kind]: n })), [one, two]);
   equal(describeLosses({ disabled_extension: 2, code_target: 1 }), 'Skipped 2 disabled extensions. Flattened 1 block for code.');
+  equal([describeLosses({}), describeLosses(undefined)], ['', '']);
   equal(bridge.free(h), OK);
   equal(bridge.free(other), OK);
 }

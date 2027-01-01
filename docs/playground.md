@@ -29,9 +29,9 @@ Use the block menu for paragraphs, six heading levels, quotes and code. **Mixed*
 
 ## Clipboard
 
-Select text or whole blocks and copy or cut. The page writes the [editor fragment, HTML and plain text](interchange.md#the-clipboard) together. At a caret, copy leaves the clipboard alone. A refused cut keeps the selection and clipboard intact. When the browser asks to cut without a writable clipboard event, the page copies first. It deletes only after the browser accepts the write and the document and selection still match.
+Select text or whole blocks and copy or cut. The page writes the [editor fragment, HTML and plain text](interchange.md#the-clipboard) together. At a caret, copy leaves the clipboard alone. A refused cut keeps the selection and clipboard intact. When the browser asks to cut without a writable clipboard event, the page copies first. It deletes only after the browser accepts the write and the document and selection still match. An open composition or link dialog at that moment also stops the deletion.
 
-Paste into the document. The core tries the editor fragment, HTML and plain text in that order. The strip names the flavour used and counts what was skipped or changed. For example, a table becomes paragraphs and an image is skipped. Paste as plain text to offer only text. A cut or paste makes one undo step. The editor ignores clipboard events during composition. In other fields the browser handles them.
+Paste into the document. The core tries the editor fragment, HTML and plain text in that order. The strip names the flavour used and counts what was skipped or changed. For example, a table becomes paragraphs and an image is skipped. Paste as plain text to offer only text. That choice covers the paste of the same key press and no later one. A cut or paste makes one undo step. The editor ignores clipboard events during composition. In other fields the browser handles them.
 
 ## Inspector
 
@@ -48,7 +48,7 @@ Use Left, Right, Home and End on the tab row to switch panels. The panels scroll
 
 Paste source into the **HTML** box or choose **Travel page**, **Packing tasks** or **Right-to-left paragraph** under **HTML** in Samples. These samples fill the box and leave the editor alone.
 
-- **Open as document** reads the [HTML](interchange.md#html) and starts a saved document as Replace does, even in a read-only session. It keeps the first paragraph’s direction and language. A refusal beside the box leaves the document in place.
+- **Open as document** reads the [HTML](interchange.md#html) and starts a saved document as Replace does, even in a read-only session. It keeps the first paragraph’s direction and language. The JSON box keeps what you typed, and the JSON tab shows the new document. A refusal beside the box leaves the document in place.
 - **Paste at the selection** inserts the HTML at the editor’s last selection under the current policy. A pasted paragraph can continue the target block and take its direction and language.
 - **Export** shows the whole document as HTML source or plain text. The field updates while Load is open. Look above it for the writer’s losses, for example an unrecognized mark removed from HTML. **Copy** copies the source or text. Export leaves the document and revision unchanged.
 

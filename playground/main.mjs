@@ -55,6 +55,7 @@ const saves = savePanel(run, toolbar, report, record => {
   load(false, record.data, record);
 }, data => {
   source.value = decoder.decode(data);
+  source.scrollTop = 0;
   clearError();
   showDocument();
 }, announce);
@@ -250,6 +251,7 @@ function load(host = false, data = encoder.encode(source.value), stored) {
   }
   panel.clear();
   saves.replaced(data, stored);
+  source.scrollTop = 0;
   showDocument();
 }
 
@@ -260,7 +262,6 @@ function showDocument() {
   if (!focus) previous.focus({ preventScroll: true });
   view.parentElement.scrollTop = 0;
   $('json').scrollTop = 0;
-  source.scrollTop = 0;
   if (focus) {
     view.focus({ preventScroll: true });
     view.closest('section').scrollIntoView({ block: 'nearest' });
@@ -462,13 +463,10 @@ function openHTML() {
     return;
   }
   clearHTMLProblem();
-  clearError();
   panel.clear();
   const losses = describeLosses(result.losses);
   report('state_import_html', result.status, { log, message: ('Opened HTML. ' + losses).trim(), speak: Boolean(losses) });
-  const json = bridge.save(handle).data;
-  source.value = decoder.decode(json);
-  saves.replaced(json);
+  saves.replaced(bridge.save(handle).data);
   showDocument();
 }
 

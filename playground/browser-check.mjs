@@ -503,6 +503,11 @@ async function layout() {
       for (const id of ['state', 'calls', 'load', 'policy', 'save', 'saved']) {
         await tap('#' + id + '-title');
         equal(await fits(), true, scheme + ' ' + pixels + ' ' + id);
+        if (id === 'load') equal(await evaluate(() => [...document.querySelectorAll('#loader button')].map(button => {
+          const label = document.createRange();
+          label.selectNodeContents(button);
+          return label.getClientRects().length;
+        })), [1, 1, 1, 1, 1], 'lines of each label in Load at ' + pixels);
       }
       await focusView();
       await select([0, 1]);
@@ -1926,6 +1931,10 @@ async function formatting() {
   equal(await pressed('bold'), 'true', 'key and input toggle once');
   await input('formatBold', null, empty);
   equal(await pressed('bold'), 'false');
+  await keydown('b', mod);
+  equal(await pressed('bold'), 'true');
+  await input('formatBold', null, empty);
+  equal(await pressed('bold'), 'false', 'a shortcut without a keyup does not swallow a later menu action');
 }
 
 async function blocksAndLists() {
@@ -2276,12 +2285,22 @@ async function pointer() {
 
 const fragmentType = 'application/x-bloodyrichtext-fragment';
 
+// A key press that raises no editing command and whose keyup never arrives.
+async function keydown(key, modifiers) {
+  await chrome.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, modifiers });
+  await settled();
+}
+
 // Dispatch real editing commands. Observe the event after the target has handled it.
-async function clipboardKey(command, editor = true, modifiers = mod) {
+// A menu action has no key, so `menu` keeps both key events from the page.
+async function clipboardKey(command, editor = true, modifiers = mod, menu = false) {
   const type = command === 'pasteAndMatchStyle' ? 'paste' : command;
   const key = { copy: 'c', cut: 'x', paste: 'v' }[type];
-  await evaluate(type => {
+  await evaluate((type, menu) => {
     window.transfer = null;
+    if (menu) for (const name of ['keydown', 'keyup']) {
+      window.addEventListener(name, event => event.stopImmediatePropagation(), { capture: true, once: true });
+    }
     document.addEventListener(type, event => {
       const data = event.clipboardData;
       window.transfer = {
@@ -2289,7 +2308,7 @@ async function clipboardKey(command, editor = true, modifiers = mod) {
         types: Object.fromEntries(Array.from(data.types, name => [name, data.getData(name)])),
       };
     }, { once: true });
-  }, type);
+  }, type, menu);
   await chrome.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, modifiers, commands: [command] });
   await chrome.send('Input.dispatchKeyEvent', { type: 'keyUp', key, modifiers });
   const result = await evaluate(() => transfer);
@@ -2351,6 +2370,10 @@ async function richClipboard() {
     { kind: 'paragraph', content: [{ text: 'Kyoto' }] },
   ]);
   await key('z', mod, empty);
+  await keydown('v', mod + shift);
+  equal(Object.keys(await clipboardKey('paste', true, 0, true)).sort(), ['text/html', 'text/plain']);
+  equal(await text('#call'), 'state_paste → OK · ' + losses, 'an unused plain paste key does not reach the next paste');
+  await key('z', mod, empty);
   await tap('#calls-title');
   const log = await text('#log');
   equal(/state_paste\(mask=6, flavour=HTML, html=\d+ bytes, text=\d+ bytes, embed=1, table=1\)/.test(log), true, log);
@@ -2392,6 +2415,18 @@ async function richClipboard() {
     equal(Object.keys(offered).length, command === 'paste' ? 3 : 1);
     equal(await text('#call'), 'state_paste → OK · Pasted plain text.');
     equal(await blocks(), ['Caféguide', 'Notes'].map(text => ({ kind: 'paragraph', content: [{ text }] })));
+    for (const menu of [true, false]) {
+      await clipboardKey('paste', true, mod, menu);
+      equal(await text('#call'), 'state_paste → OK · Pasted editor fragment.', 'rich straight after plain');
+      await key('z', mod);
+      await clipboardKey(command, true, mod + shift);
+    }
+    await loadSource(empty);
+  }
+  // Option is 1. The last is the other one of Control and Command.
+  for (const extra of [1, 6 - mod]) {
+    await clipboardKey('paste', true, mod + shift + extra);
+    equal(await text('#call'), 'state_paste → OK · Pasted editor fragment.', 'another shortcut');
     await key('z', mod, empty);
   }
 
@@ -2519,7 +2554,7 @@ async function clipboard() {
   await invariant(note('rd'));
   await evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
-      write: ([item]) => new Promise(resolve => { window.cut = { item, resolve }; }),
+      write: ([item]) => new Promise((resolve, reject) => { window.cut = { item, resolve, reject }; }),
     } });
   });
   const readWrite = () => evaluate(async () => Object.fromEntries(await Promise.all(
@@ -2547,8 +2582,32 @@ async function clipboard() {
   await input('deleteByCut', null, note('rd'));
   await loadSource(note('ab'));
   await select([0, 1], [0, 2]);
-  await evaluate(() => { cut.resolve(); ClipboardItem.supports = supports; delete navigator.clipboard; });
+  await evaluate(() => cut.resolve());
   await invariant(note('ab'));
+  // The write resolves while something else owns the selection.
+  await input('deleteByCut', null, note('ab'));
+  await chrome.send('Input.imeSetComposition', { text: 'k', selectionStart: 1, selectionEnd: 1 });
+  equal(await heard(() => evaluate(() => cut.resolve())), []);
+  equal((await invariant(note('ab'), true)).call, 'state_update_composition → OK', 'no cut during a composition');
+  await chrome.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+  await loadSource(note('ab'));
+  await select([0, 1], [0, 2]);
+  await input('deleteByCut', null, note('ab'));
+  await key('k', mod);
+  equal(await evaluate(() => document.getElementById('link-dialog').open), true);
+  await evaluate(() => cut.resolve());
+  await settled();
+  await invariant(note('ab'), false, true);
+  await tap('#cancel-link');
+  await invariant(note('ab'));
+  await input('deleteByCut', null, note('ab'));
+  await insert('x', note('ax'));
+  const edited = await evaluate(() => readState());
+  equal(await heard(() => evaluate(() => cut.reject(new Error('denied')))),
+    [['refusal', 'Cut blocked. Allow clipboard access and try again.']], 'a late refusal is said once');
+  equal(await evaluate(() => readState()), edited);
+  await invariant(note('ax'));
+  await evaluate(() => { ClipboardItem.supports = supports; delete navigator.clipboard; });
   await loadSource(note('rd'));
   for (const type of ['insertFromDrop', 'deleteByDrag', 'insertReplacementText', 'formatIndent']) {
     equal((await input(type, 'wrong', note('rd'))).call, 'Not supported here: ' + type);
@@ -2569,11 +2628,14 @@ async function interchange() {
   await tabThrough(['load', 'host', 'source', 'open-html', 'paste-html', 'html', 'format', 'copy-export', 'export']);
   equal(await evaluate(() => document.getElementById('export').readOnly), true);
   equal(await value('#export'), '<p>aZb</p>');
+  const typed = '{ my notes';
+  await field('#source', typed);
   await field('#html', '<b>X</b><img>');
   const pasted = note([{ text: 'a' }, marked('X', 'bold'), { text: 'b' }]);
   for (let i = 0; i < 2; i++) {
     equal(await heard(() => tap('#paste-html')), [['refusal', 'Pasted HTML. Skipped 1 embedded object.']]);
     equal(await value('#export'), '<p>a<strong>X</strong>b</p>');
+    equal(await value('#source'), typed, 'Paste at the selection leaves the JSON box alone');
     await invariant(pasted);
     if (!i) await key('z', mod, source);
   }
@@ -2589,6 +2651,7 @@ async function interchange() {
       menu.dispatchEvent(new Event('change'));
     }, sample.name);
     equal(await value('#html'), sample.html);
+    equal(await value('#source'), typed, 'an HTML sample leaves the JSON box alone');
     equal(await active(), 'html');
     equal(await visible('#loader'), true);
     await invariant(pasted, false, true);
@@ -2597,6 +2660,10 @@ async function interchange() {
   await tap('#open-html');
   await invariant(documentOf(editable('f1', 'صباح الخير يا مونتريال!', { dir: 'rtl', lang: 'ar' })));
   equal(await value('#export'), htmlSamples[2].html);
+  equal(await value('#source'), typed, 'Open as document leaves the JSON box alone');
+  await tap('#load');
+  const problem = 'DECODE_MALFORMED_JSON at byte 2. The current document is unchanged.';
+  equal(await text('#problem'), problem);
   const priorBase = await text('#base');
   await field('#html', htmlSamples[0].html);
   const losses = 'Opened HTML. Skipped 1 script or style. Skipped 1 embedded object. Flattened 1 table. Removed 1 unsafe link.';
@@ -2605,7 +2672,7 @@ async function interchange() {
   const opened = documentOf(block('heading', 'Train to Kyoto', { level: 2 }, 'f1'), editable('f2', 'Timetable'),
     editable('f3', 'Osaka'), editable('f4', '08:30'));
   equal((await invariant(opened)).head, ['f1', 0]);
-  equal(await value('#source'), opened);
+  equal([await value('#source'), await text('#problem')], [typed, problem]);
   equal(await states(), [false, false]);
   equal(await text('#save-status'), 'CONFIRMED');
   equal(await text('#revision'), 'Revision 0 · none');
@@ -2665,6 +2732,26 @@ async function interchange() {
   equal(await text('#html-problem'), '');
   await tap('#open-html');
   equal(await evaluate(() => [...document.querySelectorAll('#view input')].map(el => el.checked)), [true, false]);
+
+  for (const [target, source, line] of [
+    [note('a'), '<details>b</details>', 'Flattened 1 unsupported element.'],
+    [doc('code', 'a'), '<p>b</p><p>c</p>', 'Flattened 2 blocks for code.'],
+  ]) {
+    await loadSource(target);
+    await field('#html', source);
+    equal(await heard(() => tap('#paste-html')), [['refusal', 'Pasted HTML. ' + line]]);
+    equal(await text('#call'), 'state_paste → OK · Pasted HTML. ' + line);
+  }
+  const draft = '<b>my draft</b>';
+  await field('#html', draft);
+  await field('#source', note('abc'));
+  for (const id of ['load', 'host']) {
+    await tap('#' + id);
+    equal(await value('#html'), draft, id + ' leaves the HTML box alone');
+    await field('#source', note('abcd'));
+  }
+  await pickSample('Plain text');
+  equal(await value('#html'), draft, 'a document sample leaves the HTML box alone');
 
   await tap('#saved-title');
   const opaque = documentOf(editable('p', [marked('A', 'app.pin'), { kind: 'app.user', label: 'Zoë' }]),
