@@ -18,6 +18,7 @@ priv const INVALID_MOTION: i32 = 12
 priv const INVALID_ARGUMENT: i32 = 13
 priv const INVALID_COMMAND: i32 = 14
 priv const INVALID_END: i32 = 15
+priv const INVALID_LINK: i32 = 16
 
 priv const DECODE_MALFORMED_JSON: i32 = 100
 priv const DECODE_LONE_SURROGATE: i32 = 101
@@ -117,6 +118,8 @@ priv const COMMAND_DELETE_SELECTION: u32 = 2
 priv const COMMAND_DELETE_BACKWARD: u32 = 3
 priv const COMMAND_DELETE_FORWARD: u32 = 4
 priv const COMMAND_TOGGLE_MARK: u32 = 5
+priv const COMMAND_SET_LINK: u32 = 6
+priv const COMMAND_REMOVE_LINK: u32 = 7
 priv const COMMAND_CLEAR_FORMATTING: u32 = 8
 
 priv const COMMAND_SPLIT_BLOCK: u32 = 10

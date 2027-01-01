@@ -1,0 +1,230 @@
+namespace bloodyrichtext
+
+test "stored link destinations must pass the entire href table without trimming" {
+    let p = BlockId.from_str("b1")?
+    for (text, expected) in href_cases() {
+        let runs = r#"{"text":"ab","marks":[{"kind":"link","attrs":{"href":VALUE}}]}"#.replace("VALUE", std.json.encode(text))
+        let state = EditorState.new(checked_decode(with_runs(runs))?)
+        state.select(.Some(span(p, 1, 1)))?
+        let .Some(link) = state.document().link_at(Position.text(p, 1))? else { fail NotFound {} }
+        assert state.selected_link() == .Some(link.clone())
+        if expected is .Ok(value) && value == text {
+            assert link.destination is .Some(href) && href.as_str() == text
+        } else { assert link.destination.is_none() }
+    }
+}
+
+test "link extents prefer the left at a caret and the inside of a range" {
+    let runs = r#"{"text":"aa"},{"text":"bc","marks":["bold",{"kind":"link","attrs":{"href":"/u"}}]},{"text":"d","marks":[{"kind":"link","attrs":{"href":"/u"}}]},{"text":"ef","marks":[{"kind":"link","attrs":{"href":"/v"}}]},{"kind":"n","marks":[{"kind":"link","attrs":{"href":"/v"}}]},{"text":"g","marks":[{"kind":"link","attrs":{"href":"/v"}}]},{"text":"h","marks":[{"kind":"link","attrs":{"href":"/v","x":1}}]},{"text":"ij"}"#
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let first = paragraph_json("p", runs)
+    let state = EditorState.new(checked_decode(with_blocks("$first,{\"id\":\"q\",\"kind\":\"atom\"}"))?)
+    assert state.selected_link().is_none()
+    let u = LinkSpan { block: p.clone(), start: 2, end: 5, destination: .Some(Href.from_str("/u")?) }
+    let v = LinkSpan { block: p.clone(), start: 5, end: 7, destination: .Some(Href.from_str("/v")?) }
+    let g = LinkSpan { block: p.clone(), start: 10, end: 11, destination: .Some(Href.from_str("/v")?) }
+    let h = LinkSpan { block: p.clone(), start: 11, end: 12, destination: .Some(Href.from_str("/v")?) }
+    for i in 0..=14 {
+        let pos = Position.text(p, i)
+        if i == 8 || i == 9 {
+            assert (try state.document().link_at(pos)).err() == .Some(.NotScalarBoundary)
+            continue
+        }
+        let want: Option<LinkSpan> = if i < 2 || i > 12 { .None } else if i <= 5 { .Some(u.clone()) }
+            else if i <= 7 { .Some(v.clone()) } else if i <= 11 { .Some(g.clone()) } else { .Some(h.clone()) }
+        state.select(.Some(Selection.caret(pos)))?
+        assert state.document().link_at(pos)? == want && state.selected_link() == want
+    }
+    assert (try state.document().link_at(Position.text(p, 15))).err() == .Some(.OffsetOutOfRange)
+    assert (try state.document().link_at(Position.text(q, 0))).err() == .Some(.NotText)
+    assert (try state.document().link_at(Position.before(p))).err() == .Some(.NotAtomic)
+    assert (try state.document().link_at(Position.before(BlockId.from_str("x")?))).err() == .Some(.UnknownBlock)
+    for pos in [Position.before(q), Position.after(q)] { assert state.document().link_at(pos)?.is_none() }
+    for (a, b, link) in [(2u64, 5u64, u.clone()), (4, 3, u), (5, 7, v), (11, 10, g), (11, 12, h)] {
+        state.select(.Some(span(p, a, b)))?
+        assert state.selected_link() == .Some(link.clone())
+    }
+    for s in [span(p, 1, 4), span(p, 4, 6), span(p, 6, 10), span(p, 10, 12),
+        Selection { anchor: Position.text(p, 4), head: Position.before(q) }, Selection.block(q)] {
+        state.select(.Some(s.clone()))?
+        assert state.selected_link().is_none()
+    }
+}
+
+test "link commands widen only touched links keep extra attributes and preserve selection direction" {
+    let u = Href.from_str("/u")?
+    let old = r#"{"text":"abcd","marks":[{"kind":"link","attrs":{"href":"/old","x":1}}]}"#
+    let next = r#"{"text":"abcd","marks":[{"kind":"link","attrs":{"href":"/u","x":1}}]}"#
+    let input = with_runs("{\"text\":\"xy\"},$old,{\"text\":\"z\"}")
+    let output = with_runs("{\"text\":\"xy\"},$next,{\"text\":\"z\"}")
+    let plain = with_runs(r#"{"text":"xyabcdz"}"#)
+    for (a, b) in [(2u64, 2u64), (4, 4), (6, 6), (3, 5), (5, 3), (2, 6)] {
+        let left = if a > b { 6u64 } else { 2u64 }
+        let right = if a > b { 2u64 } else { 6u64 }
+        expect_command(input, a, b, Command.set_link(u), output, left, right)?
+        expect_command(input, a, b, Command.remove_link(), plain, left, right)?
+    }
+    let more = with_runs("{\"text\":\"x\"},{\"text\":\"y\",\"marks\":[{\"kind\":\"link\",\"attrs\":{\"href\":\"/u\"}}]},$next,{\"text\":\"z\"}")
+    expect_command(input, 1, 3, Command.set_link(u), more, 1, 6)?
+    expect_command(input, 3, 1, Command.remove_link(), plain, 6, 1)?
+    expect_command(input, 5, 7, Command.remove_link(), plain, 2, 7)?
+    let pair = with_runs("$old,$next")
+    expect_command(pair, 4, 4, Command.set_link(u),
+        with_runs(r#"{"text":"abcdabcd","marks":[{"kind":"link","attrs":{"href":"/u","x":1}}]}"#), 0, 4)?
+    expect_command(pair, 4, 5, Command.remove_link(), with_runs("$old,{\"text\":\"abcd\"}"), 4, 8)?
+    expect_command(pair, 3, 4, Command.remove_link(), with_runs("{\"text\":\"abcd\"},$next"), 0, 4)?
+}
+
+test "link commands span paragraphs skip objects and never change the label" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let input = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"ab"},{"kind":"n"},{"text":"c","marks":["italic"]}]},{"id":"a","kind":"card"},{"id":"q","kind":"paragraph","content":[{"text":"de"}]}"#)
+    let marked = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"a"},{"text":"b","marks":[{"kind":"link","attrs":{"href":"/u"}}]},{"kind":"n"},{"text":"c","marks":["italic",{"kind":"link","attrs":{"href":"/u"}}]}]},{"id":"a","kind":"card"},{"id":"q","kind":"paragraph","content":[{"text":"d","marks":[{"kind":"link","attrs":{"href":"/u"}}]},{"text":"e"}]}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    let selection = Selection { anchor: Position.text(q, 1), head: Position.text(p, 1) }
+    state.select(.Some(selection.clone()))?
+    let registry = Registry.new()
+    let text = state.document().to_plain_text()
+    let href = Href.from_str("/u")?
+    for command in [Command.set_link(href), Command.remove_link()] {
+        assert command.prepare(state, registry)?.len() == 2
+        history_key(mut state, command)?
+        assert state.selection() is .Some(s) && s == selection && state.pending_marks().is_none()
+        assert state.document().to_plain_text() == text
+        let expected = if command.id() == .SetLink { marked } else { input }
+        assert encode(state.document()) == expected
+        let labels: Vec<str> = []
+        for block in state.document().blocks() {
+            for item in block.content() {
+                if item.view() is .Text(run) { labels.push(run.text().to_owned()) }
+            }
+        }
+        if command.id() == .SetLink { assert std.text.join(labels, "|") == "a|b|c|d|e" }
+        else { assert std.text.join(labels, "|") == "ab|c|de" }
+    }
+}
+
+test "insert link replaces precisely the selection and inherits formatting but no prior link attributes" {
+    let href = Href.from_str("/u")?
+    let input = with_runs(r#"{"text":"ab","marks":["bold",{"kind":"link","attrs":{"href":"/old","x":true}}]}"#)
+    let a = r#"{"text":"a","marks":["bold",{"kind":"link","attrs":{"href":"/old","x":true}}]}"#
+    let b = r#"{"text":"b","marks":["bold",{"kind":"link","attrs":{"href":"/old","x":true}}]}"#
+    let label = r#"{"text":"Z","marks":["bold",{"kind":"link","attrs":{"href":"/u"}}]}"#
+    expect_command(input, 1, 1, Command.insert_link(href, "Z"), with_runs("$a,$label,$b"), 2, 2)?
+    expect_command(input, 1, 0, Command.insert_link(href, "Z"), with_runs("$label,$b"), 1, 1)?
+    expect_command(input, 0, 2, Command.insert_link(href, "Z\nZ"), with_runs("$label,{\"kind\":\"break\"},$label"), 5, 5)?
+    let empty = EditorState.new(checked_decode(input)?)
+    assert empty.select_all()
+    expect_unavailable(empty, Command.insert_link(href, ""), .NothingToChange)
+    let state = EditorState.new(paragraph("ab")?)
+    let p = BlockId.from_str("b1")?
+    state.select(.Some(span(p, 0, 0)))?
+    history_key(mut state, Command.toggle_mark(.Bold))?
+    history_key(mut state, Command.insert_link(href, "Z"))?
+    assert_depths(state, 1, 0)
+    assert state.pending_marks().is_none() && encode(state.document()) == with_runs("$label,{\"text\":\"ab\"}")
+    let atom = r#"{"id":"a","kind":"card"}"#
+    let atomic = EditorState.new(checked_decode(with_blocks(atom))?)
+    atomic.select(.Some(Selection.caret(Position.before(BlockId.from_str("a")?))))?
+    let para = r#"{"id":"b-0","kind":"paragraph","content":[{"text":"é","marks":[{"kind":"link","attrs":{"href":"/u"}}]}]}"#
+    assert_command_result(atomic, Command.insert_link(href, "é"), Registry.new(), with_blocks("$para,$atom"), span(BlockId.from_str("b-0")?, 2, 2))?
+}
+
+test "link label edits leave the destination intact and emphasis continues at both edges" {
+    let p = BlockId.from_str("b1")?
+    let input = with_runs(r#"{"text":"abcd","marks":["bold",{"kind":"link","attrs":{"href":"/u","x":1}}]}"#)
+    let plain = r#"{"text":"Z","marks":["bold"]}"#
+    let label = r#"{"text":"abcd","marks":["bold",{"kind":"link","attrs":{"href":"/u","x":1}}]}"#
+    expect_command(input, 0, 0, Command.insert_text("Z"), with_runs("$plain,$label"), 1, 1)?
+    expect_command(input, 4, 4, Command.insert_text("Z"), with_runs("$label,$plain"), 5, 5)?
+    expect_command(input, 2, 2, Command.insert_text("Z"), input.replace("abcd", "abZcd"), 3, 3)?
+    expect_command(input, 1, 3, Command.insert_text("Z"), input.replace("abcd", "aZd"), 2, 2)?
+    expect_command(input, 1, 3, Command.delete_selection(), input.replace("abcd", "ad"), 1, 1)?
+    let right = r#"{"text":"e","marks":[{"kind":"link","attrs":{"href":"/u","x":1}}]}"#
+    let same = with_runs("$label,$right")
+    expect_command(same, 4, 4, Command.insert_text("Z"), same.replace("abcd", "abcdZ"), 5, 5)?
+    for other in [right.replace("/u", "/v"), right.replace(":1", ":2")] {
+        expect_command(with_runs("$label,$other"), 4, 4, Command.insert_text("Z"), with_runs("$label,$plain,$other"), 5, 5)?
+    }
+    let state = EditorState.new(checked_decode(input)?)
+    state.select(.Some(span(p, 4, 4)))?
+    history_key(mut state, Command.delete_backward())?
+    assert state.pending_marks().is_some() && encode(state.document()) == input.replace("abcd", "abc")
+    history_key(mut state, Command.insert_text("Z"))?
+    assert encode(state.document()) == input.replace("abcd", "abcZ")
+    history_key(mut state, Command.remove_link())?
+    assert state.pending_marks().is_none() && encode(state.document()) == with_runs(r#"{"text":"abcZ","marks":["bold"]}"#)
+}
+
+test "unsafe stored link survives unrelated edits typing split and undo without an openable destination" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let fresh = BlockId.from_str("b-0")?
+    let original = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"ab","marks":[{"kind":"link","attrs":{"href":"javascript:x","x":1}}]}]},{"id":"q","kind":"paragraph"}"#)
+    let edited = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"ab","marks":[{"kind":"link","attrs":{"href":"javascript:x","x":1}}]}]},{"id":"q","kind":"paragraph","content":[{"text":"Z"}]}"#)
+    let typed = edited.replace("ab", "aZb")
+    let split = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"aZ","marks":[{"kind":"link","attrs":{"href":"javascript:x","x":1}}]}]},{"id":"b-0","kind":"paragraph","content":[{"text":"b","marks":[{"kind":"link","attrs":{"href":"javascript:x","x":1}}]}]},{"id":"q","kind":"paragraph","content":[{"text":"Z"}]}"#)
+    let state = EditorState.new(checked_decode(original)?)
+    assert encode(state.document()) == original
+    for (id, at, command, expected) in [(q, 0u64, Command.insert_text("Z"), edited.clone()),
+        (p.clone(), 1, Command.insert_text("Z"), typed.clone()), (p.clone(), 2, Command.split_block(), split)] {
+        state.select(.Some(span(id, at, at)))?
+        history_key(mut state, command)?
+        assert encode(state.document()) == expected
+        assert state.document().link_at(Position.text(p, 1))? is .Some(link) && link.destination.is_none()
+    }
+    assert state.document().link_at(Position.text(fresh, 0))? is .Some(link) && link.destination.is_none()
+    assert state.selected_link() is .Some(link) && link.destination.is_none()
+    for bytes in [typed, edited, original] {
+        assert state.undo(Registry.new())?.is_some()
+        assert_state_valid(state)
+        assert encode(state.document()) == bytes
+        assert state.document().link_at(Position.text(p, 1))? is .Some(link) && link.destination.is_none()
+    }
+}
+
+test "link refusals check composition selection eligibility and effect before hooks and steps" {
+    let p = BlockId.from_str("p")?
+    let a = BlockId.from_str("a")?
+    let input = with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"ab"},{"kind":"n"},{"text":"cd","marks":[{"kind":"link","attrs":{"href":"/old"}}]}]},{"id":"a","kind":"atom"}"#)
+    let href = Href.from_str("/u")?
+    let hook = ExtensionName.from_str("app.guard")?
+    for cmd in [Command.set_link(href), Command.remove_link(), Command.insert_link(href, "Z")] {
+        let state = EditorState.new(checked_decode(input)?)
+        let registry = Registry.new()
+        registry.register_hook(CommandHook { name: hook.clone(), command: cmd.id(), check: { _, _ => .Veto } })?
+        state.select(.Some(span(p, 0, 0)))?
+        state.begin_composition()?
+        state.select(.None)?
+        assert_unavailable(state, cmd, .Composing, registry)
+        assert state.cancel_composition()
+        assert_unavailable(state, cmd, .NoSelection, registry)
+        state.select(.Some(Selection.caret(Position.before(a))))?
+        if cmd.id() == .InsertLink {
+            assert_unavailable(state, Command.insert_link(href, ""), .NothingToChange, registry)
+            let rules = block_rules()?
+            assert_unavailable(state, cmd, .Refused(.Step(0, .MissingAttribute)), rules)
+            rules.register_hook(CommandHook { name: hook.clone(), command: .InsertLink, check: { _, _ => .Veto } })?
+            assert_unavailable(state, cmd, .Vetoed(hook.clone()), rules)
+        } else {
+            assert_unavailable(state, cmd, .NotText, registry)
+            for s in [span(p, 1, 1), span(p, 2, 5)] {
+                state.select(.Some(s.clone()))?
+                assert_unavailable(state, cmd, .NothingToChange, registry)
+            }
+            state.select(.Some(span(p, 0, 2)))?
+            if cmd.id() == .RemoveLink { assert_unavailable(state, cmd, .NothingToChange, registry) }
+        }
+        state.select(.Some(span(p, 6, 6)))?
+        assert_unavailable(state, cmd, .Vetoed(hook.clone()), registry)
+    }
+    let many = r#"{"text":"a"},{"text":"b","marks":["bold"]},{"text":"c"},{"text":"d","marks":["bold"]},{"text":"e"}"#
+    let large = EditorState.new(checked_decode(with_runs(many))?)
+    assert large.select_all()
+    let big = Command.set_link(Href.from_str("/u".repeat(2_097_152))?)
+    expect_unavailable(large, big, .Refused(.Step(0, .DocumentTooLarge)))
+    let veto = Registry.new()
+    veto.register_hook(CommandHook { name: hook.clone(), command: .SetLink, check: { _, _ => .Veto } })?
+    assert_unavailable(large, big, .Vetoed(hook.clone()), veto)
+}

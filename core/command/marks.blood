@@ -1,7 +1,7 @@
 namespace bloodyrichtext
 
 priv fn inclusive(mark: OpaqueMark, registry: Registry) -> bool {
-    if mark.name.as_str() == "link" { return false }
+    if mark.name == LINK_NAME { return false }
     if registry.mark(mark.name) is .Some(spec) { return spec.inclusive }
     true
 }
@@ -82,7 +82,7 @@ priv fn mark_at_caret(data: MarkCommand, state: EditorState, pos: Position, regi
             if !has_formatting(marks, registry) { fail .NothingToChange }
             clear_formatting(mut marks, registry)
         }
-        .SetMark(_, _) | .ClearMark(_) => fail .NothingToChange
+        .SetMark(_, _) | .ClearMark(_) | .SetLink(_) | .RemoveLink => fail .NothingToChange
     }
     marks
 }
@@ -95,14 +95,17 @@ priv fn build_mark(data: MarkCommand, state: EditorState, s: Selection, registry
     mut tx: Transaction, mut pending: PendingChange) -> Selection fails { CommandError } {
     let doc = state.document()
     let range = command_range(doc, s)?
-    if s.is_collapsed() {
+    if data is .SetLink(_) | .RemoveLink {
+        widen_links(doc, mut range)
+    } else if s.is_collapsed() {
         pending = .Set(.Some(mark_at_caret(data, state, range.start, registry)?))
         return s.clone()
     }
     let result = range_coverage(doc, range) { marks =>
         match data {
             .ToggleMark(mark) => marks.contains(mark)
-            .SetMark(_, _) => true
+            .SetMark(_, _) | .SetLink(_) => true
+            .RemoveLink => named_mark(marks, LINK_NAME).is_some()
             .ClearMark(name) => named_mark(marks, name.as_name()).is_some()
             .ClearFormatting => has_formatting(marks, registry)
         }
@@ -115,6 +118,7 @@ priv fn build_mark(data: MarkCommand, state: EditorState, s: Selection, registry
     if data is .SetMark(_, attrs) {
         for (key, value) in attrs { copy_bytes += key.as_name().as_str().len() + value.encoded_len }
     }
+    if data is .SetLink(href) { copy_bytes = href.as_str().len() }
     let room = MAX_DOCUMENT_BYTES
     for block in blocks_between(doc, range.start.block, range.end.block, true) {
         if !takes_marks(block) { continue }
@@ -127,6 +131,8 @@ priv fn build_mark(data: MarkCommand, state: EditorState, s: Selection, registry
             .SetMark(name, attrs) => Step.set_mark(id, start, end, name, attrs.clone())
             .ClearMark(name) => Step.clear_mark(id, start, end, name)
             .ClearFormatting => Step.clear_formatting(id, start, end)
+            .SetLink(href) => Step.set_link(id, start, end, href)
+            .RemoveLink => Step.remove_link(id, start, end)
         })
         if copy_bytes > room { break }
         room -= copy_bytes

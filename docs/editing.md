@@ -95,6 +95,8 @@ Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and 
 | `insert_break(block, offset)` | Insert `{"kind":"break"}` at a scalar boundary without consulting the registry. The break has no label, attributes or marks. | Delete its three bytes. |
 | `delete_text` | Remove a range, including whole covered nodes. | Reinsert its clipped runs with complete marks and its nodes. |
 | `add_mark`, `remove_mark` | Set or clear bold, italic, underline, strikethrough or code on text in the range. Skip nodes and keep all other marks. | Restore the original slice, including partially marked runs. |
+| `set_link(block, start, end, href)` | Set the checked destination on text in the exact range. Keep other link attributes. Skip nodes and join equal neighbours. | Restore the old slice, including any unsafe destination. |
+| `remove_link(block, start, end)` | Remove the whole link mark on text in the exact range. Skip nodes and join equal neighbours. | Restore the old slice. |
 | `clear_formatting(block, start, end)` | Remove all five plain core marks and clearable registered marks on text in the range. Keep nodes, `link`, unregistered marks and protected registered marks. Join equal neighbours. | Restore the original slice. |
 | `set_block_direction`, `set_block_language`, `set_block_extension` | Set a block override or extension. Pass `None` to clear it. | Restore the old value or absence. |
 | `set_language`, `set_extension` | Set or clear the document's own value. An explicit null is a value. | Restore the old value or absence. |
@@ -108,7 +110,7 @@ Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and 
 The first applicable `StepError` wins.
 
 1. Resolve the target or insertion anchor. An absent ID gives `UnknownBlock`. A nested target gives `UnrecognizedBlock`. Atomic top-level blocks permit insertion before them and removal as a whole. Only registered ones allow changes to direction, language and extension attributes. Content edits still give `UnrecognizedBlock`.
-2. A named block kind, inline kind or mark must be registered in its category (`Unregistered`). A supplied label must be nonempty (`EmptyLabel`). Attribute names must be unique (`DuplicateAttribute`). A step that creates a leaf, a node or a mark checks each attribute registered for it in name order for required presence (`MissingAttribute`) and shape (`InvalidValue`). For a leaf check the kind first, then rules for every block. A step that sets or clears an attribute checks only the rule for that name. Clearing a required attribute gives `MissingAttribute`, even if it is already absent, and a value of the wrong shape gives `InvalidValue`. Changing a language or direction checks no rule.
+2. An extension block kind, inline kind or mark must be registered in its category (`Unregistered`). A supplied label must be nonempty (`EmptyLabel`). Attribute names must be unique (`DuplicateAttribute`). A step that creates a leaf, a node or a mark checks each attribute registered for it in name order for required presence (`MissingAttribute`) and shape (`InvalidValue`). For a leaf check the kind first, then rules for every block. A step that sets or clears an attribute checks only the rule for that name. Clearing a required attribute gives `MissingAttribute`, even if it is already absent, and a value of the wrong shape gives `InvalidValue`. Changing a language or direction checks no rule.
 3. A range starting past its end gives `InvertedRange`. Check the sole offset or the start followed by the end. Beyond the block gives `OffsetOutOfRange`. An interior byte gives `NotScalarBoundary`. A node setter needs the offset to find its owner, so it checks the offset and node start (`NotANode`) before registration and attributes.
 4. Inserting a block with an ID already in use at any depth gives `DuplicateId`.
 5. Each step must fit the canonical byte limit. Exceeding it gives `DocumentTooLarge`, even if a later step would shrink the document.
@@ -316,6 +318,37 @@ The five plain marks are `Bold`, `Italic`, `Underline`, `Strikethrough` and `Cod
 
 A toggle removes a mark only when every eligible run carries it. Otherwise it adds the mark everywhere. Toggle, set, clear and clear formatting each produce one step per paragraph with selected text, in document order, in a single undo entry. Clearing formatting keeps `link`, unregistered marks and registered marks with `clearable: false`. Text outside the selection keeps every mark.
 
+### Links
+
+A [link](../core/command/link.blood) has a label in the document text and a destination in the mark's `href` attribute. Hosts pass a checked [`Href`](../core/model/link.blood) to commands. `Href.from_str` trims ASCII tab, LF, form feed, CR and space from both ends. `Href.as_str()` lends the remaining spelling, including case. There is no percent decoding, other normalization or separate length limit.
+
+Apply the following checks in order. `InvalidHref` carries only the reason.
+
+| Input after trimming | Result |
+| --- | --- |
+| Empty | `Empty` |
+| Any Unicode white space, C0 or C1 control, U+007F or backslash | `ForbiddenCharacter` |
+| A colon before any `/`, `?` or `#` | Check the scheme before the colon. Require an ASCII letter followed by zero or more ASCII letters, digits, `+`, `-` or `.`. Otherwise give `Malformed`. Compare without regard to ASCII case. |
+| Scheme `http` or `https` | Require `//` and at least one character before the next `/`, `?`, `#` or the end. An empty or missing authority gives `Malformed`. |
+| Scheme `mailto` or `tel` | Require at least one character after the colon, else `Malformed`. |
+| Any other scheme | `SchemeNotAllowed` |
+| No scheme | Accept `#`, `?`, `./`, `../` or one `/` at the start. A leading `//` gives `Malformed`. Any other start gives `MissingScheme`. |
+
+For example, `/wiki/File:X` is relative, `example.com` lacks a scheme and `javascript:alert(1)` has a disallowed scheme.
+
+A link's extent is the longest sequence of adjacent text runs in one block with the same entire `link` mark, including all extra attributes. Bold within a label keeps one extent. An inline node, even a hard break, ends it.
+
+- `Document.link_at(position)` checks the position as `check_position` does. Atomic places give `None`. Inside a text run use its link. At a boundary prefer the link ending there, then the one starting there.
+- `EditorState.selected_link()` gives `None` without a selection and uses `link_at` for a caret. A nonempty command range must fit inside one extent, edges included. Where two links touch, the first selected byte decides which one can contain the range.
+
+Both reads return a `LinkSpan` with block ID and half-open byte offsets when a link exists. Its `destination` is `Some(href)` only if `Href.from_str` accepts the stored string unchanged, including at its ends. Otherwise the span still identifies the label for editing, with `destination: None`. A host may open only the checked destination. Raw attributes from `Marks.opaque()` are document data. Loading, saving and editing the label preserve even an unsafe string.
+
+`Command.set_link` and `Command.remove_link` widen the command range to the outer edges of any links it overlaps. Selecting two letters of a link therefore targets the whole label. A caret targets the extent at the command position. At the boundary of two different links a caret targets the left link, while a range starting there leaves the left link alone. Each command applies one step per eligible block with selected text, preserving the label, skipping nodes and clearing pending marks. An unlinked caret or a range without text gives `NothingToChange`, as does removal without a link. An entirely atomic range gives `NotText`.
+
+`Command.insert_link` replaces the ordinary command range without widening to link edges. Each text piece takes the marks of `insert_text` with a fresh link carrying only the supplied `href`. Line terminators become unmarked breaks. An atomic site gets a paragraph. An empty label gives `NothingToChange`. Each link command makes one undo entry.
+
+With a bold linked `cat`, typing `s` after the `t` continues bold outside the link. Typing before the `c` also stays outside it. Inserting or replacing text inside `cat` keeps the destination. Deleting the `t` and typing it again keeps the link through pending marks. Clearing formatting removes bold and leaves the link.
+
 ### What typed text takes
 
 A command replacing a nonempty range copies the complete mark set of the first text run touched, in document order, even when the selection starts in an atomic block. Replacing a bold word therefore keeps it bold. Replacing a word bold only in its second half takes the plain first half's marks. A range containing no text uses the caret rule at its start.
@@ -330,7 +363,7 @@ At a caret use the pending set if present. Otherwise use the first matching row.
 | A run starts here | Its inclusive marks only. |
 | Anywhere else | None. |
 
-Bold, italic, underline, strikethrough and unregistered marks continue at an edge. The exceptions are `code`, the reserved name `link` and registered marks with `inclusive: false`. Keep one of these only when the run starting at the caret also carries the equal mark, including its attributes. Typing after bold code continues bold and leaves code. Typing before code at the start of a block stays outside it. Typing between bold linked text and plain text with the same link continues both bold and the link. Two different destinations end the link.
+Bold, italic, underline, strikethrough and unregistered marks continue at an edge. The exceptions are `code`, `link` and registered marks with `inclusive: false`. Keep one of these only when the run starting at the caret also carries the equal mark, including its attributes. Typing after bold code continues bold and leaves code. Typing before code at the start of a block stays outside it. Typing between bold linked text and plain text with the same link continues both bold and the link. Two different destinations end the link.
 
 Every nonempty piece of one insertion, including a composition commit, takes the same marks across converted line terminators. Breaks and inserted nodes carry none. Commands supply explicit marks in one text step when ordinary inheritance differs, when replacing a range and after a converted break. The public `Step.insert_text` keeps its original left-first inheritance.
 
@@ -357,6 +390,9 @@ An insertion at an atomic site first makes a paragraph with the next free ID. At
 | `delete_selection()` | Delete the range. Refuse if no steps result. Create a paragraph if no block survives. | Caret at the site or at 0 in the new paragraph. |
 | `delete_backward()`, `delete_forward()` | Delete a range as above. At a caret use the table below. | As above or as in the table. |
 | `toggle_mark(mark)` | Remove an active mark, otherwise add it throughout. At a caret flip the pending mark. | Widened range in the original direction or unchanged caret. |
+| `set_link(href)` | Set the destination over the [widened link range](#links), keeping other link attributes. | Widened range in the original direction. |
+| `remove_link()` | Remove links over the same range. | Widened range in the original direction. |
+| `insert_link(href, label)` | Replace the command range with a linked label. | Caret after the label. |
 | `clear_formatting()` | Clear plain core and clearable registered marks on selected text. At a caret clear them for typing. | Widened range in the original direction or unchanged caret. |
 | `set_mark(name, attributes)` | Set or replace a registered mark. Refuse a caret or a range with only nodes. | Widened range in the original direction. |
 | `clear_mark(name)` | Remove a registered mark. Refuse a caret or inactive coverage. | Widened range in the original direction. |

@@ -3,7 +3,7 @@ namespace bloodyrichtext
 priv fn build_edit(data: EditCommand, state: EditorState, range: SelectionRange, registry: Registry,
     mut tx: Transaction, mut pending: PendingChange) -> Selection fails { CommandError } {
     let doc = state.document()
-    if data is .InsertText(text) && text.is_empty() { fail .NothingToChange }
+    if data is .InsertText(text) | .InsertLink(_, text) && text.is_empty() { fail .NothingToChange }
     let site = delete_range(doc, range, mut tx)?
     if data is .DeleteBackward | .DeleteForward | .DeleteSelection {
         if range.start == range.end {
@@ -17,10 +17,14 @@ priv fn build_edit(data: EditCommand, state: EditorState, range: SelectionRange,
     }
     let marks = Marks {}
     let explicit = range.start != range.end
-    if data is .InsertText(_) | .SplitBlock | .InsertBreak {
+    if data is .InsertText(_) | .InsertLink(_, _) | .SplitBlock | .InsertBreak {
         marks = if explicit { replaced_marks(doc, range) ?? typing_marks(state, range.start, registry) }
             else { typing_marks(state, range.start, registry) }
-        if data is .InsertText(_) {
+        if data is .InsertLink(href, _) {
+            remove_named(mut marks, LINK_NAME)
+            add_named(mut marks, link_mark(href))
+            explicit = true
+        } else if data is .InsertText(_) {
             if !explicit {
                 pending = .Keep
                 explicit = !inherits(doc, range.start, marks)
@@ -56,7 +60,7 @@ priv fn inherits(doc: Document, pos: Position, marks: Marks) -> bool {
 
 priv fn insert_at(data: EditCommand, id: BlockId, at: u64, marks: Marks, explicit: bool, mut tx: Transaction) -> Selection {
     let end = match data {
-        .InsertText(text) => insert_lines(id, at, text, marks, explicit, mut tx)
+        .InsertText(text) | .InsertLink(_, text) => insert_lines(id, at, text, marks, explicit, mut tx)
         .InsertNode(kind, label, attributes) => {
             tx.push(Step.insert_node(id, at, kind, label, attributes.clone()))
             at + INLINE_OBJECT.len()

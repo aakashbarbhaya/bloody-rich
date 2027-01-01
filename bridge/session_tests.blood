@@ -2,7 +2,7 @@ namespace bloodyrichtext_bridge
 
 test "session decoder checks the command, parameter, UTF-8 and argument in order" {
     let cases: Vec<(u32, bloodyrichtext.Command.Id)> = [
-        (2, .DeleteSelection), (3, .DeleteBackward), (4, .DeleteForward), (8, .ClearFormatting), (10, .SplitBlock), (11, .InsertBreak)
+        (2, .DeleteSelection), (3, .DeleteBackward), (4, .DeleteForward), (7, .RemoveLink), (8, .ClearFormatting), (10, .SplitBlock), (11, .InsertBreak)
     ]
     for (code, expected) in cases {
         assert decode_command(code, 0, "") is .Ok(c) && c.id() == expected
@@ -18,6 +18,14 @@ test "session decoder checks the command, parameter, UTF-8 and argument in order
     assert decode_command(5, 1, b"\xff").err() == .Some(3)
     assert decode_command(5, 2, "x").err() == .Some(13)
 
+    assert decode_command(6, 1, b"\xff").err() == .Some(13)
+    assert decode_command(6, 0, b"\xff").err() == .Some(3)
+    let available: u32 = 91
+    for dest in ["", "javascript:a", "example.com", "//host", "/a b"] {
+        assert state_run(0, 6, 0, dest) == 16
+        assert state_available(0, 6, 0, dest, mut available) == 16 && available == 91
+    }
+    assert state_run(0, 6, 0, "/") == 2
     let state = bloodyrichtext.EditorState.new(bloodyrichtext.decode(SAMPLE)?)
     let registry = bloodyrichtext.Registry.new()
     let id = bloodyrichtext.BlockId.from_str("b")?
@@ -28,6 +36,10 @@ test "session decoder checks the command, parameter, UTF-8 and argument in order
     state.select(.Some(bloodyrichtext.Selection {
         anchor: bloodyrichtext.Position.text(id, 0), head: bloodyrichtext.Position.text(id, 3)
     }))?
+    let .Ok(link) = decode_command(6, 0, " /hé ") else { fail NotFound {} }
+    assert link.id() == .SetLink
+    let _ = state.run(link, registry)?
+    assert state.selected_link() is .Some(span) && span.destination is .Some(dest) && dest.as_str() == "/hé"
     let .Ok(bold) = decode_command(5, 1, "") else { fail NotFound {} }
     let .Ok(italic) = decode_command(5, 2, "") else { fail NotFound {} }
     let _ = state.run(bold, registry)?

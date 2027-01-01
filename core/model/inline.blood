@@ -103,7 +103,7 @@ pub fn Marks.contains(marks: Marks, mark: Mark) -> bool {
     has_mark(marks.core, mark)
 }
 
-/// Unrecognized marks in ascending name order.
+/// Links and other listed marks in ascending name order.
 pub fn Marks.opaque(marks: Marks) -> [OpaqueMark] { marks.opaque.view_of() }
 
 priv fn set_mark(mut core: CoreMarks, mark: Mark, present: bool) {

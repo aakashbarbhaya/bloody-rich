@@ -101,10 +101,12 @@ priv fn without_text(param: u32, text: [u8], move command: bloodyrichtext.Comman
 
 priv fn decode_command(code: u32, param: u32, text: [u8]) -> Result<bloodyrichtext.Command, i32> {
     match code {
-        COMMAND_INSERT_TEXT => {
+        COMMAND_INSERT_TEXT | COMMAND_SET_LINK => {
             if param != 0 { return .Err(INVALID_ARGUMENT) }
             let value = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return .Err(INVALID_UTF8) }
-            .Ok(bloodyrichtext.Command.insert_text(value))
+            if code == COMMAND_INSERT_TEXT { return .Ok(bloodyrichtext.Command.insert_text(value)) }
+            let href = bloodyrichtext.Href.from_str(value) catch { _ => return .Err(INVALID_LINK) }
+            .Ok(bloodyrichtext.Command.set_link(href))
         }
         COMMAND_DELETE_SELECTION => without_text(param, text, bloodyrichtext.Command.delete_selection())
         COMMAND_DELETE_BACKWARD => without_text(param, text, bloodyrichtext.Command.delete_backward())
@@ -113,6 +115,7 @@ priv fn decode_command(code: u32, param: u32, text: [u8]) -> Result<bloodyrichte
             let .Some(mark) = core_mark(param) else { return .Err(INVALID_MARK) }
             without_text(0, text, bloodyrichtext.Command.toggle_mark(mark))
         }
+        COMMAND_REMOVE_LINK => without_text(param, text, bloodyrichtext.Command.remove_link())
         COMMAND_CLEAR_FORMATTING => without_text(param, text, bloodyrichtext.Command.clear_formatting())
         COMMAND_SPLIT_BLOCK => without_text(param, text, bloodyrichtext.Command.split_block())
         COMMAND_INSERT_BREAK => without_text(param, text, bloodyrichtext.Command.insert_break())

@@ -1,0 +1,52 @@
+namespace bloodyrichtext
+
+priv fn href_cases() -> Vec<(str, Result<str, InvalidHref>)> {
+    [
+        ("http://h", .Ok("http://h")), ("HTTP://H", .Ok("HTTP://H")), ("hTtP://h", .Ok("hTtP://h")),
+        ("https://h", .Ok("https://h")), ("HTTPS://H", .Ok("HTTPS://H")), ("hTtPs://h", .Ok("hTtPs://h")),
+        ("mailto:a@b", .Ok("mailto:a@b")), ("MAILTO:a", .Ok("MAILTO:a")), ("MailTo:A", .Ok("MailTo:A")),
+        ("tel:1", .Ok("tel:1")), ("TEL:2", .Ok("TEL:2")), ("TeL:+3", .Ok("TeL:+3")),
+        ("https://例.org/café/🏠", .Ok("https://例.org/café/🏠")), ("http://h?x#y", .Ok("http://h?x#y")),
+        ("javascript:", .Err(.SchemeNotAllowed)), ("ftp:", .Err(.SchemeNotAllowed)), ("file:", .Err(.SchemeNotAllowed)),
+        ("javascript:alert(1)", .Err(.SchemeNotAllowed)), ("JaVaScRiPt:a", .Err(.SchemeNotAllowed)),
+        (" data:x ", .Err(.SchemeNotAllowed)), ("data:", .Err(.SchemeNotAllowed)), ("vbscript:", .Err(.SchemeNotAllowed)),
+        ("file:///a", .Err(.SchemeNotAllowed)), ("blob:", .Err(.SchemeNotAllowed)), ("ftp://h", .Err(.SchemeNotAllowed)),
+        ("a1+-.b:c", .Err(.SchemeNotAllowed)), ("", .Err(.Empty)), (" \t\r\n\u{c}", .Err(.Empty)),
+        (" / ", .Ok("/")), ("\t/x\t", .Ok("/x")), ("\r#x\r", .Ok("#x")), ("\n?x\n", .Ok("?x")),
+        ("\u{c}./x\u{c}", .Ok("./x")), (" \tHTTPS://H/%20\n ", .Ok("HTTPS://H/%20")),
+        ("java\tscript:alert(1)", .Err(.ForbiddenCharacter)), ("jav\nascript:", .Err(.ForbiddenCharacter)),
+        ("javascript:x y", .Err(.ForbiddenCharacter)), ("http://a\rb", .Err(.ForbiddenCharacter)),
+        ("/a\u{0}b", .Err(.ForbiddenCharacter)), ("/a\u{1f}b", .Err(.ForbiddenCharacter)),
+        ("/a\u{a0}b", .Err(.ForbiddenCharacter)), ("/\u{2028}b", .Err(.ForbiddenCharacter)),
+        ("/\u{85}b", .Err(.ForbiddenCharacter)), ("/a\u{7f}b", .Err(.ForbiddenCharacter)),
+        ("/\u{80}", .Err(.ForbiddenCharacter)), ("/\u{9f}", .Err(.ForbiddenCharacter)),
+        ("\u{b}/", .Err(.ForbiddenCharacter)), ("/\u{a0}", .Err(.ForbiddenCharacter)),
+        ("https:\\\\host", .Err(.ForbiddenCharacter)), ("/\\host", .Err(.ForbiddenCharacter)),
+        ("\\host", .Err(.ForbiddenCharacter)), ("#a\\", .Err(.ForbiddenCharacter)),
+        ("//host", .Err(.Malformed)), ("//", .Err(.Malformed)), ("/path", .Ok("/path")), ("/", .Ok("/")),
+        ("#frag", .Ok("#frag")), ("?q", .Ok("?q")), ("./a:b", .Ok("./a:b")), ("../x", .Ok("../x")),
+        ("/wiki/File:X", .Ok("/wiki/File:X")), ("?q=a:b", .Ok("?q=a:b")), ("#a:b", .Ok("#a:b")),
+        (":x", .Err(.Malformed)), ("1a:b", .Err(.Malformed)), ("a b:c", .Err(.ForbiddenCharacter)),
+        ("ht!tp://x", .Err(.Malformed)), ("hétp://x", .Err(.Malformed)), ("http:", .Err(.Malformed)),
+        ("http:/x", .Err(.Malformed)), ("http://", .Err(.Malformed)), ("http:///x", .Err(.Malformed)),
+        ("https://?q", .Err(.Malformed)), ("HTTP://#f", .Err(.Malformed)), ("http:x", .Err(.Malformed)),
+        ("mailto:", .Err(.Malformed)), ("tel:", .Err(.Malformed)), ("example.com", .Err(.MissingScheme)),
+        ("page.html", .Err(.MissingScheme)), ("www.example.com/x", .Err(.MissingScheme)),
+        ("a/b:c", .Err(.MissingScheme)), ("x?a:b", .Err(.MissingScheme)), ("a#b:c", .Err(.MissingScheme)),
+        ("../", .Ok("../")), ("..", .Err(.MissingScheme)), ("...", .Err(.MissingScheme))
+    ]
+}
+
+test "checked href accepts only explicit references and preserves their spelling" {
+    for (text, expected) in href_cases() {
+        let result = try Href.from_str(text)
+        match expected {
+            .Ok(value) => {
+                let .Ok(href) = result else { fail NotFound {} }
+                assert href.as_str() == value
+                assert value.trim_view() == value && Href.from_str(value)? == href
+            }
+            .Err(reason) => assert result.err() == .Some(reason)
+        }
+    }
+}

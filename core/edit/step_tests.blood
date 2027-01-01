@@ -68,9 +68,9 @@ test "step slices restore opaque marks nodes and joined neighbours" {
     let simple = with_runs(r#"{"text":"abcdef"}"#)
     let mixed = with_runs(r#"{"text":"ab"},{"text":"cd","marks":["bold"]},{"text":"ef"}"#)
     let marked = with_runs(r#"{"text":"abcdef","marks":["bold"]}"#)
-    let nested = with_runs(r#"{"text":"ab","marks":[{"kind":"link","attrs":{"url":"u"}}]},{"kind":"app.x","label":"Z","attrs":{"x":3},"marks":["bold","pin"]},{"text":"cd","marks":["italic","u"]}"#)
+    let nested = with_runs(r#"{"text":"ab","marks":[{"kind":"note","attrs":{"url":"u"}}]},{"kind":"app.x","label":"Z","attrs":{"x":3},"marks":["bold","pin"]},{"text":"cd","marks":["italic","u"]}"#)
     assert_step_bytes(nested, Step.delete_text(id, 1, 6),
-        with_runs(r#"{"text":"a","marks":[{"kind":"link","attrs":{"url":"u"}}]},{"text":"d","marks":["italic","u"]}"#))?
+        with_runs(r#"{"text":"a","marks":[{"kind":"note","attrs":{"url":"u"}}]},{"text":"d","marks":["italic","u"]}"#))?
     assert_step_bytes(mixed, Step.delete_text(id, 2, 4), with_runs(r#"{"text":"abef"}"#))?
     assert_step_bytes(mixed, Step.insert_text(id, 4, "é"),
         with_runs(r#"{"text":"ab"},{"text":"cdé","marks":["bold"]},{"text":"ef"}"#))?

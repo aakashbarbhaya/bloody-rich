@@ -2,7 +2,7 @@ namespace bloodyrichtext
 
 // Reference paragraph: one flag per mark for every byte, and no notion of runs.
 @derive(Copy, Eq, Show)
-priv enum Extra { Plain, Link(i64), Node }
+priv enum Extra { Plain, Note(i64), Node }
 
 priv struct ModelBlock {
     extra: Vec<Extra> = []
@@ -83,11 +83,11 @@ priv fn assert_matches_model(doc: Document, model: Vec<ModelBlock>) needs { std.
                     let others = run.marks().opaque()
                     let extra: Extra = .Plain
                     if !others.is_empty() {
-                        assert others.len() == 2 && others[0].name().as_str() == "link" && others[1].name().as_str() == "sub"
+                        assert others.len() == 2 && others[0].name().as_str() == "note" && others[1].name().as_str() == "sub"
                         assert others[1].attributes().is_empty()
                         let attrs = others[0].attributes()
                         assert attrs.len() == 1 && attrs[0].0.as_str() == "ref"
-                        if attrs[0].1.view() is .Integer(n) { extra = .Link(n) }
+                        if attrs[0].1.view() is .Integer(n) { extra = .Note(n) }
                         else { assert false }
                     }
                     for _ in 0..run.text().len() {
@@ -218,11 +218,11 @@ test "edit sequences match IDs, text, marks and canonical JSON after each step" 
                 parts.push(r#"{"kind":"app.user","label":"@Zoë","attrs":{"id":3},"marks":["bold","pin"]}"#)
                 item.text.push("\u{fffc}")
             } else {
-                parts.push("{\"text\":\"éa\",\"marks\":[{\"kind\":\"link\",\"attrs\":{\"ref\":$j}},\"sub\"]}")
+                parts.push("{\"text\":\"éa\",\"marks\":[{\"kind\":\"note\",\"attrs\":{\"ref\":$j}},\"sub\"]}")
                 item.text.push("éa")
             }
             for _ in 0..3 {
-                item.extra.push(if node { .Node } else { .Link(j.to_i64()) })
+                item.extra.push(if node { .Node } else { .Note(j.to_i64()) })
                 item.bold.push(node)
                 item.italic.push(false)
             }

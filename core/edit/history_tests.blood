@@ -24,7 +24,12 @@ test "history restores literal bytes and both selections for every command after
     let a = with_runs(r#"{"text":"a"}"#)
     let b = with_runs(r#"{"text":"b"}"#)
     let marked = with_runs(r#"{"text":"ab","marks":["x.m"]}"#)
+    let href = Href.from_str("/p")?
+    let label = with_runs(r#"{"text":"ab","marks":[{"kind":"link","attrs":{"href":"/p"}}]}"#)
     let cases: Vec<(Command, str, Selection, str, Selection)> = [
+        (Command.set_link(href), ab.clone(), span(p, 2, 0), label.clone(), span(p, 2, 0)),
+        (Command.insert_link(href, "ab"), ab.clone(), span(p, 0, 2), label.clone(), span(p, 2, 2)),
+        (Command.remove_link(), label, span(p, 1, 1), ab.clone(), span(p, 0, 2)),
         (Command.insert_text("c"), ab.clone(), span(p, 2, 1), with_runs(r#"{"text":"ac"}"#), span(p, 2, 2)),
         (Command.delete_selection(), ab.clone(), span(p, 1, 0), b.clone(), span(p, 0, 0)),
         (Command.delete_backward(), ab.clone(), span(p, 1, 1), b, span(p, 0, 0)),

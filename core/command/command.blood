@@ -4,7 +4,7 @@ namespace bloodyrichtext
 @derive(Copy, Eq, Show)
 pub enum Command.Id {
     InsertText, DeleteSelection, DeleteBackward, DeleteForward, ToggleMark, SetMark, ClearMark, ClearFormatting,
-    InsertNode, InsertBlock, SplitBlock, InsertBreak
+    InsertNode, InsertBlock, SplitBlock, InsertBreak, SetLink, InsertLink, RemoveLink
 }
 
 /// An editing request with typed arguments, evaluated against an editor state.
@@ -20,6 +20,7 @@ priv enum CommandData {
 @derive(Eq)
 priv enum EditCommand {
     InsertText(str)
+    InsertLink(Href, str)
     DeleteSelection
     DeleteBackward
     DeleteForward
@@ -34,6 +35,8 @@ priv enum MarkCommand {
     SetMark(ExtensionName, Vec<(ExtensionName, Value)>)
     ClearMark(ExtensionName)
     ClearFormatting
+    SetLink(Href)
+    RemoveLink
 }
 
 /// The first reason a command cannot run. Refused includes the transaction error.
@@ -66,6 +69,15 @@ pub fn Command.toggle_mark(mark: Mark) -> Command { Command { data: .Mark(.Toggl
 /// Clear formatting on selected text or for the next insertion at a caret.
 pub fn Command.clear_formatting() -> Command { Command { data: .Mark(.ClearFormatting) } }
 
+/// Set the destination over selected text and the entire links it touches.
+pub fn Command.set_link(href: Href) -> Command { Command { data: .Mark(.SetLink(href.clone())) } }
+
+/// Replace the selection with a linked label.
+pub fn Command.insert_link(href: Href, label: str) -> Command { edit_command(.InsertLink(href.clone(), label.clone())) }
+
+/// Remove links over the selection or at the caret.
+pub fn Command.remove_link() -> Command { Command { data: .Mark(.RemoveLink) } }
+
 /// Set a registered mark on selected text, replacing its attributes.
 pub fn Command.set_mark(name: ExtensionName, move attributes: Vec<(ExtensionName, Value)>) -> Command {
     Command { data: .Mark(.SetMark(name.clone(), move attributes)) }
@@ -94,9 +106,12 @@ pub fn Command.id(command: Command) -> Command.Id {
             .SetMark(_, _) => .SetMark
             .ClearMark(_) => .ClearMark
             .ClearFormatting => .ClearFormatting
+            .SetLink(_) => .SetLink
+            .RemoveLink => .RemoveLink
         }
         .Edit(data) => match data {
             .InsertText(_) => .InsertText
+            .InsertLink(_, _) => .InsertLink
             .InsertNode(_, _, _) => .InsertNode
             .SplitBlock => .SplitBlock
             .InsertBreak => .InsertBreak

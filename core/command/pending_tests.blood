@@ -156,7 +156,7 @@ test "deletion carries the first text marks into retyping but a node join or blo
 
 test "Enter and break retain only inclusive formatting unless a pending set overrides it" {
     let p = BlockId.from_str("b1")?
-    let input = with_runs(r#"{"text":"ab","marks":["bold","code","link","sub","x.edge"]}"#)
+    let input = with_runs(r#"{"text":"ab","marks":["bold","code",{"kind":"link","attrs":{"href":"/u"}},"sub","x.edge"]}"#)
     let registry = Registry.new()
     registry.register_mark(MarkSpec { name: ExtensionName.from_str("x.edge")?, inclusive: false })?
     for command in [Command.split_block(), Command.insert_break()] {
@@ -180,7 +180,7 @@ test "Enter and break retain only inclusive formatting unless a pending set over
 }
 
 test "caret clear keeps link unregistered and protected marks even when the result is empty of formatting" {
-    let input = with_runs(r#"{"text":"ab","marks":["bold","code","link","sub","x.keep","x.m"]}"#)
+    let input = with_runs(r#"{"text":"ab","marks":["bold","code",{"kind":"link","attrs":{"href":"/u"}},"sub","x.keep","x.m"]}"#)
     let registry = editing_registry()?
     registry.register_mark(MarkSpec { name: ExtensionName.from_str("x.keep")?, clearable: false })?
     let state = EditorState.new(checked_decode(input)?)
@@ -192,5 +192,5 @@ test "caret clear keeps link unregistered and protected marks even when the resu
     assert_unavailable(state, Command.clear_formatting(), .NothingToChange, registry)
     let _ = state.run(Command.insert_text("Z"), registry)?
     assert_state_valid(state)
-    assert encode(state.document()) == with_runs(r#"{"text":"a","marks":["bold","code","link","sub","x.keep","x.m"]},{"text":"Z","marks":["link","sub","x.keep"]},{"text":"b","marks":["bold","code","link","sub","x.keep","x.m"]}"#)
+    assert encode(state.document()) == with_runs(r#"{"text":"a","marks":["bold","code",{"kind":"link","attrs":{"href":"/u"}},"sub","x.keep","x.m"]},{"text":"Z","marks":[{"kind":"link","attrs":{"href":"/u"}},"sub","x.keep"]},{"text":"b","marks":["bold","code",{"kind":"link","attrs":{"href":"/u"}},"sub","x.keep","x.m"]}"#)
 }

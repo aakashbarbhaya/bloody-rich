@@ -28,6 +28,7 @@ priv enum SplitOff { Fresh(BlockId), Restore(Block) }
 priv enum BlockEdit {
     Insert(u64, str, Option<Marks>)
     ClearFormatting(u64, u64)
+    LinkRange(u64, u64, Option<Href>)
     Break(u64)
     Range(u64, u64, Change)
     Direction(Option<Direction>)
@@ -66,6 +67,16 @@ pub fn Step.insert_text(block: BlockId, offset: u64, text: str) -> Step {
 
 priv fn text_step(block: BlockId, offset: u64, text: str, move marks: Option<Marks>) -> Step {
     Step { data: .Edit(block.clone(), .Insert(offset, text.clone(), move marks)) }
+}
+
+/// Set just the destination on text in the range. Preserve other link attributes.
+pub fn Step.set_link(block: BlockId, start: u64, end: u64, href: Href) -> Step {
+    Step { data: .Edit(block.clone(), .LinkRange(start, end, .Some(href.clone()))) }
+}
+
+/// Remove the entire link mark on text in the range.
+pub fn Step.remove_link(block: BlockId, start: u64, end: u64) -> Step {
+    Step { data: .Edit(block.clone(), .LinkRange(start, end, .None)) }
 }
 
 /// Remove plain core and clearable registered marks from text only.
@@ -239,6 +250,11 @@ priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
         }
         .ClearFormatting(start, end) => {
             let old = change_marks(mut block, mut total, start, end, .None, .None, registry, limit)?
+            .RestoreMarks(start, end, move old)
+        }
+        .LinkRange(start, end, href) => {
+            let mark: Option<OpaqueMark> = if href is .Some(dest) { .Some(link_mark(dest)) } else { .None }
+            let old = change_marks(mut block, mut total, start, end, .Some(LINK_NAME), mark, registry, limit)?
             .RestoreMarks(start, end, move old)
         }
         .MarkRange(start, end, name, attributes) => {

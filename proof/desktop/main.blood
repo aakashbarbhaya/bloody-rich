@@ -131,16 +131,28 @@ priv fn argument(line: str, start: u64) -> str {
     std.text.join(parts, "\\")
 }
 
-priv fn script_command(name: str, param: u64, text: str) -> bloodyrichtext.Command fails { BadScript } {
-    match name {
-        "insert_text" if param == 0 => bloodyrichtext.Command.insert_text(text)
-        "toggle_mark" if text.is_empty() && param == 1 => bloodyrichtext.Command.toggle_mark(.Bold)
-        "toggle_mark" if text.is_empty() && param == 2 => bloodyrichtext.Command.toggle_mark(.Italic)
-        "toggle_mark" if text.is_empty() && param == 3 => bloodyrichtext.Command.toggle_mark(.Underline)
-        "toggle_mark" if text.is_empty() && param == 4 => bloodyrichtext.Command.toggle_mark(.Strikethrough)
-        "toggle_mark" if text.is_empty() && param == 5 => bloodyrichtext.Command.toggle_mark(.Code)
-        "clear_formatting" if text.is_empty() && param == 0 => bloodyrichtext.Command.clear_formatting()
-        _ if param != 0 || !text.is_empty() => fail BadScript {}
+// A known command with a rejected argument counts as a refusal. An unknown
+// command name is a broken script, even on a refused line.
+priv fn script_command(name: str, param: u64, text: str) -> Option<bloodyrichtext.Command> fails { BadScript } {
+    let request = match name {
+        "insert_text" => bloodyrichtext.Command.insert_text(text)
+        "set_link" => {
+            let .Ok(href) = try bloodyrichtext.Href.from_str(text) else { return .None }
+            bloodyrichtext.Command.set_link(href)
+        }
+        "remove_link" => bloodyrichtext.Command.remove_link()
+        "toggle_mark" => {
+            let mark: bloodyrichtext.Mark = match param {
+                1 => .Bold
+                2 => .Italic
+                3 => .Underline
+                4 => .Strikethrough
+                5 => .Code
+                _ => return .None
+            }
+            bloodyrichtext.Command.toggle_mark(mark)
+        }
+        "clear_formatting" => bloodyrichtext.Command.clear_formatting()
         "delete_selection" => bloodyrichtext.Command.delete_selection()
         "delete_backward" => bloodyrichtext.Command.delete_backward()
         "delete_forward" => bloodyrichtext.Command.delete_forward()
@@ -148,6 +160,9 @@ priv fn script_command(name: str, param: u64, text: str) -> bloodyrichtext.Comma
         "insert_break" => bloodyrichtext.Command.insert_break()
         _ => fail BadScript {}
     }
+    if param != 0 && name != "toggle_mark" { return .None }
+    if !text.is_empty() && name != "insert_text" && name != "set_link" { return .None }
+    .Some(move request)
 }
 
 priv fn selection_copy(state: bloodyrichtext.EditorState) -> Option<bloodyrichtext.Selection> {
@@ -173,13 +188,16 @@ priv fn script_step(mut state: bloodyrichtext.EditorState, registry: bloodyricht
         "move" => { let _ = state.move_selection(script_motion(f)?) }
         "run" | "refused" if f.len() >= 3 => {
             let start = op.len() + f[1].len() + f[2].len() + 3
-            let request = script_command(f[1], decimal(f[2])?, argument(line, start))?
+            let param = decimal(f[2])?
+            if param > std.u32.MAX.to_u64() { fail BadScript {} }
+            let request = script_command(f[1], param, argument(line, start))?
             if op == "run" {
-                let _ = state.run(request, registry)?
+                let .Some(command) = request else { fail BadScript {} }
+                let _ = state.run(command, registry)?
             } else {
                 let before = bloodyrichtext.encode(state.document())
                 let selection = selection_copy(state)
-                if (try state.run(request, registry)).is_ok() { fail BadScript {} }
+                if request is .Some(command) && (try state.run(command, registry)).is_ok() { fail BadScript {} }
                 if bloodyrichtext.encode(state.document()) != before || selection_copy(state) != selection { fail BadScript {} }
             }
         }

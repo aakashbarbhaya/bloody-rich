@@ -102,8 +102,76 @@ priv fn selected_cells(blocks: [CellBlock], start: (u64, u64), end: (u64, u64)) 
     selected
 }
 
+priv const DRAW_HREFS: [str; 4] = ["/go", "https://host/é", "mailto:a@b", "tel:123"]
+
+// draw_tree already puts a non-openable destination and app.data on p.
+// Sometimes give q two touching links, one split by emphasis.
+priv fn draw_link_tree(mut t: std.Tape) -> str {
+    let input = draw_tree(mut t)
+    if !t.bool() { return input }
+    input.replace(r#"{"id":"q","kind":"paragraph"}"#,
+        r#"{"id":"q","kind":"paragraph","content":[{"text":"a","marks":["bold",{"kind":"link","attrs":{"href":"/go"}}]},{"text":"bc","marks":[{"kind":"link","attrs":{"href":"/go"}}]},{"text":"de","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]}]}"#)
+}
+
+priv fn cell_link(cell: ScalarCell) -> Option<OpaqueMark> {
+    if cell.node.is_none() {
+        for m in cell.marks.opaque { if m.name.as_str() == "link" { return .Some(m.clone()) } }
+    }
+    .None
+}
+
+// Walk cells outward from the inside edge. At a caret choose the left
+// cell if linked, otherwise the right. Atomic blocks have no text cells.
+priv fn model_link_edge(block: CellBlock, byte: u64, start: bool, caret: bool) -> u64 {
+    if block.kind != "paragraph" { return byte }
+    let cells = block.cells
+    let i = cell_index(cells, byte)
+    let left: Option<OpaqueMark> = if i > 0 { cell_link(cells[i - 1]) } else { .None }
+    let right: Option<OpaqueMark> = if i < cells.len() { cell_link(cells[i]) } else { .None }
+    let chosen = if caret { if left.is_some() { left } else { right } } else if start { right } else { left }
+    if chosen.is_none() { return byte }
+    let at = byte
+    if start {
+        while i > 0 && cell_link(cells[i - 1]) == chosen {
+            i -= 1
+            at -= cells[i].text.len()
+        }
+    } else {
+        while i < cells.len() && cell_link(cells[i]) == chosen {
+            at += cells[i].text.len()
+            i += 1
+        }
+    }
+    at
+}
+
+priv fn model_link(mut marks: Marks, kind: Command.Id, link: OpaqueMark) {
+    let next = link.clone()
+    for m in marks.opaque {
+        if m.name.as_str() != "link" { continue }
+        if kind == .SetLink {
+            next = m.clone()
+            for pair in mut next.attrs.opaque {
+                if pair.0.as_str() == "href" {
+                    next.encoded_len -= pair.1.encoded_len
+                    pair.1 = link.attrs.opaque[0].1.clone()
+                    next.encoded_len += pair.1.encoded_len
+                }
+            }
+        }
+    }
+    marks.opaque.retain { m => m.name.as_str() != "link" }
+    if kind != .RemoveLink {
+        marks.opaque.push(move next)
+        marks.opaque.sort_unstable_by { a, b => a.name.cmp(b.name) }
+    }
+    marks.opaque_len = 0
+    for m in marks.opaque { marks.opaque_len += m.encoded_len }
+}
+
 priv fn model_format(mut marks: Marks, kind: Command.Id, mark: Mark, extra: OpaqueMark, set: bool) fails { NotFound } {
-    if kind == .ToggleMark {
+    if kind is .SetLink | .RemoveLink { model_link(mut marks, kind, extra) }
+    else if kind == .ToggleMark {
         if model_has(marks, mark) != set { marks.core.bits ^= model_bit(mark) }
     } else if kind == .SetMark {
         if !has_model_mark(marks) {
@@ -284,7 +352,7 @@ priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), 
         blocks.insert(a.0 + 1, CellBlock { id: BlockId.from_str("added")?, kind: "x.b" })?
         return .Some(move selected)
     }
-    if kind == .InsertText && text.is_empty() { return .None }
+    if (kind is .InsertText | .InsertLink) && text.is_empty() { return .None }
     let delete = kind is .DeleteSelection | .DeleteBackward | .DeleteForward
     if a == h && delete {
         if kind == .DeleteSelection { return .None }
@@ -294,14 +362,20 @@ priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), 
     let (j, hi) = std.num.max(a, h)
     let start = rounded_point(blocks[i], lo, a == h)
     let end = rounded_point(blocks[j], hi, true)
+    let linking = kind is .SetLink | .RemoveLink
+    if linking {
+        start = model_link_edge(blocks[i], start, true, a == h)
+        end = model_link_edge(blocks[j], end, false, a == h)
+    }
     let selected = selected_cells(blocks, (i, start), (j, end))
     let cells = blocks[i].cells
     let formatting = if !selected.is_empty() {
         let (x, y) = selected[0]
         blocks[x].cells[y].marks.clone()
     } else if blocks[i].kind == "paragraph" { adjacent_marks(cells, cell_index(cells, start)) } else { Marks {} }
-    if kind is .ToggleMark | .SetMark | .ClearMark | .ClearFormatting {
-        if a == h {
+    if kind == .InsertLink { model_link(mut formatting, kind, extra) }
+    if linking || kind is .ToggleMark | .SetMark | .ClearMark | .ClearFormatting {
+        if a == h && !linking {
             if kind is .SetMark | .ClearMark { return .None }
             let old = formatting.clone()
             model_format(mut formatting, kind, mark, extra, !model_has(old, mark))?
@@ -317,7 +391,7 @@ priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), 
             model_format(mut blocks[x].cells[y].marks, kind, mark, extra, set)?
             if old != blocks[x].cells[y].marks { changed = true }
         }
-        if selected.is_empty() || (!changed && kind != .SetMark) { return .None }
+        if selected.is_empty() || (!changed && kind != .SetMark && kind != .SetLink) { return .None }
         let left = cell_position(blocks, (i, start))
         let right = cell_position(blocks, (j, end))
         if a > h { return .Some(Selection { anchor: right, head: left }) }
@@ -380,14 +454,14 @@ priv fn check_cell_coverage(state: EditorState, blocks: [CellBlock], extension: 
 }
 
 test "random commands match a scalar model for availability selection marks and undo" (seed: u64, mut t: std.Tape) {
-    let raw = draw_tree(mut t)
+    let raw = draw_link_tree(mut t)
     if t.bool() { raw = raw.replace(r#"["a","bold""#, r#"["0.m","a","bold""#) }
     if t.pick(8) == 0 { raw = with_blocks("$BOX_U,$DEEP_CARD,$BOX_V") }
     let doc = checked_decode(raw)?
     let fixture = checked_decode(with_runs(r#"{"kind":"x.n"},{"text":"a","marks":["0.m"]},{"kind":"break"}"#))?
     let items = fixture.blocks()[0].content()
     let .Text(run) = items[1].view() else { fail NotFound {} }
-    let extra = run.marks().opaque()[0]
+    let extra = run.marks().opaque()[0].clone()
     let q = BlockId.from_str("q")?
     let p = BlockId.from_str("p")?
     let clusters = ["e\u{301}", "👨‍👩‍👧‍👦", "क्षि", "🇮🇳", "👍🏽"]
@@ -422,13 +496,15 @@ test "random commands match a scalar model for availability selection marks and 
     let mark = MODEL_MARKS[t.pick(5)]
     let samples = [t.utf8(6), "é\u{301}x", "\r\n", "\na\r\u{2028}b\u{2029}", ""]
     let text = samples[t.pick(samples.len())]
+    let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let choices: Vec<(Command.Id, Command)> = [
         (.InsertText, Command.insert_text(text)), (.DeleteSelection, Command.delete_selection()),
         (.DeleteBackward, Command.delete_backward()), (.DeleteForward, Command.delete_forward()),
         (.ToggleMark, Command.toggle_mark(mark)), (.SetMark, Command.set_mark(extension, [])),
         (.ClearFormatting, Command.clear_formatting()), (.ClearMark, Command.clear_mark(extension)), (.SplitBlock, Command.split_block()), (.InsertBreak, Command.insert_break()),
         (.InsertNode, Command.insert_node(ExtensionName.from_str("x.n")?, .None, [])),
-        (.InsertBlock, Command.insert_block(inserted, ExtensionName.from_str("x.b")?, .None, []))]
+        (.InsertBlock, Command.insert_block(inserted, ExtensionName.from_str("x.b")?, .None, [])),
+        (.SetLink, Command.set_link(href)), (.InsertLink, Command.insert_link(href, text)), (.RemoveLink, Command.remove_link())]
     // Exercise a formatting command on text even when a random point
     // would have landed on the card. Keep both caret and range cases.
     let choice = if (mode == 4 || mode == 5) && (blocks[0].id == p || blocks[1].id == p) {
@@ -438,6 +514,12 @@ test "random commands match a scalar model for availability selection marks and 
         if t.bool() { 4u64 } else { 6u64 }
     } else { t.pick(choices.len()) }
     let (kind, command) = choices[choice]
+    if kind is .SetLink | .RemoveLink | .InsertLink {
+        let raw_link = r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"DEST"}}]}"#.replace("DEST", href.as_str())
+        let source = checked_decode(with_runs(raw_link))?
+        let .Text(label) = source.blocks()[0].content()[0].view() else { fail NotFound {} }
+        extra = label.marks().opaque()[0].clone()
+    }
     let watched = if t.bool() { kind } else { choices[t.pick(choices.len())].0 }
     let hook = ExtensionName.from_str("app.guard")?
     registry.register_hook(CommandHook { name: hook.clone(), command: watched, check: veto_p })?
@@ -450,7 +532,7 @@ test "random commands match a scalar model for availability selection marks and 
     let veto = watched == kind && selection.anchor.block == p
     state.select(.Some(move selection))?
     check_cell_coverage(state, blocks, extension, registry)?
-    let marking = kind is .ToggleMark | .SetMark | .ClearMark | .ClearFormatting
+    let marking = kind is .ToggleMark | .SetMark | .ClearMark | .ClearFormatting | .SetLink | .RemoveLink
     if a.0 != h.0 && kind == .InsertBlock {
         assert_unavailable(state, command, .SelectionSpansBlocks, registry)
         return
@@ -488,7 +570,7 @@ test "random commands match a scalar model for availability selection marks and 
     assert cell_blocks(state.document()) == blocks
     check_cell_coverage(state, blocks, extension, registry)?
     registry.validate(state.document())?
-    if marking && a == h && watched != .InsertText {
+    if pending.is_some() && watched != .InsertText {
         let typed = state.clone()
         let key = Command.insert_text("Z")
         let key_tx = key.prepare(typed, registry)?

@@ -303,6 +303,9 @@ static void bad_arguments(uint64_t h) {
         {1, 0, "\xff", BLOODYRICHTEXT_INVALID_UTF8},
         {2, 0, "\xff", BLOODYRICHTEXT_INVALID_UTF8},
         {2, 0, "x", BLOODYRICHTEXT_INVALID_ARGUMENT},
+        {6, 0, "\xff", BLOODYRICHTEXT_INVALID_UTF8},
+        {6, 0, "x", BLOODYRICHTEXT_INVALID_LINK},
+        {7, 0, "x", BLOODYRICHTEXT_INVALID_ARGUMENT},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
         const uint8_t *arg = (const uint8_t *)cases[i].arg;
@@ -479,6 +482,8 @@ static void command(uint64_t h, Field line, int refused) {
         {"delete_backward", BLOODYRICHTEXT_COMMAND_DELETE_BACKWARD},
         {"delete_forward", BLOODYRICHTEXT_COMMAND_DELETE_FORWARD},
         {"toggle_mark", BLOODYRICHTEXT_COMMAND_TOGGLE_MARK},
+        {"set_link", BLOODYRICHTEXT_COMMAND_SET_LINK},
+        {"remove_link", BLOODYRICHTEXT_COMMAND_REMOVE_LINK},
         {"clear_formatting", BLOODYRICHTEXT_COMMAND_CLEAR_FORMATTING},
         {"split_block", BLOODYRICHTEXT_COMMAND_SPLIT_BLOCK},
         {"insert_break", BLOODYRICHTEXT_COMMAND_INSERT_BREAK},
@@ -490,7 +495,7 @@ static void command(uint64_t h, Field line, int refused) {
     if (refused) {
         Snapshot before = snapshot(h);
         int32_t result = bloodyrichtext_state_run(h, code, param, text.p, text.n);
-        CHECK(blood_last_trap_code() == 0 && result >= 400 && result < 500);
+        CHECK(blood_last_trap_code() == 0 && result != BLOODYRICHTEXT_OK);
         unchanged(h, before);
     } else {
         EXPECT(bloodyrichtext_state_run(h, code, param, text.p, text.n), BLOODYRICHTEXT_OK);

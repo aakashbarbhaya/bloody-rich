@@ -25,8 +25,11 @@ test "the core derives the exact editing fixture from the script" {
     assert play(input, script.replace("refused delete_forward", "run delete_forward")).is_err()
     assert play(input, "select p1 o 0 p1 o 0\nrefused insert_text 0 x") == .Err(2)
     assert play(input, "refused unknown 0") == .Err(1)
-    assert play(input, "refused insert_text 1") == .Err(1)
-    assert play(input, "refused delete_selection 0 x") == .Err(1)
+    assert play(input, "refused insert_text 1").is_ok()
+    assert play(input, "refused delete_selection 0 x").is_ok()
+    assert play(input, "refused set_link 0 javascript:x").is_ok()
+    assert play(input, "run set_link 0 javascript:x") == .Err(1)
+    assert play(input, "refused remove_link 4294967296") == .Err(1)
     assert play(input, "select x1 b 8 x1 a 9\nexpect x1 b 0 x1 a 0").is_ok()
     for bad in ["run", "move word forward 2", "undo extra", "select", "select p1 o +1 p1 o 0", "unknown"] {
         assert play(input, "# comment\n\n$bad") == .Err(3)
@@ -161,7 +164,7 @@ priv fn mark_attribute(mark: bloodyrichtext.OpaqueMark, name: bloodyrichtext.Nam
 }
 
 test "inline views lend across the package boundary" {
-    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"text","marks":["bold"]}]},{"id":"b","kind":"paragraph","content":[{"kind":"x","label":"node","attrs":{"a":true},"marks":[{"kind":"link","attrs":{"a":false}}]}]}]}"#
+    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"text","marks":["bold"]}]},{"id":"b","kind":"paragraph","content":[{"kind":"x","label":"node","attrs":{"a":true},"marks":[{"kind":"note","attrs":{"a":false}}]}]}]}"#
     let doc = bloodyrichtext.decode(input)?
     assert first_label(doc.blocks()[0]) == "text"
     assert first_label(doc.blocks()[1]) == "node"

@@ -1,0 +1,64 @@
+namespace bloodyrichtext
+
+test "link steps clip at every boundary and leave even a linked node alone" {
+    let id = BlockId.from_str("b1")?
+    let href = Href.from_str("/new")?
+    let node = r#"{"kind":"chip","marks":[{"kind":"link","attrs":{"href":"/node"}}]}"#
+    let first = r#"{"text":"a","marks":[{"kind":"link","attrs":{"a":1,"href":"javascript:x","z":false}}]}"#
+    let last = r#"{"text":"é","marks":["italic"]}"#
+    let input = with_runs("$first,$node,$last")
+    let set_first = r#"{"text":"a","marks":[{"kind":"link","attrs":{"a":1,"href":"/new","z":false}}]}"#
+    let set_last = r#"{"text":"é","marks":["italic",{"kind":"link","attrs":{"href":"/new"}}]}"#
+    let marked = with_runs("$set_first,$node,$set_last")
+    let plain = r#"{"text":"a"}"#
+    for a in [0u64, 1, 4, 6] {
+        for b in [0u64, 1, 4, 6] {
+            if b < a { continue }
+            let left = if a == 0 && b > 0 { set_first } else { first }
+            let right = if a < 6 && b == 6 { set_last } else { last }
+            assert_step_bytes(input, Step.set_link(id, a, b, href), with_runs("$left,$node,$right"))?
+            let x = if a == 0 && b > 0 { plain } else { set_first }
+            let y = if a < 6 && b == 6 { last } else { set_last }
+            assert_step_bytes(marked, Step.remove_link(id, a, b), with_runs("$x,$node,$y"))?
+        }
+    }
+    let doc = checked_decode(input)?
+    let atom = checked_decode(with_blocks(r#"{"id":"b1","kind":"card"}"#))?
+    refuse_step_on(atom, Step.set_link(id, 7, 0, href), .UnrecognizedBlock)
+    refuse_step_on(atom, Step.remove_link(id, 7, 0), .UnrecognizedBlock)
+    let unknown = BlockId.from_str("absent")?
+    for set in [true, false] {
+        let cases: Vec<(BlockId, u64, u64, StepError)> = [(unknown.clone(), 7, 0, .UnknownBlock),
+            (id.clone(), 7, 2, .InvertedRange), (id.clone(), 2, 7, .NotScalarBoundary),
+            (id.clone(), 5, 5, .NotScalarBoundary), (id.clone(), 0, 7, .OffsetOutOfRange)]
+        for (block, a, b, reason) in cases {
+            let step = if set { Step.set_link(block, a, b, href) } else { Step.remove_link(block, a, b) }
+            refuse_step_on(doc, move step, reason)
+        }
+    }
+}
+
+test "link steps preserve split attributes merge equal neighbours and charge only surviving copies" {
+    let id = BlockId.from_str("b1")?
+    let href = Href.from_str("/new")?
+    let old = with_runs(r#"{"text":"abc","marks":[{"kind":"link","attrs":{"href":"/old","x":1}}]}"#)
+    let one = r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"/old","x":1}}]}"#
+    let two = r#"{"text":"b","marks":[{"kind":"link","attrs":{"href":"/new","x":1}}]}"#
+    let three = r#"{"text":"c","marks":[{"kind":"link","attrs":{"href":"/old","x":1}}]}"#
+    let split = with_runs("$one,$two,$three")
+    let cut = with_runs("$one,{\"text\":\"b\"},$three")
+    assert_step_bytes(old, Step.set_link(id, 1, 2, href), split)?
+    assert_step_bytes(old, Step.remove_link(id, 1, 2), cut)?
+    assert_step_bytes(split, Step.set_link(id, 0, 3, href), old.replace("/old", "/new"))?
+    assert_step_bytes(split, Step.remove_link(id, 0, 3), with_runs(r#"{"text":"abc"}"#))?
+    let input = with_runs(r#"{"text":"a"},{"text":"b","marks":[{"kind":"link","attrs":{"href":"/old"}}]},{"text":"c"}"#)
+    let target = with_runs(r#"{"text":"abc","marks":[{"kind":"link","attrs":{"href":"/new"}}]}"#)
+    let doc = checked_decode(input)?
+    let tx = single_step(Step.set_link(id, 0, 3, href))
+    assert (try apply_transaction(mut doc, tx, Registry.new(), target.len() - 1)).err() == .Some(.Step(0, .DocumentTooLarge))
+    assert_valid(doc)
+    assert encode(doc) == input
+    let _ = apply_transaction(mut doc, tx, Registry.new(), target.len())?
+    assert_valid(doc)
+    assert encode(doc) == target
+}

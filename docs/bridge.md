@@ -113,7 +113,7 @@ IDs are 1–64 ASCII letters, digits, underscores or hyphens. A prefix uses the 
 
 ### Commands
 
-Both calls check the command code (14), parameter (4 for a bad mark, otherwise 13), argument UTF-8 (3), argument shape (13), then handle (2). A malformed request to `state_available` returns a status and leaves its output untouched. Use coverage, history, composition and selection reads to refresh a toolbar. Polling availability for every button runs a dry run for each command, copying each touched block.
+Both calls check the command code (14), parameter (4 for a bad mark, otherwise 13), argument UTF-8 (3), argument shape (16 for a rejected destination, otherwise 13), then handle (2). A malformed request to `state_available` returns a status and leaves its output untouched. Use coverage, history, composition and selection reads to refresh a toolbar. Polling availability for every button runs a dry run for each command, copying each touched block.
 
 | Code | Name | Parameter | Argument |
 | --- | --- | --- | --- |
@@ -122,11 +122,15 @@ Both calls check the command code (14), parameter (4 for a bad mark, otherwise 1
 | 3 | `COMMAND_DELETE_BACKWARD` | 0 | Empty |
 | 4 | `COMMAND_DELETE_FORWARD` | 0 | Empty |
 | 5 | `COMMAND_TOGGLE_MARK` | A mark ID from 1 to 5 | Empty |
+| 6 | `COMMAND_SET_LINK` | 0 | UTF-8 destination checked by [`Href.from_str`](editing.md#links) |
+| 7 | `COMMAND_REMOVE_LINK` | 0 | Empty |
 | 8 | `COMMAND_CLEAR_FORMATTING` | 0 | Empty |
 | 10 | `COMMAND_SPLIT_BLOCK` | 0 | Empty |
 | 11 | `COMMAND_INSERT_BREAK` | 0 | Empty |
 
 Toggle and clear formatting act across text blocks. At a text caret they update [pending marks](editing.md#pending-marks) without changing the saved bytes or creating an undo entry. The [editing script](../proof/fixture/README.md#editing-script) exercises these calls through the C and JavaScript hosts and the corresponding engine operations directly on desktop. All compare with the same canonical bytes.
+
+The script sets a link, changes its destination at a caret, types at its trailing edge and inside its label, rejects two invalid destinations and removes a second link. A `refused` line accepts any non-`OK` status and requires unchanged saved bytes and selection. The desktop host also counts a failed destination check. The two-string `insert_link` command and link reads stay in the core.
 
 ## Lifetime and host obligations
 
@@ -171,6 +175,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 13 | `INVALID_ARGUMENT` | Unexpected parameter or argument |
 | 14 | `INVALID_COMMAND` | Unknown command code |
 | 15 | `INVALID_END` | Unknown selection end |
+| 16 | `INVALID_LINK` | `InvalidHref` from `COMMAND_SET_LINK` |
 | 100 | `DECODE_MALFORMED_JSON` | `MalformedJson` |
 | 101 | `DECODE_LONE_SURROGATE` | `LoneSurrogate` |
 | 102 | `DECODE_TRAILING_CONTENT` | `TrailingContent` |

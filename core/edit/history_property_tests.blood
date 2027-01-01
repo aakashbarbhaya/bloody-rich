@@ -95,7 +95,7 @@ priv fn model_record(mut model: HistoryModel, move before: HistoryPoint, state: 
 }
 
 priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: HistoryModel, turn: u64)
-    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound } {
+    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound, InvalidHref } {
     let saved = state.clone()
     let before = history_point(state)
     let registry = Registry.new()
@@ -109,14 +109,19 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         return
     }
     let choices = ["a", " ", "é", "は", "x", "two", "\n"]
-    let i = t.pick(19)
+    let i = t.pick(22)
+    let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let mark = MODEL_MARKS[t.pick(5)]
     let command = if i < choices.len() { Command.insert_text(choices[i]) }
         else if i < 10 { Command.delete_backward() }
         else if i < 12 { Command.delete_forward() }
         else if i == 12 { Command.split_block() }
         else if i == 13 { Command.delete_selection() }
-        else if i < 17 { Command.toggle_mark(mark) } else { Command.clear_formatting() }
+        else if i < 17 { Command.toggle_mark(mark) }
+        else if i < 19 { Command.clear_formatting() }
+        else if i == 19 { Command.set_link(href) }
+        else if i == 20 { Command.insert_link(href, "ab") }
+        else { Command.remove_link() }
     let prepared = try command.prepare(state, registry)
     let .Ok(result) = try state.run(command, registry) else {
         assert prepared.is_err()
@@ -151,7 +156,7 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
 }
 
 test "random history replays each retained snapshot across branches grouping and limits" (seed: u64, mut t: std.Tape) {
-    let input = draw_tree(mut t)
+    let input = draw_link_tree(mut t)
     let state = EditorState.new(checked_decode(input)?)
     let model = HistoryModel {}
     if t.bool() { state.set_history_limits(HistoryLimits { depth: 1 + t.pick(6), bytes: 128 + t.pick(1024) }) }

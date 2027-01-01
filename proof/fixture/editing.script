@@ -87,3 +87,23 @@ expect p1 o 24 p1 o 24
 select web-2 o 1 p1 o 24
 run clear_formatting 0
 expect web-2 o 1 p1 o 24
+# Change the whole destination from inside Good, then type outside and inside.
+select p1 o 0 p1 o 4
+run set_link 0 /first
+select p1 o 2 p1 o 2
+run set_link 0 https://example.org/café
+expect p1 o 0 p1 o 4
+select p1 o 4 p1 o 4
+run insert_text 0 !
+expect p1 o 5 p1 o 5
+select p1 o 2 p1 o 2
+run insert_text 0 o
+expect p1 o 3 p1 o 3
+refused set_link 0 javascript:alert(1)
+refused set_link 0 example.com
+# Remove a second link from inside its label.
+select web-2 o 3 web-2 o 5
+run set_link 0 /second
+select web-2 o 4 web-2 o 4
+run remove_link 0
+expect web-2 o 3 web-2 o 5

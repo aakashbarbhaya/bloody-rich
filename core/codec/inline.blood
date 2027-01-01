@@ -89,6 +89,7 @@ priv fn plain_mark(name: Name) -> Option<Mark> {
 priv fn read_attributed_mark(mut p: std.json.Pull, mut attrs: Attributes) -> Name fails { DecodeError, std.json.Bad } {
     p.enter_object()?
     let kind: Option<Name> = .None
+    let href_at: u64 = 0
     let attrs_at: u64 = 0
     while p.next_field_key()? is .Some(key) {
         let offset = p.offset()
@@ -98,7 +99,7 @@ priv fn read_attributed_mark(mut p: std.json.Pull, mut attrs: Attributes) -> Nam
         } else if std.json.key_eq(key, "attrs") {
             if attrs_at != 0 { fail DecodeError { kind: .DuplicateKey, offset } }
             attrs_at = offset
-            let _ = read_attrs(mut p, .Inline, mut attrs)?
+            href_at = read_attrs(mut p, .Inline, mut attrs)?.href_at
         } else {
             fail DecodeError { kind: .UnknownMember, offset }
         }
@@ -106,6 +107,10 @@ priv fn read_attributed_mark(mut p: std.json.Pull, mut attrs: Attributes) -> Nam
     let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
     let .Some(name) = move kind else { fail missing }
     if attrs_at == 0 { fail missing }
+    if name == LINK_NAME {
+        let .Some(value) = lookup_opaque(attrs, HREF_NAME) else { fail missing }
+        if !(value.view() is .String(_)) { fail DecodeError { kind: .WrongType, offset: href_at } }
+    }
     if plain_mark(name).is_some() {
         fail DecodeError { kind: .UnexpectedMember, offset: attrs_at }
     }
@@ -129,7 +134,11 @@ priv fn read_marks(mut p: std.json.Pull) -> Marks fails { DecodeError, std.json.
         let offset = p.offset()
         let attrs = Attributes {}
         let name = match kind {
-            .Str => read_name(mut p)?
+            .Str => {
+                let plain = read_name(mut p)?
+                if plain == LINK_NAME { fail DecodeError { kind: .WrongType, offset } }
+                plain
+            }
             .Object => read_attributed_mark(mut p, mut attrs)?
             _ => fail DecodeError { kind: .WrongType, offset }
         }

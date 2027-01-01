@@ -1,0 +1,85 @@
+namespace bloodyrichtext
+
+/// A whole linked label. Only a checked, unchanged destination may be opened.
+@derive(Eq)
+pub struct LinkSpan {
+    pub block: BlockId
+    pub start: u64
+    pub end: u64
+    pub destination: Option<Href>
+}
+
+priv fn destination(mark: OpaqueMark) -> Option<Href> {
+    let value = mark.attribute(HREF_NAME)?
+    let .String(text) = value.view() else { return .None }
+    let href = (try Href.from_str(text)).ok()?
+    if href.as_str() != text { return .None }
+    .Some(move href)
+}
+
+priv fn linked_run(block: Block, index: u64) -> Option<(u64, view OpaqueMark)> from { block } {
+    let item = block.content.get_view(index)?
+    let .Text(run) = item.view() else { return .None }
+    let mark = named_mark(run.marks(), LINK_NAME)?
+    .Some((run.text().len(), mark))
+}
+
+// locate prefers the run on the left. At a range start the left side
+// is outside the range. At a caret try the right only if the left lacks a link.
+priv fn link_extent(doc: Document, pos: Position, range_start: bool) -> Option<(u64, u64, view OpaqueMark)> from { doc } {
+    let .Offset(at) = pos.at else { return .None }
+    let block = doc.block(pos.block)?
+    let .Run(i, within) = (try locate(block, at)).ok()? else { return .None }
+    let .Text(run) = block.content()[i].view() else { return .None }
+    if within == run.text().len() && (range_start || named_mark(run.marks(), LINK_NAME).is_none()) {
+        i += 1
+        within = 0
+    }
+    let (length, link) = linked_run(block, i)?
+    let start = at - within
+    let end = start + length
+    let left = i
+    while left > 0 {
+        let .Some((n, other)) = linked_run(block, left - 1) else { break }
+        if other != link { break }
+        start -= n
+        left -= 1
+    }
+    while linked_run(block, i + 1) is .Some((n, other)) {
+        if other != link { break }
+        end += n
+        i += 1
+    }
+    .Some((start, end, link))
+}
+
+/// At a shared edge prefer the link ending there, then the link starting there.
+pub fn Document.link_at(doc: Document, position: Position) -> Option<LinkSpan> fails { PositionError } {
+    doc.check_position(position)?
+    let .Some((start, end, mark)) = link_extent(doc, position, false) else { return .None }
+    .Some(LinkSpan { block: position.block.clone(), start, end, destination: destination(mark) })
+}
+
+/// Return a link only when it contains the whole command range.
+pub fn EditorState.selected_link(state: EditorState) -> Option<LinkSpan> {
+    let s = state.selection()?
+    let doc = state.document()
+    if s.is_collapsed() { return doc.link_at(s.head) ?? .None }
+    if s.anchor.block != s.head.block { return .None }
+    let range = cluster_range(doc, s)?
+    let .Offset(last) = range.end.at else { return .None }
+    let (start, end, mark) = link_extent(doc, range.start, true)?
+    if last > end { return .None }
+    .Some(LinkSpan { block: s.head.block.clone(), start, end, destination: destination(mark) })
+}
+
+priv fn widen_links(doc: Document, mut range: SelectionRange) {
+    let caret = range.start == range.end
+    if link_extent(doc, range.start, !caret) is .Some((start, end, _)) {
+        range.start.at = .Offset(start)
+        if caret { range.end.at = .Offset(end) }
+    }
+    if !caret && range.end.at is .Offset(at) && link_extent(doc, range.end, false) is .Some((start, end, _)) && start < at {
+        range.end.at = .Offset(end)
+    }
+}

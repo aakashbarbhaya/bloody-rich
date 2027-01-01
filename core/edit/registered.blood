@@ -107,7 +107,7 @@ priv fn change_node(mut block: Block, mut total: u64, at: u64, name: ExtensionNa
 }
 
 priv fn clearable(mark: OpaqueMark, registry: Registry) -> bool {
-    mark.name.as_str() != "link" && registry.mark(mark.name) is .Some(spec) && spec.clearable
+    mark.name != LINK_NAME && registry.mark(mark.name) is .Some(spec) && spec.clearable
 }
 
 priv fn retain_marks(mut marks: Marks, keep: OpaqueMark -> bool) {
@@ -129,7 +129,45 @@ priv fn remove_named(mut marks: Marks, name: Name) {
     }
 }
 
-// Coalesce runs without the target mark first. Every surviving run in the
+priv fn link_mark(href: Href) -> OpaqueMark {
+    let attrs = Attributes { opaque: [(HREF_NAME, Value.string(href.as_str().to_owned()))] }
+    let encoded_len = opaque_mark_bytes(LINK_NAME, attrs)
+    OpaqueMark { name: LINK_NAME, attrs, encoded_len }
+}
+
+// While coalescing for set_link, retain only the attributes that will
+// distinguish runs after the edit. A bare destination leaves no mark.
+priv fn strip_destination(mut marks: Marks) {
+    let (i, found) = find_spec(marks.opaque) { m => m.name.cmp(LINK_NAME) }
+    let .Some(link) = found else { return }
+    marks.opaque_len -= link.encoded_len
+    if link.attributes().len() == 1 {
+        let _ = marks.opaque.try_remove(i)
+        return
+    }
+    marks.opaque[i].attrs.opaque.retain { entry => entry.0 != HREF_NAME }
+    let size = opaque_mark_bytes(LINK_NAME, marks.opaque[i].attrs)
+    marks.opaque[i].encoded_len = size
+    marks.opaque_len += size
+}
+
+priv fn add_named(mut marks: Marks, move next: OpaqueMark) {
+    let i = marks.opaque.view_of().partition_point { m => m.name < next.name }
+    // Only set_link can leave a partial mark in the coalesced slice.
+    if next.name == LINK_NAME && i < marks.opaque.len() && marks.opaque[i].name == LINK_NAME {
+        marks.opaque_len -= marks.opaque[i].encoded_len
+        let at = opaque_index(marks.opaque[i].attrs, HREF_NAME)
+        for attr in move next.attrs.opaque { insert_spec(mut marks.opaque[i].attrs.opaque, at, move attr) }
+        let size = opaque_mark_bytes(LINK_NAME, marks.opaque[i].attrs)
+        marks.opaque[i].encoded_len = size
+        marks.opaque_len += size
+    } else {
+        marks.opaque_len += next.encoded_len
+        insert_spec(mut marks.opaque, i, move next)
+    }
+}
+
+// Coalesce runs without the target value first. Every surviving run in the
 // slice will have the same replacement, even when its attributes are large.
 priv fn change_marks(mut block: Block, mut total: u64, start: u64, end: u64, target: Option<view Name>,
     mark: Option<OpaqueMark>, registry: Registry, limit: u64) -> Vec<Inline> fails { StepError } {
@@ -143,7 +181,8 @@ priv fn change_marks(mut block: Block, mut total: u64, start: u64, end: u64, tar
         match move item.data {
             .Node(node) => changed.push(Inline { data: .Node(move node) })
             .Text(run) => {
-                if target is .Some(name) { remove_named(mut run.marks, name) }
+                if mark is .Some(next) && next.name == LINK_NAME { strip_destination(mut run.marks) }
+                else if target is .Some(name) { remove_named(mut run.marks, name) }
                 else { clear_formatting(mut run.marks, registry) }
                 append_run(mut changed, move run)
             }
@@ -159,9 +198,7 @@ priv fn change_marks(mut block: Block, mut total: u64, start: u64, end: u64, tar
             room -= next.encoded_len
             let data = std.mem.replace(mut item.data, .Text(Run { text: "" }))
             if move data is .Text(run) {
-                let i = run.marks.opaque.view_of().partition_point { m => m.name < next.name }
-                insert_spec(mut run.marks.opaque, i, next.clone())
-                run.marks.opaque_len += next.encoded_len
+                add_named(mut run.marks, next.clone())
                 item.data = .Text(move run)
             }
         }

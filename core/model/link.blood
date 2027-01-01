@@ -1,0 +1,51 @@
+namespace bloodyrichtext
+
+priv const LINK_NAME: Name = Name { value: "link" }
+priv const HREF_NAME: Name = Name { value: "href" }
+
+/// A checked destination, preserving spelling and case after ASCII trimming.
+@derive(Eq)
+pub struct Href { priv value: str }
+
+@derive(Copy, Eq, Show)
+pub enum InvalidHref { Empty, ForbiddenCharacter, SchemeNotAllowed, MissingScheme, Malformed }
+
+priv fn reference_separator(b: u8) -> bool { b == '/' || b == '?' || b == '#' }
+
+priv fn check_scheme(scheme: str, rest: str) fails { InvalidHref } {
+    if scheme.is_empty() || !std.text.is_ascii_alpha(scheme.byte(0)) { fail .Malformed }
+    for i in 1..scheme.len() {
+        let b = scheme.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '-' && b != '.' { fail .Malformed }
+    }
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        if !rest.starts_with("//") || rest.len() == 2 || reference_separator(rest.byte(2)) { fail .Malformed }
+    } else if scheme.eq_ignore_ascii_case("mailto") || scheme.eq_ignore_ascii_case("tel") {
+        if rest.is_empty() { fail .Malformed }
+    } else { fail .SchemeNotAllowed }
+}
+
+priv fn check_reference(text: str) fails { InvalidHref } {
+    if text.is_empty() { fail .Empty }
+    for c in text.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == '\\' || std.text.is_whitespace(c) { fail .ForbiddenCharacter }
+    }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if reference_separator(b) { break }
+        if b == ':' { return check_scheme(text[..i], text[i + 1..])? }
+    }
+    if text.starts_with("//") { fail .Malformed }
+    if !reference_separator(text.byte(0)) && !text.starts_with("./") && !text.starts_with("../") {
+        fail .MissingScheme
+    }
+}
+
+/// Accept HTTP(S), mailto, tel and explicit relative references.
+pub fn Href.from_str(value: str) -> Href fails { InvalidHref } {
+    let text = value.trim_view()
+    check_reference(text)?
+    Href { value: text.to_owned() }
+}
+
+pub fn Href.as_str(href: Href) -> view str { href.value }

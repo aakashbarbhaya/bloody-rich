@@ -319,7 +319,14 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     assert EditorState.selection(state) is .Some(s) && s == selection
     assert EditorState.mark_coverage(state, mark) == .Inactive
     assert EditorState.extension_mark_coverage(state, lang.as_name(), registry) == .Inactive
-    let steps: Vec<Step> = [Step.insert_block(id, lang, .None, [], .None), Step.insert_node(id, 0, lang, .None, []),
+    let href = Href.from_str(" /p ")?
+    assert Document.link_at(doc, pos)?.is_none() && EditorState.selected_link(state).is_none()
+    assert Command.set_link(href).id() == .SetLink
+    assert Command.insert_link(href, "p").id() == .InsertLink
+    assert Command.remove_link().id() == .RemoveLink
+    assert Href.as_str(href) == "/p"
+    let steps: Vec<Step> = [Step.set_link(id, 0, 1, href), Step.remove_link(id, 0, 1),
+        Step.insert_block(id, lang, .None, [], .None), Step.insert_node(id, 0, lang, .None, []),
         Step.clear_formatting(id, 0, 1), Step.set_mark(id, 0, 1, lang, []), Step.clear_mark(id, 0, 1, lang), Step.set_node_extension(id, 0, lang, .None)]
     for step in steps { assert !step.inverse }
     assert Command.set_mark(lang, []).id() == .SetMark

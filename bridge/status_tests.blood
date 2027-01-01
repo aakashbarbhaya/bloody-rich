@@ -17,6 +17,7 @@ test "proof ABI 3 pins every status and selector number" {
     assert INVALID_ARGUMENT == 13
     assert INVALID_COMMAND == 14
     assert INVALID_END == 15
+    assert INVALID_LINK == 16
 
     assert position_status(.UnknownBlock) == 300
     assert position_status(.InertAncestor) == 301
@@ -61,6 +62,8 @@ test "proof ABI 3 pins every status and selector number" {
     assert COMMAND_DELETE_BACKWARD == 3
     assert COMMAND_DELETE_FORWARD == 4
     assert COMMAND_TOGGLE_MARK == 5
+    assert COMMAND_SET_LINK == 6
+    assert COMMAND_REMOVE_LINK == 7
     assert COMMAND_CLEAR_FORMATTING == 8
     assert COMMAND_SPLIT_BLOCK == 10
     assert COMMAND_INSERT_BREAK == 11
@@ -120,7 +123,7 @@ test "no status shares the number reserved for a call that did not complete" {
     let statuses = [
         OK, INVALID_HANDLE, INVALID_UTF8, INVALID_MARK, BUFFER_TOO_SMALL, HANDLE_UNAVAILABLE, INVALID_UNIT, INVALID_DIRECTION,
         INVALID_BLOCK_ID, INVALID_PLACE, NO_SELECTION, INVALID_MOTION, INVALID_ARGUMENT, INVALID_COMMAND,
-        INVALID_END, POSITION_UNKNOWN_BLOCK, POSITION_INERT_ANCESTOR, POSITION_NOT_TEXT, POSITION_NOT_ATOMIC,
+        INVALID_END, INVALID_LINK, POSITION_UNKNOWN_BLOCK, POSITION_INERT_ANCESTOR, POSITION_NOT_TEXT, POSITION_NOT_ATOMIC,
         POSITION_OFFSET_OUT_OF_RANGE, POSITION_NOT_SCALAR_BOUNDARY, COMMAND_COMPOSING, COMMAND_NO_SELECTION,
         COMMAND_SELECTION_SPANS_BLOCKS, COMMAND_NOT_TEXT, COMMAND_NOTHING_TO_CHANGE, COMMAND_VETOED,
         COMMAND_REFUSED, COMMAND_NOT_ALLOWED, COMPOSITION_ALREADY_COMPOSING, COMPOSITION_NO_SELECTION, COMPOSITION_NOT_COMPOSING,
@@ -255,7 +258,7 @@ test "previously unknown names now survive an exported load and save" {
 }
 
 test "exported load preserves formerly unknown marks and leaves the offset alone" {
-    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["link","sub"]}]}]}"#
+    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["note","sub"]}]}]}"#
     let h: u64 = 0
     let offset: u64 = 123
     assert load_json(input, mut h, mut offset) == 1

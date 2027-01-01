@@ -67,7 +67,7 @@ pub fn EditorState.mark_coverage(state: EditorState, mark: Mark) -> Coverage {
     coverage_of(state, Registry.new(), { marks => marks.contains(mark) })
 }
 
-/// Coverage by name among non-core marks, whether registered or unregistered.
+/// Coverage by name among listed marks, including links and unregistered marks.
 pub fn EditorState.extension_mark_coverage(state: EditorState, name: Name, registry: Registry) -> Coverage {
     coverage_of(state, registry, { marks => named_mark(marks, name).is_some() })
 }
