@@ -7,12 +7,14 @@ const result = JSON.parse(readFileSync(process.argv[2], 'utf8'),
 assert.equal(result.ok, true);
 const rows = new Map();
 for (const { name, stats, checksum } of result.benchmarks) {
-  const key = name.split('.bench_').at(-1);
+  const raw = name.split('.bench_').at(-1);
+  const key = raw.replace(/_batch$/, '');
   const [median, p95] = /^(word_|cluster_|decode_|encode_)/.test(key)
     ? [stats.median_ns_per_iter, stats.p95_ns_per_iter]
     : [Number(checksum / 1000000000n), Number(checksum % 1000000000n)];
   assert.ok(checksum > 0n && median > 0 && p95 >= median, name);
-  rows.set(key, [median, p95]);
+  const divisor = raw.endsWith('_batch') ? 128 : 1;
+  rows.set(key, [median / divisor, p95 / divisor]);
 }
 
 const table = ['| Action | Unit | A | B | C |', '| --- | --- | ---: | ---: | ---: |'];
@@ -25,7 +27,7 @@ function row(label, keys, unit = 'µs') {
     assert.ok(rows.has(key), key);
     const pair = rows.get(key);
     rows.delete(key);
-    if (unit === 'ns') return pair.join(' / ');
+    if (unit === 'ns') return pair.map(n => Number.isInteger(n) ? n : n.toFixed(2)).join(' / ');
     return pair.map(ns => (ns / (unit === 'ms' ? 1e6 : 1e3)).toFixed(unit === 'ms' ? 3 : 2)).join(' / ');
   });
   table.push(`| ${label} | ${unit} | ${cells.join(' | ')} |`);
@@ -125,5 +127,15 @@ row('Read status', ['note', 'article', 'report'].map(doc => doc + '_save_status'
 row('Read close warning', ['note', 'article', 'report'].map(doc => doc + '_save_warning'), 'ns');
 row('Snapshot without a document ID', ['note', 'article', 'report'].map(doc => doc + '_save_snapshot'));
 row('Encode the same document', ['note', 'article', 'report'].map(doc => doc + '_save_encode'));
+group('Drafts, revisions and read-only', 'Note', 'Article', 'Report');
+for (const [action, label, unit] of [
+  ['wrap', 'Encode draft from an existing snapshot', 'µs'],
+  ['store', 'Take snapshot and encode draft', 'µs'],
+  ['load', 'Load the snapshot bytes', 'µs'],
+  ['restore', 'Decode draft including document load', 'µs'],
+  ['verdict', 'Check matching draft scope', 'ns'],
+  ['rebase', 'Rebase to a different revision', 'ns'],
+  ['readonly', 'Refuse one key in a read-only session', 'ns'],
+]) row(label, ['note', 'article', 'report'].map(doc => doc + '_recovery_' + action), unit);
 assert.equal(rows.size, 0);
 console.log(table.join('\n'));

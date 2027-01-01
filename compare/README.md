@@ -18,9 +18,11 @@ Word and cluster reads, decoding and encoding use Blood’s batch statistics. Fo
 times only the action within each iteration, checks the result and resets outside that timer.
 Blood can call the benchmark separately to obtain a checksum. Each such invocation
 collects at least 24 observations, sorts the last 21 and returns median × 1,000,000,000 + p95 in nanoseconds
-as the checksum. The default Bencher timing for those rows includes the reset.
+as the checksum. The two read timers ending in `_batch` keep the full 128-call
+interval until the table divides it. This avoids truncating a short read to zero.
+The default Bencher timing for those rows includes the reset.
 
-The web adapter loads an ABI 5 session for each trial. It sets the selection with UTF-8
+The web adapter loads an ABI 6 session for each trial. It sets the selection with UTF-8
 offsets and exercises commands and history. For paste it sends eight insertions and
 seven splits. For undo it checks the history after each group until the trial reaches
 its starting document. Only the Bloody Rich Text adapter also times a key followed by taking its change and reading save status. All four adapters must report the same remaining actions. The harness
@@ -36,7 +38,7 @@ all thirteen core features together. Its short
 selection crosses a bold boundary in a 100,000-character paragraph with 1,000 runs.
 
 The instance trials use the same caret for the state, editor and restricted key.
-Each refusal sample averages 128 disabled bold toggles. Alternating insertions
+Each disabled-command sample averages 128 refused bold toggles. Alternating insertions
 and deletions leave the report unchanged with 100 undo entries before the host edit.
 Whole-value updates receive a fresh copy outside the timer. The changed value
 replaces one byte in the final paragraph, preserving the length and block count.
@@ -52,10 +54,19 @@ timers average 128 prepared controllers per sample. The recording inputs come
 from a real key and a real host insertion. Snapshot and encode use the same
 document with no host name and compare the resulting bytes outside the timer.
 
-For the ABI 4 baseline, export `b9132bd` into a temporary directory with
-`git archive`. Run `compare/run.sh engine` and `playground/build.sh` there using
-that revision’s harness. Choose a separate comparison folder to keep both results.
-The native command in both runs is
+The recovery trials use the same three stories with account `owner`, document
+`notes` and base `r1`. Time wrapping a prepared snapshot and taking one
+inside the timer separately. Compare loading the bare bytes with decoding the
+whole draft. Matching verdicts and rebases to `r2` use 128 prepared inputs.
+The save and rebase rows use short inline revisions. The allocation test in
+[`controller_tests.blood`](../core/save/controller_tests.blood) moves owned
+heap-backed revisions. Read-only refusal batches 128 insertions at the same
+caret as the writable key.
+
+The ABI 5 baseline is the saved run at `a265b99`. For shared rows whose
+medians moved by more than 20%, export `e9fcedf` with `git archive` and use
+each tree’s own harness. Run only those rows three times on each tree,
+alternating trees. Compare the middle median on each side. The native command is
 
 ```sh
 blood --json bench --samples 21 --min-ms 1 --warmup-ms 5
