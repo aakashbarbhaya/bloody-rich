@@ -4,7 +4,7 @@ namespace bloodyrichtext
 pub const MAX_DOCUMENT_BYTES: u64 = 16_777_216
 
 priv fn empty_document_bytes() -> u64 {
-    r#"{"format":"bloodyrich","version":,"blocks":[]}"#.len() + std.text.decimal_len(FORMAT_VERSION)
+    r#"{"format":"","version":,"blocks":[]}"#.len() + FORMAT_NAME.len() + std.text.decimal_len(FORMAT_VERSION)
 }
 
 priv fn block_bytes(id: BlockId, kind: Block.Kind) -> u64 {

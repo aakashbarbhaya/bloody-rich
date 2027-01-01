@@ -458,9 +458,9 @@ priv fn draw_document(mut t: std.Tape) -> Draft {
                 put_token(mut t, mut d, "false")
             } else if t.pick(16) == 0 {
                 note_root_error(mut d, "format", .WrongFormat)
-                put_name(mut t, mut d, "other")
+                put_name(mut t, mut d, ["other", "bloodyrich"][t.pick(2)])
             } else {
-                put_name(mut t, mut d, "bloodyrich")
+                put_name(mut t, mut d, "bloodyrichtext")
             }
             continue
         }

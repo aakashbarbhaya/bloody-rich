@@ -191,7 +191,7 @@ test "every public read preserves all document fields and canonical bytes" {
     let extension = ExtensionName.from_str("x.a")?
     assert ExtensionName.as_str(extension) == "x.a"
     assert ExtensionName.as_name(extension) == Name.from_str("x.a")?
-    let input = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en","x.a":{"key":[true,null,1,"é"]}},"blocks":[{"id":"a","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar","x.b":[{"":false}]},"content":[{"text":"مرحبا","marks":["bold","italic"]},{"text":"!"}]},{"id":"b","kind":"paragraph"}]}"#
+    let input = r#"{"format":"bloodyrichtext","version":1,"attrs":{"lang":"en","x.a":{"key":[true,null,1,"é"]}},"blocks":[{"id":"a","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar","x.b":[{"":false}]},"content":[{"text":"مرحبا","marks":["bold","italic"]},{"text":"!"}]},{"id":"b","kind":"paragraph"}]}"#
     let doc = checked_decode(input)?
     assert encode(doc) == input
     let copy = input.clone()
@@ -204,7 +204,7 @@ test "every public read preserves all document fields and canonical bytes" {
 }
 
 test "absent lookups avoid block IDs and extension names in use" {
-    let input = r#"{"format":"bloodyrich","version":1,"attrs":{"absent.0":1,"absent.1":2},"blocks":[{"id":"absent1","kind":"paragraph"},{"id":"absent0","kind":"paragraph","attrs":{"absent.0":3}}]}"#
+    let input = r#"{"format":"bloodyrichtext","version":1,"attrs":{"absent.0":1,"absent.1":2},"blocks":[{"id":"absent1","kind":"paragraph"},{"id":"absent0","kind":"paragraph","attrs":{"absent.0":3}}]}"#
     let doc = checked_decode(input)?
     assert unused_id(doc).value == "absent2"
     assert unused_name(doc.attrs).value == "absent.2"

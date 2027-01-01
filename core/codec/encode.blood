@@ -5,7 +5,7 @@ namespace bloodyrichtext
 pub fn encode(doc: Document) -> str {
     let writer = std.json.Writer.new()
     writer.begin_object()
-    writer.field_str("format", "bloodyrich")
+    writer.field_str("format", FORMAT_NAME)
     writer.field_u64("version", FORMAT_VERSION)
     write_attrs(mut writer, doc.attrs, doc.lang, .None)
     writer.key("blocks")

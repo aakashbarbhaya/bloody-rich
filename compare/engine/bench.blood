@@ -53,7 +53,7 @@ priv fn story(words: u64, count: u64) -> Story {
 
 priv fn story_document(blocks: Vec<str>) -> Document {
     let body = std.text.join(blocks, ",")
-    let doc = decode("{\"format\":\"bloodyrich\",\"version\":1,\"blocks\":[$body]}") ?? Document.new()
+    let doc = decode("{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[$body]}") ?? Document.new()
     assert doc.block_count() == blocks.len()
     doc
 }
@@ -405,7 +405,7 @@ priv fn marked_word(n: u64, count: u64) -> Document {
 
 priv fn alternating_runs(n: u64, count: u64, sentence: bool) -> Document {
     let text = "a".repeat(n / count)
-    let json = r#"{"format":"bloodyrich","version":1,"blocks":[{"kind":"paragraph","id":"b","content":["#
+    let json = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"kind":"paragraph","id":"b","content":["#
     for i in 0..count {
         if i > 0 { json.push(",") }
         if sentence && (i == 499 || i == 500) {
@@ -435,7 +435,7 @@ pub fn bench_cluster_end(mut b: std.perf.Bencher) -> u64 {
 }
 
 priv fn big_document() -> str {
-    let out = r#"{"format":"bloodyrich","version":1,"blocks":["#.clone()
+    let out = r#"{"format":"bloodyrichtext","version":1,"blocks":["#.clone()
     let i: u64 = 0
     while out.len() < MAX_DOCUMENT_BYTES - 400 {
         if i > 0 { out.push(",") }

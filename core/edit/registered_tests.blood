@@ -119,7 +119,7 @@ test "registered content built by steps reloads with fallbacks and stays inert w
     tx.push(Step.insert_text(p, 0, "a"))
     tx.push(Step.insert_node(p, 1, n, .None, attrs.clone()))
     tx.push(Step.set_mark(p, 0, 4, m, attrs.clone()))
-    let bytes = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":[{"kind":"x.m","attrs":{"x.a":true}}]},{"kind":"x.n","attrs":{"x.a":true}}]},{"id":"b","kind":"x.b","attrs":{"x.a":true}}]}"#
+    let bytes = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":[{"kind":"x.m","attrs":{"x.a":true}}]},{"kind":"x.n","attrs":{"x.a":true}}]},{"id":"b","kind":"x.b","attrs":{"x.a":true}}]}"#
     let doc = Document.new()
     let _ = assert_registered_round_trip(doc, tx, bytes, registry)?
     let _ = doc.apply(tx, registry)?
@@ -381,11 +381,11 @@ test "registered required attributes refuse removal and can be restored under co
     let language = Step.set_language(.Some(Language.from_str("en")?))
     // A language is no attribute rule's concern, even where one is broken.
     let _ = assert_registered_round_trip(Document.new(), single_step(language.clone()),
-        r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en"},"blocks":[]}"#, registry)?
+        r#"{"format":"bloodyrichtext","version":1,"attrs":{"lang":"en"},"blocks":[]}"#, registry)?
     let p = BlockId.from_str("p")?
     let a = ExtensionName.from_str("x.a")?
     let n = ExtensionName.from_str("x.n")?
-    let doc = checked_decode(r#"{"format":"bloodyrich","version":1,"attrs":{"x.a":false},"blocks":[{"id":"p","kind":"paragraph","attrs":{"a.all":null}}]}"#)?
+    let doc = checked_decode(r#"{"format":"bloodyrichtext","version":1,"attrs":{"x.a":false},"blocks":[{"id":"p","kind":"paragraph","attrs":{"a.all":null}}]}"#)?
     registry.validate(doc)?
     let tx = single_step(Step.insert_node(p, 0, n, .None, [(a.clone(), Value.boolean(true))]))
     let _ = doc.apply(tx, registry)?

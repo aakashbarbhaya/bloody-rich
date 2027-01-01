@@ -4,24 +4,24 @@ namespace bloodyrichtext
 // runner knows neither convention. Only test steps interpret these bytes.
 priv fn versioned(doc: Document, version: u64) -> str {
     let text = encode(doc)
-    "${text[..33]}$version${text[34..]}"
+    "${text[..37]}$version${text[38..]}"
 }
 
 priv fn advance(input: [u8], mut out: str) -> Option<DecodeError> {
     assert out.is_empty()
     let text = input.to_str() ?? ""
-    let version = text.byte(33).to_u64() - '0'
-    out.push("${text[..33]}${version + 1}${text[34..]}")
+    let version = text.byte(37).to_u64() - '0'
+    out.push("${text[..37]}${version + 1}${text[38..]}")
     .None
 }
 
 priv fn add_block(input: [u8], mut out: str) -> Option<DecodeError> {
     assert out.is_empty()
     let text = input.to_str() ?? ""
-    let version = text.byte(33).to_u64() - '0'
+    let version = text.byte(37).to_u64() - '0'
     let end = text.len() - 2
     let comma = if text.byte(end - 1) == '[' { "" } else { "," }
-    out.push("${text[..33]}${version + 1}${text[34..end]}$comma")
+    out.push("${text[..37]}${version + 1}${text[38..end]}$comma")
     out.push("{\"id\":\"m$version\",\"kind\":\"paragraph\"}]}")
     .None
 }
@@ -39,8 +39,8 @@ priv fn forbidden_step(input: [u8], mut out: str) -> Option<DecodeError> {
 
 priv fn bad_shape(input: [u8], mut out: str) -> Option<DecodeError> {
     let text = input.to_str() ?? ""
-    let version = text.byte(33).to_u64() - '0'
-    out.push("${text[..33]}${version + 1},\"bad\":0${text[34..]}")
+    let version = text.byte(37).to_u64() - '0'
+    out.push("${text[..37]}${version + 1},\"bad\":0${text[38..]}")
     .None
 }
 
@@ -97,7 +97,7 @@ test "migration starts at the source version and chains only the remaining steps
         if version == 1 || version == 6 {
             assert class == (if version == 1 { .TooOld(1) } else { .TooNew(6) })
             let kind: DecodeError.Kind = if version == 1 { .OlderVersion(1) } else { .NewerVersion(6) }
-            assert_chain(input, steps, 5, 512, .Err(.Decode(DecodeError { kind, offset: 33 })))?
+            assert_chain(input, steps, 5, 512, .Err(.Decode(DecodeError { kind, offset: 37 })))?
             continue
         }
         assert class == (if version == 5 { .Current } else { .Migratable(version) })
@@ -112,14 +112,14 @@ test "migration starts at the source version and chains only the remaining steps
         }
         assert_chain(input, steps, 5, 512, .Ok(Loaded { document, source_version: version }))?
     }
-    let duplicate = r#"{"format":"bloodyrich","version":2,"version":5}"#
-    let error = DecodeError { kind: .DuplicateKey, offset: 45 }
+    let duplicate = r#"{"format":"bloodyrichtext","version":2,"version":5}"#
+    let error = DecodeError { kind: .DuplicateKey, offset: 49 }
     assert (try classify(duplicate, 2, 5)) == .Err(error)
     assert_chain(duplicate, steps, 5, 512, .Err(.Decode(error)))?
     let never = [Migration { apply: forbidden_step }]
     assert_chain(versioned(doc, 5), never, 5, 512, .Ok(Loaded { document: doc.clone(), source_version: 5 }))?
-    assert_chain(r#"{"format":"bloodyrich","version":5}"#, never, 5, 512,
-        .Err(.Decode(DecodeError { kind: .MissingMember, offset: 34 })))?
+    assert_chain(r#"{"format":"bloodyrichtext","version":5}"#, never, 5, 512,
+        .Err(.Decode(DecodeError { kind: .MissingMember, offset: 38 })))?
     assert_chain("{", never, 5, 512, .Err(.Decode(DecodeError { kind: .MalformedJson, offset: 1 })))?
 }
 
@@ -140,20 +140,20 @@ test "migration attributes failures to the producing step and stops before the n
             .Some(DecodeError { kind: .InvalidName, offset: 23 })
         } }, .Input(DecodeError { kind: .InvalidName, offset: 23 })),
         (Migration { apply: malformed_step }, .Result(DecodeError { kind: .MalformedJson, offset: 1 })),
-        (Migration { apply: unchanged_step }, .Result(DecodeError { kind: .OlderVersion(3), offset: 33 })),
+        (Migration { apply: unchanged_step }, .Result(DecodeError { kind: .OlderVersion(3), offset: 37 })),
         (Migration { apply: oversized_step }, .ResultTooLarge),
         (Migration { apply: { _, out =>
             out.push(r#"{"format":"other","version":4}"#)
             .None
         } }, .Result(DecodeError { kind: .WrongFormat, offset: 10 })),
         (Migration { apply: { _, out =>
-            out.push(r#"{"format":"bloodyrich","version":5}"#)
+            out.push(r#"{"format":"bloodyrichtext","version":5}"#)
             .None
-        } }, .Result(DecodeError { kind: .NewerVersion(5), offset: 33 })),
+        } }, .Result(DecodeError { kind: .NewerVersion(5), offset: 37 })),
         (Migration { apply: { _, out =>
-            out.push(r#"{"format":"bloodyrich","version":4,"version":4}"#)
+            out.push(r#"{"format":"bloodyrichtext","version":4,"version":4}"#)
             .None
-        } }, .Result(DecodeError { kind: .DuplicateKey, offset: 45 })),
+        } }, .Result(DecodeError { kind: .DuplicateKey, offset: 49 })),
     ]
     for (step, cause) in cases {
         let error = LoadError.Migration(MigrationError { from: 3, cause })
@@ -169,17 +169,17 @@ test "migration attributes failures to the producing step and stops before the n
     })))?
     let invalid = [Migration { apply: advance }, Migration { apply: bad_shape }]
     assert_chain(input, invalid, 3, 128, .Err(.Migration(MigrationError {
-        from: 2, cause: .Result(DecodeError { kind: .UnknownMember, offset: 41 })
+        from: 2, cause: .Result(DecodeError { kind: .UnknownMember, offset: 45 })
     })))?
     // A non-final result needs only the next envelope, even without blocks.
     let repair = [
         Migration { apply: { _, out =>
-            out.push(r#"{"format":"bloodyrich","version":2}"#)
+            out.push(r#"{"format":"bloodyrichtext","version":2}"#)
             .None
         } },
         Migration { apply: { input, out =>
-            assert input.eq(r#"{"format":"bloodyrich","version":2}"#)
-            out.push(r#"{"format":"bloodyrich","version":3,"blocks":[]}"#)
+            assert input.eq(r#"{"format":"bloodyrichtext","version":2}"#)
+            out.push(r#"{"format":"bloodyrichtext","version":3,"blocks":[]}"#)
             .None
         } },
     ]
@@ -187,8 +187,8 @@ test "migration attributes failures to the producing step and stops before the n
 }
 
 priv fn pad_step(input: [u8], mut out: str, size: u64) -> Option<DecodeError> {
-    out.push(r#"{"format":"bloodyrich","version":2,"blocks":[]}"#)
-    out.push(" ".repeat(size - 47))
+    out.push(r#"{"format":"bloodyrichtext","version":2,"blocks":[]}"#)
+    out.push(" ".repeat(size - 51))
     assert out.len() == size
     .None
 }
@@ -200,7 +200,7 @@ test "migration enforces small and real limits on input, intermediate and final 
         let over = if limit == 64 { Migration { apply: { input, out => pad_step(input, mut out, 65) } } }
             else { Migration { apply: { input, out => pad_step(input, mut out, 16_777_217) } } }
         let small = with_blocks("")
-        let exact = "$small${" ".repeat(limit - 47)}"
+        let exact = "$small${" ".repeat(limit - 51)}"
         let expected = Loaded { document: Document.new(), source_version: 1 }
         assert_chain(exact, [at], 2, limit, .Ok(expected.clone()))?
         assert_chain("$exact!", [Migration { apply: forbidden_step }], 2, limit,
@@ -209,7 +209,7 @@ test "migration enforces small and real limits on input, intermediate and final 
         assert_chain(small, [over], 2, limit, .Err(error))?
         let finish = Migration { apply: { input, out =>
             assert input.len() == 64 || input.len() == 16_777_216
-            out.push(r#"{"format":"bloodyrich","version":3,"blocks":[]}"#)
+            out.push(r#"{"format":"bloodyrichtext","version":3,"blocks":[]}"#)
             .None
         } }
         assert_chain(small, [at, finish], 3, limit, .Ok(expected))?
@@ -252,14 +252,14 @@ priv fn predict_chain(move document: Document, actions: [Action], source_version
             }
             .Refuse => .Some(.Input(DecodeError { kind: .InvalidId, offset: 17 }))
             .Malformed => .Some(.Result(DecodeError { kind: .MalformedJson, offset: 1 }))
-            .Stale => .Some(.Result(DecodeError { kind: .OlderVersion(from), offset: 33 }))
+            .Stale => .Some(.Result(DecodeError { kind: .OlderVersion(from), offset: 37 }))
             .Oversized => .Some(.ResultTooLarge)
         }
         assert_valid(document)
         if failure is .Some(cause) { return .Err(.Migration(MigrationError { from, cause })) }
     }
     if invalid {
-        let cause = MigrationError.Cause.Result(DecodeError { kind: .UnknownMember, offset: 41 })
+        let cause = MigrationError.Cause.Result(DecodeError { kind: .UnknownMember, offset: 45 })
         return .Err(.Migration(MigrationError { from: actions.len(), cause }))
     }
     .Ok(Loaded { document, source_version })

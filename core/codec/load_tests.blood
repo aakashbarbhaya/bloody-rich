@@ -15,7 +15,7 @@ priv fn current_envelope(bytes: [u8]) -> bool {
     let version = false
     while fields.next(root) is .Some(field) {
         if field.key_eq("format") {
-            if format || field.value.as_str() != .Some("bloodyrich") { return false }
+            if format || field.value.as_str() != .Some("bloodyrichtext") { return false }
             format = true
         }
         if field.key_eq("version") {
@@ -68,33 +68,33 @@ test "version bounds match the production steps and canonical encoding" {
     assert FORMAT_VERSION == 1
     assert OLDEST_READABLE_VERSION == 1
     assert OLDEST_READABLE_VERSION == FORMAT_VERSION - migrations().len()
-    assert encode(Document.new()) == r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
-    assert empty_document_bytes() == 47
+    assert encode(Document.new()) == r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#
+    assert empty_document_bytes() == 51
 }
 
 test "version 1 keeps unfamiliar names while a different version refuses the same content" {
-    let input = r#"{"format":"bloodyrich","version":1,"attrs":{"future":true},"blocks":[{"id":"q","kind":"poll","attrs":{"app.votes":42},"content":[{"kind":"app.user","attrs":{"lang":0},"marks":["app.pin",{"kind":"link","attrs":{"href":"é"}}]}]}]}"#
+    let input = r#"{"format":"bloodyrichtext","version":1,"attrs":{"future":true},"blocks":[{"id":"q","kind":"poll","attrs":{"app.votes":42},"content":[{"kind":"app.user","attrs":{"lang":0},"marks":["app.pin",{"kind":"link","attrs":{"href":"é"}}]}]}]}"#
     let loaded = load(input)?
     assert_valid(loaded.document)
     assert loaded.source_version == 1
     assert encode(loaded.document) == input
     assert probe_version(input)? == .Current
-    assert_error(input.replace("version\":1", "version\":2"), .NewerVersion(2), 33)?
-    assert_error(input.replace("version\":1", "version\":0"), .OlderVersion(0), 33)?
+    assert_error(input.replace("version\":1", "version\":2"), .NewerVersion(2), 37)?
+    assert_error(input.replace("version\":1", "version\":0"), .OlderVersion(0), 37)?
 }
 
 test "version classification stops at the envelope within a zero allocation budget" {
     let faults: Vec<(str, DecodeError.Kind)> = [
         ("  ^[]", .WrongType),
         (r#"{"version":2^}"#, .MissingMember),
-        (r#"{"format":"bloodyrich"^}"#, .MissingMember),
+        (r#"{"format":"bloodyrichtext"^}"#, .MissingMember),
         (r#"{"version":0,"format":^[]}"#, .WrongType),
         (r#"{"version":2,"format":^"other","format":1}"#, .WrongFormat),
-        (r#"{"version":0,"format":"bloodyrich","format":^0}"#, .DuplicateKey),
-        (r#"{"version":^null,"format":"bloodyrich","version":1}"#, .WrongType),
-        (r#"{"version":1,"format":"bloodyrich","ver\u0073ion":^0,"version":2}"#, .DuplicateKey),
-        (r#"{"format":"bloodyrich","version":1,"version":^null,"blocks":false}"#, .DuplicateKey),
-        (r#"{"format":"bloodyrich","version":2,"x":^tru}"#, .MalformedJson),
+        (r#"{"version":0,"format":"bloodyrichtext","format":^0}"#, .DuplicateKey),
+        (r#"{"version":^null,"format":"bloodyrichtext","version":1}"#, .WrongType),
+        (r#"{"version":1,"format":"bloodyrichtext","ver\u0073ion":^0,"version":2}"#, .DuplicateKey),
+        (r#"{"format":"bloodyrichtext","version":1,"version":^null,"blocks":false}"#, .DuplicateKey),
+        (r#"{"format":"bloodyrichtext","version":2,"x":^tru}"#, .MalformedJson),
     ]
     for (marked, kind) in faults {
         let (input, offset) = unmark(marked)?
@@ -102,22 +102,22 @@ test "version classification stops at the envelope within a zero allocation budg
         assert (try probe_version(input)) == .Err(DecodeError { kind, offset })
     }
     for token in ["-0", "-1", "1.0", "1e0", "18446744073709551616"] {
-        assert_schema_error("{\"version\":^$token,\"blocks\":false,\"format\":\"bloodyrich\"}", .InvalidVersion)?
+        assert_schema_error("{\"version\":^$token,\"blocks\":false,\"format\":\"bloodyrichtext\"}", .InvalidVersion)?
     }
     let versions: Vec<(str, DecodeError.Kind)> = [
         ("0", .OlderVersion(0)), ("2", .NewerVersion(2)), ("18446744073709551615", .NewerVersion(std.u64.MAX)),
     ]
     for (token, kind) in versions {
         let fields = "\"version\": ^$token,\"version\":1"
-        let rest = r#""extra":"é","blocks":false,"format":"bloodyrich""#
+        let rest = r#""extra":"é","blocks":false,"format":"bloodyrichtext""#
         assert_schema_error("{$fields,$rest}", kind)?
         assert_schema_error("{$rest,$fields}", kind)?
     }
     let bad_shapes = [
-        r#"{"format":"bloodyrich","version":1}"#,
-        r#"{"blocks":false,"version":1,"format":"bloodyrich"}"#,
-        r#"{"blocks":[],"version":1,"blocks":[],"format":"bloodyrich"}"#,
-        r#"{"very-long-unknown-key-of-more-than-23-bytes":"value also longer than 23 bytes","vers\u0069on":1,"format":"bloodyrich"}"#,
+        r#"{"format":"bloodyrichtext","version":1}"#,
+        r#"{"blocks":false,"version":1,"format":"bloodyrichtext"}"#,
+        r#"{"blocks":[],"version":1,"blocks":[],"format":"bloodyrichtext"}"#,
+        r#"{"very-long-unknown-key-of-more-than-23-bytes":"value also longer than 23 bytes","vers\u0069on":1,"format":"bloodyrichtext"}"#,
     ]
     for input in bad_shapes {
         assert probe_version(input)? == .Current
@@ -127,7 +127,7 @@ test "version classification stops at the envelope within a zero allocation budg
 
 test "public load and compatibility count the caller's bytes at the real document limit" {
     let bytes = with_blocks("")
-    bytes.push(" ".repeat(16_777_216 - 47))
+    bytes.push(" ".repeat(16_777_216 - 51))
     let doc = paragraph("held")?
     assert attempt(mut doc, bytes)
     assert doc == Document.new()

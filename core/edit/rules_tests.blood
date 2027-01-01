@@ -115,8 +115,8 @@ test "attribute rules let a new document take two required attributes in either 
     let none = with_blocks("")
     let set_a = Step.set_extension(a, .Some(Value.boolean(true)))
     let set_b = Step.set_extension(b, .Some(Value.boolean(false)))
-    let both = r#"{"format":"bloodyrich","version":1,"attrs":{"app.a":true,"app.b":false},"blocks":[]}"#
-    let one = r#"{"format":"bloodyrich","version":1,"attrs":{"app.a":true},"blocks":[]}"#
+    let both = r#"{"format":"bloodyrichtext","version":1,"attrs":{"app.a":true,"app.b":false},"blocks":[]}"#
+    let one = r#"{"format":"bloodyrichtext","version":1,"attrs":{"app.a":true},"blocks":[]}"#
     assert_ruled(none, [set_a.clone(), set_b.clone()], both, registry)?
     assert_ruled(none, [set_b.clone(), set_a.clone()], both, registry)?
     assert_ruled(none, [set_a.clone()], one, registry)?
@@ -183,7 +183,7 @@ test "attribute rules repair a block and a node with two violations together or 
 }
 
 priv fn owner_bytes(root: str, block: str, node: str) -> str {
-    "{\"format\":\"bloodyrich\",\"version\":1$root,\"blocks\":[{\"id\":\"p\",\"kind\":\"paragraph\",\"attrs\":{$block},\"content\":[{\"kind\":\"x.n\",\"attrs\":{$node}}]}]}"
+    "{\"format\":\"bloodyrichtext\",\"version\":1$root,\"blocks\":[{\"id\":\"p\",\"kind\":\"paragraph\",\"attrs\":{$block},\"content\":[{\"kind\":\"x.n\",\"attrs\":{$node}}]}]}"
 }
 
 test "attribute rules leave languages directions and other names free on an owner with a violation" {

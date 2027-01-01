@@ -41,9 +41,9 @@ test "registry labels prefer stored text and preserve the plain text line rules"
 }
 
 test "registry validation is independent of JSON presentation and cannot change canonical bytes" {
-    let canonical = r#"{"format":"bloodyrich","version":1,"attrs":{"x.a":null},"blocks":[{"id":"a","kind":"x.box","attrs":{"a.a":null,"x.z":null},"content":[{"kind":"x.node","label":"é","marks":[{"kind":"x.z","attrs":{"x.a":1}}]}]}]}"#
-    let reordered = r#"{"blocks":[{"content":[{"marks":[{"attrs":{"x.a":1},"kind":"x.z"}],"label":"é","kind":"x.node"}],"attrs":{"x.z":null,"a.a":null},"kind":"x.box","id":"a"}],"version":1,"attrs":{"x.a":null},"format":"bloodyrich"}"#
-    let escaped = r#"{"version":1,"format":"bloodyrich","attrs":{"x\u002ea":null},"blocks":[{"kind":"\u0078.box","id":"a","content":[{"label":"\u00e9","kind":"x.n\u006fde","marks":[{"kind":"x.\u007A","attrs":{"\u0078.a":1}}]}],"attrs":{"a.a":null,"x.z":null}}]}"#
+    let canonical = r#"{"format":"bloodyrichtext","version":1,"attrs":{"x.a":null},"blocks":[{"id":"a","kind":"x.box","attrs":{"a.a":null,"x.z":null},"content":[{"kind":"x.node","label":"é","marks":[{"kind":"x.z","attrs":{"x.a":1}}]}]}]}"#
+    let reordered = r#"{"blocks":[{"content":[{"marks":[{"attrs":{"x.a":1},"kind":"x.z"}],"label":"é","kind":"x.node"}],"attrs":{"x.z":null,"a.a":null},"kind":"x.box","id":"a"}],"version":1,"attrs":{"x.a":null},"format":"bloodyrichtext"}"#
+    let escaped = r#"{"version":1,"format":"bloodyrichtext","attrs":{"x\u002ea":null},"blocks":[{"kind":"\u0078.box","id":"a","content":[{"label":"\u00e9","kind":"x.n\u006fde","marks":[{"kind":"x.\u007A","attrs":{"\u0078.a":1}}]}],"attrs":{"a.a":null,"x.z":null}}]}"#
     let original = checked_decode(canonical)?
     assert encode(original) == canonical
     let registry = ordered_rules()?

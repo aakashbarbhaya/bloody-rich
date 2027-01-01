@@ -28,8 +28,8 @@ test "kind and attribute names share byte and segment limits after unescaping" {
 }
 
 test "canonical order merges opaque names around defined names and keeps all block members" {
-    let input = r#"{"blocks":[{"children":[{"attrs":{"x":9007199254740991},"kind":"paragraph","id":"c"}],"content":[{"marks":["bold"],"text":"hi"}],"attrs":{"z":null,"lang":"en","f":"é","dir":"rtl","a.b":false,"a":[{}]},"label":"\ud83d\ude00\n\/","kind":"app\u002ecard","id":"a"}],"attrs":{"z":-9007199254740991,"lang":"ar","dir":{"z":false,"a":1}},"version":1,"format":"bloodyrich"}"#
-    let expected = r#"{"format":"bloodyrich","version":1,"attrs":{"dir":{"a":1,"z":false},"lang":"ar","z":-9007199254740991},"blocks":[{"id":"a","kind":"app.card","label":"😀\n/","attrs":{"a":[{}],"a.b":false,"dir":"rtl","f":"é","lang":"en","z":null},"content":[{"text":"hi","marks":["bold"]}],"children":[{"id":"c","kind":"paragraph","attrs":{"x":9007199254740991}}]}]}"#
+    let input = r#"{"blocks":[{"children":[{"attrs":{"x":9007199254740991},"kind":"paragraph","id":"c"}],"content":[{"marks":["bold"],"text":"hi"}],"attrs":{"z":null,"lang":"en","f":"é","dir":"rtl","a.b":false,"a":[{}]},"label":"\ud83d\ude00\n\/","kind":"app\u002ecard","id":"a"}],"attrs":{"z":-9007199254740991,"lang":"ar","dir":{"z":false,"a":1}},"version":1,"format":"bloodyrichtext"}"#
+    let expected = r#"{"format":"bloodyrichtext","version":1,"attrs":{"dir":{"a":1,"z":false},"lang":"ar","z":-9007199254740991},"blocks":[{"id":"a","kind":"app.card","label":"😀\n/","attrs":{"a":[{}],"a.b":false,"dir":"rtl","f":"é","lang":"en","z":null},"content":[{"text":"hi","marks":["bold"]}],"children":[{"id":"c","kind":"paragraph","attrs":{"x":9007199254740991}}]}]}"#
     let doc = checked_decode(input)?
     assert encode(doc) == expected
     assert checked_decode(expected)? == doc

@@ -162,7 +162,7 @@ test "host changes clear both stacks or an open typing group and the next key st
 test "host value equality ignores JSON spelling and retains every field including provisional text" {
     let state = active_session()?
     let before = state.clone()
-    let bytes = r#" { "blocks": [ {"kind":"paragraph","id":"b-0","content":[{"text":"\u0061"},{"marks":["bold"],"text":"b"}]} ], "version":1,"format":"bloodyrich"}"#
+    let bytes = r#" { "blocks": [ {"kind":"paragraph","id":"b-0","content":[{"text":"\u0061"},{"marks":["bold"],"text":"b"}]} ], "version":1,"format":"bloodyrichtext"}"#
     assert state.update_document(checked_decode(bytes)?).is_none()
     assert_state_valid(state)
     assert same_state(state, before)

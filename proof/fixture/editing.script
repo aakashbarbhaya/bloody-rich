@@ -295,17 +295,17 @@ select web-7 o 2 web-7 o 2
 expect web-7 o 2 web-7 o 2
 nolink
 # Replace the host value, retaining a valid caret until its block disappears.
-saved {"format":"bloodyrich","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"Goood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+","marks":["bold"]},{"text":" new"},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"heading","attrs":{"level":1},"content":[{"text":"Head"},{"kind":"break"},{"text":"line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-7","kind":"paragraph","content":[{"text":"Tail!光"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Review"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-15","kind":"paragraph"},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
-host 1 {"format":"bloodyrich","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"Goood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+","marks":["bold"]},{"text":" new"},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"heading","attrs":{"level":1},"content":[{"text":"Head"},{"kind":"break"},{"text":"line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-7","kind":"paragraph","content":[{"text":"Tail!光"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Review"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"Goood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+","marks":["bold"]},{"text":" new"},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"heading","attrs":{"level":1},"content":[{"text":"Head"},{"kind":"break"},{"text":"line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-7","kind":"paragraph","content":[{"text":"Tail!光"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Review"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-15","kind":"paragraph"},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
+host 1 {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"Goood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+","marks":["bold"]},{"text":" new"},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"heading","attrs":{"level":1},"content":[{"text":"Head"},{"kind":"break"},{"text":"line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-7","kind":"paragraph","content":[{"text":"Tail!光"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Review"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
 expect web-7 o 2 web-7 o 2
 revision 108 host
 undo
 expect web-7 o 2 web-7 o 2
 revision 108 host
-host 0 {"format":"bloodyrich","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"Goood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+","marks":["bold"]},{"text":" new"},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"heading","attrs":{"level":1},"content":[{"text":"Head"},{"kind":"break"},{"text":"line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-7","kind":"paragraph","content":[{"text":"Tail!光"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Review"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
+host 0 {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"Goood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+","marks":["bold"]},{"text":" new"},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"heading","attrs":{"level":1},"content":[{"text":"Head"},{"kind":"break"},{"text":"line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-7","kind":"paragraph","content":[{"text":"Tail!光"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Review"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
 expect web-7 o 2 web-7 o 2
 revision 108 host
-host 1 {"format":"bloodyrich","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"Goood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+","marks":["bold"]},{"text":" new"},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"heading","attrs":{"level":1},"content":[{"text":"Head"},{"kind":"break"},{"text":"line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Review"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
+host 1 {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"Goood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+","marks":["bold"]},{"text":" new"},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"heading","attrs":{"level":1},"content":[{"text":"Head"},{"kind":"break"},{"text":"line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Review"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
 revision 109 host
 refused insert_text 0 missing
 nolink
@@ -315,9 +315,9 @@ revision 109 host
 policy 1 2
 policies 1 2
 select p1 o 5 p1 o 7
-rejected replace {"format":"bloodyrich","version":2,"blocks":[]}
+rejected replace {"format":"bloodyrichtext","version":2,"blocks":[]}
 expect p1 o 5 p1 o 7
-rejected replace {"format":"bloodyrich","version":1,"blocks":[{"id":"x","kind":"paragraph"},{"id":"x","kind":"paragraph"}]}
+rejected replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"x","kind":"paragraph"},{"id":"x","kind":"paragraph"}]}
 revision 109 host
 policies 1 2
 refused toggle_mark 1
@@ -351,7 +351,7 @@ refused set_block_type 11
 revision 114 command
 # Interleave two editors. Recheck the bystander at each switch.
 session b
-saved {"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}
 expect b-0 o 0 b-0 o 0
 revision 0 none
 policies 0 0
@@ -420,7 +420,7 @@ undo
 expect b-0 o 3 b-0 o 3
 revision 3 undo
 policies 32 64
-saved {"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph","content":[{"text":"Two"}]}]}
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph","content":[{"text":"Two"}]}]}
 session a
 expect web-3 o 7 web-3 o 7
 revision 114 command
@@ -429,10 +429,10 @@ session b
 expect b-0 o 3 b-0 o 3
 revision 3 undo
 policies 32 64
-replace {"format":"bloodyrich","version":1,"blocks":[{"id":"other","kind":"paragraph","content":[{"text":"New value"}]}]}
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"other","kind":"paragraph","content":[{"text":"New value"}]}]}
 revision 0 none
 policies 32 64
-saved {"format":"bloodyrich","version":1,"blocks":[{"id":"other","kind":"paragraph","content":[{"text":"New value"}]}]}
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"other","kind":"paragraph","content":[{"text":"New value"}]}]}
 refused insert_text 0 missing
 select other o 1 other o 1
 session a
@@ -446,7 +446,7 @@ session b
 expect other o 1 other o 1
 revision 0 none
 policies 32 64
-saved {"format":"bloodyrich","version":1,"blocks":[{"id":"other","kind":"paragraph","content":[{"text":"New value"}]}]}
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"other","kind":"paragraph","content":[{"text":"New value"}]}]}
 free
 gone
 expect web-3 o 7 web-3 o 7

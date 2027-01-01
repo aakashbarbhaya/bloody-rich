@@ -1,7 +1,7 @@
 namespace bloodyrichtext_bridge
 
-priv const BLANK: str = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
-priv const TYPED: str = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph","content":[{"text":"Hi"}]}]}"#
+priv const BLANK: str = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+priv const TYPED: str = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph","content":[{"text":"Hi"}]}]}"#
 
 priv fn expect_caret(h: u64, at: u64) needs { std.r#test.Asserts } {
     for end in [1u32, 2] {
@@ -67,9 +67,9 @@ test "session lifecycle decodes before the handle and keeps the live state on re
     assert state_run(h, 1, 0, "Hi") == 1
     assert state_set_policy(h, 1, 2) == 1
     let cases: Vec<(str, i32, u64)> = [
-        ("{", 100, 1), (r#"{"version":2,"format":"bloodyrich"}"#, 129, 11),
-        (r#"{"version":0,"format":"bloodyrich"}"#, 130, 11),
-        (blocks(r#"{"id":"a","kind":"paragraph"},{"id":"a","kind":"paragraph"}"#), 111, 81)
+        ("{", 100, 1), (r#"{"version":2,"format":"bloodyrichtext"}"#, 129, 11),
+        (r#"{"version":0,"format":"bloodyrichtext"}"#, 130, 11),
+        (blocks(r#"{"id":"a","kind":"paragraph"},{"id":"a","kind":"paragraph"}"#), 111, 85)
     ]
     for (json, status, at) in cases {
         for handle in [0u64, h] {
@@ -181,7 +181,7 @@ test "session link returns a whole checked extent and copies only a complete des
     assert state_run(h, 1, 0, "xy") == 1
     assert state_select(h, "b-0", 1, 1, "b-0", 1, 1) == 1
     assert state_run(h, 18, 3, "/éa b") == 1
-    let saved = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph","content":[{"text":"x"},{"text":"a b","marks":[{"kind":"link","attrs":{"href":"/é"}}]},{"text":"y"}]}]}"#
+    let saved = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph","content":[{"text":"x"},{"text":"a b","marks":[{"kind":"link","attrs":{"href":"/é"}}]},{"text":"y"}]}]}"#
     assert session_json(h) == .Some(saved.clone())
     for (a, b) in [(1u64, 1u64), (2, 2), (4, 4), (1, 4), (3, 2)] {
         assert state_select(h, "b-0", 1, a, "b-0", 1, b) == 1

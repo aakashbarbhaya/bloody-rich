@@ -1,5 +1,5 @@
 {
-  "format": "bloodyrich",
+  "format": "bloodyrichtext",
   "version": 1,
   "blocks": [
     {"id":"p1","kind":"paragraph","content":[{"text":"Start here"}]},

@@ -54,7 +54,7 @@ test "registry locates missing and invalid values on every owner at either depth
     for missing in [true, false] {
         let kind: Registry.Violation.Kind = if missing { .MissingAttribute } else { .InvalidValue }
         let attrs = if missing { "" } else { r#","attrs":{"app.a":"private"}"# }
-        let input = "{\"format\":\"bloodyrich\",\"version\":1$attrs,\"blocks\":[]}"
+        let input = "{\"format\":\"bloodyrichtext\",\"version\":1$attrs,\"blocks\":[]}"
         expect_violation(document, input, kind, [], .None, "", "app.a")?
         let card = "{\"id\":\"b\",\"kind\":\"app.card\"$attrs}"
         expect_at_depths(registry, card, kind, .None, "", "app.a")?
@@ -126,7 +126,7 @@ priv fn ordered_rules() -> Registry fails { InvalidExtensionName, RegistryError 
 
 test "registry first violation follows owner, element, name and tree order" {
     let registry = ordered_rules()?
-    let doc = r#"{"blocks":[{"id":"b","kind":"x.leaf","content":[{"text":"x"}]}],"attrs":{"x.z":1},"version":1,"format":"bloodyrich"}"#
+    let doc = r#"{"blocks":[{"id":"b","kind":"x.leaf","content":[{"text":"x"}]}],"attrs":{"x.z":1},"version":1,"format":"bloodyrichtext"}"#
     expect_violation(registry, doc, .InvalidValue, [], .None, "", "x.z")?
     expect_violation(registry, with_attrs(r#"{"x.z":1,"x.a":2}"#, false), .InvalidValue, [], .None, "", "x.a")?
     let both = with_blocks(r#"{"id":"b","kind":"x.leaf","children":[{"id":"c","kind":"p"}],"content":[{"text":"x"}]}"#)
@@ -156,7 +156,7 @@ test "registry first violation follows owner, element, name and tree order" {
 }
 
 test "registry ignores unrelated names beside core and registered content" {
-    let input = r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en","other.d":1,"x.a":null},"blocks":[
+    let input = r#"{"format":"bloodyrichtext","version":1,"attrs":{"lang":"en","other.d":1,"x.a":null},"blocks":[
         {"id":"b","kind":"x.box","label":"title","attrs":{"dir":"rtl","lang":"ar","other.b":false,"x.z":null,"a.a":null},
          "content":[{"kind":"x.node","attrs":{"lang":true,"other.n":[],"x.a":null},
                      "marks":["bold","italic",{"kind":"other.m","attrs":{"x.a":1}},{"kind":"x.a","attrs":{"other.a":1,"x.z":null}}]},

@@ -270,7 +270,7 @@ for (const { source } of samples) {
     { kind: 'break' }, { text: '中' }, { kind: 'break' }];
   const large = excerpt([{ runs: [{ text: '\ufffc', kind: 'break', label: 'x'.repeat(VIEW_LIMIT) }, { text: 'after' }] }]);
   equal(large.complete, true);
-  const handle = load(JSON.stringify({ format: 'bloodyrich', version: 1,
+  const handle = load(JSON.stringify({ format: 'bloodyrichtext', version: 1,
     blocks: [{ id: 'p', kind: 'paragraph', content }] }));
   const saved = save(handle);
   equal(JSON.parse(saved).blocks[0].content, content);
@@ -411,9 +411,9 @@ equal(invalid.length, refusals.length);
 for (const [index, { source }] of invalid.entries()) {
   const result = bridge.load(encode(source));
   equal(result.status, refusals[index]);
-  equal(result.offset, [45, 41, 41, 214, 131, 10260, 128, 113, 191, 145, 142, 314][index]);
+  equal(result.offset, [49, 45, 45, 218, 135, 10264, 128, 117, 195, 149, 146, 318][index]);
   if (result.status === codes.DECODE_NEWER_VERSION || result.status === codes.DECODE_OLDER_VERSION) {
-    equal(result.offset, 41);
+    equal(result.offset, 45);
     equal(JSON.parse(source).version, result.status === codes.DECODE_NEWER_VERSION ? 2 : 0);
   }
   if (result.status === codes.DECODE_DUPLICATE_ID) {
@@ -475,7 +475,7 @@ equal(clipboardText(model, map, { anchor: at('poll', 0, codes.PLACE_AFTER), head
 equal(clipboardText(model, map, { anchor: at('title', 15), head: end }), '🌍é@Zoë');
 equal(clipboardText(model, map, { anchor: at('title', 15), head: at('title', 16) }), ' ');
 equal(clipboardText(model, map, { anchor: start, head: end }), 'Café');
-const clipboardDoc = JSON.stringify({ format: 'bloodyrich', version: 1, blocks: [
+const clipboardDoc = JSON.stringify({ format: 'bloodyrichtext', version: 1, blocks: [
   { id: 'first', kind: 'paragraph', content: [{ kind: 'tag' }, { text: 'text' }, { kind: 'break' }] },
   { id: 'rule', kind: 'divider' },
   { id: 'note', kind: 'app.note', label: 'Lunch' },
@@ -614,7 +614,7 @@ for (const method of ['policy', 'revision', 'link']) equal(bridge[method](sessio
 for (const checked of [true, false]) {
   const attrs = checked ? { checked } : undefined;
   const text = 'aé中🌍';
-  const json = JSON.stringify({ format: 'bloodyrich', version: 1, blocks: [
+  const json = JSON.stringify({ format: 'bloodyrichtext', version: 1, blocks: [
     { id: 't', kind: 'task', attrs, content: [{ text }] }, { id: 'empty', kind: 'task' },
   ] });
   const task = load(json), blocks = viewModel(json);

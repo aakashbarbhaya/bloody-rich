@@ -29,11 +29,11 @@ priv fn attempt(mut doc: Document, bytes: [u8]) -> bool needs { std.r#test.Asser
 }
 
 test "failed replacements and every proper prefix preserve a nonempty document" {
-    let doc = checked_decode(r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"fr","a.b":[1]},"blocks":[{"id":"a","kind":"paragraph","attrs":{"dir":"ltr","a.b":true},"content":[{"text":"Café☕","marks":["bold"]}]}]}"#)?
+    let doc = checked_decode(r#"{"format":"bloodyrichtext","version":1,"attrs":{"lang":"fr","a.b":[1]},"blocks":[{"id":"a","kind":"paragraph","attrs":{"dir":"ltr","a.b":true},"content":[{"text":"Café☕","marks":["bold"]}]}]}"#)?
     let invalid: Vec<str> = [
-        "", " \n\r\t ", "{}", "null", "[]", r#"{"format":"bloodyrich","version":1,"blocks":["#,
+        "", " \n\r\t ", "{}", "null", "[]", r#"{"format":"bloodyrichtext","version":1,"blocks":["#,
         r#"{"format":"other","version":1,"blocks":[]}"#,
-        r#"{"format":"bloodyrich","version":18446744073709551615,"blocks":[]}"#,
+        r#"{"format":"bloodyrichtext","version":18446744073709551615,"blocks":[]}"#,
         with_blocks(r#"{"id":"b","kind":"paragraph"},{"id":"b","kind":"paragraph"}"#),
     ]
     for input in invalid { assert !attempt(mut doc, input) }
@@ -47,7 +47,7 @@ test "failed replacements and every proper prefix preserve a nonempty document" 
 
 test "replacement loads noncanonical input and a valid zero-block document" {
     let doc = paragraph("old")?
-    assert attempt(mut doc, r#" { "blocks":[{"kind":"paragraph","id":"new"}], "version":1, "format":"bloodyrich"}"#)
+    assert attempt(mut doc, r#" { "blocks":[{"kind":"paragraph","id":"new"}], "version":1, "format":"bloodyrichtext"}"#)
     assert doc.blocks()[0].id().as_str() == "new"
     assert attempt(mut doc, with_attrs(r#"{"lang":"fr"}"#, false))
     assert doc.block_count() == 0 && doc.language().is_some()

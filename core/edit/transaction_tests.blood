@@ -41,7 +41,7 @@ test "transaction refusal at every prefix and final selection preserves bytes an
     tx.set_selection(.Some(Selection { anchor: Position.text(p, 3), head: Position.before(x) }))
     assert_refusal(doc, tx, .Selection(.NotAtomic))
     tx.set_selection(.Some(Selection { anchor: Position.text(p, 3), head: Position.text(x, 0) }))
-    let _ = assert_round_trip(doc, tx, r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en"},"blocks":[{"id":"x","kind":"paragraph"},{"id":"p","kind":"paragraph","content":[{"text":"é","marks":["bold"]},{"text":"x"}]}]}"#)?
+    let _ = assert_round_trip(doc, tx, r#"{"format":"bloodyrichtext","version":1,"attrs":{"lang":"en"},"blocks":[{"id":"x","kind":"paragraph"},{"id":"p","kind":"paragraph","content":[{"text":"é","marks":["bold"]},{"text":"x"}]}]}"#)?
 }
 
 priv fn assert_limited(doc: Document, tx: Transaction, limit: u64, cause: TransactionError)

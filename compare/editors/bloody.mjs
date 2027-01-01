@@ -23,7 +23,7 @@ export const name = 'Bloody Rich Text';
 
 export function prepare({ blocks, index }) {
   const json = encode.encode(JSON.stringify({
-    format: 'bloodyrich', version: 1,
+    format: 'bloodyrichtext', version: 1,
     blocks: blocks.map(({ type, runs }, i) => ({
       id: 'b' + i, kind: type === 'item' ? 'bullet' : type,
       attrs: type === 'heading' ? { level: 1 } : undefined,

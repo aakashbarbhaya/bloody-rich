@@ -111,12 +111,12 @@ priv fn assert_refused(args: [str], input: str, message: str)
 }
 
 test "every failure exits 1 and leaves the output alone" {
-    let missing = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdefghij"}]}]}"#
+    let missing = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdefghij"}]}]}"#
     let valid = provide { std.sys.SystemFs } { fixture("input")?.to_str()? }
-    let short = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph"}]}"#
+    let short = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph"}]}"#
     // The insertion fits this text, but its first mark range ends past it.
-    let partial = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"01234"}]}]}"#
-    let future = r#"{"format":"bloodyrich","version":2,"blocks":[]}"#
+    let partial = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"01234"}]}]}"#
+    let future = r#"{"format":"bloodyrichtext","version":2,"blocks":[]}"#
 
     provide { std.sys.SystemFs } {
         let usage = "Usage: desktop INPUT OUTPUT CLUSTERS TABLE EDITING SCRIPT EDITED"
@@ -133,17 +133,17 @@ test "every failure exits 1 and leaves the output alone" {
         assert_refused(["in.json", "out.json", "extra"], valid, usage)?
         assert_refused(["missing.json", "out.json", "clusters", "table", "editing", "script", "edited"], valid, "Cannot read input")?
         assert_refused(args, "{\"format\":", "Cannot decode input at byte 10")?
-        assert_refused(args, future, "Cannot decode input at byte 33")?
-        let old = r#"{"version":0,"format":"bloodyrich","blocks":[]}"#
+        assert_refused(args, future, "Cannot decode input at byte 37")?
+        let old = r#"{"version":0,"format":"bloodyrichtext","blocks":[]}"#
         assert_refused(args, old, "Cannot decode input at byte 11")?
-        assert (try bloodyrichtext.decode(future)).err() == .Some(bloodyrichtext.DecodeError { kind: .NewerVersion(2), offset: 33 })
+        assert (try bloodyrichtext.decode(future)).err() == .Some(bloodyrichtext.DecodeError { kind: .NewerVersion(2), offset: 37 })
         assert (try bloodyrichtext.decode(old)).err() == .Some(bloodyrichtext.DecodeError { kind: .OlderVersion(0), offset: 11 })
         assert_refused(args, short, "Cannot apply fixture edits")?
         assert_refused(args, partial, "Cannot apply fixture edits")?
         assert_refused(args, missing, "Expected a node boundary refusal")?
-        let no_node = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdefghij"}]},{"id":"b","kind":"paragraph"},{"id":"c","kind":"paragraph"},{"id":"d","kind":"card"}]}"#
+        let no_node = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789abcdefghij"}]},{"id":"b","kind":"paragraph"},{"id":"c","kind":"paragraph"},{"id":"d","kind":"card"}]}"#
         assert_refused(args, no_node, "Expected a node boundary refusal")?
-        let no_fourth = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789ab"},{"kind":"x"},{"text":"cd"}]}]}"#
+        let no_fourth = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"0123456789ab"},{"kind":"x"},{"text":"cd"}]}]}"#
         assert_refused(args, no_fourth, "Expected a node boundary refusal")?
         assert_refused(["in.json", "dir", "clusters", "table", "editing", "script", "edited"], valid, "Cannot write output")?
         assert_refused(["in.json", "no/out.json", "clusters", "table", "editing", "script", "edited"], valid, "Cannot write output")?
@@ -174,7 +174,7 @@ priv fn mark_attribute(mark: bloodyrichtext.OpaqueMark, name: bloodyrichtext.Nam
 }
 
 test "inline views lend across the package boundary" {
-    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"text","marks":["bold"]}]},{"id":"b","kind":"paragraph","content":[{"kind":"x","label":"node","attrs":{"a":true},"marks":[{"kind":"note","attrs":{"a":false}}]}]}]}"#
+    let input = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"text","marks":["bold"]}]},{"id":"b","kind":"paragraph","content":[{"kind":"x","label":"node","attrs":{"a":true},"marks":[{"kind":"note","attrs":{"a":false}}]}]}]}"#
     let doc = bloodyrichtext.decode(input)?
     assert first_label(doc.blocks()[0]) == "text"
     assert first_label(doc.blocks()[1]) == "node"
@@ -221,12 +221,12 @@ priv fn registered_block(registry: bloodyrichtext.Registry, kind: bloodyrichtext
 
 test "registry specs and fallback labels lend across the package boundary" {
     let registry = poll_registry()?
-    let doc = bloodyrichtext.decode(r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"app.poll","attrs":{"app.votes":5}}]}"#)?
+    let doc = bloodyrichtext.decode(r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"app.poll","attrs":{"app.votes":5}}]}"#)?
     assert validated_label(registry, doc)? == "Poll"
     let .Some(spec) = registered_block(registry, doc.blocks()[0].kind().name()) else { fail NotFound {} }
     assert spec.allows_content && spec.allows_children && spec.attributes[0].required
     assert spec.attributes[0].shape == .Integer(0, 100)
-    let bad = bloodyrichtext.decode(r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"app.poll"}]}"#)?
+    let bad = bloodyrichtext.decode(r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"app.poll"}]}"#)?
     assert (try registry.validate(bad)).err() is .Some(v) && v.kind == .MissingAttribute
 }
 
@@ -345,8 +345,8 @@ test "registered content and a vetoing application hook work across packages" {
 }
 
 test "editing script sessions require live slots and always save the first editor" {
-    let blank = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
-    let empty = r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
+    let blank = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    let empty = r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#
     assert play(empty, "session b\nsaved $blank\nexpect b-0 o 0 b-0 o 0") == .Ok(empty.clone())
     assert play(empty, "session b\nfree\ngone\nsaved $empty\nsession a").is_ok()
     assert play(empty, "session b\nfree\nsession b") == .Err(3)
@@ -360,8 +360,8 @@ test "editing script sessions require live slots and always save the first edito
 }
 
 test "editing script document and policy verbs reject malformed fields and wrong expectations at their line" {
-    let empty = r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
-    let doc = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"a b"}]}]}"#
+    let empty = r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#
+    let doc = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"a b"}]}]}"#
     assert play(empty, "host 1 $doc\nhost 0 $doc\nrevision 1 host\nsaved $doc\nreplace $empty\nrevision 0 none").is_ok()
     assert play(empty, "policy 8191 0\npolicies 8191 0\nrejected host {\nrejected replace {").is_ok()
     for bad in ["replace", "replace {", "host", "host 0", "host 2 $doc", "host 01 $doc", "host 1 {",
@@ -376,7 +376,7 @@ test "editing script document and policy verbs reject malformed fields and wrong
 }
 
 test "editing script link uses a byte split and requires exact checked destinations" {
-    let empty = r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
+    let empty = r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#
     let start = "session b\nrun insert_link 3 /éa b"
     assert play(empty, "nolink\n$start\nlink 0 3 /é\nrefused insert_link 2 /éx\nrefused insert_link 4 /").is_ok()
     for bad in ["link", "link 0", "link -1 3 /é", "link 0 x /é", "link 0 3", "link 0 3 /e", "link 0 3 /é ",
@@ -386,7 +386,7 @@ test "editing script link uses a byte split and requires exact checked destinati
         assert play(empty, "$start\n$bad") == .Err(3)
     }
     assert play(empty, "link 0 1") == .Err(1)
-    let unsafe = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"x","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]}]}]}"#
+    let unsafe = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"x","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]}]}]}"#
     assert play(unsafe, "all\nlink 0 1").is_ok()
     assert play(unsafe, "all\nlink 0 1 javascript:x") == .Err(2)
 }

@@ -85,7 +85,7 @@ Mod means Command on macOS and Control elsewhere. Hold Shift with a movement key
 | Nested lists | Check the second number after the nested bullets and tasks. Outdent a task, then indent it again. |
 | Empty document | Try typing. There is no position in a zero-block document. Load Plain text to resume editing. |
 
-Under **Refused loads**, try malformed JSON, a newer or older version, a duplicate ID, a paragraph with children, excessive block or JSON nesting, a heading without a level, bold in code, zero indent, a false task check or a link without an href. Each shows its status and zero-based byte offset. For example, both version errors point to byte 41. Omit zero indent and an unchecked task’s check attribute. See the [format rules](format.md).
+Under **Refused loads**, try malformed JSON, a newer or older version, a duplicate ID, a paragraph with children, excessive block or JSON nesting, a heading without a level, bold in code, zero indent, a false task check or a link without an href. Each shows its status and zero-based byte offset. For example, both version errors point to byte 45. Omit zero indent and an unchecked task’s check attribute. See the [format rules](format.md).
 
 ## Keep it current
 

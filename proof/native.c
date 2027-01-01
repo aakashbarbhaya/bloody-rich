@@ -204,7 +204,7 @@ static uint64_t open_state(const uint8_t *json, size_t len) {
 
 static void bad_state(uint64_t h) {
     Outputs out;
-    const uint8_t json[] = "{\"format\":\"bloodyrich\",\"version\":1,\"blocks\":[]}";
+    const uint8_t json[] = "{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[]}";
     REFUSE(bloodyrichtext_state_replace(h, TEXT(json), &out.offset), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_update(h, TEXT(json), &out.offset, &out.place), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_revision(h, &out.len, &out.place), INVALID_HANDLE);
@@ -774,8 +774,8 @@ int main(int argc, char **argv) {
     CHECK(version == 4);
     reject("{\"é\":", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 6);
     reject("\xff", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 0);
-    reject("{\"version\":2,\"format\":\"bloodyrich\"}", BLOODYRICHTEXT_DECODE_NEWER_VERSION, 11);
-    reject("{\"version\":0,\"format\":\"bloodyrich\"}", BLOODYRICHTEXT_DECODE_OLDER_VERSION, 11);
+    reject("{\"version\":2,\"format\":\"bloodyrichtext\"}", BLOODYRICHTEXT_DECODE_NEWER_VERSION, 11);
+    reject("{\"version\":0,\"format\":\"bloodyrichtext\"}", BLOODYRICHTEXT_DECODE_OLDER_VERSION, 11);
 
     EXPECT(bloodyrichtext_free(0), BLOODYRICHTEXT_INVALID_HANDLE);
     EXPECT(bloodyrichtext_free(UINT64_MAX), BLOODYRICHTEXT_INVALID_HANDLE);

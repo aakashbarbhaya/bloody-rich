@@ -278,7 +278,7 @@ async function loadSource(source) {
   return invariant(undefined, false, Boolean(await text('#problem')));
 }
 
-const documentOf = (...blocks) => JSON.stringify({ format: 'bloodyrich', version: 1, blocks });
+const documentOf = (...blocks) => JSON.stringify({ format: 'bloodyrichtext', version: 1, blocks });
 const editable = (id, text, attrs) =>
   ({ id, kind: 'paragraph', ...(attrs && { attrs }), content: typeof text === 'string' ? [{ text }] : text });
 const box = (id, text) => ({ id, kind: 'note', label: 'Read ' + id, content: [{ text }] });
@@ -848,7 +848,7 @@ async function callsAndLoad() {
   await tap('#load-title');
   await field('#source', note('azbc'));
   await tap('#host');
-  equal(await text('#call'), 'state_update(105 bytes) unchanged → OK');
+  equal(await text('#call'), 'state_update(109 bytes) unchanged → OK');
   equal(await text('#revision'), 'Revision 1 · command');
   equal(await states(), [true, false]);
   equal((await invariant(note('azbc'))).head, ['p0', 2]);
@@ -1715,7 +1715,7 @@ async function rendering() {
     const status = ['DECODE_MISSING_MEMBER', 'DECODE_INVALID_CONTENT', 'DECODE_INVALID_ATTRIBUTE',
       'DECODE_INVALID_ATTRIBUTE', 'DECODE_MISSING_MEMBER'][i];
     equal((await pickSample(sample.name)).saved, prior.saved);
-    equal(await text('#problem'), status + ' at byte ' + [113, 191, 145, 142, 314][i] + '. The current document is unchanged.');
+    equal(await text('#problem'), status + ' at byte ' + [117, 195, 149, 146, 318][i] + '. The current document is unchanged.');
   }
 }
 
@@ -1759,7 +1759,7 @@ async function languages() {
 // Below, at and past the end of the view, a label is whole, cut or left out, never an empty element.
 async function readOnlyLabels() {
   const labels = async (length, ...boxes) => {
-    await loadSource(JSON.stringify({ format: 'bloodyrich', version: 1, blocks: [
+    await loadSource(JSON.stringify({ format: 'bloodyrichtext', version: 1, blocks: [
       ...(length ? [{ id: 'p', kind: 'paragraph', content: [{ text: 'x'.repeat(length) }] }] : []),
       ...boxes.map((label, i) => ({ id: 'b' + i, kind: 'note', label })),
     ] }));
@@ -1789,8 +1789,8 @@ async function refusals() {
     ['Older version', 'DECODE_OLDER_VERSION'],
   ]) {
     await pickSample(sample);
-    equal(await text('#call'), `state_replace(60 bytes) → ${status}`);
-    equal(await text('#problem'), `${status} at byte 41. The current document is unchanged.`);
+    equal(await text('#call'), `state_replace(64 bytes) → ${status}`);
+    equal(await text('#problem'), `${status} at byte 45. The current document is unchanged.`);
     equal(await text('#json'), before);
   }
 
@@ -1881,7 +1881,7 @@ async function recovery() {
 async function largeInputs() {
   const measure = size => evaluate(async size => {
     const close = '"}]}]}';
-    const open = '{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"';
+    const open = '{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"';
     const source = document.getElementById('source');
     source.value = open + 'x'.repeat(size - open.length - close.length) + close;
     // Laying out and painting the pasted text is the browser's work, not the page's.

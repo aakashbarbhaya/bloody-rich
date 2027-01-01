@@ -14,7 +14,7 @@ test "JSON depth is a syntax limit only at an excess value opener" {
 }
 
 test "a value past both depth limits reports the JSON limit only when the syntax does not fit" {
-    let open = r#"{"format":"bloodyrich","version":1,"attrs":{"app.data":"#
+    let open = r#"{"format":"bloodyrichtext","version":1,"attrs":{"app.data":"#
     let close = r#"},"blocks":[]}"#
     // The envelope and attrs are two containers, so 126 more still parse.
     let parsed = "${"[".repeat(126)}${"]".repeat(126)}"
@@ -30,7 +30,7 @@ test "a value past both depth limits reports the JSON limit only when the syntax
 // this width, so work that grows faster than the block count stalls here.
 test "a document of minimal blocks near the limit loads and encodes unchanged" {
     let bytes = std.bytes.Bytes.with_capacity(MAX_DOCUMENT_BYTES)
-    bytes.push_str(r#"{"format":"bloodyrich","version":1,"blocks":["#)
+    bytes.push_str(r#"{"format":"bloodyrichtext","version":1,"blocks":["#)
     let prefix = r#"{"id":""#
     let suffix = r#"","kind":"paragraph"}"#
     let count = (MAX_DOCUMENT_BYTES - bytes.len() - 2) / (prefix.len() + 6 + suffix.len() + 1)
@@ -54,7 +54,7 @@ test "many small blocks fill the document limit and expose a final duplicate" {
     let limit: u64 = 16_777_216
     assert MAX_DOCUMENT_BYTES == limit
     let bytes = std.bytes.Bytes.with_capacity(limit + 1)
-    bytes.push_str(r#"{"format":"bloodyrich","version":1,"blocks":["#)
+    bytes.push_str(r#"{"format":"bloodyrichtext","version":1,"blocks":["#)
     let prefix = r#"{"id":""#
     let middle = r#"","kind":"paragraph","content":[{"text":""#
     let suffix = r#"","marks":["bold"]}]}"#

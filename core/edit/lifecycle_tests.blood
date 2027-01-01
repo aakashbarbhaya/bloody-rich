@@ -8,7 +8,7 @@ priv fn assert_revision(state: EditorState, revision: u64, origin: Option<Origin
 test "lifecycle creates one empty paragraph ready to type" {
     let state = EditorState.blank()
     assert_revision(state, 0, .None)
-    assert encode(state.document()) == r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    assert encode(state.document()) == r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
     let id = BlockId.from_str("b-0")?
     assert state.selection() is .Some(s) && s == span(id, 0, 0)
     assert state.pending_marks().is_none() && state.composition().is_none()
@@ -53,8 +53,8 @@ test "lifecycle load preserves every field on error and resets only on success o
     let saved = state.clone()
     let bad: Vec<(str, DecodeError.Kind)> = [
         ("{", .MalformedJson),
-        (r#"{"format":"bloodyrich","version":1,"blocks":false}"#, .WrongType),
-        (r#"{"format":"bloodyrich","version":2,"blocks":[]}"#, .NewerVersion(2))]
+        (r#"{"format":"bloodyrichtext","version":1,"blocks":false}"#, .WrongType),
+        (r#"{"format":"bloodyrichtext","version":2,"blocks":[]}"#, .NewerVersion(2))]
     for (input, kind) in bad {
         let .Err(error) = try load(input) else { fail NotFound {} }
         assert error is .Decode(e) && e.kind == kind

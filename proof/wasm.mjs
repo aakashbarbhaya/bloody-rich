@@ -72,8 +72,8 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
     }
     reject(utf8.encode('{"é":'), MALFORMED, 6n);
     reject(Uint8Array.of(0xff), MALFORMED, 0n);
-    reject(utf8.encode('{"version":2,"format":"bloodyrich"}'), NEWER, 11n);
-    reject(utf8.encode('{"version":0,"format":"bloodyrich"}'), OLDER, 11n);
+    reject(utf8.encode('{"version":2,"format":"bloodyrichtext"}'), NEWER, 11n);
+    reject(utf8.encode('{"version":0,"format":"bloodyrichtext"}'), OLDER, 11n);
 
     equal(api.bloodyrichtext_free(0n), INVALID_HANDLE);
     equal(api.bloodyrichtext_free(0xffff_ffff_ffff_ffffn), INVALID_HANDLE);

@@ -10,7 +10,7 @@ A document is one UTF-8 JSON object. Only `attrs` is optional.
 
 | Member | Value |
 | --- | --- |
-| `format` | The string `"bloodyrich"` (unchanged for version 1 documents) |
+| `format` | The string `"bloodyrichtext"` |
 | `version` | The integer token `1` |
 | `attrs` | Document attributes, when present |
 | `blocks` | An array of blocks in document order. The empty document has zero blocks. |
@@ -232,58 +232,58 @@ The value of every future attribute, core or extension, must be one of the [exte
 
 ## Examples
 
-An empty document (47 bytes). A leading space counts toward the input limit but disappears on save.
+An empty document (51 bytes). A leading space counts toward the input limit but disappears on save.
 
 ```json
-{"format":"bloodyrich","version":1,"blocks":[]}
+{"format":"bloodyrichtext","version":1,"blocks":[]}
 ```
 
 A refused newer document. Despite the unfamiliar member, the reader reports `NewerVersion(2)` at byte 11. The compatibility probe returns `TooNew(2)`.
 
 ```json
-{"version":2,"format":"bloodyrich","future":[]}
+{"version":2,"format":"bloodyrichtext","future":[]}
 ```
 
 A numbered list with a nested bullet and two tasks. The last numbered item displays 2.
 
 ```json
-{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"numbered","content":[{"text":"Plan"}]},{"id":"b","kind":"bullet","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"c","kind":"task","attrs":{"checked":true,"indent":2},"content":[{"text":"Review"}]},{"id":"d","kind":"task","attrs":{"indent":2},"content":[{"text":"Publish"}]},{"id":"e","kind":"numbered","content":[{"text":"Follow up"}]}]}
+{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"numbered","content":[{"text":"Plan"}]},{"id":"b","kind":"bullet","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"c","kind":"task","attrs":{"checked":true,"indent":2},"content":[{"text":"Review"}]},{"id":"d","kind":"task","attrs":{"indent":2},"content":[{"text":"Publish"}]},{"id":"e","kind":"numbered","content":[{"text":"Follow up"}]}]}
 ```
 
 A heading, a quote, two lines of code and a divider
 
 ```json
-{"format":"bloodyrich","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":2},"content":[{"text":"Example"}]},{"id":"q","kind":"quote","content":[{"text":"Keep the indentation."}]},{"id":"c","kind":"code","content":[{"text":"first\n\tsecond\n"}]},{"id":"d","kind":"divider"}]}
+{"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":2},"content":[{"text":"Example"}]},{"id":"q","kind":"quote","content":[{"text":"Keep the indentation."}]},{"id":"c","kind":"code","content":[{"text":"first\n\tsecond\n"}]},{"id":"d","kind":"divider"}]}
 ```
 
 One empty paragraph
 
 ```json
-{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph"}]}
+{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b1","kind":"paragraph"}]}
 ```
 
 Marked and plain text followed by an empty paragraph
 
 ```json
-{"format":"bloodyrich","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"Deadline","marks":["bold"]},{"text":": Friday"}]},{"id":"b2","kind":"paragraph"}]}
+{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"Deadline","marks":["bold"]},{"text":": Friday"}]},{"id":"b2","kind":"paragraph"}]}
 ```
 
 A document language and a right-to-left paragraph
 
 ```json
-{"format":"bloodyrich","version":1,"attrs":{"lang":"ar"},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"dir":"rtl"},"content":[{"text":"مرحبا"}]}]}
+{"format":"bloodyrichtext","version":1,"attrs":{"lang":"ar"},"blocks":[{"id":"b1","kind":"paragraph","attrs":{"dir":"rtl"},"content":[{"text":"مرحبا"}]}]}
 ```
 
 An extension with nested maps in canonical order
 
 ```json
-{"format":"bloodyrich","version":1,"attrs":{"app.meta":{"flags":[true,null,{"a":"","z":-2}],"title":"é"}},"blocks":[]}
+{"format":"bloodyrichtext","version":1,"attrs":{"app.meta":{"flags":[true,null,{"a":"","z":-2}],"title":"é"}},"blocks":[]}
 ```
 
 A poll with an editable neighboring paragraph. The poll and both children survive edits to that paragraph. The opaque document attribute `dir` has no effect on direction.
 
 ```json
-{"format":"bloodyrich","version":1,"attrs":{"dir":1},"blocks":[{"id":"p","kind":"paragraph","attrs":{"align":"left"}},{"id":"q","kind":"app.poll","label":"Lunch?","attrs":{"app.votes":3,"closed":false},"children":[{"id":"a","kind":"paragraph","content":[{"text":"Soup"}]},{"id":"b","kind":"map"}]}]}
+{"format":"bloodyrichtext","version":1,"attrs":{"dir":1},"blocks":[{"id":"p","kind":"paragraph","attrs":{"align":"left"}},{"id":"q","kind":"app.poll","label":"Lunch?","attrs":{"app.votes":3,"closed":false},"children":[{"id":"a","kind":"paragraph","content":[{"text":"Soup"}]},{"id":"b","kind":"map"}]}]}
 ```
 
 A refused block. The error points at the quote before `Lunch?`, even though `children` comes first and `kind` comes last.
@@ -295,7 +295,7 @@ A refused block. The error points at the quote before `Lunch?`, even though `chi
 A paragraph with a link, underline and a mention. The node occupies bytes [3, 6) and plain text reads `Hi @Zoë`. Both marks on the text survive a split.
 
 ```json
-{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi ","marks":[{"kind":"link","attrs":{"href":"https://example.org/café"}},"underline"]},{"kind":"app.mention","label":"@Zoë","attrs":{"app.user":42},"marks":["app.pin"]}]}]}
+{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi ","marks":[{"kind":"link","attrs":{"href":"https://example.org/café"}},"underline"]},{"kind":"app.mention","label":"@Zoë","attrs":{"app.user":42},"marks":["app.pin"]}]}]}
 ```
 
 A refused content element. The reader reports `UnexpectedMember` at the opening brace of the mark’s `attrs` value because `bold` must be a string.

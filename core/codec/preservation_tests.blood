@@ -19,7 +19,7 @@ priv fn draw_tree(mut t: std.Tape) -> str {
     let card = "{\"id\":\"card\",\"kind\":\"$kind\",\"label\":$text,\"attrs\":{\"a.b\":true,\"z\":${t.pick(10)}}$own,\"children\":[$children]}"
     let first = "{\"id\":\"p\",\"kind\":\"paragraph\",\"attrs\":{\"align\":[$text],\"dir\":\"rtl\"},\"content\":[$content]}"
     let blocks = if t.bool() { "$first,$card" } else { "$card,$first" }
-    "{\"format\":\"bloodyrich\",\"version\":1,\"attrs\":{\"dir\":{\"/😀\":$text,\"z\":null}},\"blocks\":[$blocks,{\"id\":\"q\",\"kind\":\"paragraph\"}]}"
+    "{\"format\":\"bloodyrichtext\",\"version\":1,\"attrs\":{\"dir\":{\"/😀\":$text,\"z\":null}},\"blocks\":[$blocks,{\"id\":\"q\",\"kind\":\"paragraph\"}]}"
 }
 
 priv fn hex_unit(mut t: std.Tape, mut out: str, unit: u64) {

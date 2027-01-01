@@ -4,7 +4,7 @@ function paragraph(id, text, attrs) {
 }
 
 function sample(name, blocks, attrs, version = 1) {
-  const source = JSON.stringify({ format: 'bloodyrich', version, attrs, blocks }, null, 2);
+  const source = JSON.stringify({ format: 'bloodyrichtext', version, attrs, blocks }, null, 2);
   return { name, source };
 }
 
@@ -128,7 +128,7 @@ let deep = { id: 'leaf', kind: 'note' };
 for (let i = 0; i < 32; i++) deep = { id: String(i), kind: 'group', children: [deep] };
 
 export const invalid = [
-  { name: 'Malformed JSON', source: '{"format":"bloodyrich","version":1,"blocks":[}' },
+  { name: 'Malformed JSON', source: '{"format":"bloodyrichtext","version":1,"blocks":[}' },
   sample('Newer version', [], undefined, 2),
   sample('Older version', [], undefined, 0),
   sample('Duplicate ID', [paragraph('note', 'Café 🌍'), paragraph('note', 'A second note.')]),

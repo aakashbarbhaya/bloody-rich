@@ -101,7 +101,7 @@ test "step attributes restore absence replacement and removal on both owners" {
         let en = Language.from_str("en")?
         let fr = Language.from_str("fr")?
         let lang1 = if block { with_blocks(r#"{"id":"p","kind":"paragraph","attrs":{"lang":"en"}}"#) }
-            else { r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"en"},"blocks":[{"id":"p","kind":"paragraph"}]}"# }
+            else { r#"{"format":"bloodyrichtext","version":1,"attrs":{"lang":"en"},"blocks":[{"id":"p","kind":"paragraph"}]}"# }
         let lang2 = lang1.replace(r#""en""#, r#""fr""#)
         let first = lang1.replace(r#""lang":"en""#, r#""a.b":null"#)
         let second = first.replace("null", "true")

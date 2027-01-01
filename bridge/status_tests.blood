@@ -204,7 +204,7 @@ priv fn assert_bad(marked: str, status: i32) needs { std.r#test.Asserts } fails 
 }
 
 priv fn blocks(items: str) -> str {
-    "{\"format\":\"bloodyrich\",\"version\":1,\"blocks\":[$items]}"
+    "{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[$items]}"
 }
 
 priv fn runs(items: str) -> str {
@@ -227,12 +227,12 @@ test "load returns every decode status and byte offset without publishing a hand
     assert_bad("{}  ^[]", 102)?
     assert_bad("  ^[]", 103)?
     assert_bad("{^}", 104)?
-    assert_bad(r#"{"version":1,"format":"bloodyrich","x":^0}"#, 105)?
-    assert_bad(r#"{"format":"bloodyrich","format":^0}"#, 106)?
+    assert_bad(r#"{"version":1,"format":"bloodyrichtext","x":^0}"#, 105)?
+    assert_bad(r#"{"format":"bloodyrichtext","format":^0}"#, 106)?
     assert_bad(r#"{"format":^"other"}"#, 107)?
-    assert_bad(r#"{"format":"bloodyrich","version":^-1}"#, 108)?
-    assert_bad(r#"{"format":"bloodyrich","version":^2}"#, 129)?
-    assert_bad(r#"{"format":"bloodyrich","version":^0}"#, 130)?
+    assert_bad(r#"{"format":"bloodyrichtext","version":^-1}"#, 108)?
+    assert_bad(r#"{"format":"bloodyrichtext","version":^2}"#, 129)?
+    assert_bad(r#"{"format":"bloodyrichtext","version":^0}"#, 130)?
     assert_bad(blocks(r#"{"id":^""}"#), 110)?
     assert_bad(blocks(r#"{"id":"a","kind":"paragraph"},{"id":^"a"}"#), 111)?
     assert_bad(blocks(r#"{"attrs":^{}}"#), 112)?
@@ -266,8 +266,8 @@ test "exported load locates version, depth and kind errors and keeps the old han
     let deep = r#"{"children":["#.repeat(32)
     let close = "]}".repeat(32)
     let cases: Vec<(str, i32)> = [
-        (r#"{"format":"bloodyrich","version":^2}"#, 129),
-        (r#"{"format":"bloodyrich","version":^0}"#, 130),
+        (r#"{"format":"bloodyrichtext","version":^2}"#, 129),
+        (r#"{"format":"bloodyrichtext","version":^0}"#, 130),
         (blocks("$deep^{}$close"), 127),
         (blocks(r#"{"label":^"é","kind":"paragraph","id":"x"}"#), 128),
     ]
@@ -292,7 +292,7 @@ test "previously unknown names now survive an exported load and save" {
 }
 
 test "exported load preserves formerly unknown marks and leaves the offset alone" {
-    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["note","sub"]}]}]}"#
+    let input = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["note","sub"]}]}]}"#
     let h: u64 = 0
     let offset: u64 = 123
     assert load_json(input, mut h, mut offset) == 1

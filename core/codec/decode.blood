@@ -156,7 +156,7 @@ priv fn check_envelope(bytes: [u8], oldest: u64, newest: u64) -> u64 fails { Dec
             if have_format { fail DecodeError { kind: .DuplicateKey, offset } }
             have_format = true
             expect_kind(p, .Str)?
-            if !std.json.key_eq(p.read_str_raw()?, "bloodyrich") { fail DecodeError { kind: .WrongFormat, offset } }
+            if !std.json.key_eq(p.read_str_raw()?, FORMAT_NAME) { fail DecodeError { kind: .WrongFormat, offset } }
         } else if std.json.key_eq(key, "version") {
             let length = p.read_raw()?.len()
             if version.is_none() {

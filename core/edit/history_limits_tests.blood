@@ -186,7 +186,7 @@ test "history weighs document language and extension values on both stacks" {
     let name = ExtensionName.from_str("x.a")?
     let registry = Registry.new()
     registry.register_document_attribute(AttributeSpec { name: name.clone(), shape: .Boolean })?
-    let doc = checked_decode(r#"{"format":"bloodyrich","version":1,"attrs":{"lang":"hi","x.a":false},"blocks":[]}"#)?
+    let doc = checked_decode(r#"{"format":"bloodyrichtext","version":1,"attrs":{"lang":"hi","x.a":false},"blocks":[]}"#)?
     let state = EditorState.new(doc.clone())
     let tx = steps_of([Step.set_language(.None), Step.set_extension(name, .None)])
     let _ = state.apply(tx, registry)?

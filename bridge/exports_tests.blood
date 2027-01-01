@@ -40,7 +40,7 @@ test "exports apply the fixture edits" {
     }
 }
 
-priv const SAMPLE: str = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"é🌍"}]},{"id":"b","kind":"paragraph"}]}"#
+priv const SAMPLE: str = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"é🌍"}]},{"id":"b","kind":"paragraph"}]}"#
 
 priv fn open_sample() -> u64 needs { std.r#test.Asserts } {
     let h: u64 = 0
@@ -65,10 +65,10 @@ priv fn assert_saved(h: u64, expected: str) needs { std.r#test.Asserts } {
 test "exports distinguish newer and older versions before reading the shape" {
     let h: u64 = 0
     let offset: u64 = 99
-    assert load_json(r#"{"version":2,"format":"bloodyrich"}"#, mut h, mut offset) == 129
+    assert load_json(r#"{"version":2,"format":"bloodyrichtext"}"#, mut h, mut offset) == 129
     assert h == 0 && offset == 11
-    assert load_json(r#"{"format":"bloodyrich","version":0,"blocks":false}"#, mut h, mut offset) == 130
-    assert h == 0 && offset == 33
+    assert load_json(r#"{"format":"bloodyrichtext","version":0,"blocks":false}"#, mut h, mut offset) == 130
+    assert h == 0 && offset == 37
 }
 
 test "exports validate even empty edits and reject errors atomically" {

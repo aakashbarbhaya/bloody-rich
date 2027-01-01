@@ -2,7 +2,7 @@ namespace bloodyrichtext
 
 priv fn with_attrs(attrs: str, block: bool) -> str {
     if block { return with_blocks("{\"id\":\"b1\",\"kind\":\"paragraph\",\"attrs\":$attrs}") }
-    "{\"format\":\"bloodyrich\",\"version\":1,\"attrs\":$attrs,\"blocks\":[]}"
+    "{\"format\":\"bloodyrichtext\",\"version\":1,\"attrs\":$attrs,\"blocks\":[]}"
 }
 
 priv fn with_value(value: str, block: bool) -> str {
@@ -74,7 +74,7 @@ test "envelope names and undotted names in attributes survive on either owner" {
 }
 
 test "attribute members follow schema order including repeated attrs and unsupported kinds" {
-    assert_schema_error(r#"{"attrs":{"lang":"en"},"format":"bloodyrich","version":1,"\u0061ttrs": ^null,"blocks":[]}"#, .DuplicateKey)?
+    assert_schema_error(r#"{"attrs":{"lang":"en"},"format":"bloodyrichtext","version":1,"\u0061ttrs": ^null,"blocks":[]}"#, .DuplicateKey)?
     assert_schema_error(with_blocks(r#"{"attrs":{"dir":"ltr"},"attrs":^{},"kind":"paragraph","id":"b"}"#), .DuplicateKey)?
     assert_schema_error(with_blocks(r#"{"attrs":{"lang":^"EN"},"kind":"app.card"}"#), .InvalidLanguage)?
     assert_schema_error(with_blocks(r#"{"kind":"app.card","attrs":{"lang":^"EN"}}"#), .InvalidLanguage)?
