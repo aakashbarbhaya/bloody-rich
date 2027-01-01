@@ -12,7 +12,7 @@ priv enum StepData {
     Edit(BlockId, BlockEdit)
     Language(Option<Language>)
     Extension(ExtensionName, Option<Value>)
-    Paragraph(BlockId, Option<BlockId>)
+    CoreBlock(BlockId, BlockType, Option<BlockId>)
     Leaf(BlockId, ExtensionName, Option<str>, Vec<(ExtensionName, Value)>, Option<BlockId>)
     Split(BlockId, u64, SplitOff)
     Join(BlockId, BlockId)
@@ -29,6 +29,8 @@ priv enum BlockEdit {
     Insert(u64, str, Option<Marks>)
     ClearFormatting(u64, u64)
     LinkRange(u64, u64, Option<Href>)
+    SetType(BlockType)
+    RestoreType(SavedType)
     Break(u64)
     Range(u64, u64, Change)
     Direction(Option<Direction>)
@@ -58,6 +60,7 @@ pub enum StepError {
     InvalidValue
     NotANode
     CannotJoin
+    NotAllowed
 }
 
 /// Insert text at a UTF-8 scalar boundary, inheriting adjacent marks.
@@ -143,7 +146,17 @@ pub fn Step.set_extension(name: ExtensionName, move value: Option<Value>) -> Ste
 
 /// Insert an empty paragraph before the named top-level block, or at the end.
 pub fn Step.insert_paragraph(id: BlockId, before: Option<BlockId>) -> Step {
-    Step { data: .Paragraph(id.clone(), before.clone()) }
+    Step.insert_core_block(id, .Paragraph, before)
+}
+
+/// Create an empty core block before a top-level block or at the end.
+pub fn Step.insert_core_block(id: BlockId, kind: BlockType, before: Option<BlockId>) -> Step {
+    Step { data: .CoreBlock(id.clone(), kind, before.clone()) }
+}
+
+/// Change a top-level core block, converting its content when crossing into or out of code.
+pub fn Step.set_block_type(block: BlockId, to: BlockType) -> Step {
+    Step { data: .Edit(block.clone(), .SetType(to)) }
 }
 
 /// Remove a top-level block with everything in it.
@@ -186,6 +199,7 @@ priv fn step_error(error: EditError) -> StepError {
         .NotScalarBoundary => .NotScalarBoundary
         .InvertedRange => .InvertedRange
         .DocumentTooLarge => .DocumentTooLarge
+        .NotAllowed => .NotAllowed
     }
 }
 
@@ -204,8 +218,11 @@ priv fn insert_inline(mut block: Block, mut total: u64, at: u64, move node: Inli
 priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
     mut mapping: Mapping, limit: u64, registry: Registry, inverse: bool) -> BlockEdit fails { StepError } {
     match edit {
+        .SetType(to) => convert_block(mut block, mut total, to, .None, mut mapping, limit)?
+        .RestoreType(saved) => convert_block(mut block, mut total, saved.kind, .Some(saved), mut mapping, limit)?
         .Insert(at, text, marks) => {
             if marks is .Some(explicit) {
+                if block.kind == CODE && has_core_marks(explicit) { fail .NotAllowed }
                 let item = text_item(Run { text: text.clone(), marks: explicit.clone() })
                 let _ = replace_slice(mut block, mut total, at, at, [move item], limit) catch { e => fail step_error(e) }
             } else {
@@ -243,7 +260,10 @@ priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
             change_block_extension(mut block, mut total, name, value.clone(), limit) catch { e => fail step_error(e) }
             .Extension(name.clone(), move old)
         }
-        .Break(at) => insert_inline(mut block, mut total, at, hard_break(), mut mapping, limit)?
+        .Break(at) => {
+            if block.kind == CODE { fail .NotAllowed }
+            insert_inline(mut block, mut total, at, hard_break(), mut mapping, limit)?
+        }
         .Node(at, kind, label, attributes) => {
             let node = registered_node(registry, kind, label, attributes)?
             insert_inline(mut block, mut total, at, move node, mut mapping, limit)?
@@ -253,6 +273,7 @@ priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
             .RestoreMarks(start, end, move old)
         }
         .LinkRange(start, end, href) => {
+            if block.kind == CODE && href.is_some() { fail .NotAllowed }
             let mark: Option<OpaqueMark> = if href is .Some(dest) { .Some(link_mark(dest)) } else { .None }
             let old = change_marks(mut block, mut total, start, end, .Some(LINK_NAME), mark, registry, limit)?
             .RestoreMarks(start, end, move old)
@@ -267,12 +288,14 @@ priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
             .NodeExtension(at, name.clone(), move old)
         }
         .RestoreContent(at, content) => {
+            if block.kind == CODE && !allowed_in_code(content) { fail .NotAllowed }
             let _ = replace_slice(mut block, mut total, at, at, content, limit) catch { e => fail step_error(e) }
             let n = slice_len(content)
             mapping.entries.push(.Insert(block.id.clone(), at, n))
             .Range(at, at + n, .Delete)
         }
         .RestoreMarks(start, end, content) => {
+            if block.kind == CODE && !allowed_in_code(content) { fail .NotAllowed }
             assert slice_len(content) == end - start
             let old = replace_slice(mut block, mut total, start, end, content, limit) catch { e => fail step_error(e) }
             // A stale inverse can replace different text with the same byte length.

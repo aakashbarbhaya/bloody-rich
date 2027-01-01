@@ -88,10 +88,10 @@ priv fn adjacent_marks(cells: [ScalarCell], i: u64) -> Marks {
     result
 }
 
-priv fn selected_cells(blocks: [CellBlock], start: (u64, u64), end: (u64, u64)) -> Vec<(u64, u64)> {
+priv fn selected_cells(blocks: [CellBlock], start: (u64, u64), end: (u64, u64), marking: bool) -> Vec<(u64, u64)> {
     let selected: Vec<(u64, u64)> = []
     for i in start.0..=end.0 {
-        if blocks[i].kind != "paragraph" { continue }
+        if !model_text(blocks[i].kind) || marking && blocks[i].kind == "code" { continue }
         let byte: u64 = 0
         for j in 0..blocks[i].cells.len() {
             let cell = blocks[i].cells[j]
@@ -107,6 +107,15 @@ priv const DRAW_HREFS: [str; 4] = ["/go", "https://host/é", "mailto:a@b", "tel:
 // draw_tree already puts a non-openable destination and app.data on p.
 // Sometimes give q two touching links, one split by emphasis.
 priv fn draw_link_tree(mut t: std.Tape) -> str {
+    if t.bool() {
+        let heading = r#"{"id":"h","kind":"heading","attrs":{"level":3},"content":[{"text":"A","marks":["bold"]},{"kind":"break"},{"text":"b"}]}"#
+        let code = r#"{"id":"c","kind":"code","content":[{"text":"x\ny","marks":["0.m"]}]}"#
+        let quote = r#"{"id":"r","kind":"quote","content":[{"text":"q"},{"kind":"break"}]}"#
+        let divider = r#"{"id":"d","kind":"divider"}"#
+        let empty = r#"{"id":"e","kind":"paragraph"}"#
+        if t.bool() { return with_blocks("$heading,$code,$quote,$divider,$empty") }
+        return with_blocks("$code,$heading,$divider,$quote,$empty")
+    }
     let input = draw_tree(mut t)
     if !t.bool() { return input }
     input.replace(r#"{"id":"q","kind":"paragraph"}"#,
@@ -123,7 +132,7 @@ priv fn cell_link(cell: ScalarCell) -> Option<OpaqueMark> {
 // Walk cells outward from the inside edge. At a caret choose the left
 // cell if linked, otherwise the right. Atomic blocks have no text cells.
 priv fn model_link_edge(block: CellBlock, byte: u64, start: bool, caret: bool) -> u64 {
-    if block.kind != "paragraph" { return byte }
+    if !model_text(block.kind) { return byte }
     let cells = block.cells
     let i = cell_index(cells, byte)
     let left: Option<OpaqueMark> = if i > 0 { cell_link(cells[i - 1]) } else { .None }
@@ -203,19 +212,98 @@ priv fn cell_coverage(marks: [Marks], has: Marks -> bool) -> Coverage {
 priv struct CellBlock {
     id: BlockId
     kind: str = "paragraph"
+    level: u8 = 0
     cells: Vec<ScalarCell> = []
 }
 
 priv fn cell_blocks(doc: Document) -> Vec<CellBlock> {
     let blocks: Vec<CellBlock> = []
     for block in doc.blocks() {
-        blocks.push(CellBlock { id: block.id().to_owned(), kind: block.kind().name().as_str().to_owned(), cells: cells_of(block) })
+        let level: u8 = if block.heading_level() is .Some(n) { n.get() } else { 0 }
+        blocks.push(CellBlock { level, id: block.id().to_owned(), kind: block.kind().name().as_str().to_owned(), cells: cells_of(block) })
     }
     blocks
 }
 
+priv fn model_text(kind: str) -> bool {
+    kind == "paragraph" || kind == "heading" || kind == "quote" || kind == "code"
+}
+
+priv fn draw_type(mut t: std.Tape) -> BlockType {
+    match t.pick(5) {
+        0 => .Paragraph
+        1 => .Heading(HeadingLevel { value: (1 + t.pick(6)).to_u8() })
+        2 => .Quote
+        3 => .Code
+        _ => .Divider
+    }
+}
+
+priv fn model_unformat_code(mut marks: Marks) {
+    marks.core.bits = 0
+    marks.opaque.retain { m => m.name.value != "link" }
+    marks.opaque_len = 0
+    for mark in marks.opaque { marks.opaque_len += mark.encoded_len }
+}
+
+// Keep one scalar per cell even as a break changes width.
+priv fn model_convert(mut cells: Vec<ScalarCell>, into_code: bool, br: Inline) {
+    for cell in mut cells {
+        if into_code {
+            if cell.node is .Some(item) && item.view() is .Node(n) && n.is_break() {
+                cell = ScalarCell { text: "\n", marks: Marks {} }
+            } else if cell.node.is_none() {
+                model_unformat_code(mut cell.marks)
+            }
+        } else if cell.text == "\n" {
+            cell = ScalarCell { text: "\u{fffc}", marks: Marks {}, node: .Some(br.clone()) }
+        }
+    }
+}
+
+priv fn model_reposition(old: [CellBlock], next: [CellBlock], point: (u64, u64)) -> Position {
+    let (i, byte) = point
+    if old[i].kind == next[i].kind { return cell_position(next, point) }
+    if next[i].kind == "divider" { return Position.after(next[i].id) }
+    let offset: u64 = 0
+    for k in 0..cell_index(old[i].cells, byte) { offset += next[i].cells[k].text.len() }
+    Position.text(next[i].id, offset)
+}
+
+priv fn model_blocks(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), kind: Command.Id,
+    to: BlockType, br: Inline) -> Option<Selection> fails { NotFound, InvalidBlockId } {
+    let j = std.num.max(a.0, h.0)
+    if kind != .SetBlockType {
+        let divider = kind == .InsertDivider
+        if divider && a == h && model_text(blocks[j].kind) && blocks[j].cells.is_empty() {
+            blocks[j].kind = "divider"
+            blocks[j].level = 0
+            return .Some(Selection.caret(Position.after(blocks[j].id)))
+        }
+        let id = BlockId.from_str("b-0")?
+        blocks.insert(j + 1, CellBlock { id: id.clone(), kind: if divider { "divider" } else { "paragraph" } })?
+        return .Some(Selection.caret(if divider { Position.after(id) } else { Position.text(id, 0) }))
+    }
+    let old = blocks.clone()
+    let name = match to {
+        .Paragraph => "paragraph"
+        .Heading(_) => "heading"
+        .Quote => "quote"
+        .Code => "code"
+        .Divider => "divider"
+    }
+    for i in std.num.min(a.0, h.0)..=j {
+        if !model_text(blocks[i].kind) && blocks[i].kind != "divider" { continue }
+        if (blocks[i].kind == "code") != (name == "code") { model_convert(mut blocks[i].cells, name == "code", br) }
+        blocks[i].kind = name.clone()
+        blocks[i].level = if to is .Heading(level) { level.get() } else { 0 }
+    }
+    if old == blocks { return .None }
+    .Some(Selection { anchor: model_reposition(old, blocks, a), head: model_reposition(old, blocks, h) })
+}
+
 priv fn cell_end(block: CellBlock) -> u64 {
-    if block.kind != "paragraph" { return 1 }
+    if !model_text(block.kind) { return 1 }
     let n: u64 = 0
     for cell in block.cells { n += cell.text.len() }
     n
@@ -223,21 +311,21 @@ priv fn cell_end(block: CellBlock) -> u64 {
 
 priv fn cell_position(blocks: [CellBlock], point: (u64, u64)) -> Position {
     let block = blocks[point.0]
-    if block.kind == "paragraph" { return Position.text(block.id, point.1) }
+    if model_text(block.kind) { return Position.text(block.id, point.1) }
     if point.1 == 0 { Position.before(block.id) } else { Position.after(block.id) }
 }
 
 priv fn draw_point(mut t: std.Tape, blocks: [CellBlock]) -> (u64, u64) {
     let i = t.pick(blocks.len())
     let block = blocks[i]
-    if block.kind != "paragraph" { return (i, t.pick(2)) }
+    if !model_text(block.kind) { return (i, t.pick(2)) }
     let text = ""
     for cell in block.cells { text.push(cell.text) }
     (i, text.floor_char_boundary(t.pick(text.len() + 1)))
 }
 
 priv fn rounded_point(block: CellBlock, byte: u64, up: bool) -> u64 {
-    if block.kind != "paragraph" { return byte }
+    if !model_text(block.kind) { return byte }
     let prev: u64 = 0
     for boundary in model_breaks(block.cells) {
         if byte == boundary { return byte }
@@ -249,7 +337,7 @@ priv fn rounded_point(block: CellBlock, byte: u64, up: bool) -> u64 {
 
 // Form the two surviving halves independently. Concatenate text ends,
 // retaining the left identity, or keep the gap between the halves.
-priv fn splice_cells(mut blocks: Vec<CellBlock>, start: (u64, u64), end: (u64, u64)) -> (u64, u64) {
+priv fn splice_cells(mut blocks: Vec<CellBlock>, start: (u64, u64), end: (u64, u64), br: Inline) -> (u64, u64) {
     let (i, a) = start
     let (j, b) = end
     let first = blocks[i]
@@ -258,22 +346,25 @@ priv fn splice_cells(mut blocks: Vec<CellBlock>, start: (u64, u64), end: (u64, u
     let right = blocks.slice(j + 1, blocks.len())
     let at = (i, 0u64)
     let tail = last.cells.slice(cell_index(last.cells, b), last.cells.len())
-    if first.kind == "paragraph" {
+    if model_text(first.kind) {
         let kept = first.clone()
         kept.cells.truncate(cell_index(kept.cells, a))
-        if last.kind == "paragraph" { kept.cells.append_cloned(tail) }
+        if model_text(last.kind) {
+            if (first.kind == "code") != (last.kind == "code") { model_convert(mut tail, first.kind == "code", br) }
+            kept.cells.append_cloned(tail)
+        }
         left.push(move kept)
         at = start
     } else if a == 1 {
         left.push(first.clone())
         at = start
     }
-    if last.kind == "paragraph" && first.kind != "paragraph" {
+    if model_text(last.kind) && !model_text(first.kind) {
         at = (left.len(), 0)
         let kept = last.clone()
         kept.cells = move tail
         left.push(move kept)
-    } else if last.kind != "paragraph" && b == 0 {
+    } else if !model_text(last.kind) && b == 0 {
         left.push(last.clone())
     }
     left.append_move(move right)
@@ -287,25 +378,33 @@ priv fn splice_cells(mut blocks: Vec<CellBlock>, start: (u64, u64), end: (u64, u
 // A key at an edge looks at the pair in reading order. A left paragraph
 // with content absorbs its right text neighbour. Otherwise drop an empty
 // paragraph, select the object in the key's direction, or stop.
-priv fn model_key(mut blocks: Vec<CellBlock>, i: u64, byte: u64, back: bool) -> Option<Selection> fails { NotFound } {
-    let ends: Vec<u64> = if blocks[i].kind == "paragraph" { model_breaks(blocks[i].cells) } else { [0u64, 1] }
+priv fn model_key(mut blocks: Vec<CellBlock>, i: u64, byte: u64, back: bool, br: Inline) -> Option<Selection> fails { NotFound } {
+    if back && byte == 0 && model_text(blocks[i].kind) && blocks[i].kind != "paragraph" {
+        if blocks[i].kind == "code" { model_convert(mut blocks[i].cells, false, br) }
+        blocks[i].kind = "paragraph"
+        blocks[i].level = 0
+        return .Some(span(blocks[i].id, 0, 0))
+    }
+    let ends: Vec<u64> = if model_text(blocks[i].kind) { model_breaks(blocks[i].cells) } else { [0u64, 1] }
     let (_, pos) = model_bounds(ends, byte, byte)
     if (back && pos > 0) || (!back && pos + 1 < ends.len()) {
-        if blocks[i].kind != "paragraph" { return .Some(Selection.block(blocks[i].id)) }
+        if !model_text(blocks[i].kind) { return .Some(Selection.block(blocks[i].id)) }
         let lo = if back { pos - 1 } else { pos }
-        let at = splice_cells(mut blocks, (i, ends[lo]), (i, ends[lo + 1]))
+        let at = splice_cells(mut blocks, (i, ends[lo]), (i, ends[lo + 1]), br)
         return .Some(Selection.caret(cell_position(blocks, at)))
     }
     if (back && i == 0) || (!back && i + 1 == blocks.len()) { return .None }
     let l = if back { i - 1 } else { i }
     let r = l + 1
     let length = cell_end(blocks[l])
-    if length == 0 {
+    if length == 0 && (!model_text(blocks[r].kind) || blocks[l].kind == "paragraph" && blocks[r].kind != "code") {
         let _ = blocks.remove(l)?
         return .Some(Selection.caret(cell_position(blocks, (l, 0))))
     }
-    if blocks[l].kind == "paragraph" && blocks[r].kind == "paragraph" {
+    if model_text(blocks[l].kind) && model_text(blocks[r].kind) {
         let suffix = blocks.remove(r)?
+        let code = blocks[l].kind == "code"
+        if code != (suffix.kind == "code") { model_convert(mut suffix.cells, code, br) }
         blocks[l].cells.append_move(move suffix.cells)
         return .Some(span(blocks[l].id, length, length))
     }
@@ -314,11 +413,11 @@ priv fn model_key(mut blocks: Vec<CellBlock>, i: u64, byte: u64, back: bool) -> 
         return .Some(Selection.caret(cell_position(blocks, (l, length))))
     }
     let target = if back { l } else { r }
-    if blocks[target].kind == "paragraph" { return .None }
+    if model_text(blocks[target].kind) { return .None }
     .Some(Selection.block(blocks[target].id))
 }
 
-priv fn type_cells(mut cells: Vec<ScalarCell>, byte: u64, kind: Command.Id, text: str, items: [Inline], formatting: Marks) -> u64 fails { NotFound } {
+priv fn type_cells(mut cells: Vec<ScalarCell>, byte: u64, kind: Command.Id, text: str, items: [Inline], formatting: Marks, code: bool) -> u64 fails { NotFound } {
     let index = cell_index(cells, byte)
     if kind == .InsertNode || kind == .InsertBreak {
         let node = if kind == .InsertNode { items[0].clone() } else { items[2].clone() }
@@ -331,7 +430,7 @@ priv fn type_cells(mut cells: Vec<ScalarCell>, byte: u64, kind: Command.Id, text
     let i: u64 = 0
     while i < normalized.len() {
         let next = i + std.text.decode_char(normalized, i).len
-        if normalized.byte(i) == '\n' {
+        if !code && normalized.byte(i) == '\n' {
             cells.insert(at, ScalarCell { text: "\u{fffc}", marks: Marks {}, node: .Some(items[2].clone()) })?
             caret += 3
         } else {
@@ -346,7 +445,10 @@ priv fn type_cells(mut cells: Vec<ScalarCell>, byte: u64, kind: Command.Id, text
 }
 
 priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), kind: Command.Id,
-    mark: Mark, text: str, items: [Inline], extra: OpaqueMark, mut pending: Option<Marks>) -> Option<Selection> fails { NotFound, InvalidBlockId } {
+    to: BlockType, mark: Mark, text: str, items: [Inline], extra: OpaqueMark, mut pending: Option<Marks>) -> Option<Selection> fails { NotFound, InvalidBlockId } {
+    if kind is .SetBlockType | .InsertDivider | .InsertParagraph {
+        return model_blocks(mut blocks, a, h, kind, to, items[2])?
+    }
     if kind == .InsertBlock {
         let selected = Selection { anchor: cell_position(blocks, a), head: cell_position(blocks, h) }
         blocks.insert(a.0 + 1, CellBlock { id: BlockId.from_str("added")?, kind: "x.b" })?
@@ -356,7 +458,7 @@ priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), 
     let delete = kind is .DeleteSelection | .DeleteBackward | .DeleteForward
     if a == h && delete {
         if kind == .DeleteSelection { return .None }
-        return model_key(mut blocks, a.0, a.1, kind == .DeleteBackward)?
+        return model_key(mut blocks, a.0, a.1, kind == .DeleteBackward, items[2])?
     }
     let (i, lo) = std.num.min(a, h)
     let (j, hi) = std.num.max(a, h)
@@ -367,12 +469,13 @@ priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), 
         start = model_link_edge(blocks[i], start, true, a == h)
         end = model_link_edge(blocks[j], end, false, a == h)
     }
-    let selected = selected_cells(blocks, (i, start), (j, end))
+    let marking = linking || kind is .ToggleMark | .SetMark | .ClearMark | .ClearFormatting
+    let selected = selected_cells(blocks, (i, start), (j, end), marking)
     let cells = blocks[i].cells
     let formatting = if !selected.is_empty() {
         let (x, y) = selected[0]
         blocks[x].cells[y].marks.clone()
-    } else if blocks[i].kind == "paragraph" { adjacent_marks(cells, cell_index(cells, start)) } else { Marks {} }
+    } else if model_text(blocks[i].kind) { adjacent_marks(cells, cell_index(cells, start)) } else { Marks {} }
     if kind == .InsertLink { model_link(mut formatting, kind, extra) }
     if linking || kind is .ToggleMark | .SetMark | .ClearMark | .ClearFormatting {
         if a == h && !linking {
@@ -398,26 +501,39 @@ priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), 
         return .Some(Selection { anchor: left, head: right })
     }
     let before = blocks.clone()
-    let (k, byte) = if a == h { (i, start) } else { splice_cells(mut blocks, (i, start), (j, end)) }
+    let (k, byte) = if a == h { (i, start) } else { splice_cells(mut blocks, (i, start), (j, end), items[2]) }
     let fresh = BlockId.from_str("b-0")?
     if delete {
         if before == blocks { return .None }
         if blocks.is_empty() { blocks.push(CellBlock { id: fresh }) }
         return .Some(Selection.caret(cell_position(blocks, (k, byte))))
     }
-    if blocks.is_empty() || blocks[k].kind != "paragraph" {
+    if blocks.is_empty() || !model_text(blocks[k].kind) {
         k += byte
         byte = 0
         blocks.insert(k, CellBlock { id: fresh })?
+    } else if blocks[k].kind == "code" {
+        if kind == .InsertLink { return .None }
+        model_unformat_code(mut formatting)
+        let line = kind is .SplitBlock | .InsertBreak
+        byte = type_cells(mut blocks[k].cells, byte, if line { .InsertText } else { kind },
+            if line { "\n" } else { text }, items, formatting, true)?
+        return .Some(span(blocks[k].id, byte, byte))
     } else if kind == .SplitBlock {
+        if blocks[k].kind == "quote" && blocks[k].cells.is_empty() {
+            blocks[k].kind = "paragraph"
+            return .Some(span(blocks[k].id, 0, 0))
+        }
         let cut = cell_index(blocks[k].cells, byte)
         let suffix = blocks[k].cells.slice(cut, blocks[k].cells.len())
         blocks[k].cells.truncate(cut)
-        blocks.insert(k + 1, CellBlock { id: fresh, cells: move suffix })?
+        let right = if blocks[k].kind == "heading" && suffix.is_empty() { CellBlock { id: fresh } }
+            else { CellBlock { id: fresh, cells: move suffix, kind: blocks[k].kind.clone(), level: blocks[k].level } }
+        blocks.insert(k + 1, move right)?
         k += 1
         byte = 0
     }
-    if kind != .SplitBlock { byte = type_cells(mut blocks[k].cells, byte, kind, text, items, formatting)? }
+    if kind != .SplitBlock { byte = type_cells(mut blocks[k].cells, byte, kind, text, items, formatting, false)? }
     .Some(span(blocks[k].id, byte, byte))
 }
 
@@ -440,11 +556,11 @@ priv fn check_cell_coverage(state: EditorState, blocks: [CellBlock], extension: 
         let (j, hi) = std.num.max(a, h)
         let start = rounded_point(blocks[i], lo, a == h)
         let end = rounded_point(blocks[j], hi, true)
-        if a == h && blocks[i].kind == "paragraph" {
+        if a == h && model_text(blocks[i].kind) && blocks[i].kind != "code" {
             let cells = blocks[i].cells
             marks.push(state.pending.clone() ?? adjacent_marks(cells, cell_index(cells, start)))
         } else {
-            for (x, y) in selected_cells(blocks, (i, start), (j, end)) { marks.push(blocks[x].cells[y].marks.clone()) }
+            for (x, y) in selected_cells(blocks, (i, start), (j, end), true) { marks.push(blocks[x].cells[y].marks.clone()) }
         }
     }
     for m in MODEL_MARKS {
@@ -487,7 +603,8 @@ test "random commands match a scalar model for availability selection marks and 
     let mode = t.pick(12)
     if mode == 1 {
         a = (0, 0)
-        h = (2, cell_end(blocks[2]))
+        let last = blocks.len() - 1
+        h = (last, cell_end(blocks[last]))
     } else if mode == 2 || mode == 3 {
         let i = t.pick(2)
         a = if mode == 2 { (i, cell_end(blocks[i])) } else { (i + 1, 0u64) }
@@ -497,6 +614,7 @@ test "random commands match a scalar model for availability selection marks and 
     let samples = [t.utf8(6), "é\u{301}x", "\r\n", "\na\r\u{2028}b\u{2029}", ""]
     let text = samples[t.pick(samples.len())]
     let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
+    let to = draw_type(mut t)
     let choices: Vec<(Command.Id, Command)> = [
         (.InsertText, Command.insert_text(text)), (.DeleteSelection, Command.delete_selection()),
         (.DeleteBackward, Command.delete_backward()), (.DeleteForward, Command.delete_forward()),
@@ -504,7 +622,8 @@ test "random commands match a scalar model for availability selection marks and 
         (.ClearFormatting, Command.clear_formatting()), (.ClearMark, Command.clear_mark(extension)), (.SplitBlock, Command.split_block()), (.InsertBreak, Command.insert_break()),
         (.InsertNode, Command.insert_node(ExtensionName.from_str("x.n")?, .None, [])),
         (.InsertBlock, Command.insert_block(inserted, ExtensionName.from_str("x.b")?, .None, [])),
-        (.SetLink, Command.set_link(href)), (.InsertLink, Command.insert_link(href, text)), (.RemoveLink, Command.remove_link())]
+        (.SetLink, Command.set_link(href)), (.InsertLink, Command.insert_link(href, text)), (.RemoveLink, Command.remove_link()),
+        (.SetBlockType, Command.set_block_type(to)), (.InsertDivider, Command.insert_divider()), (.InsertParagraph, Command.insert_paragraph())]
     // Exercise a formatting command on text even when a random point
     // would have landed on the card. Keep both caret and range cases.
     let choice = if (mode == 4 || mode == 5) && (blocks[0].id == p || blocks[1].id == p) {
@@ -512,6 +631,14 @@ test "random commands match a scalar model for availability selection marks and 
         a = (i, 1)
         h = if mode == 4 { a } else { (i, 0u64) }
         if t.bool() { 4u64 } else { 6u64 }
+    } else if blocks.len() == 5 && mode >= 6 && t.bool() {
+        // Put the caret at a heading/code seam. Exercise both directions
+        // of conversion, crossing the seam, and Enter at a heading end.
+        let heading: u64 = if blocks[0].kind == "heading" { 0 } else { 1 }
+        let index = if t.bool() { heading } else { 0 }
+        a = (index, cell_end(blocks[index]))
+        h = a
+        [3u64, 8, 15][t.pick(3)]
     } else { t.pick(choices.len()) }
     let (kind, command) = choices[choice]
     if kind is .SetLink | .RemoveLink | .InsertLink {
@@ -538,15 +665,44 @@ test "random commands match a scalar model for availability selection marks and 
         return
     }
     let eligible = false
+    let text_block = false
+    let recognized = false
+    let nonempty = false
     for i in std.num.min(a.0, h.0)..=std.num.max(a.0, h.0) {
-        if blocks[i].kind == "paragraph" { eligible = true }
+        if blocks[i].kind == "divider" { recognized = true }
+        if !model_text(blocks[i].kind) { continue }
+        text_block = true
+        recognized = true
+        if blocks[i].kind != "code" { eligible = true }
+        if !blocks[i].cells.is_empty() { nonempty = true }
     }
     if marking && !eligible {
-        assert_unavailable(state, command, .NotText, registry)
+        assert_unavailable(state, command, if text_block { .NotAllowed } else { .NotText }, registry)
         return
     }
+    if kind == .SetBlockType && (!recognized || to == .Divider && nonempty) {
+        assert_unavailable(state, command, if recognized { .NotAllowed } else { .NotText }, registry)
+        return
+    }
+    if kind == .InsertLink {
+        let start = std.num.min(a, h)
+        let end = std.num.max(a, h)
+        let at = if a == h { start.0 } else {
+            let copy = blocks.clone()
+            let point = splice_cells(mut copy, start, end, items[2])
+            if point.0 < copy.len() && copy[point.0].kind == "code" {
+                assert_unavailable(state, command, .NotAllowed, registry)
+                return
+            }
+            blocks.len()
+        }
+        if at < blocks.len() && blocks[at].kind == "code" {
+            assert_unavailable(state, command, .NotAllowed, registry)
+            return
+        }
+    }
     let pending: Option<Marks> = .None
-    let .Some(expected) = model_command(mut blocks, a, h, kind, mark, text, items, extra, mut pending)? else {
+    let .Some(expected) = model_command(mut blocks, a, h, kind, to, mark, text, items, extra, mut pending)? else {
         assert_unavailable(state, command, .NothingToChange, registry)
         return
     }
@@ -557,7 +713,8 @@ test "random commands match a scalar model for availability selection marks and 
     let before = state.clone()
     assert command.is_available(state, registry)
     let tx = command.prepare(state, registry)?
-    assert tx.selection() is .Some(s) && s == expected
+    if kind == .SetBlockType { assert tx.selection().is_none() }
+    else { assert tx.selection() is .Some(s) && s == expected }
     assert same_state(state, before)
     let prepared = state.clone()
     let _ = prepared.apply(tx, registry)?
@@ -579,7 +736,7 @@ test "random commands match a scalar model for availability selection marks and 
         assert_state_valid(typed)
         let at = rounded_point(blocks[a.0], a.1, true)
         let expected_cells = blocks.clone()
-        let _ = type_cells(mut expected_cells[a.0].cells, at, .InsertText, "Z", items, pending.clone() ?? Marks {})?
+        let _ = type_cells(mut expected_cells[a.0].cells, at, .InsertText, "Z", items, pending.clone() ?? Marks {}, false)?
         assert cell_blocks(typed.document()) == expected_cells && typed.pending == pending
         assert typed.undo(registry)?.is_some()
         assert_state_valid(typed)

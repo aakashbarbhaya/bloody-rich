@@ -111,7 +111,7 @@ test "later syntax errors win over earlier schema errors" {
     assert_rejected(r#"[1,^"\ud800"]"#, .LoneSurrogate)?
     assert_rejected("null ^null", .TrailingContent)?
     assert_rejected(r#"{"extra":1}^,"#, .TrailingContent)?
-    assert_rejected(r#"{"blocks":[{"kind":"heading","content":[{"text":^"\q"}]}]}"#, .MalformedJson)?
+    assert_rejected(r#"{"blocks":[{"kind":"callout","content":[{"text":^"\q"}]}]}"#, .MalformedJson)?
 }
 
 test "the first syntax error in reading order is reported" {
@@ -223,7 +223,7 @@ test "every envelope error wins over schema errors on either side" {
     let schema: Vec<str> = [
         r#""attrs":{"dir":"rtl","a.b":1e2}"#, r#""blocks":[{"attrs":{"lang":"EN"}}]"#,
         r#""extra":1"#, r#""blocks":false"#, r#""blocks":[],"blocks":[]"#,
-        r#""blocks":[{"id":"bad id","kind":"heading","extra":0,"content":[]},{"id":1,"id":2},0]"#,
+        r#""blocks":[{"id":"bad id","kind":"callout","extra":0,"content":[]},{"id":1,"id":2},0]"#,
         r#""blocks":[{"id":"a","kind":"paragraph"},{"id":"a","content":[{"text":""},{"marks":["highlight"]},{}]}]"#,
     ]
     let envelope: Vec<(str, DecodeError.Kind)> = [
@@ -293,7 +293,7 @@ test "unknown members and names fail without echoing text" {
     assert_schema_error(r#"{"version":1,"format":"bloodyrich","":^[]}"#, .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"id":"x","kind":"paragraph","extra":^0}"#), .UnknownMember)?
     assert_schema_error(with_runs(r#"{"text":"a","extra":^0}"#), .UnknownMember)?
-    assert_schema_error(with_blocks(r#"{"kind":"heading"^}"#), .MissingMember)?
+    assert_schema_error(with_blocks(r#"{"kind":"callout"^}"#), .MissingMember)?
     assert_schema_error(with_blocks(r#"{"kind": ^""}"#), .InvalidName)?
     let sub = with_runs(r#"{"text":"a","marks":["sub"]}"#)
     assert encode(checked_decode(sub)?) == sub
@@ -412,7 +412,7 @@ test "adjacent runs must differ in marks" {
 
 test "the first schema error in reading order is reported" {
     assert_schema_error(r#"{"extra":^1,"blocks":{},"version":1,"format":"bloodyrich"}"#, .UnknownMember)?
-    assert_schema_error(with_blocks(r#"{"kind":"heading","extra":^1}, 2"#), .UnknownMember)?
+    assert_schema_error(with_blocks(r#"{"kind":"callout","extra":^1}, 2"#), .UnknownMember)?
     assert_schema_error(with_runs(r#"{"marks":["highlight",^"highlight"],"text":""}"#), .DuplicateMark)?
     // Members are checked as they come. The kind is not resolved ahead of them.
     assert_schema_error(with_blocks(r#"{"attrs":^{},"kind":"app.card"}"#), .EmptyOptional)?

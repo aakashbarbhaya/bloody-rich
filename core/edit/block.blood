@@ -1,0 +1,143 @@
+namespace bloodyrichtext
+
+// Keep only the fields the change touched. A non-heading can have an
+// opaque level of any shape. A saved slice also keeps decorated breaks.
+@derive(Eq)
+priv struct SavedType {
+    kind: BlockType
+    expected: BlockType
+    level: Option<Value> = .None
+    content: Option<Vec<Inline>> = .None
+}
+
+priv fn level_value(kind: BlockType) -> Option<Value> {
+    let .Heading(level) = kind else { return .None }
+    // HeadingLevel guarantees a single decimal digit.
+    .Some(Value { data: .Integer(level.get().to_i64()), encoded_len: 1 })
+}
+
+priv fn empty_core_block(id: BlockId, kind: BlockType) -> Block {
+    let block = Block { id: id.clone(), kind: type_kind(kind), content: [], encoded_len: 0 }
+    if level_value(kind) is .Some(value) { block.attrs.opaque.push((LEVEL_NAME, move value)) }
+    block.encoded_len = measure_block(block)
+    block
+}
+
+priv fn replace_own(mut attrs: Attributes, name: Name, move value: Option<Value>) -> Option<Value> {
+    let i = opaque_index(attrs, name)
+    let old: Option<Value> = .None
+    if i < attrs.opaque.len() && attrs.opaque[i].0 == name {
+        if attrs.opaque.try_remove(i) is .Some(entry) { old = .Some(move entry.1) }
+    }
+    if move value is .Some(next) { insert_spec(mut attrs.opaque, i, (name.clone(), move next)) }
+    old
+}
+
+// Splitting a run at many LFs can multiply a single large mark. Bound
+// those copies before allocating them, then measure the final block once.
+priv fn from_code(items: [Inline], limit: u64) -> Vec<Inline> fails { StepError } {
+    let out: Vec<Inline> = []
+    let room = limit
+    for item in items {
+        let .Text(run) = item.view() else {
+            out.push(item.clone())
+            continue
+        }
+        let start: u64 = 0
+        while start < run.text.len() {
+            let end = run.text.find_from("\n", start) ?? run.text.len()
+            if end > start {
+                if run.marks.opaque_len > room { fail .DocumentTooLarge }
+                room -= run.marks.opaque_len
+                out.push(text_item(Run { text: run.text[start..end].clone(), marks: run.marks.clone() }))
+            }
+            if end == run.text.len() { break }
+            let node = hard_break()
+            if node.view() is .Node(n) {
+                if n.encoded_len > room { fail .DocumentTooLarge }
+                room -= n.encoded_len
+            }
+            out.push(move node)
+            start = end + 1
+        }
+    }
+    out
+}
+
+priv fn strip_core_marks(mut marks: Marks) {
+    marks.core = CoreMarks {}
+    remove_named(mut marks, LINK_NAME)
+}
+
+priv fn to_code(items: [Inline]) -> Vec<Inline> {
+    let out: Vec<Inline> = []
+    for item in items {
+        match item.view() {
+            .Node(node) => {
+                if node.is_break() { append_run(mut out, Run { text: "\n" }) }
+                else { out.push(item.clone()) }
+            }
+            .Text(run) => {
+                let marks = run.marks.clone()
+                strip_core_marks(mut marks)
+                append_run(mut out, Run { text: run.text.clone(), marks })
+            }
+        }
+    }
+    out
+}
+
+// Compare the two scalar streams, so undo can distinguish converted
+// breaks from a literal LF that was already in rich text. Each offset
+// is in the result of the preceding replacements. Both edges stay put.
+priv fn map_lines(mut mapping: Mapping, id: BlockId, before: [Inline], after: [Inline], shorten: bool) {
+    let old = scalar_widths(before)
+    let next = scalar_widths(after)
+    let changes: Vec<u64> = []
+    let offset: u64 = 0
+    let aligned = old.len() == next.len()
+    if aligned {
+        for i in 0..old.len() {
+            if old[i] != next[i] {
+                if (shorten && (old[i] != 3 || next[i] != 1)) || (!shorten && (old[i] != 1 || next[i] != 3)) {
+                    aligned = false
+                    break
+                }
+                changes.push(offset)
+            }
+            offset += next[i].to_u64()
+        }
+    }
+    if !aligned {
+        // A saved inverse applied after unrelated text edits replaces the whole slice.
+        mapping.entries.push(.Delete(id.clone(), 0, slice_len(before)))
+        mapping.entries.push(.Insert(id.clone(), 0, slice_len(after)))
+    } else if !changes.is_empty() { mapping.entries.push(.Lines(id.clone(), move changes, shorten)) }
+}
+
+priv fn convert_block(mut block: Block, mut total: u64, to: BlockType, restore: Option<view SavedType>,
+    mut mapping: Mapping, limit: u64) -> BlockEdit fails { StepError } {
+    let .Some(from) = block.block_type() else { fail .UnrecognizedBlock }
+    if restore is .Some(saved) && saved.expected != from { fail .NotAllowed }
+    if from == to { return .SetType(to) }
+    if to == .Divider && !block.content.is_empty() { fail .NotAllowed }
+    let old = SavedType { kind: from, expected: to }
+    // A type change writes the destination's level or removes it. Undo
+    // restores even an opaque value displaced on a non-heading.
+    let level = if restore is .Some(saved) { saved.level.clone() } else { level_value(to) }
+    old.level = replace_own(mut block.attrs, LEVEL_NAME, move level)
+    if from == .Divider || to == .Divider {
+        mapping.entries.push(.Atomic(block.id.clone(), to == .Divider))
+    } else if from == .Code || to == .Code {
+        let next = if restore is .Some(saved) && saved.content is .Some(items) { items.clone() }
+            else if to == .Code { to_code(block.content) }
+            else { from_code(block.content, limit)? }
+        map_lines(mut mapping, block.id, block.content, next, to == .Code)
+        old.content = .Some(std.mem.replace(mut block.content, move next))
+    }
+    block.kind = type_kind(to)
+    let size = measure_block(block)
+    resize(mut total, block.encoded_len, size, limit) catch { e => fail step_error(e) }
+    block.encoded_len = size
+    .RestoreType(move old)
+}

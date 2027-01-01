@@ -75,13 +75,25 @@ Each block is an object with the following members. Only `id` and `kind` are req
 | `content` | A nonempty array of inline elements in reading order |
 | `children` | A nonempty array of blocks, each following all these rules |
 
-The only recognized kind is `paragraph`. It allows neither `label` nor `children`. An empty paragraph omits `content`. Any other well-formed kind, including a future core kind, can carry all six members. Keep the block and its descendants as inert data. An edit inside one fails with `UnrecognizedBlock`. A caller can remove the whole top-level block.
+Core blocks are flat. None allows `label` or `children`. Omit `content` for an empty text block. All five accept `dir`, `lang` and other attributes.
 
-A block's fallback label is its explicit label if present, otherwise its kind name. Plain text visits blocks depth first, parent before children, joining contributions with a single LF. A block with content contributes its own text. An empty paragraph contributes an empty line. An unrecognized block without content contributes its fallback label if it has no children and contributes no line of its own if it has children.
+| Kind | Content | Own attributes |
+| --- | --- | --- |
+| `paragraph` | Text runs and inline nodes | None |
+| `heading` | As for a paragraph | Required integer `level` from 1 through 6 |
+| `quote` | As for a paragraph. Use successive blocks for several quoted paragraphs. | None |
+| `code` | Text runs without core marks and inline nodes other than `break` | None |
+| `divider` | Atomic leaf. Omit `content`. | None |
+
+A code block preserves spaces, tabs and blank lines. Only U+000A (LF) ends a line. Keep every other stored terminator as text. The six marks forbidden on its runs are `bold`, `code`, `italic`, `link`, `strikethrough` and `underline`. Keep all other marks and all data on non-break nodes, including the nodes' own marks.
+
+Any other well-formed kind, including a future core kind, can carry all six members. Check the same shapes at every depth, even for a core block inside a `callout`. Keep the block and its descendants as inert data. An edit inside one fails with `UnrecognizedBlock`. A caller can remove the whole top-level block.
+
+A block's fallback label is its explicit label if present, otherwise its kind name. Plain text visits blocks depth first, parent before children, joining contributions with a single LF. A block with content contributes its own text. An empty core block, including a divider, contributes one empty line. An unrecognized block without content contributes its fallback label if it has no children and contributes no line of its own if it has children.
 
 An ID contains 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `_` and `-`. Compare decoded IDs byte for byte, including case. Each ID must be unique across the entire tree. IDs are opaque and imply no order.
 
-The caller supplies an ID when inserting a paragraph. An ID stays with its block through text and mark edits, insertion or removal of other blocks, and save and load. Removing a block frees its ID and those of all its descendants for reuse.
+The caller supplies an ID when inserting a block by step. An ID stays with its block through text and mark edits, insertion or removal of other blocks, and save and load. Removing a block frees its ID and those of all its descendants for reuse.
 
 Blocks occur by value. There are no references between blocks, so cycles cannot be written. Any future reference by ID must be checked for cycles.
 
@@ -96,6 +108,7 @@ Validate these names on the indicated owners, including blocks of every kind.
 | `dir` | Block | The string `"ltr"` or `"rtl"`. If absent, direction follows the block's text. |
 | `href` | `link` mark | A required string. Preserve even an empty string or a destination the editor would refuse to open. |
 | `lang` | Document or block | A lowercase language tag. A block without one inherits the document's language. |
+| `level` | `heading` | Required integer 1 to 6. On any other owner it is an extension value. |
 
 Check only the shape of a BCP 47 tag, without consulting the IANA registry. The string contains one or more subtags joined by single hyphens, at most 64 bytes in all. Each subtag has 1 to 8 characters. The first uses only `a-z`. Later subtags may also use `0-9`. Preserve an explicit block tag even when it matches the document's.
 
@@ -115,16 +128,16 @@ Arrays and maps may be empty. Each path through a value may contain at most 32 a
 
 ## Inline content
 
-Each element of `content` is one object. There are two forms in every kind of block.
+Each element of `content` is one object. There are two forms wherever content is allowed.
 
 | Form | Required member | Optional members |
 | --- | --- | --- |
 | Text run | `text`, a nonempty string of Unicode scalars | `marks` |
 | Inline node | `kind`, a name string | `label`, a nonempty string of Unicode scalars, `attrs` and `marks` |
 
-Preserve text exactly, including a literal U+FFFC. In paragraph text a raw U+000A, U+000D, U+2028 or U+2029 is white space. Render it as a space. It never ends a logical line.
+Preserve text exactly, including a literal U+FFFC. In a paragraph, heading or quote a raw U+000A, U+000D, U+2028 or U+2029 is white space. Render it as a space. It never ends a logical line.
 
-For a hard line break write the bare inline node `{"kind":"break"}` without a label, attributes or marks. A reader recognizes the kind alone and preserves any label, attributes and marks already stored on it. Plain text writes one LF (`\n`) for each break in any block, regardless of its label.
+Outside code, for a hard line break write the bare inline node `{"kind":"break"}` without a label, attributes or marks. A reader recognizes the kind alone and preserves any label, attributes and marks already stored on it. Plain text writes one LF (`\n`) for each break in any block, regardless of its label.
 
 Keep all other inline kinds as inert data. A node's fallback label is its explicit label if present, otherwise its kind name. In plain text substitute this label for each node other than a break, including in a block whose only content is nodes.
 
@@ -191,7 +204,14 @@ In an extension value, an invalid number gives `InvalidNumber` at its first byte
 
 At every level, a wrong JSON type gives `WrongType` at the first byte of the value. A missing required member gives `MissingMember` at the closing brace. A repeated key gives `DuplicateKey` at the first byte of the second value, before checking that value.
 
-At a block's closing brace check for missing required members first. Then check restrictions of the kind in canonical member order. For a paragraph report `UnexpectedMember` at the first byte of the `label` value if present, otherwise at the opening bracket of `children` if present. An earlier error inside the block, including a child's closing-brace error, wins even when the parent kind appears first.
+At a block's closing brace check for missing `id` and `kind` first. Then apply the following checks in order, even when `kind` comes last. An earlier error inside the block, including a child's closing-brace error, wins. The ordinary integer grammar therefore reports `InvalidNumber` at the first byte of `2.0` even for a heading level.
+
+| Member | Refusal and byte offset |
+| --- | --- |
+| `label` | On any core block, `UnexpectedMember` at the value's opening quote. |
+| `attrs` | On a heading with no `level`, `MissingMember` at the block's closing brace. For a present value other than an integer from 1 through 6, `InvalidAttribute` at the first byte of that value. This includes strings, null, 0 and 7. |
+| `content` | On a divider, `UnexpectedMember` at the opening bracket. An empty array already gives `EmptyOptional` there. In code, `InvalidContent` points to the opening quote or brace of the first forbidden mark on a text run, or the opening brace of a `break` node, whichever comes first. |
+| `children` | On any core block, `UnexpectedMember` at the opening bracket. |
 
 The former errors `UnknownBlock` (at the kind's opening quote), `UnknownAttribute` (at the start of its value) and `UnknownMark` (at its opening quote) are retired. A valid new name alone is never a reason to refuse a document.
 
@@ -213,6 +233,12 @@ A refused newer document. Despite the unfamiliar member, the reader reports `New
 
 ```json
 {"version":2,"format":"bloodyrich","future":[]}
+```
+
+A heading, a quote, two lines of code and a divider
+
+```json
+{"format":"bloodyrich","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":2},"content":[{"text":"Example"}]},{"id":"q","kind":"quote","content":[{"text":"Keep the indentation."}]},{"id":"c","kind":"code","content":[{"text":"first\n\tsecond\n"}]},{"id":"d","kind":"divider"}]}
 ```
 
 One empty paragraph

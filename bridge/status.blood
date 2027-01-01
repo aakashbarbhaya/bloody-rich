@@ -19,6 +19,7 @@ priv const INVALID_ARGUMENT: i32 = 13
 priv const INVALID_COMMAND: i32 = 14
 priv const INVALID_END: i32 = 15
 priv const INVALID_LINK: i32 = 16
+priv const INVALID_BLOCK_TYPE: i32 = 17
 
 priv const DECODE_MALFORMED_JSON: i32 = 100
 priv const DECODE_LONE_SURROGATE: i32 = 101
@@ -47,6 +48,8 @@ priv const DECODE_BLOCK_TOO_DEEP: i32 = 127
 priv const DECODE_UNEXPECTED_MEMBER: i32 = 128
 priv const DECODE_NEWER_VERSION: i32 = 129
 priv const DECODE_OLDER_VERSION: i32 = 130
+priv const DECODE_INVALID_ATTRIBUTE: i32 = 131
+priv const DECODE_INVALID_CONTENT: i32 = 132
 
 priv const EDIT_BLOCK_OUT_OF_RANGE: i32 = 200
 priv const EDIT_DUPLICATE_ID: i32 = 201
@@ -55,6 +58,7 @@ priv const EDIT_NOT_SCALAR_BOUNDARY: i32 = 203
 priv const EDIT_INVERTED_RANGE: i32 = 204
 priv const EDIT_DOCUMENT_TOO_LARGE: i32 = 205
 priv const EDIT_UNRECOGNIZED_BLOCK: i32 = 206
+priv const EDIT_NOT_ALLOWED: i32 = 207
 
 priv const POSITION_UNKNOWN_BLOCK: i32 = 300
 priv const POSITION_INERT_ANCESTOR: i32 = 301
@@ -124,6 +128,20 @@ priv const COMMAND_CLEAR_FORMATTING: u32 = 8
 
 priv const COMMAND_SPLIT_BLOCK: u32 = 10
 priv const COMMAND_INSERT_BREAK: u32 = 11
+priv const COMMAND_SET_BLOCK_TYPE: u32 = 12
+priv const COMMAND_INSERT_DIVIDER: u32 = 13
+priv const COMMAND_INSERT_PARAGRAPH: u32 = 14
+
+priv const BLOCK_PARAGRAPH: u32 = 1
+priv const BLOCK_QUOTE: u32 = 2
+priv const BLOCK_CODE: u32 = 3
+priv const BLOCK_DIVIDER: u32 = 4
+priv const BLOCK_HEADING_1: u32 = 11
+priv const BLOCK_HEADING_2: u32 = 12
+priv const BLOCK_HEADING_3: u32 = 13
+priv const BLOCK_HEADING_4: u32 = 14
+priv const BLOCK_HEADING_5: u32 = 15
+priv const BLOCK_HEADING_6: u32 = 16
 
 priv fn offset_status(error: bloodyrichtext.OffsetError) -> i32 {
     match error {
@@ -160,6 +178,8 @@ priv fn decode_status(kind: bloodyrichtext.DecodeError.Kind) -> i32 {
         .DocumentTooLarge => DECODE_DOCUMENT_TOO_LARGE
         .JsonTooDeep => DECODE_JSON_TOO_DEEP
         .BlockTooDeep => DECODE_BLOCK_TOO_DEEP
+        .InvalidAttribute => DECODE_INVALID_ATTRIBUTE
+        .InvalidContent => DECODE_INVALID_CONTENT
         .UnexpectedMember => DECODE_UNEXPECTED_MEMBER
     }
 }
@@ -173,6 +193,7 @@ priv fn edit_status(error: bloodyrichtext.EditError) -> i32 {
         .InvertedRange => EDIT_INVERTED_RANGE
         .DocumentTooLarge => EDIT_DOCUMENT_TOO_LARGE
         .UnrecognizedBlock => EDIT_UNRECOGNIZED_BLOCK
+        .NotAllowed => EDIT_NOT_ALLOWED
     }
 }
 

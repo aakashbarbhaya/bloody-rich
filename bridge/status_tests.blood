@@ -17,7 +17,7 @@ test "proof ABI 3 pins every status and selector number" {
     assert INVALID_ARGUMENT == 13
     assert INVALID_COMMAND == 14
     assert INVALID_END == 15
-    assert INVALID_LINK == 16
+    assert INVALID_LINK == 16 && INVALID_BLOCK_TYPE == 17
 
     assert position_status(.UnknownBlock) == 300
     assert position_status(.InertAncestor) == 301
@@ -67,6 +67,10 @@ test "proof ABI 3 pins every status and selector number" {
     assert COMMAND_CLEAR_FORMATTING == 8
     assert COMMAND_SPLIT_BLOCK == 10
     assert COMMAND_INSERT_BREAK == 11
+    assert COMMAND_SET_BLOCK_TYPE == 12 && COMMAND_INSERT_DIVIDER == 13 && COMMAND_INSERT_PARAGRAPH == 14
+    assert BLOCK_PARAGRAPH == 1 && BLOCK_QUOTE == 2 && BLOCK_CODE == 3 && BLOCK_DIVIDER == 4
+    assert BLOCK_HEADING_1 == 11 && BLOCK_HEADING_2 == 12 && BLOCK_HEADING_3 == 13
+    assert BLOCK_HEADING_4 == 14 && BLOCK_HEADING_5 == 15 && BLOCK_HEADING_6 == 16
     assert UNIT_UTF16 == 1
     assert UNIT_SCALARS == 2
     assert DIRECTION_FLOOR == 1
@@ -109,6 +113,8 @@ test "proof ABI 3 pins every status and selector number" {
     assert decode_status(.UnexpectedMember) == 128
     assert decode_status(.NewerVersion(42)) == 129
     assert decode_status(.OlderVersion(0)) == 130
+    assert decode_status(.InvalidAttribute) == 131 && decode_status(.InvalidContent) == 132
+    assert edit_status(.NotAllowed) == 207
     assert edit_status(.UnrecognizedBlock) == 206
     assert edit_status(.BlockOutOfRange) == 200
     assert edit_status(.DuplicateId) == 201
@@ -136,7 +142,7 @@ test "no status shares the number reserved for a call that did not complete" {
         DECODE_DUPLICATE_MARK, DECODE_MARK_ORDER, DECODE_EMPTY_RUN,
         DECODE_ADJACENT_EQUAL_MARKS, DECODE_DOCUMENT_TOO_LARGE, DECODE_JSON_TOO_DEEP,
         DECODE_BLOCK_TOO_DEEP, DECODE_UNEXPECTED_MEMBER, DECODE_NEWER_VERSION, DECODE_OLDER_VERSION,
-        EDIT_UNRECOGNIZED_BLOCK,
+        EDIT_UNRECOGNIZED_BLOCK, EDIT_NOT_ALLOWED, INVALID_BLOCK_TYPE, DECODE_INVALID_ATTRIBUTE, DECODE_INVALID_CONTENT,
         EDIT_BLOCK_OUT_OF_RANGE, EDIT_DUPLICATE_ID,
         EDIT_OFFSET_OUT_OF_RANGE, EDIT_NOT_SCALAR_BOUNDARY, EDIT_INVERTED_RANGE, EDIT_DOCUMENT_TOO_LARGE,
     ]
@@ -205,7 +211,9 @@ test "load returns every decode status and byte offset without publishing a hand
     assert_bad(blocks(r#"{"id":"a","kind":"paragraph"},{"id":^"a"}"#), 111)?
     assert_bad(blocks(r#"{"attrs":^{}}"#), 112)?
     assert_bad(blocks(r#"{"attrs":{"extra":1}^}"#), 104)?
-    assert_bad(blocks(r#"{"kind":"heading"^}"#), 104)?
+    assert_bad(blocks(r#"{"kind":"heading","id":"a","attrs":{"level":^7}}"#), 131)?
+    assert_bad(blocks(r#"{"kind":"code","id":"a","content":[^{"kind":"break"}]}"#), 132)?
+    assert_bad(blocks(r#"{"kind":"callout"^}"#), 104)?
     assert_bad(blocks(r#"{"attrs":{".x":^1}}"#), 114)?
     assert_bad(blocks(r#"{"attrs":{"dir":^"auto"}}"#), 115)?
     assert_bad(blocks(r#"{"attrs":{"lang":^"EN"}}"#), 116)?
@@ -248,7 +256,7 @@ test "exported load locates version, depth and kind errors and keeps the old han
 }
 
 test "previously unknown names now survive an exported load and save" {
-    let input = blocks(r#"{"id":"x","kind":"heading","attrs":{"extra":1}}"#)
+    let input = blocks(r#"{"id":"x","kind":"callout","attrs":{"extra":1}}"#)
     let h: u64 = 0
     let offset: u64 = 42
     assert load_json(input, mut h, mut offset) == OK

@@ -20,6 +20,8 @@ priv enum Violation {
     InvalidKind(u64)
     ForbiddenLabel(u64)
     ForbiddenChildren(u64)
+    InvalidLevel(u64)
+    ForbiddenContent(u64, u64)
     BlockTooDeep(u64)
     DefinedName(Option<u64>, u64)
     InvalidId(u64)
@@ -202,13 +204,25 @@ priv fn check_blocks(blocks: Vec<Block>, mut ids: std.BTreeSet<str>, mut next: u
         if level > 32 { fail .BlockTooDeep(i) }
         let name = block.kind.name.value
         if !valid_name(name) { fail .InvalidKind(i) }
-        if name == "paragraph" && !block.label.is_empty() { fail .ForbiddenLabel(i) }
+        let core = name == "paragraph" || name == "heading" || name == "quote" || name == "code" || name == "divider"
+        if name == "heading" {
+            let valid = false
+            for (key, value) in block.attrs.opaque {
+                if key.value == "level" && value.view() is .Integer(n) && n >= 1 && n <= 6 { valid = true }
+            }
+            if !valid { fail .InvalidLevel(i) }
+        }
+        if name == "divider" && !block.content.is_empty() { fail .ForbiddenContent(i, 0) }
+        if core && !block.label.is_empty() { fail .ForbiddenLabel(i) }
         if !valid_id(block.id.value) { fail .InvalidId(i) }
         if !ids.insert(block.id.value.clone()) { fail .DuplicateId(i) }
         check_attrs(block.attrs, block.lang, .Some(i))?
         for j in 0..block.content.len() {
             match block.content[j].view() {
                 .Text(run) => {
+                    if name == "code" && (run.marks.core.bits != 0 || run.marks.opaque.any({ m => m.name.value == "link" })) {
+                        fail .ForbiddenContent(i, j)
+                    }
                     if run.text.is_empty() { fail .EmptyRun(i, j) }
                     if j > 0 && block.content[j - 1].view() is .Text(last) && last.marks == run.marks {
                         fail .AdjacentEqualMarks(i, j)
@@ -216,6 +230,7 @@ priv fn check_blocks(blocks: Vec<Block>, mut ids: std.BTreeSet<str>, mut next: u
                     check_marks(run.marks, i, j)?
                 }
                 .Node(node) => {
+                    if name == "code" && node.kind.value == "break" { fail .ForbiddenContent(i, j) }
                     if !valid_name(node.kind.value) { fail .InvalidNodeKind(i, j) }
                     check_inline_attrs(node.attrs, i, j, .None)?
                     check_marks(node.marks, i, j)?
@@ -225,7 +240,7 @@ priv fn check_blocks(blocks: Vec<Block>, mut ids: std.BTreeSet<str>, mut next: u
                 }
             }
         }
-        if !block.children.is_empty() && name == "paragraph" { fail .ForbiddenChildren(i) }
+        if !block.children.is_empty() && core { fail .ForbiddenChildren(i) }
         check_blocks(block.children, mut ids, mut next, level + 1)?
         if block.encoded_len != written_block_bytes(block) { fail .WrongBlockSize(i) }
     }
@@ -589,4 +604,21 @@ test "invariants detect missing, extra, misplaced and unsorted block locations" 
     bad = doc.clone()
     bad.index[3].rest = []
     assert (try check_invariants(bad)).err() == .Some(.WrongLocation(3))
+}
+
+test "invariants reject missing or malformed levels, code formatting, breaks and divider content" {
+    let doc = paragraph("x")?
+    doc.blocks[0].kind = HEADING
+    assert (try check_invariants(doc)).err() == .Some(.InvalidLevel(0))
+    for bad in [Value.integer(0)?, Value.integer(7)?, Value.string("1"), Value.null()] {
+        doc.blocks[0].attrs.opaque = [(LEVEL_NAME, bad.clone())]
+        assert (try check_invariants(doc)).err() == .Some(.InvalidLevel(0))
+    }
+    doc.blocks[0].kind = DIVIDER
+    assert (try check_invariants(doc)).err() == .Some(.ForbiddenContent(0, 0))
+    for item in [r#"{"text":"t","marks":["italic"]}"#, r#"{"text":"t","marks":[{"kind":"link","attrs":{"href":"/"}}]}"#, r#"{"kind":"break"}"#] {
+        let bad = checked_decode(with_runs(item))?
+        bad.blocks[0].kind = CODE
+        assert (try check_invariants(bad)).err() == .Some(.ForbiddenContent(0, 0))
+    }
 }

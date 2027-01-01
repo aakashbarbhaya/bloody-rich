@@ -162,7 +162,7 @@ test "a value that is not an object is the wrong type at levels 32 and 33 alike"
 }
 
 test "plain text visits content before children and falls back only at inert leaves" {
-    let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"box","label":"skip","children":[{"id":"c","kind":"quote","label":"skip","content":[{"text":"a\n"},{"text":"b","marks":["bold"]}],"children":[{"id":"d","kind":"image","label":"Photo"},{"id":"e","kind":"app.map"}]},{"id":"f","kind":"paragraph"}]},{"id":"g","kind":"paragraph"}"#))?
+    let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"box","label":"skip","children":[{"id":"c","kind":"callout","label":"skip","content":[{"text":"a\n"},{"text":"b","marks":["bold"]}],"children":[{"id":"d","kind":"image","label":"Photo"},{"id":"e","kind":"app.map"}]},{"id":"f","kind":"paragraph"}]},{"id":"g","kind":"paragraph"}"#))?
     assert doc.blocks()[1].to_text() == ""
     assert doc.to_plain_text() == "\na\nb\nPhoto\napp.map\n\n"
     assert_reads(doc)

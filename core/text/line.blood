@@ -1,11 +1,11 @@
 namespace bloodyrichtext
 
-/// The start of the logical line holding the offset, just after a hard break or at 0.
+/// The start of the logical line holding the offset, just after a break (LF in code) or at 0.
 pub fn Block.line_start(block: Block, offset: u64) -> u64 fails { OffsetError } {
     logical_line(block, offset)?.0
 }
 
-/// The end of the logical line holding the offset, just before a hard break or at the block end.
+/// The end of the logical line holding the offset, just before a break (LF in code) or at the block end.
 pub fn Block.line_end(block: Block, offset: u64) -> u64 fails { OffsetError } {
     logical_line(block, offset)?.1
 }
@@ -19,6 +19,13 @@ priv fn logical_line(block: Block, offset: u64) -> (u64, u64) fails { OffsetErro
                 let text = run.text()
                 if offset > at && offset < at + text.len() && !text.is_char_boundary(offset - at) {
                     fail .NotScalarBoundary
+                }
+                if block.kind() == CODE {
+                    for i in 0..text.len() {
+                        if text.byte(i) != '\n' { continue }
+                        if at + i >= offset { return (start, at + i) }
+                        start = at + i + 1
+                    }
                 }
                 at += text.len()
             }

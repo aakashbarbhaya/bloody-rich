@@ -15,9 +15,10 @@ priv fn read_label(mut p: std.json.Pull) -> str fails { DecodeError, std.json.Ba
     value
 }
 
-priv fn read_inline(mut p: std.json.Pull) -> Inline fails { DecodeError, std.json.Bad } {
+priv fn read_inline(mut p: std.json.Pull, mut invalid_code_at: u64) -> Inline fails { DecodeError, std.json.Bad } {
     expect_kind(p, .Object)?
     p.enter_object()?
+    let core_at: u64 = 0
     let text: Option<str> = .None
     let kind: Option<Name> = .None
     let label = ""
@@ -49,7 +50,7 @@ priv fn read_inline(mut p: std.json.Pull) -> Inline fails { DecodeError, std.jso
             let _ = read_attrs(mut p, .Inline, mut attrs)?
         } else if std.json.key_eq(key, "marks") {
             if marks.is_some() { fail DecodeError { kind: .DuplicateKey, offset } }
-            marks = .Some(read_marks(mut p)?)
+            marks = .Some(read_marks(mut p, mut core_at)?)
         } else {
             fail DecodeError { kind: .UnknownMember, offset }
         }
@@ -59,6 +60,7 @@ priv fn read_inline(mut p: std.json.Pull) -> Inline fails { DecodeError, std.jso
         for offset in [kind_at, label_at, attrs_at] {
             if offset != 0 { fail DecodeError { kind: .UnexpectedMember, offset } }
         }
+        if invalid_code_at == 0 { invalid_code_at = core_at }
         return text_item(Run { text: move value, marks })
     }
     let .Some(name) = move kind else { fail DecodeError { kind: .MissingMember, offset: p.offset() - 1 } }
@@ -124,7 +126,7 @@ priv fn repeated_mark(marks: Marks, name: Name) -> bool {
     i < marks.opaque.len() && marks.opaque[i].name == name
 }
 
-priv fn read_marks(mut p: std.json.Pull) -> Marks fails { DecodeError, std.json.Bad } {
+priv fn read_marks(mut p: std.json.Pull, mut core_at: u64) -> Marks fails { DecodeError, std.json.Bad } {
     let start = p.offset()
     expect_kind(p, .Array)?
     p.enter_array()?
@@ -142,12 +144,14 @@ priv fn read_marks(mut p: std.json.Pull) -> Marks fails { DecodeError, std.json.
             .Object => read_attributed_mark(mut p, mut attrs)?
             _ => fail DecodeError { kind: .WrongType, offset }
         }
+        let flag = plain_mark(name)
+        if core_at == 0 && (name == LINK_NAME || flag.is_some()) { core_at = offset }
         if name.value <= previous {
             if repeated_mark(marks, name) { fail DecodeError { kind: .DuplicateMark, offset } }
             fail DecodeError { kind: .MarkOrder, offset }
         }
         previous = name.value.clone()
-        if plain_mark(name) is .Some(mark) { set_mark(mut marks.core, mark, true) }
+        if flag is .Some(mark) { set_mark(mut marks.core, mark, true) }
         else {
             let encoded_len = opaque_mark_bytes(name, attrs)
             marks.opaque_len += encoded_len

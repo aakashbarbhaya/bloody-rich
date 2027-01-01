@@ -185,12 +185,13 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
     .filter(([name]) => name.startsWith('bloodyrichtext_state_'))
     .map(([name, call]) => [name.slice('bloodyrichtext_state_'.length), call]));
   const INVALID_ID = 9, INVALID_PLACE = 10, NO_SELECTION = 11, INVALID_MOTION = 12;
-  const INVALID_ARGUMENT = 13, INVALID_COMMAND = 14, INVALID_END = 15, INVALID_LINK = 16;
+  const INVALID_ARGUMENT = 13, INVALID_COMMAND = 14, INVALID_END = 15, INVALID_LINK = 16, INVALID_BLOCK_TYPE = 17;
   const read32 = ptr => view().getUint32(ptr, true);
   const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
   const data = value => typeof value === 'string' ? utf8.encode(value) : value;
   const commands = { insert_text: 1, delete_selection: 2, delete_backward: 3, delete_forward: 4,
-    toggle_mark: 5, set_link: 6, remove_link: 7, clear_formatting: 8, split_block: 10, insert_break: 11 };
+    toggle_mark: 5, set_link: 6, remove_link: 7, clear_formatting: 8, split_block: 10, insert_break: 11,
+    set_block_type: 12, insert_divider: 13, insert_paragraph: 14 };
 
   scratch(88, out => {
     const place = out + 8, offset = out + 16, id = out + 24;
@@ -319,6 +320,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
           }
           for (const [code, param, arg, status] of [
             [99, 1, bad, INVALID_COMMAND], [5, 0, bad, INVALID_MARK], [1, 1, bad, INVALID_ARGUMENT],
+            [12, 5, bad, INVALID_BLOCK_TYPE], [12, 11, bad, INVALID_UTF8], [12, 11, 'x', INVALID_ARGUMENT],
             [6, 0, bad, INVALID_UTF8], [6, 0, 'x', INVALID_LINK], [7, 0, 'x', INVALID_ARGUMENT],
             [1, 0, bad, INVALID_UTF8], [2, 0, bad, INVALID_UTF8], [2, 0, 'x', INVALID_ARGUMENT],
           ]) {

@@ -26,6 +26,8 @@ pub const MAX_BLOCK_DEPTH: u64 = 32
 /// | InvalidNumber | the first byte of the extension number |
 /// | ValueTooDeep | the opening bracket or brace of the first excess container |
 /// | BlockTooDeep | the opening brace of the first block at level 33 |
+/// | InvalidAttribute | the start of a value outside the range defined by the block kind |
+/// | InvalidContent | the opening quote or brace of the forbidden mark or node |
 /// | UnexpectedMember | the start of the value forbidden by this kind |
 /// | DuplicateMark, MarkOrder | the opening quote or brace of the offending mark |
 /// | EmptyRun | the opening quote of the empty text |
@@ -59,6 +61,8 @@ pub enum DecodeError.Kind {
     ValueTooDeep
     BlockTooDeep
     UnexpectedMember
+    InvalidAttribute
+    InvalidContent
     DuplicateMark
     MarkOrder
     EmptyRun
@@ -232,6 +236,9 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeMap<str, Location>, m
     let kind: Option<Block.Kind> = .None
     let label: Option<str> = .None
     let children: Vec<Block> = []
+    let level_at: u64 = 0
+    let content_at: u64 = 0
+    let invalid_code_at: u64 = 0
     let label_at: u64 = 0
     let children_at: u64 = 0
     let id: Option<BlockId> = .None
@@ -272,13 +279,16 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeMap<str, Location>, m
             let core = read_attrs(mut p, .Block, mut attrs)?
             lang = move core.lang
             dir = core.dir
+            level_at = core.level_at
         } else if std.json.key_eq(key, "content") {
+            content_at = offset
             if !content.is_empty() { fail DecodeError { kind: .DuplicateKey, offset } }
             expect_kind(p, .Array)?
             p.enter_array()?
             while p.next_elem_kind()?.is_some() {
                 let at = p.offset()
-                let item = read_inline(mut p)?
+                let item = read_inline(mut p, mut invalid_code_at)?
+                if invalid_code_at == 0 && item.view() is .Node(node) && node.is_break() { invalid_code_at = at }
                 if item.view() is .Text(run) && !content.is_empty()
                     && content[content.len() - 1].view() is .Text(previous) && previous.marks == run.marks {
                     fail DecodeError { kind: .AdjacentEqualMarks, offset: at }
@@ -294,8 +304,14 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeMap<str, Location>, m
     let .Some(block_kind) = move kind else { fail missing }
     let .Some(block_id) = move id else { fail missing }
     // The kind can come last. Keep the offsets, never revisit a subtree.
-    if block_kind == PARAGRAPH {
+    if block_kind.is_recognized() {
         if label.is_some() { fail DecodeError { kind: .UnexpectedMember, offset: label_at } }
+        if block_kind == HEADING {
+            if level_at == 0 { fail missing }
+            if stored_level(attrs).is_none() { fail DecodeError { kind: .InvalidAttribute, offset: level_at } }
+        }
+        if block_kind == DIVIDER && content_at != 0 { fail DecodeError { kind: .UnexpectedMember, offset: content_at } }
+        if block_kind == CODE && invalid_code_at != 0 { fail DecodeError { kind: .InvalidContent, offset: invalid_code_at } }
         if !children.is_empty() { fail DecodeError { kind: .UnexpectedMember, offset: children_at } }
     }
     let block = Block { id: block_id, kind: block_kind, label: label.unwrap_or(""), children, content, attrs, lang, dir, encoded_len: 0 }

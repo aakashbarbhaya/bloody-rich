@@ -92,6 +92,20 @@ priv fn core_mark(code: u32) -> Option<bloodyrichtext.Mark> {
     }
 }
 
+priv fn core_block_type(code: u32) -> Option<bloodyrichtext.BlockType> {
+    match code {
+        BLOCK_PARAGRAPH => .Some(.Paragraph)
+        BLOCK_QUOTE => .Some(.Quote)
+        BLOCK_CODE => .Some(.Code)
+        BLOCK_DIVIDER => .Some(.Divider)
+        BLOCK_HEADING_1 | BLOCK_HEADING_2 | BLOCK_HEADING_3 | BLOCK_HEADING_4 | BLOCK_HEADING_5 | BLOCK_HEADING_6 => {
+            let level = (try bloodyrichtext.HeadingLevel.new((code - BLOCK_HEADING_1 + 1).to_u8())).ok()?
+            .Some(.Heading(level))
+        }
+        _ => .None
+    }
+}
+
 priv fn without_text(param: u32, text: [u8], move command: bloodyrichtext.Command) -> Result<bloodyrichtext.Command, i32> {
     if param != 0 { return .Err(INVALID_ARGUMENT) }
     if !text.is_valid_utf8() { return .Err(INVALID_UTF8) }
@@ -115,6 +129,12 @@ priv fn decode_command(code: u32, param: u32, text: [u8]) -> Result<bloodyrichte
             let .Some(mark) = core_mark(param) else { return .Err(INVALID_MARK) }
             without_text(0, text, bloodyrichtext.Command.toggle_mark(mark))
         }
+        COMMAND_SET_BLOCK_TYPE => {
+            let .Some(kind) = core_block_type(param) else { return .Err(INVALID_BLOCK_TYPE) }
+            without_text(0, text, bloodyrichtext.Command.set_block_type(kind))
+        }
+        COMMAND_INSERT_DIVIDER => without_text(param, text, bloodyrichtext.Command.insert_divider())
+        COMMAND_INSERT_PARAGRAPH => without_text(param, text, bloodyrichtext.Command.insert_paragraph())
         COMMAND_REMOVE_LINK => without_text(param, text, bloodyrichtext.Command.remove_link())
         COMMAND_CLEAR_FORMATTING => without_text(param, text, bloodyrichtext.Command.clear_formatting())
         COMMAND_SPLIT_BLOCK => without_text(param, text, bloodyrichtext.Command.split_block())

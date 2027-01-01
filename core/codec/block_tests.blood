@@ -1,0 +1,73 @@
+namespace bloodyrichtext
+
+test "core block shapes round trip alone, with attributes and under inert ancestors" {
+    for kind in ["heading", "quote", "code", "divider"] {
+        let own = if kind == "heading" { r#","attrs":{"level":2}"# } else { "" }
+        let level = if kind == "heading" { "2" } else { "null" }
+        let attrs = r#","attrs":{"dir":"rtl","lang":"ar","level":N,"other":[],"x.a":true}"#.replace("N", level)
+        let body = if kind == "divider" { "" } else { r#","content":[{"text":"a","marks":["app.m"]},{"kind":"figure","marks":["bold"]}]"# }
+        for suffix in [own.clone(), "$attrs$body"] {
+            let block = "{\"id\":\"x\",\"kind\":\"$kind\"$suffix}"
+            let input = with_blocks(block)
+            let doc = checked_decode(input)?
+            assert encode(doc) == input
+            assert_reads(doc)
+            let nested = with_blocks("{\"id\":\"p\",\"kind\":\"callout\",\"children\":[$block]}")
+            let tree = checked_decode(nested)?
+            assert encode(tree) == nested
+            let x = BlockId.from_str("x")?
+            assert (try tree.check_position(Position.text(x, 0))).err() == .Some(.InertAncestor)
+            refuse_step_on(tree, Step.set_block_type(x, .Paragraph), .UnrecognizedBlock)
+            Registry.new().validate(tree)?
+        }
+        for member in [r#""label":^"x""#, r#""children":^[{"id":"p","kind":"paragraph"}]"#] {
+            let bad = "{\"id\":\"x\",$member$own,\"kind\":\"$kind\"}"
+            assert_rejected(with_blocks(bad), .UnexpectedMember)?
+            assert_rejected(with_blocks(wrap_tree(bad, 1, true)), .UnexpectedMember)?
+        }
+    }
+    assert_rejected(with_blocks(r#"{"id":"x","content":^[{"text":"x"}],"kind":"divider"}"#), .UnexpectedMember)?
+    assert_rejected(with_blocks(r#"{"id":"x","content":^[],"kind":"divider"}"#), .EmptyOptional)?
+    assert_rejected(with_blocks(r#"{"id":"x","content":[{"kind":"break"}],"children":[{"id":"y","kind":"paragraph"}],"label":^"x","kind":"code"}"#), .UnexpectedMember)?
+    assert_rejected(with_blocks(r#"{"id":"x","children":[{"id":"y","kind":"paragraph"}],"content":[^{"kind":"break"}],"kind":"code"}"#), .InvalidContent)?
+}
+
+test "heading levels check the stored value even when the kind comes last" {
+    for n in 1..=6 {
+        let bytes = with_blocks("{\"id\":\"x\",\"kind\":\"heading\",\"attrs\":{\"level\":$n}}")
+        let doc = checked_decode(bytes)?
+        assert doc.blocks()[0].heading_level() == .Some(HeadingLevel.new(n.to_u8())?)
+        assert encode(doc) == bytes
+    }
+    for bad in ["0", "7", "-1", "257", "null", "true", "[]", "{}", r#""2""#] {
+        let marked = "{\"id\":\"x\",\"attrs\":{\"level\":^$bad},\"kind\":\"heading\"}"
+        assert_rejected(with_blocks(marked), .InvalidAttribute)?
+        assert_rejected(with_blocks(wrap_tree(marked, 1, false)), .InvalidAttribute)?
+    }
+    assert_rejected(with_blocks(r#"{"id":"x","attrs":{"level":^2.0},"kind":"heading"}"#), .InvalidNumber)?
+    assert_rejected(with_blocks(r#"{"id":"x","kind":"heading"^}"#), .MissingMember)?
+    assert_rejected(with_blocks(r#"{"id":"x","kind":"heading","attrs":{"lang":"en"}^}"#), .MissingMember)?
+    let bytes = with_blocks(r#"{"id":"x","kind":"paragraph","attrs":{"level":{"old":1}}}"#)
+    assert encode(checked_decode(bytes)?) == bytes
+}
+
+test "code refuses the first core mark on a run or a break at its own offset" {
+    for prefix in ["", r#"{"text":"ok"},"#] {
+        for mark in [r#""bold""#, r#""italic""#, r#""underline""#, r#""strikethrough""#, r#""code""#, r#"{"kind":"link","attrs":{"href":"/"}}"#, ""] {
+            let bad = if mark.is_empty() { r#"^{"kind":"break","label":"x"}"# }
+                else { "{\"marks\":[\"a\",^$mark],\"text\":\"b\"}" }
+            let block = "{\"id\":\"x\",\"content\":[$prefix$bad],\"kind\":\"code\"}"
+            assert_rejected(with_blocks(block), .InvalidContent)?
+            assert_rejected(with_blocks(wrap_tree(block, 1, false)), .InvalidContent)?
+        }
+    }
+}
+
+test "heading level contributes its exact bytes at the document limit" {
+    let base = with_blocks(r#"{"id":"h","kind":"heading","attrs":{"level":6},"content":[{"text":"X"}]}"#)
+    let input = base.replace("X", "a".repeat(MAX_DOCUMENT_BYTES + 1 - base.len()))
+    let doc = checked_decode(input)?
+    assert encode(doc) == input && input.len() == MAX_DOCUMENT_BYTES
+    assert (try doc.insert_text(0, 0, "x")).err() == .Some(.DocumentTooLarge)
+    assert_valid(doc)
+}

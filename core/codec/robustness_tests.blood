@@ -338,7 +338,7 @@ priv fn put_attrs(mut t: std.Tape, mut d: Draft, block: bool) {
 priv fn put_block(mut t: std.Tape, mut d: Draft, level: u64) {
     if put_wrong_type(mut t, mut d, 5) { return }
     let required: Vec<str> = ["kind", "id"]
-    let kind = ["paragraph", "paragraph", "app.card", "heading", "paragraph"][t.pick(5)]
+    let kind = ["paragraph", "paragraph", "app.card", "callout", "paragraph"][t.pick(5)]
     let label_at: Option<u64> = .None
     let children_at: Option<u64> = .None
     let names = draw_members(mut t, .Nested, required)

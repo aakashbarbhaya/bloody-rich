@@ -48,7 +48,7 @@ Call `registry.validate(doc)` after loading. It ignores unregistered names. An a
 Validation reports the first failure. It checks document attributes first, then visits each top-level block in order. Each block follows the same sequence.
 
 1. Content forbidden by `allows_content` (`UnexpectedContent`), then children forbidden by `allows_children` (`UnexpectedChildren`).
-2. The kind’s attributes, then attributes registered for every block, including paragraphs and unregistered kinds.
+2. The kind’s attributes, then attributes registered for every block, including dividers and unregistered kinds.
 3. Each content element in order. Check node attributes first, then the marks on the node or text run.
 4. Each child block by the same rules.
 
@@ -65,18 +65,18 @@ Pass the same registry to [transactions and commands](editing.md#steps-and-trans
 | Step | Command | What changes |
 | --- | --- | --- |
 | `insert_block` | `insert_block` | Create a registered leaf with a fresh ID, optional label and attributes. The step inserts before a named top-level block or appends. The command inserts after the selected block, even an atomic one, and keeps the selection. |
-| `insert_node` | `insert_node` | Insert an unmarked node with an optional label and attributes in a paragraph. The command replaces selected content and puts the caret three bytes past the insertion point. |
+| `insert_node` | `insert_node` | Insert an unmarked node with an optional label and attributes in a text block. The command replaces selected content and puts the caret three bytes past the insertion point. |
 | `set_mark` | `set_mark` | Set the mark on text runs, replacing all its attributes. Leave nodes, their marks and other marks alone. |
-| `clear_mark` | `clear_mark` | Remove this mark from text only. Both mark commands work across blocks and preserve the direction of the widened selection. |
+| `clear_mark` | `clear_mark` | Remove this mark from text only. Both mark commands skip code and atomic blocks and preserve the direction of the widened selection. |
 | `set_node_extension` | | Set or clear an attribute of the registered node starting at the offset. |
-| `set_block_direction`, `set_block_language`, `set_block_extension` | | Change a paragraph or a registered top-level block. |
+| `set_block_direction`, `set_block_language`, `set_block_extension` | | Change a top-level core block, including a divider, or a registered top-level block. |
 | `set_extension` | | Change an attribute of the document itself. |
 
-Pass attributes as pairs of `ExtensionName` and `Value` in any order. For a setter, `None` removes a value and `Some(Value.null())` stores a null. A name outside the owner's rules is free. A setter checks only the rule for the name it changes, on that owner. For example, a poll loaded with two invalid attributes accepts a valid value for either one, a new direction or an unrelated attribute. You can therefore repair it one attribute at a time. A new leaf, node or mark must satisfy all its rules at once. For a leaf the kind’s rules come first, then the rules for every block. A paragraph made by `insert_paragraph` starts without attributes and is checked against the rules for every block when the transaction’s steps have all run. Set what they require in the same transaction. A command that needs a bare paragraph beside an atomic block or after deleting every block cannot supply those attributes and gives `Refused(Step(i, MissingAttribute))`. Splitting an existing paragraph copies its attributes and preserves any violation it had on load. A document that passes `registry.validate` still passes after any transaction built from the public steps.
+Pass attributes as pairs of `ExtensionName` and `Value` in any order. For a setter, `None` removes a value and `Some(Value.null())` stores a null. A name outside the owner's rules is free. A setter checks only the rule for the name it changes, on that owner. For example, a poll loaded with two invalid attributes accepts a valid value for either one, a new direction or an unrelated attribute. You can therefore repair it one attribute at a time. A new leaf, node or mark must satisfy all its rules at once. For a leaf the kind’s rules come first, then the rules for every block. A core block made by `insert_core_block` or `insert_paragraph` starts without extension attributes. The rules for every block apply after all steps run, including to dividers and any surviving halves split from a new block. Set required attributes with later steps of that transaction. A removed block needs no check. Changing a block's type leaves its creation status unchanged. A command that needs a bare paragraph beside an atomic block or after deleting every block cannot supply those attributes and gives `Refused(Step(i, MissingAttribute))`. Splitting an existing text block copies its attributes and preserves any violation it had on load. A document that passes `registry.validate` still passes after any transaction built from the public steps.
 
 After resolving the target or insertion anchor, a step checks registration (`Unregistered`), a supplied label (`EmptyLabel`), repeated attributes (`DuplicateAttribute`) and attributes (`MissingAttribute` or `InvalidValue`), in registered name order for a new owner. For a node setter the offset must first identify a node. A valid offset anywhere else gives `NotANode`. See [step errors](editing.md#steps-and-transactions) for the full order. A command reports a failing step as `Refused(TransactionError.Step(index, cause))` and is unavailable.
 
-An unregistered block still refuses attribute edits with `UnrecognizedBlock`. Text inside atomic blocks and all their descendants stay inaccessible to edits even with a registry. Unregistered marks and nodes survive editing around them. You can delete a whole node or block. The inverse restores the exact old content with any registry, including an empty one.
+A block outside both the core and registry still refuses attribute edits with `UnrecognizedBlock`. Text inside atomic blocks and all their descendants stay inaccessible to edits even with a registry. Unregistered marks and nodes survive editing around them. You can delete a whole node or block. The inverse restores the exact old content with any registry, including an empty one.
 
 ## Allow or veto a command
 

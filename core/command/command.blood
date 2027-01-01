@@ -4,7 +4,8 @@ namespace bloodyrichtext
 @derive(Copy, Eq, Show)
 pub enum Command.Id {
     InsertText, DeleteSelection, DeleteBackward, DeleteForward, ToggleMark, SetMark, ClearMark, ClearFormatting,
-    InsertNode, InsertBlock, SplitBlock, InsertBreak, SetLink, InsertLink, RemoveLink
+    InsertNode, InsertBlock, SplitBlock, InsertBreak, SetLink, InsertLink, RemoveLink,
+    SetBlockType, InsertDivider, InsertParagraph
 }
 
 /// An editing request with typed arguments, evaluated against an editor state.
@@ -14,6 +15,9 @@ pub struct Command { priv data: CommandData }
 priv enum CommandData {
     Edit(EditCommand)
     Mark(MarkCommand)
+    SetBlockType(BlockType)
+    InsertDivider
+    InsertParagraph
     InsertBlock(BlockId, ExtensionName, Option<str>, Vec<(ExtensionName, Value)>)
 }
 
@@ -45,13 +49,22 @@ pub enum CommandError { Composing, NoSelection, SelectionSpansBlocks, NotText, N
 
 priv fn edit_command(move data: EditCommand) -> Command { Command { data: .Edit(move data) } }
 
-/// Replace the selection and split the block at the caret (Enter).
+/// Convert the core blocks in the selection in document order.
+pub fn Command.set_block_type(to: BlockType) -> Command { Command { data: .SetBlockType(to) } }
+
+/// Replace an empty text block at a caret, otherwise insert after the range.
+pub fn Command.insert_divider() -> Command { Command { data: .InsertDivider } }
+
+/// Start a new paragraph after the range without deleting anything.
+pub fn Command.insert_paragraph() -> Command { Command { data: .InsertParagraph } }
+
+/// Replace the selection and perform Enter for the resulting block type.
 pub fn Command.split_block() -> Command { edit_command(.SplitBlock) }
 
-/// Replace the selection with a hard line break (Shift+Enter).
+/// Insert a line feed in code or a hard break elsewhere (Shift+Enter).
 pub fn Command.insert_break() -> Command { edit_command(.InsertBreak) }
 
-/// Replace the selection with nonempty text, converting line terminators to hard breaks.
+/// Replace the selection with nonempty text, converting line terminators to LF in code and breaks elsewhere.
 pub fn Command.insert_text(text: str) -> Command { edit_command(.InsertText(text.clone())) }
 
 /// Delete a nonempty selection.
@@ -100,6 +113,9 @@ pub fn Command.insert_block(id: BlockId, kind: ExtensionName, label: Option<str>
 /// Identify the command without exposing its payload.
 pub fn Command.id(command: Command) -> Command.Id {
     match command.data {
+        .SetBlockType(_) => .SetBlockType
+        .InsertDivider => .InsertDivider
+        .InsertParagraph => .InsertParagraph
         .InsertBlock(_, _, _, _) => .InsertBlock
         .Mark(data) => match data {
             .ToggleMark(_) => .ToggleMark
@@ -153,16 +169,22 @@ priv fn build_at(command: Command, state: EditorState, s: Selection, registry: R
     let tx = Transaction.new()
     let pending: PendingChange = .Set(.None)
     let doc = state.document()
-    let selection = match command.data {
-        .Edit(data) => build_edit(data, state, command_range(doc, s)?, registry, mut tx, mut pending)?
-        .Mark(data) => build_mark(data, state, s, registry, mut tx, mut pending)?
+    let selection: Option<Selection> = match command.data {
+        .SetBlockType(to) => {
+            change_types(doc, command_range(doc, s)?, to, mut tx)?
+            .None
+        }
+        .InsertDivider | .InsertParagraph => .Some(insert_after_range(state, command_range(doc, s)?,
+            command.data is .InsertDivider, mut tx))
+        .Edit(data) => .Some(build_edit(data, state, command_range(doc, s)?, registry, mut tx, mut pending)?)
+        .Mark(data) => .Some(build_mark(data, state, s, registry, mut tx, mut pending)?)
         .InsertBlock(id, kind, label, attributes) => {
             if s.anchor.block != s.head.block { fail .SelectionSpansBlocks }
             tx.push(Step.insert_block(id, kind, label, attributes.clone(), following_id(doc, s.anchor.block)))
-            s.clone()
+            .Some(s.clone())
         }
     }
-    tx.set_selection(.Some(move selection))
+    tx.set_selection(move selection)
     for hook in registry.hooks() {
         if hook.command != command.id() { continue }
         let check = hook.check
@@ -177,7 +199,7 @@ priv fn command_group(command: Command, tx: Transaction, caret: bool) -> History
     if !caret || tx.len() != 1 { return .Isolated }
     let .Edit(_, action) = tx.steps[0].data else { return .Isolated }
     match command.id() {
-        .InsertText => {
+        .InsertText | .SplitBlock | .InsertBreak => {
             let .Insert(_, text, _) = action else { return .Isolated }
             if text.is_empty() || std.text.next_grapheme(text, 0) != text.len() { return .Isolated }
             .Typing(std.text.is_whitespace(std.text.decode_char(text, 0).c))

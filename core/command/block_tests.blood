@@ -1,0 +1,321 @@
+namespace bloodyrichtext
+
+// Exercise both public paths, the returned inverse and both history stacks.
+priv fn block_key(input: str, selection: Selection, command: Command, expected: str, after: Selection)
+    needs { std.r#test.Asserts } fails { DecodeError, PositionError, CommandError, TransactionError, HistoryError } {
+    let registry = Registry.new()
+    let state = EditorState.new(checked_decode(with_blocks(input))?)
+    state.select(.Some(selection.clone()))?
+    let prepared = state.clone()
+    let tx = command.prepare(state, registry)?
+    let _ = prepared.apply(tx, registry)?
+    assert_state_valid(prepared)
+    let result = state.run(command, registry)?
+    assert_depths(state, 1, 0)
+    assert same_content(state, prepared)
+    assert encode(state.document()) == with_blocks(expected)
+    assert state.selection() is .Some(s) && s == after
+    let _ = prepared.apply(result.inverse, registry)?
+    assert_state_valid(prepared)
+    assert encode(prepared.document()) == with_blocks(input)
+    assert prepared.selection() is .Some(s) && s == selection
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 0, 1)
+    assert same_content(state, prepared)
+    assert state.redo(registry)?.is_some()
+    assert_depths(state, 1, 0)
+    assert encode(state.document()) == with_blocks(expected)
+    assert state.selection() is .Some(s) && s == after
+}
+
+priv const TYPE_HEAD: str = r#"{"id":"h","kind":"heading","attrs":{"level":2},"content":[{"text":"ab"}]}"#
+priv const TYPE_CODE: str = r#"{"id":"c","kind":"code","content":[{"text":"x\ny"}]}"#
+priv const TYPE_RULE: str = r#"{"id":"d","kind":"divider"}"#
+priv const TYPE_EMPTY: str = r#"{"id":"e","kind":"quote"}"#
+
+test "block commands change only recognized blocks and map both directions including divider edges" {
+    let h = BlockId.from_str("h")?
+    let c = BlockId.from_str("c")?
+    let d = BlockId.from_str("d")?
+    let e = BlockId.from_str("e")?
+    let input = "$TYPE_HEAD,$BOX_U,$TYPE_RULE,$TYPE_CODE"
+    let expected = r#"{"id":"h","kind":"quote","content":[{"text":"ab"}]},BOX,{"id":"d","kind":"quote"},{"id":"c","kind":"quote","content":[{"text":"x"},{"kind":"break"},{"text":"y"}]}"#.replace("BOX", BOX_U)
+    block_key(input, Selection { anchor: Position.text(c, 2), head: Position.text(h, 1) }, Command.set_block_type(.Quote),
+        expected, Selection { anchor: Position.text(c, 4), head: Position.text(h, 1) })?
+    let state = EditorState.new(checked_decode(with_blocks(input))?)
+    assert state.select_all()
+    let tx = Command.set_block_type(.Quote).prepare(state, Registry.new())?
+    assert tx.len() == 3 && tx.selection().is_none()
+    history_key(mut state, Command.set_block_type(.Quote))?
+    assert_depths(state, 1, 0)
+    assert encode(state.document()) == with_blocks(expected)
+    assert state.selection() is .Some(s) && s.anchor == Position.text(h, 0) && s.head == Position.text(c, 5)
+    block_key(TYPE_RULE, Selection.block(d), Command.set_block_type(.Code), r#"{"id":"d","kind":"code"}"#, span(d, 0, 0))?
+    block_key(TYPE_EMPTY, span(e, 0, 0), Command.set_block_type(.Divider), r#"{"id":"e","kind":"divider"}"#, Selection.caret(Position.after(e)))?
+    state.select(.Some(span(h, 1, 1)))?
+    history_key(mut state, Command.toggle_mark(.Bold))?
+    assert state.pending_marks().is_some()
+    history_key(mut state, Command.set_block_type(.Heading(HeadingLevel.new(3)?)))?
+    assert state.pending_marks().is_none()
+}
+
+test "block commands prioritize composition, selection, applicability, changes, veto and transaction errors" {
+    let u = BlockId.from_str("u")?
+    let h = BlockId.from_str("h")?
+    let cmd = Command.set_block_type(.Divider)
+    let state = EditorState.new(checked_decode(with_blocks("$BOX_U,$TYPE_HEAD,$TYPE_RULE"))?)
+    let registry = block_rules()?
+    let veto = ExtensionName.from_str("test.veto")?
+    let guarded = registry.clone()
+    let requests = [cmd.clone(), Command.insert_divider(), Command.insert_paragraph()]
+    for i in 0..requests.len() {
+        let command = requests[i]
+        guarded.register_hook(CommandHook { name: ExtensionName.from_str("test.v$i")?, command: command.id(), check: { _, _ => .Veto } })?
+        assert_unavailable(state, command, .NoSelection, guarded)
+    }
+    state.select(.Some(Selection.block(u)))?
+    assert_unavailable(state, cmd, .NotText, guarded)
+    state.begin_composition()?
+    state.select(.None)?
+    for command in [cmd.clone(), Command.insert_divider(), Command.insert_paragraph()] {
+        assert_unavailable(state, command, .Composing, guarded)
+    }
+    let _ = state.cancel_composition()
+    assert state.select_all()
+    assert_unavailable(state, cmd, .NotAllowed, guarded)
+    state.select(.Some(span(h, 0, 0)))?
+    assert_unavailable(state, Command.set_block_type(.Heading(HeadingLevel.new(2)?)), .NothingToChange, guarded)
+    assert_unavailable(state, Command.set_block_type(.Quote), .Vetoed(ExtensionName.from_str("test.v0")?), guarded)
+    for command in [Command.insert_divider(), Command.insert_paragraph()] {
+        let rules = registry.clone()
+        rules.register_hook(CommandHook { name: veto.clone(), command: command.id(), check: { _, _ => .Veto } })?
+        assert_unavailable(state, command, .Vetoed(veto.clone()), rules)
+        assert_unavailable(state, command, .Refused(.Step(0, .MissingAttribute)), registry)
+    }
+}
+
+test "block commands insert after the ordered end without deleting and reuse only a collapsed empty text site" {
+    let fresh = BlockId.from_str("b-0")?
+    let e = BlockId.from_str("e")?
+    let d = BlockId.from_str("d")?
+    let h = BlockId.from_str("h")?
+    let c = BlockId.from_str("c")?
+    let u = BlockId.from_str("u")?
+    let after = Selection.caret(Position.after(fresh))
+    let rule = r#"{"id":"b-0","kind":"divider"}"#
+    let cases = [(TYPE_HEAD, span(h, 1, 1)), (TYPE_CODE, span(c, 1, 1)), (TYPE_RULE, Selection.caret(Position.after(d))),
+        (BOX_U, Selection.caret(Position.before(u))), ("$TYPE_HEAD,$TYPE_CODE", Selection { anchor: Position.text(c, 2), head: Position.text(h, 0) })]
+    for (input, selection) in cases {
+        block_key("$input,$TYPE_EMPTY", selection, Command.insert_divider(), "$input,$rule,$TYPE_EMPTY", after)?
+        block_key("$input,$TYPE_EMPTY", selection, Command.insert_paragraph(), "$input,$BLANK,$TYPE_EMPTY", span(fresh, 0, 0))?
+    }
+    block_key(TYPE_EMPTY, span(e, 0, 0), Command.insert_divider(), r#"{"id":"e","kind":"divider"}"#, Selection.caret(Position.after(e)))?
+    block_key(TYPE_EMPTY, span(e, 0, 0), Command.insert_paragraph(), "$TYPE_EMPTY,$BLANK", span(fresh, 0, 0))?
+}
+
+priv fn key_block(id: str, fields: str, text: str) -> str {
+    let body = if text.is_empty() { "" } else { ",\"content\":[{\"text\":\"$text\"}]" }
+    "{\"id\":\"$id\",\"kind\":$fields$body}"
+}
+
+test "block commands Enter at start middle end empty and across selections follows each text type" {
+    let p = BlockId.from_str("p")?
+    let next = BlockId.from_str("b-0")?
+    let para = r#""paragraph""#
+    let quote = r#""quote""#
+    let code = r#""code""#
+    let heading = r#""heading","attrs":{"level":4}"#
+    let enter = Command.split_block()
+    for fields in [para.clone(), quote.clone(), heading.clone(), code.clone()] {
+        let input = key_block("p", fields, "ab")
+        let empty = key_block("p", fields, "")
+        for (start, end, left, right) in [(0u64, 0u64, "", "ab"), (1, 1, "a", "b"), (2, 2, "ab", ""), (0, 1, "", "b"), (1, 2, "a", ""), (0, 2, "", "")] {
+            let selected = span(p, end, start)
+            if fields == code {
+                let result = key_block("p", code, "$left\\n$right")
+                for command in [Command.split_block(), Command.insert_break()] {
+                    block_key(input, selected, command, result, span(p, start + 1, start + 1))?
+                }
+            } else if fields == quote && start == 0 && end == 2 {
+                block_key(input, selected, enter, key_block("p", para, ""), span(p, 0, 0))?
+            } else {
+                let first = key_block("p", fields, left)
+                let second = key_block("b-0", if fields == heading && end == 2 { para } else { fields }, right)
+                block_key(input, selected, enter, "$first,$second", span(next, 0, 0))?
+            }
+        }
+        if fields == quote { block_key(empty, span(p, 0, 0), enter, key_block("p", para, ""), span(p, 0, 0))? }
+        else if fields == code { block_key(empty, span(p, 0, 0), enter, key_block("p", code, r"\n"), span(p, 1, 1))? }
+        else { block_key(empty, span(p, 0, 0), enter, "$empty,$BLANK", span(next, 0, 0))? }
+    }
+    for n in 1..=6 {
+        let fields = "\"heading\",\"attrs\":{\"level\":$n}"
+        let input = key_block("p", fields, "a")
+        block_key(input, span(p, 1, 1), enter, "$input,$BLANK", span(next, 0, 0))?
+    }
+    let d = BlockId.from_str("d")?
+    block_key(TYPE_RULE, Selection.block(d), enter, BLANK, span(next, 0, 0))?
+    block_key(TYPE_RULE, Selection.caret(Position.before(d)), enter, "$BLANK,$TYPE_RULE", span(next, 0, 0))?
+    block_key(TYPE_RULE, Selection.caret(Position.after(d)), enter, "$TYPE_RULE,$BLANK", span(next, 0, 0))?
+}
+
+test "block commands Backspace demotes before joining, including at the first block" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let left = r#"{"id":"q","kind":"paragraph","content":[{"text":"z"}]}"#
+    let plain = r#"{"id":"p","kind":"paragraph","content":[{"text":"ab"}]}"#
+    let lines = r#"{"id":"p","kind":"paragraph","content":[{"text":"a"},{"kind":"break"},{"text":"b"}]}"#
+    let back = Command.delete_backward()
+    for (source, result) in [
+        (r#"{"id":"p","kind":"heading","attrs":{"level":5},"content":[{"text":"ab"}]}"#, plain.clone()),
+        (r#"{"id":"p","kind":"quote","content":[{"text":"ab"}]}"#, plain),
+        (r#"{"id":"p","kind":"code","content":[{"text":"a\nb"}]}"#, lines)] {
+        block_key(source, span(p, 0, 0), back, result, span(p, 0, 0))?
+        block_key("$left,$source", span(p, 0, 0), back, "$left,$result", span(p, 0, 0))?
+        let first = EditorState.new(checked_decode(with_blocks(result))?)
+        first.select(.Some(span(p, 0, 0)))?
+        expect_unavailable(first, back, .NothingToChange)
+        let joined = result.replace(r#""p""#, r#""q""#).replace(r#""text":"a"#, r#""text":"za"#)
+        block_key("$left,$result", span(p, 0, 0), back, joined, span(q, 1, 1))?
+    }
+}
+
+test "block commands join across code in both directions and restore each source on undo" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let para = r#""paragraph""#
+    let heading = r#""heading","attrs":{"level":4}"#
+    let code = r#""code""#
+    for (first, second) in [(code.clone(), para.clone()), (para.clone(), code.clone()), (heading.clone(), code.clone()),
+        (code.clone(), code.clone()), (heading.clone(), para.clone())] {
+        let left = key_block("p", first, "a")
+        let right = if second == code { key_block("q", code, r"b\nc") }
+            else { r#"{"id":"q","kind":"paragraph","content":[{"text":"b","marks":["bold"]},{"kind":"break"},{"text":"c"}]}"# }
+        let input = "$left,$right"
+        let joined = if first == code { key_block("p", code, r"ab\nc") }
+            else if second == code { "{\"id\":\"p\",\"kind\":$first,\"content\":[{\"text\":\"ab\"},{\"kind\":\"break\"},{\"text\":\"c\"}]}" }
+            else { "{\"id\":\"p\",\"kind\":$first,\"content\":[{\"text\":\"a\"},{\"text\":\"b\",\"marks\":[\"bold\"]},{\"kind\":\"break\"},{\"text\":\"c\"}]}" }
+        block_key(input, span(p, 1, 1), Command.delete_forward(), joined, span(p, 1, 1))?
+        if second == para { block_key(input, span(q, 0, 0), Command.delete_backward(), joined, span(p, 1, 1))? }
+        let range = Selection { anchor: Position.text(q, 1), head: Position.text(p, 1) }
+        let trimmed = if first == code { key_block("p", code, r"a\nc") }
+            else { "{\"id\":\"p\",\"kind\":$first,\"content\":[{\"text\":\"a\"},{\"kind\":\"break\"},{\"text\":\"c\"}]}" }
+        block_key(input, range, Command.delete_selection(), trimmed, span(p, 1, 1))?
+        let replaced = if first == heading && second == para { joined.replace(r#""text":"b""#, r#""text":"Z""#) }
+            else { trimmed.replace(r#""text":"a"#, r#""text":"aZ"#) }
+        block_key(input, range, Command.insert_text("Z"), replaced, span(p, 2, 2))?
+    }
+}
+
+test "block commands ignore code in coverage and formatting and refuse code alone before hooks" {
+    let h = BlockId.from_str("h")?
+    let c = BlockId.from_str("c")?
+    let state = EditorState.new(checked_decode(with_blocks("$TYPE_CODE,$TYPE_RULE,$TYPE_HEAD"))?)
+    let registry = Registry.new()
+    let href = Href.from_str("/go")?
+    let name = ExtensionName.from_str("x.m")?
+    let requests = [Command.toggle_mark(.Bold), Command.clear_formatting(), Command.set_link(href),
+        Command.remove_link(), Command.insert_link(href, "abc"), Command.insert_link(href, ""),
+        Command.set_mark(name, []), Command.clear_mark(name)]
+    for selection in [span(c, 1, 1), span(c, 0, 3)] {
+        state.select(.Some(selection.clone()))?
+        assert state.mark_coverage(.Bold) == .Inactive
+        for cmd in requests { expect_unavailable(state, cmd, .NotAllowed) }
+    }
+    assert state.select_all()
+    history_key(mut state, Command.toggle_mark(.Bold))?
+    assert state.mark_coverage(.Bold) == .Active
+    assert encode(state.document()) == with_blocks("$TYPE_CODE,$TYPE_RULE,$TYPE_HEAD".replace(r#""text":"ab""#, r#""text":"ab","marks":["bold"]"#))
+    history_key(mut state, Command.clear_formatting())?
+    assert state.mark_coverage(.Bold) == .Inactive
+    history_key(mut state, Command.set_link(href))?
+    assert state.extension_mark_coverage(Name.from_str("link")?, registry) == .Active
+    assert encode(state.document()) == with_blocks("$TYPE_CODE,$TYPE_RULE,$TYPE_HEAD".replace(r#""text":"ab""#, r#""text":"ab","marks":[{"kind":"link","attrs":{"href":"/go"}}]"#))
+    state.select(.Some(Selection { anchor: Position.text(c, 3), head: Position.text(h, 2) }))?
+    expect_unavailable(state, Command.insert_link(href, "X"), .NotAllowed)
+    history_key(mut state, Command.insert_text("X"))?
+    assert encode(state.document()) == with_blocks(r#"{"id":"c","kind":"code","content":[{"text":"x\nyX"}]}"#)
+    assert state.pending_marks().is_none()
+}
+
+test "block commands preserve code whitespace, line boundaries, composition and typing groups" {
+    let c = BlockId.from_str("c")?
+    let q = BlockId.from_str("q")?
+    let registry = Registry.new()
+    let input = with_blocks(r#"{"id":"c","kind":"code","content":[{"text":" \t\n\nx\rySEPz\n"}]}"#.replace("SEP", "\u{2028}"))
+    let state = EditorState.new(checked_decode(input)?)
+    let original = " \t\n\nx\ry\u{2028}z\n"
+    assert state.document().to_plain_text() == original
+    assert registry.plain_text(state.document()) == original
+    for (at, start, end) in [(0u64, 0u64, 2u64), (2, 0, 2), (3, 3, 3), (4, 4, 11), (7, 4, 11), (12, 12, 12)] {
+        let block = state.document().blocks()[0]
+        assert block.line_start(at)? == start && block.line_end(at)? == end
+        assert state.document().move_position(Position.text(c, at), .Line, .Forward)? == Position.text(c, end)
+        assert state.document().move_position(Position.text(c, at), .Line, .Backward)? == Position.text(c, start)
+    }
+    state.select(.Some(span(c, 4, 4)))?
+    history_key(mut state, Command.insert_text("X"))?
+    history_key(mut state, Command.split_block())?
+    history_key(mut state, Command.insert_break())?
+    assert_depths(state, 1, 0)
+    assert state.document().to_plain_text() == " \t\n\nX\n\nx\ry\u{2028}z\n"
+    history_key(mut state, Command.delete_backward())?
+    let _ = state.apply(single_step(Step.split_block(c, 6, q)), registry)?
+    assert_state_valid(state)
+    let _ = state.apply(single_step(Step.join_block(c, q)), registry)?
+    assert_state_valid(state)
+    let saved = encode(state.document())
+    assert saved == input.replace(r#"\n\nx"#, r#"\n\nX\nx"#)
+    assert checked_decode(saved)? == state.document()
+    for text in ["a\r\nb\n\tc  \n", "a\rb\u{2028}\tc  \u{2029}"] {
+        let expected = r#"{"id":"c","kind":"code","content":[{"text":"xa\nb\n\tc  \ny"}]}"#
+        block_key(TYPE_CODE, span(c, 1, 2), Command.insert_text(text), expected, span(c, 10, 10))?
+        let composing = EditorState.new(checked_decode(with_blocks(TYPE_CODE))?)
+        composing.select(.Some(span(c, 1, 2)))?
+        composing.begin_composition()?
+        composing.update_composition(text)?
+        assert composing.commit_composition(registry)?.is_some()
+        assert_depths(composing, 1, 0)
+        assert encode(composing.document()) == with_blocks(expected)
+        assert composing.undo(registry)?.is_some()
+        assert_state_valid(composing)
+        assert encode(composing.document()) == with_blocks(TYPE_CODE) && composing.selection == .Some(span(c, 1, 2))
+        assert composing.redo(registry)?.is_some()
+        assert_state_valid(composing)
+        assert encode(composing.document()) == with_blocks(expected) && composing.selection == .Some(span(c, 10, 10))
+    }
+}
+
+test "block commands move over a divider in both directions and Backspace selects then removes it" {
+    let h = BlockId.from_str("h")?
+    let d = BlockId.from_str("d")?
+    let c = BlockId.from_str("c")?
+    let state = EditorState.new(checked_decode(with_blocks("$TYPE_HEAD,$TYPE_RULE,$TYPE_CODE"))?)
+    let stops = [Position.text(h, 2), Position.before(d), Position.after(d), Position.text(c, 0)]
+    for i in 1..stops.len() {
+        assert state.document().move_position(stops[i - 1], .Cluster, .Forward)? == stops[i]
+        assert state.document().move_position(stops[i], .Cluster, .Backward)? == stops[i - 1]
+    }
+    state.select(.Some(Selection.caret(Position.after(d))))?
+    history_key(mut state, Command.delete_backward())?
+    assert state.selected_object() == .Some(.Block(d.clone()))
+    assert_depths(state, 0, 0)
+    block_key("$TYPE_HEAD,$TYPE_RULE,$TYPE_CODE", Selection.block(d), Command.delete_backward(), "$TYPE_HEAD,$TYPE_CODE", span(c, 0, 0))?
+    block_key(TYPE_RULE, Selection.caret(Position.after(d)), Command.insert_text("A"),
+        r#"{"id":"d","kind":"divider"},{"id":"b-0","kind":"paragraph","content":[{"text":"A"}]}"#, span(BlockId.from_str("b-0")?, 1, 1))?
+}
+
+test "block commands prefer veto to size refusal and leave an oversized conversion untouched" {
+    let id = BlockId.from_str("p")?
+    let mark = r#"{"kind":"x.big","attrs":{"v":"DATA"}}"#.replace("DATA", "z".repeat(65536))
+    let text = r"a\n".repeat(257)
+    let input = with_blocks("{\"id\":\"p\",\"kind\":\"code\",\"content\":[{\"text\":\"$text\",\"marks\":[$mark]}]}")
+    let state = EditorState.new(checked_decode(input)?)
+    state.select(.Some(span(id, 0, 0)))?
+    let cmd = Command.set_block_type(.Quote)
+    let name = ExtensionName.from_str("test.guard")?
+    let guarded = Registry.new()
+    guarded.register_hook(CommandHook { name: name.clone(), command: .SetBlockType, check: { _, _ => .Veto } })?
+    assert_unavailable(state, cmd, .Vetoed(name.clone()), guarded)
+    expect_unavailable(state, cmd, .Refused(.Step(0, .DocumentTooLarge)))
+}

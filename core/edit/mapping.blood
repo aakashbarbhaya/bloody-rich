@@ -14,6 +14,8 @@ priv enum MapEntry {
     Split(BlockId, u64, BlockId)
     Join(BlockId, u64, BlockId)
     Remove(Vec<BlockId>)
+    Atomic(BlockId, bool)
+    Lines(BlockId, Vec<u64>, bool)
 }
 
 /// Carry a position across the transaction. Removal is final even if the ID is reused.
@@ -22,6 +24,20 @@ pub fn Mapping.map(mapping: Mapping, position: Position, bias: Bias) -> Option<P
     let at = position.at
     for entry in mapping.entries {
         match entry {
+            .Atomic(id, divider) => {
+                if id == block { at = if divider { .After } else { .Offset(0) } }
+            }
+            .Lines(id, changes, shorten) => {
+                if id == block && at is .Offset(original) {
+                    let p = original
+                    for start in changes {
+                        if p <= start { break }
+                        if shorten { p -= std.num.min(2, p - start) }
+                        else { p = p.checked_add(2) catch { std.Overflow {} => return .None } }
+                    }
+                    at = .Offset(p)
+                }
+            }
             .Remove(ids) => if ids.contains(block) { return .None }
             .Insert(id, start, count) => {
                 if id == block && at is .Offset(p) && (p > start || p == start && bias == .After) {

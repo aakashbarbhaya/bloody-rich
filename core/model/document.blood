@@ -56,11 +56,6 @@ pub const PARAGRAPH: Block.Kind = Block.Kind { name: Name { value: "paragraph" }
 
 pub fn Block.Kind.name(kind: Block.Kind) -> view Name { kind.name }
 
-pub fn Block.Kind.is_recognized(kind: Block.Kind) -> bool { kind == PARAGRAPH }
-
-// A recognized kind need not take text offsets or text edits.
-priv fn is_text_block(block: Block) -> bool { block.kind == PARAGRAPH }
-
 pub fn Document.new() -> Document { Document { blocks: [], index: [], encoded_len: empty_document_bytes() } }
 
 pub fn Document.block_count(doc: Document) -> u64 { doc.blocks.len() }

@@ -3,8 +3,10 @@ namespace bloodyrichtext
 priv fn build_edit(data: EditCommand, state: EditorState, range: SelectionRange, registry: Registry,
     mut tx: Transaction, mut pending: PendingChange) -> Selection fails { CommandError } {
     let doc = state.document()
-    if data is .InsertText(text) | .InsertLink(_, text) && text.is_empty() { fail .NothingToChange }
     let site = delete_range(doc, range, mut tx)?
+    let code = site.caret is .Some(pos) && doc.block(pos.block) is .Some(target) && target.kind() == CODE
+    if data is .InsertLink(_, _) && code { fail .NotAllowed }
+    if data is .InsertText(text) | .InsertLink(_, text) && text.is_empty() { fail .NothingToChange }
     if data is .DeleteBackward | .DeleteForward | .DeleteSelection {
         if range.start == range.end {
             if data is .DeleteSelection { fail .NothingToChange }
@@ -12,7 +14,7 @@ priv fn build_edit(data: EditCommand, state: EditorState, range: SelectionRange,
             return delete_at(doc, range.start, way, mut tx, mut pending)?
         }
         if tx.is_empty() { fail .NothingToChange }
-        pending = .Set(replaced_marks(doc, range))
+        if !code { pending = .Set(replaced_marks(doc, range)) }
         if site.caret is .Some(pos) { return Selection.caret(pos) }
     }
     let marks = Marks {}
@@ -20,11 +22,12 @@ priv fn build_edit(data: EditCommand, state: EditorState, range: SelectionRange,
     if data is .InsertText(_) | .InsertLink(_, _) | .SplitBlock | .InsertBreak {
         marks = if explicit { replaced_marks(doc, range) ?? typing_marks(state, range.start, registry) }
             else { typing_marks(state, range.start, registry) }
+        if code { strip_core_marks(mut marks) }
         if data is .InsertLink(href, _) {
             remove_named(mut marks, LINK_NAME)
             add_named(mut marks, link_mark(href))
             explicit = true
-        } else if data is .InsertText(_) {
+        } else if code || data is .InsertText(_) {
             if !explicit {
                 pending = .Keep
                 explicit = !inherits(doc, range.start, marks)
@@ -36,16 +39,19 @@ priv fn build_edit(data: EditCommand, state: EditorState, range: SelectionRange,
         }
     }
     if site.caret is .Some(pos) && pos.at is .Offset(at) {
-        if data is .SplitBlock {
-            let fresh = free_id(doc, state.ids, state.ids.next).1
-            tx.push(Step.split_block(pos.block, at, fresh))
-            return Selection.caret(Position.text(fresh, 0))
+        if code && (data is .SplitBlock | .InsertBreak) {
+            push_piece(mut tx, pos.block, at, "\n", marks, explicit)
+            return Selection.caret(Position.text(pos.block, at + 1))
         }
-        return insert_at(data, pos.block, at, marks, explicit, mut tx)
+        if data is .SplitBlock {
+            let .Some(block) = doc.block(pos.block) else { fail .NotText }
+            return enter_text(state, range, block, at, mut tx)
+        }
+        return insert_at(data, pos.block, at, marks, explicit, code, mut tx)
     }
-    let fresh = free_id(doc, state.ids, state.ids.next).1
+    let fresh = state.next_block_id()
     tx.push(Step.insert_paragraph(fresh, site.before))
-    insert_at(data, fresh, 0, marks, explicit, mut tx)
+    insert_at(data, fresh, 0, marks, explicit, false, mut tx)
 }
 
 // Keep the ordinary public step when its left-first inheritance agrees.
@@ -58,9 +64,9 @@ priv fn inherits(doc: Document, pos: Position, marks: Marks) -> bool {
     marks == Marks {}
 }
 
-priv fn insert_at(data: EditCommand, id: BlockId, at: u64, marks: Marks, explicit: bool, mut tx: Transaction) -> Selection {
+priv fn insert_at(data: EditCommand, id: BlockId, at: u64, marks: Marks, explicit: bool, code: bool, mut tx: Transaction) -> Selection {
     let end = match data {
-        .InsertText(text) | .InsertLink(_, text) => insert_lines(id, at, text, marks, explicit, mut tx)
+        .InsertText(text) | .InsertLink(_, text) => insert_lines(id, at, text, marks, explicit, code, mut tx)
         .InsertNode(kind, label, attributes) => {
             tx.push(Step.insert_node(id, at, kind, label, attributes.clone()))
             at + INLINE_OBJECT.len()
@@ -80,10 +86,11 @@ priv fn push_piece(mut tx: Transaction, id: BlockId, offset: u64, piece: str, ma
     else { tx.push(Step.insert_text(id, offset, piece)) }
 }
 
-priv fn insert_lines(id: BlockId, at: u64, text: str, marks: Marks, explicit: bool, mut tx: Transaction) -> u64 {
+priv fn insert_lines(id: BlockId, at: u64, text: str, marks: Marks, explicit: bool, code: bool, mut tx: Transaction) -> u64 {
     // Breaks keep pieces in distinct runs. Once their marks alone exceed
     // the limit, the steps so far must already fail the ordinary dry run.
     let room = MAX_DOCUMENT_BYTES
+    let normalized = ""
     let offset = at
     let start: u64 = 0
     let i: u64 = 0
@@ -91,18 +98,28 @@ priv fn insert_lines(id: BlockId, at: u64, text: str, marks: Marks, explicit: bo
         let scalar = std.text.decode_char(text, i)
         let c = scalar.c
         if c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 {
-            if start < i {
-                push_piece(mut tx, id, offset, text[start..i], marks, explicit || start > 0)
-                offset += i - start
-                if marks.opaque_len > room { return offset }
-                room -= marks.opaque_len
+            if code {
+                normalized.push(text[start..i])
+                normalized.push("\n")
+            } else {
+                if start < i {
+                    push_piece(mut tx, id, offset, text[start..i], marks, explicit || start > 0)
+                    offset += i - start
+                    if marks.opaque_len > room { return offset }
+                    room -= marks.opaque_len
+                }
+                tx.push(Step.insert_break(id, offset))
+                offset += INLINE_OBJECT.len()
             }
-            tx.push(Step.insert_break(id, offset))
-            offset += INLINE_OBJECT.len()
             if c == '\r' && i + 1 < text.len() && text.byte(i + 1) == '\n' { i += 1 }
             start = i + scalar.len
         }
         i += scalar.len
+    }
+    if code && start > 0 {
+        normalized.push(text[start..i])
+        push_piece(mut tx, id, at, normalized, marks, explicit)
+        return at + normalized.len()
     }
     if start < i {
         push_piece(mut tx, id, offset, text[start..i], marks, explicit || start > 0)
@@ -114,11 +131,15 @@ priv fn delete_at(doc: Document, pos: Position, way: Motion.Way, mut tx: Transac
     let forward = way == .Forward
     let .Some(block) = doc.block(pos.block) else { fail .NotText }
     if pos.at is .Offset(at) {
+        if !forward && at == 0 && block.block_type() is .Some(kind) && kind != .Paragraph {
+            tx.push(Step.set_block_type(pos.block, .Paragraph))
+            return Selection.caret(pos)
+        }
         let other = if forward { block.next_cluster(at) ?? .None } else { block.prev_cluster(at) ?? .None }
         if other is .Some(n) {
             let start = std.num.min(at, n)
             let end = std.num.max(at, n)
-            pending = .Set(first_marks(block, start, end))
+            if takes_marks(block) { pending = .Set(first_marks(block, start, end)) }
             tx.push(Step.delete_text(pos.block, start, end))
             return Selection.caret(Position.text(pos.block, start))
         }
@@ -142,10 +163,10 @@ priv fn delete_at(doc: Document, pos: Position, way: Motion.Way, mut tx: Transac
     let left = if forward { block } else { other }
     let right = if forward { other } else { block }
     let length = left.text_len()
-    if length == 0 {
+    if length == 0 && left.block_type() == .Some(.Paragraph) && right.kind() != CODE {
         tx.push(Step.remove_block(left.id()))
         return Selection.caret(Position.text(right.id(), 0))
     }
-    tx.push(Step.join_block(left.id(), right.id()))
+    join_text(left, right, mut tx)
     Selection.caret(Position.text(left.id(), length))
 }

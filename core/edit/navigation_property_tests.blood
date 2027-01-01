@@ -6,7 +6,7 @@ priv fn model_stops(doc: Document) -> Vec<Position> {
     let stops: Vec<Position> = []
     for block in doc.blocks() {
         let id = block.id()
-        if block.kind().name().as_str() != "paragraph" {
+        if !model_text(block.kind().name().as_str()) {
             stops.push(Position.before(id))
             stops.push(Position.after(id))
             continue
@@ -32,7 +32,7 @@ priv fn model_stops(doc: Document) -> Vec<Position> {
 
 priv fn draw_caret(mut t: std.Tape, doc: Document) -> Position {
     let block = doc.blocks()[t.pick(doc.block_count())]
-    if block.kind().name().as_str() != "paragraph" {
+    if !model_text(block.kind().name().as_str()) {
         return if t.bool() { Position.before(block.id()) } else { Position.after(block.id()) }
     }
     let text = block.to_text()

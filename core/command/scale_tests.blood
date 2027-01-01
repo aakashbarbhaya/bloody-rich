@@ -83,3 +83,35 @@ test "select all scale covers and toggles every paragraph in one transaction" {
     }
     check_paragraph_growth(times)
 }
+
+test "select all scale converts every core block to heading and code in one transaction" {
+    let times: Vec<(u64, u64)> = []
+    let registry = Registry.new()
+    let heading = BlockType.Heading(HeadingLevel.new(3)?)
+    for n in [2500u64, 5000, 10000] {
+        let paragraphs = [paragraph_json("p$i", r#"{"text":"a"},{"kind":"break"},{"text":"b"}"#) for i in 0..n]
+        let bytes = with_blocks(std.text.join(paragraphs, ","))
+        let doc = checked_decode(bytes)?
+        let heads = bytes.replace(r#""kind":"paragraph""#, r#""kind":"heading","attrs":{"level":3}"#)
+        let code = bytes.replace(r#""kind":"paragraph","content":[{"text":"a"},{"kind":"break"},{"text":"b"}]"#,
+            r#""kind":"code","content":[{"text":"a\nb"}]"#)
+        let elapsed: Vec<u64> = []
+        for (kind, expected) in [(heading, heads), (BlockType.Code, code)] {
+            let best = std.u64.MAX
+            for _ in 0..3 {
+                let state = EditorState.new(doc.clone())
+                assert state.select_all()
+                let start = std.perf.now_ns()
+                let result = state.run(Command.set_block_type(kind), registry)?
+                best = std.num.min(best, std.perf.now_ns() - start)
+                assert_depths(state, 1, 0)
+                assert result.inverse.len() == n && encode(state.document()) == expected
+                let end = if kind == heading { 5u64 } else { 3u64 }
+                assert state.selection() is .Some(s) && s.head.at == .Offset(end)
+            }
+            elapsed.push(best)
+        }
+        times.push((elapsed[0], elapsed[1]))
+    }
+    check_paragraph_growth(times)
+}

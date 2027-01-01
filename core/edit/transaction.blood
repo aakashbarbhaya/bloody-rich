@@ -74,14 +74,14 @@ priv fn make_draft(doc: Document, transaction: Transaction, registry: Registry,
         let data = apply_step(mut draft, doc, edit, registry, mut mapping, limit) catch { e => fail TransactionError.Step(i, e) }
         // Slots increase and are never reused. A split inherits its parent's
         // deferred check even after a chain of splits and removals.
-        if edit.data is .Paragraph(_, _) {
+        if edit.data is .CoreBlock(_, _, _) {
             created.push((i, draft.blocks.len() - 1))
         } else if edit.data is .Split(id, _, .Fresh(_)) && source_of(draft, doc, id) is .Working(slot, _) {
             if created_here(created, slot) { created.push((i, draft.blocks.len() - 1)) }
         }
         inverse.push(Step { data, inverse: true })
     }
-    // A paragraph starts without attributes. Later steps can still supply what
+    // A new core block starts without extension attributes. Later steps can still supply what
     // the rules for every block require, so only the final ones are checked.
     for (i, slot) in created {
         let block = draft.blocks[slot]

@@ -109,7 +109,7 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         return
     }
     let choices = ["a", " ", "é", "は", "x", "two", "\n"]
-    let i = t.pick(22)
+    let i = t.pick(28)
     let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let mark = MODEL_MARKS[t.pick(5)]
     let command = if i < choices.len() { Command.insert_text(choices[i]) }
@@ -121,7 +121,11 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         else if i < 19 { Command.clear_formatting() }
         else if i == 19 { Command.set_link(href) }
         else if i == 20 { Command.insert_link(href, "ab") }
-        else { Command.remove_link() }
+        else if i == 21 { Command.remove_link() }
+        else if i < 25 { Command.set_block_type(draw_type(mut t)) }
+        else if i == 25 { Command.insert_divider() }
+        else if i == 26 { Command.insert_paragraph() }
+        else { Command.insert_break() }
     let prepared = try command.prepare(state, registry)
     let .Ok(result) = try state.run(command, registry) else {
         assert prepared.is_err()
@@ -134,6 +138,10 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
     assert_state_valid(twin)
     assert_state_valid(state)
     assert same_content(twin, state)
+    let restored = state.clone()
+    let _ = restored.apply(result.inverse, registry) catch { _ => fail NotFound {} }
+    assert_state_valid(restored)
+    expect_point(restored, before)
     if saved.pending != state.pending { model.open = .None }
     if result.inverse.is_empty() {
         if state.selection != before.selection { model.open = .None }
@@ -147,12 +155,14 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
     }
     let kind: Option<Command.Id> = .None
     if before.selection is .Some(s) && s.anchor == s.head && s.head.at is .Offset(_) && result.inverse.len() == 1 {
-        if i < 5 { kind = .Some(.InsertText) }
+        if i < 5 || (i == 6 || i == 12 || i == 27) && tx.steps[0].data is .Edit(_, .Insert(_, _, _)) {
+            kind = .Some(.InsertText)
+        }
         else if i >= 7 && i < 12 && tx.steps[0].data is .Edit(_, .Range(_, _, .Delete)) {
             kind = .Some(command.id())
         }
     }
-    model_record(mut model, move before, state, kind, i == 1)?
+    model_record(mut model, move before, state, kind, i == 1 || i == 6 || i == 12 || i == 27)?
 }
 
 test "random history replays each retained snapshot across branches grouping and limits" (seed: u64, mut t: std.Tape) {

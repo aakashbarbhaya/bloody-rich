@@ -52,7 +52,11 @@ priv fn delete_range(doc: Document, range: SelectionRange, mut tx: Transaction) 
         for block in blocks_between(doc, first, last, false) { tx.push(Step.remove_block(block.id())) }
         if range.end.at is .Offset(e) {
             if e > 0 { tx.push(Step.delete_text(last, 0, e)) }
-            if range.start.at is .Offset(_) { tx.push(Step.join_block(first, last)) }
+            if range.start.at is .Offset(_) {
+                let .Some(left) = doc.block(first) else { fail .NotText }
+                let .Some(right) = doc.block(last) else { fail .NotText }
+                join_text(left, right, mut tx)
+            }
         } else if range.end.at == .After { tx.push(Step.remove_block(last)) }
         if range.start.at is .Offset(s) { return at_text(first, s) }
         if range.end.at is .Offset(_) { return at_text(last, 0) }

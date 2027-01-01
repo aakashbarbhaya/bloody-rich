@@ -10,7 +10,8 @@ namespace bloodyrichtext
 /// 4. InvertedRange when start is past end, wherever the two offsets point
 /// 5. OffsetOutOfRange or NotScalarBoundary for start, or for the sole offset
 /// 6. OffsetOutOfRange or NotScalarBoundary for end
-/// 7. DocumentTooLarge for the resulting canonical encoding
+/// 7. NotAllowed for a core mark on code
+/// 8. DocumentTooLarge for the resulting canonical encoding
 ///
 /// An offset past the end of the block is OffsetOutOfRange. NotScalarBoundary is
 /// only reported for an offset inside the block.
@@ -23,6 +24,12 @@ pub enum EditError {
     NotScalarBoundary
     InvertedRange
     DocumentTooLarge
+    NotAllowed
+}
+
+priv fn require_recognized(doc: Document, index: u64) fails { EditError } {
+    if index >= doc.blocks.len() { fail .BlockOutOfRange }
+    if !doc.blocks[index].kind.is_recognized() { fail .UnrecognizedBlock }
 }
 
 priv fn require_editable(doc: Document, index: u64) fails { EditError } {
@@ -179,6 +186,7 @@ priv fn validate_span(block: Block, start: u64, end: u64) fails { EditError } {
 priv fn edit_block_range(mut block: Block, mut total: u64, start: u64, end: u64,
     change: Change, byte_limit: u64, capture: bool) -> Vec<Inline> fails { EditError } {
     validate_span(block, start, end)?
+    if block.kind == CODE && change is .Set(_, true) { fail .NotAllowed }
     if start == end { return [] }
     let (removed, added) = range_bytes(block, start, end, change)
     resize_block(mut block, mut total, removed, added, byte_limit)?

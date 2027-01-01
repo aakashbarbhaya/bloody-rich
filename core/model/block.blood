@@ -1,0 +1,78 @@
+namespace bloodyrichtext
+
+pub const HEADING: Block.Kind = Block.Kind { name: Name { value: "heading" } }
+pub const QUOTE: Block.Kind = Block.Kind { name: Name { value: "quote" } }
+pub const CODE: Block.Kind = Block.Kind { name: Name { value: "code" } }
+pub const DIVIDER: Block.Kind = Block.Kind { name: Name { value: "divider" } }
+priv const LEVEL_NAME: Name = Name { value: "level" }
+
+@derive(Copy, Eq, Ord, Show)
+pub struct HeadingLevel { priv value: u8 }
+
+@derive(Copy, Eq, Show)
+pub struct InvalidHeadingLevel {}
+
+/// A heading level from 1 through 6.
+pub fn HeadingLevel.new(level: u8) -> HeadingLevel fails { InvalidHeadingLevel } {
+    if level < 1 || level > 6 { fail InvalidHeadingLevel {} }
+    HeadingLevel { value: level }
+}
+
+pub fn HeadingLevel.get(level: HeadingLevel) -> u8 { level.value }
+
+/// A core kind together with the attributes it defines.
+@derive(Copy, Eq, Show)
+pub enum BlockType { Paragraph, Heading(HeadingLevel), Quote, Code, Divider }
+
+priv fn type_kind(kind: BlockType) -> Block.Kind {
+    match kind {
+        .Paragraph => PARAGRAPH
+        .Heading(_) => HEADING
+        .Quote => QUOTE
+        .Code => CODE
+        .Divider => DIVIDER
+    }
+}
+
+pub fn Block.Kind.is_recognized(kind: Block.Kind) -> bool {
+    kind == PARAGRAPH || kind == HEADING || kind == QUOTE || kind == CODE || kind == DIVIDER
+}
+
+priv fn is_text_block(block: Block) -> bool { block.kind.is_recognized() && block.kind != DIVIDER }
+
+priv fn stored_level(attrs: Attributes) -> Option<HeadingLevel> {
+    let value = lookup_opaque(attrs, LEVEL_NAME)?
+    let .Integer(n) = value.view() else { return .None }
+    if n < 0 || n > 255 { return .None }
+    (try HeadingLevel.new(n.to_u8())).ok()
+}
+
+/// None for every other kind, even if its attributes contain a level.
+pub fn Block.heading_level(block: Block) -> Option<HeadingLevel> {
+    if block.kind != HEADING { return .None }
+    stored_level(block.attrs)
+}
+
+/// None for a kind outside the core vocabulary.
+pub fn Block.block_type(block: Block) -> Option<BlockType> {
+    if block.kind == HEADING { return .Some(.Heading(block.heading_level()?)) }
+    if block.kind == PARAGRAPH { return .Some(.Paragraph) }
+    if block.kind == QUOTE { return .Some(.Quote) }
+    if block.kind == CODE { return .Some(.Code) }
+    if block.kind == DIVIDER { return .Some(.Divider) }
+    .None
+}
+
+priv fn has_core_marks(marks: Marks) -> bool {
+    marks.core.bits != 0 || marks.opaque().any({ mark => mark.name == LINK_NAME })
+}
+
+priv fn allowed_in_code(content: [Inline]) -> bool {
+    for item in content {
+        match item.view() {
+            .Text(run) => if has_core_marks(run.marks) { return false }
+            .Node(node) => if node.is_break() { return false }
+        }
+    }
+    true
+}

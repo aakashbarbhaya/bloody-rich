@@ -43,7 +43,12 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], mut path: Vec<u64>, m
         let kind = Block.kind(block)
         assert Block.Kind.name(kind) == block.kind.name
         let paragraph = block.kind.name.value == "paragraph"
-        assert Block.Kind.is_recognized(kind) == paragraph
+        let name = block.kind.name.value
+        let text_block = paragraph || name == "heading" || name == "quote" || name == "code"
+        let recognized = text_block || name == "divider"
+        assert Block.Kind.is_recognized(kind) == recognized
+        assert Block.block_type(block).is_some() == recognized
+        assert Block.heading_level(block).is_some() == (name == "heading")
         assert (kind == PARAGRAPH) == paragraph
         assert Name.is_extension(Block.Kind.name(kind)) == block.kind.name.value.contains(".")
         if !block.label.is_empty() {
@@ -107,10 +112,10 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], mut path: Vec<u64>, m
         assert Block.host_len(block, .Scalars) == scalars
         assert (try Block.to_host_offset(block, text.len(), .Scalars)) == .Ok(scalars)
         assert (try Block.from_host_offset(block, scalars, .Scalars)) == .Ok(text.len())
-        assert (try Document.check_position(doc, Position.text(id, text.len()))).is_ok() == (top && paragraph)
-        assert (try Document.check_position(doc, Position.before(id))).is_ok() == (top && !paragraph)
-        assert (try Document.check_position(doc, Position.after(id))).is_ok() == (top && !paragraph)
-        if paragraph || !text.is_empty() { lines.push(move plain) }
+        assert (try Document.check_position(doc, Position.text(id, text.len()))).is_ok() == (top && text_block)
+        assert (try Document.check_position(doc, Position.before(id))).is_ok() == (top && !text_block)
+        assert (try Document.check_position(doc, Position.after(id))).is_ok() == (top && !text_block)
+        if recognized || !text.is_empty() { lines.push(move plain) }
         else if block.children.is_empty() {
             if !block.label.is_empty() { lines.push(block.label.clone()) }
             else { lines.push(block.kind.name.value.clone()) }
@@ -441,4 +446,27 @@ test "composition reads lend both ends and provisional text without changing sta
     assert Composition.text(value) == "仮"
     assert same_state(state, before)
     unchanged_document(state, before.document(), with_runs(r#"{"text":"abc"}"#))
+}
+
+test "core block kinds, checked levels and constructors preserve their inputs" {
+    for n in [0u8, 7, 255] { assert (try HeadingLevel.new(n)).err() == .Some(InvalidHeadingLevel {}) }
+    let level = HeadingLevel.new(4)?
+    assert HeadingLevel.get(level) == 4 && HeadingLevel.new(3)? < level
+    let doc = checked_decode(with_blocks(r#"{"id":"a","kind":"paragraph","attrs":{"level":"other"}},{"id":"b","kind":"heading","attrs":{"level":4}},{"id":"c","kind":"quote"},{"id":"d","kind":"code"},{"id":"e","kind":"divider"},{"id":"f","kind":"figure"}"#))?
+    assert_reads(doc)
+    let kinds = [PARAGRAPH, HEADING, QUOTE, CODE, DIVIDER]
+    let types: Vec<BlockType> = [.Paragraph, .Heading(level), .Quote, .Code, .Divider]
+    for i in 0..types.len() {
+        let block = doc.blocks()[i]
+        assert Block.kind(block) == kinds[i] && Block.block_type(block) == .Some(types[i])
+        let id = block.id()
+        let next = Step.insert_core_block(id, types[i], .None)
+        if i == 0 { assert next == Step.insert_paragraph(id, .None) }
+        assert (try single_step(move next).check(Document.new(), Registry.new())).is_ok()
+        assert (try single_step(Step.set_block_type(id, types[i])).check(doc, Registry.new())).is_ok()
+        assert Command.set_block_type(types[i]).id() == .SetBlockType
+    }
+    assert Block.heading_level(doc.blocks()[1]) == .Some(level)
+    assert Command.insert_divider().id() == .InsertDivider && Command.insert_paragraph().id() == .InsertParagraph
+    assert doc.to_plain_text() == "\n\n\n\n\nfigure"
 }

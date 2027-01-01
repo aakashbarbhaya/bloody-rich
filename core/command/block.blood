@@ -1,0 +1,56 @@
+namespace bloodyrichtext
+
+// Leave selection to the transaction mapping, preserving even a backwards range.
+priv fn change_types(doc: Document, range: SelectionRange, to: BlockType, mut tx: Transaction) fails { CommandError } {
+    let recognized = false
+    for block in blocks_between(doc, range.start.block, range.end.block, true) {
+        let .Some(kind) = block.block_type() else { continue }
+        recognized = true
+        if kind == to { continue }
+        if to == .Divider && !block.content().is_empty() { fail .NotAllowed }
+        tx.push(Step.set_block_type(block.id(), to))
+    }
+    if !recognized { fail .NotText }
+    if tx.is_empty() { fail .NothingToChange }
+}
+
+priv fn insert_after_range(state: EditorState, range: SelectionRange, divider: bool, mut tx: Transaction) -> Selection {
+    let doc = state.document()
+    let end = range.end.block
+    if divider && range.start == range.end && range.end.at is .Offset(_) &&
+        doc.block(end) is .Some(block) && block.content().is_empty() {
+        tx.push(Step.set_block_type(end, .Divider))
+        return Selection.caret(Position.after(end))
+    }
+    let id = state.next_block_id()
+    tx.push(Step.insert_core_block(id, if divider { .Divider } else { .Paragraph }, following_id(doc, end)))
+    Selection.caret(if divider { Position.after(id) } else { Position.text(id, 0) })
+}
+
+priv fn join_text(left: Block, right: Block, mut tx: Transaction) {
+    if (left.kind() == CODE) != (right.kind() == CODE) && left.block_type() is .Some(kind) {
+        tx.push(Step.set_block_type(right.id(), kind))
+    }
+    tx.push(Step.join_block(left.id(), right.id()))
+}
+
+// The suffix after replacement comes from the range's last text block.
+// Removing only objects can instead put the caret in an untouched neighbour.
+priv fn at_end_after(doc: Document, range: SelectionRange, block: Block, at: u64) -> bool {
+    if range.end.at is .Offset(end) && doc.block(range.end.block) is .Some(last) {
+        return end == last.text_len()
+    }
+    block.id() == range.start.block || at == block.text_len()
+}
+
+priv fn enter_text(state: EditorState, range: SelectionRange, block: Block, at: u64, mut tx: Transaction) -> Selection {
+    let end = at_end_after(state.document(), range, block, at)
+    if block.kind() == QUOTE && at == 0 && end {
+        tx.push(Step.set_block_type(block.id(), .Paragraph))
+        return Selection.caret(Position.text(block.id(), 0))
+    }
+    let fresh = state.next_block_id()
+    tx.push(Step.split_block(block.id(), at, fresh))
+    if block.kind() == HEADING && end { tx.push(Step.set_block_type(fresh, .Paragraph)) }
+    Selection.caret(Position.text(fresh, 0))
+}

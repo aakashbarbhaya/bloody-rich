@@ -1,14 +1,20 @@
 # Editing
 
+## Core block types
+
+Use [`Block.block_type`](../core/model/block.blood) to read `Some(BlockType)` for a recognized kind or `None` for any other kind. The variants are `Paragraph`, `Heading(HeadingLevel)`, `Quote`, `Code` and `Divider`. The corresponding `Block.Kind` constants are `PARAGRAPH`, `HEADING`, `QUOTE`, `CODE` and `DIVIDER`. A multi-paragraph quotation uses consecutive quotes.
+
+`HeadingLevel.new(n)` accepts a `u8` from 1 through 6 and otherwise fails with `InvalidHeadingLevel`. Read the number with `level.get()`. Only a heading returns `Some(level)` from `block.heading_level()`. Its `level` remains in the sorted attribute list and readable with `opaque_attribute`. On any other kind that name has no meaning to the reader. Extension setters require dotted names, so only a type change can set a heading's level.
+
 ## Positions
 
 A [`Position`](../core/edit/position.blood) holds a `BlockId` and a place in that block. Inserting or removing other blocks can change the block's path without changing the position. The constructors only build the value. Call `doc.check_position(position)` to check it against the current document.
 
-- `Position.text(id, n)` places the caret at UTF-8 byte offset `n` in a recognized text block (currently a paragraph). Both 0 and `block.text_len()` are valid. Offsets must fall on Unicode scalar boundaries. Each inline node occupies the three bytes of U+FFFC, regardless of its label.
+- `Position.text(id, n)` places the caret at UTF-8 byte offset `n` in a recognized text block (paragraph, heading, quote or code). Both 0 and `block.text_len()` are valid. Offsets must fall on Unicode scalar boundaries. Each inline node occupies the three bytes of U+FFFC, regardless of its label.
 - `Position.before(id)` places the caret immediately before an atomic block.
 - `Position.after(id)` places it immediately after an atomic block.
 
-Every kind the core does not recognize is atomic, even if it has content or a registry entry. A caret cannot enter its descendants.
+A divider is atomic. Every kind the core does not recognize is also atomic, even if it has content or a registry entry. A caret cannot enter its descendants.
 
 The check reports the first applicable `PositionError` in this order.
 
@@ -50,9 +56,9 @@ A word consists of consecutive clusters whose first scalar is alphanumeric or `_
 
 For example, moving forward through `foo, bar` visits offsets 3 and 8. Moving backward visits 5 and 0. In `it's 5 o’clock` there are three words. The closing quote in `'quoted'` is left for the next move. The letters of `日本語のテキスト` form one word. Hosts with a language-specific tokenizer can use its result with `state.select`.
 
-Only an inline node whose `is_break()` is true ends a logical line. `block.line_start(n)` returns the end of the preceding break or 0. `block.line_end(n)` returns the start of the next break or the block length. With `ab`, a break and `c`, the first line spans offsets 0 to 2 and the second spans 5 to 6. Consecutive breaks enclose an empty line. A raw newline in paragraph text is white space.
+In code only LF (U+000A) ends a logical line. Elsewhere only a node whose `is_break()` is true ends one. `block.line_start(n)` returns the end of the preceding break or 0. `block.line_end(n)` returns the start of the next break or the block length. With `ab`, a break and `c`, the first line spans offsets 0 to 2 and the second spans 5 to 6. Consecutive breaks enclose an empty line. A raw newline in paragraph text is white space.
 
-`Document.to_plain_text` and `Registry.plain_text` write one LF for a break even if it carries a label. In `Block.to_text` it still occupies the three bytes of U+FFFC and counts as one host unit.
+`Document.to_plain_text` and `Registry.plain_text` give each text block its text, preserving code whitespace including LF. A divider contributes one empty line. Both reads write one LF for a break even if it carries a label. In `Block.to_text` it still occupies the three bytes of U+FFFC and counts as one host unit.
 
 ## Host offsets
 
@@ -100,26 +106,34 @@ Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and 
 | `clear_formatting(block, start, end)` | Remove all five plain core marks and clearable registered marks on text in the range. Keep nodes, `link`, unregistered marks and protected registered marks. Join equal neighbours. | Restore the original slice. |
 | `set_block_direction`, `set_block_language`, `set_block_extension` | Set a block override or extension. Pass `None` to clear it. | Restore the old value or absence. |
 | `set_language`, `set_extension` | Set or clear the document's own value. An explicit null is a value. | Restore the old value or absence. |
-| `insert_paragraph` | Insert an empty paragraph before the given top-level block or append with `None`. | Remove that paragraph. |
+| `set_block_type(block, to)` | Change a top-level core block in place. An identical type, including level, succeeds unchanged. | Restore the previous type, any displaced level and any converted content. |
+| `insert_core_block(id, kind, before)` | Insert an empty block of that type, including a heading's level, before a top-level block or at the end with `None`. | Remove the block. |
+| `insert_paragraph` | Shorthand for `insert_core_block` with `Paragraph`. | Remove that paragraph. |
 | `insert_block` | Insert a registered leaf with an optional nonempty label and attributes before a top-level block or at the end. | Remove that leaf. |
 | `insert_node` | Insert an unmarked registered inline node at a scalar boundary. Map positions as for three inserted bytes. | Delete those three bytes. |
 | `set_mark`, `clear_mark` | Set a registered mark with replacement attributes or clear it on text only. Join adjacent runs whose full marks now agree. | Restore the old slice. |
 | `set_node_extension` | Set or clear an attribute of the registered inline node starting at the offset. | Restore the old value or absence. |
 | `remove_block` | Remove a top-level block of any kind and free every ID in its subtree. | Restore the whole subtree before its next sibling, or at the end. |
 
+A type change keeps the ID, language, direction and other attributes. It writes the chosen heading level or removes `level` for another destination, even if the previous value was opaque. Between paragraph, heading and quote, content stays byte-identical. Only a block with no content can become a divider (`NotAllowed` otherwise). A divider becomes an empty text block.
+
+Entering code changes each `break` into an unmarked LF, removes the five plain core marks and `link` from text and merges adjacent equal runs. All other marks and nodes survive. Leaving code changes each LF into a bare break, keeping all other scalars and the marks on the text on each side. Undo restores the original slice, including decorated breaks, literal newlines and any removed marks.
+
 The first applicable `StepError` wins.
 
-1. Resolve the target or insertion anchor. An absent ID gives `UnknownBlock`. A nested target gives `UnrecognizedBlock`. Atomic top-level blocks permit insertion before them and removal as a whole. Only registered ones allow changes to direction, language and extension attributes. Content edits still give `UnrecognizedBlock`.
+1. Resolve the target or insertion anchor. An absent ID gives `UnknownBlock`. A nested target gives `UnrecognizedBlock`. Atomic top-level blocks permit insertion before them and removal as a whole. Dividers and registered blocks allow changes to direction, language and extension attributes. A type change requires a recognized kind. Content edits still give `UnrecognizedBlock`.
 2. An extension block kind, inline kind or mark must be registered in its category (`Unregistered`). A supplied label must be nonempty (`EmptyLabel`). Attribute names must be unique (`DuplicateAttribute`). A step that creates a leaf, a node or a mark checks each attribute registered for it in name order for required presence (`MissingAttribute`) and shape (`InvalidValue`). For a leaf check the kind first, then rules for every block. A step that sets or clears an attribute checks only the rule for that name. Clearing a required attribute gives `MissingAttribute`, even if it is already absent, and a value of the wrong shape gives `InvalidValue`. Changing a language or direction checks no rule.
 3. A range starting past its end gives `InvertedRange`. Check the sole offset or the start followed by the end. Beyond the block gives `OffsetOutOfRange`. An interior byte gives `NotScalarBoundary`. A node setter needs the offset to find its owner, so it checks the offset and node start (`NotANode`) before registration and attributes.
 4. Inserting a block with an ID already in use at any depth gives `DuplicateId`.
 5. Each step must fit the canonical byte limit. Exceeding it gives `DocumentTooLarge`, even if a later step would shrink the document.
 
-For `split_block`, resolve the text block, check the scalar offset, check the new ID for `DuplicateId` and finally check size. The block's own ID is taken. For `join_block`, resolve the target first and the source second. Each must be a top-level text block. An atomic or nested operand gives `UnrecognizedBlock`. Then `CannotJoin` means the source does not immediately follow the target, including when both IDs are the same. Use the order and IDs left by earlier steps. Size comes last. For `insert_break`, check the target, offset and size in that order.
+For `split_block`, resolve the text block, check the scalar offset, check the new ID for `DuplicateId` and finally check size. The block's own ID is taken. For `join_block`, resolve the target first and the source second. Each must be a top-level text block. An atomic or nested operand gives `UnrecognizedBlock`. Then `CannotJoin` means the source does not immediately follow the target, including when both IDs are the same. Use the order and IDs left by earlier steps. Joining code to another kind in either order gives `NotAllowed`. Size comes last. A split in code makes two code blocks.
 
-A paragraph made by `insert_paragraph` has no attributes, so the rules for every block apply to it only after all the steps have run. If your application requires an attribute on every block, set it with `set_block_extension` in the transaction that inserts the paragraph. A paragraph that still lacks one gives `TransactionError.Step(i, MissingAttribute)`, where `i` is the step that inserted it, the lowest if there are several. A paragraph removed again is not checked. Any step's own refusal comes before this check and the final selection comes after it.
+Code refuses `add_mark`, `set_link`, `insert_break` and any explicit insertion or saved slice that would introduce a core mark on text or a break. The step error is `NotAllowed`. A mark addition checks the offsets first. The other prohibited operations check the code rule on resolving the target. Removing a core mark or link and clearing formatting have no effect there. The index-addressed model edits also work on every text kind and adding a core mark to code gives `EditError.NotAllowed`.
 
-Splitting a loaded paragraph copies even attributes that violate a rule. Neither half needs to pass the rules for every block. When the same transaction inserted the paragraph with `insert_paragraph`, the deferred check also follows each successive split. The transaction reports a violation on a surviving block at the step that created it. For example, insert `a`, split it into `a` and `b`, then remove `a`. A missing required attribute on `b` fails at step 1. Restoring a joined block during undo skips this check.
+A block made by `insert_core_block` or `insert_paragraph` starts without extension attributes. The rules for every block apply to it after all the steps have run. Changing an existing block’s type does not create a new block. If your application requires an attribute on every block, set it with `set_block_extension` in the transaction that inserts the block. A block that still lacks one gives `TransactionError.Step(i, MissingAttribute)`, where `i` is the step that inserted it, the lowest if there are several. A block removed again is not checked. Any step's own refusal comes before this check and the final selection comes after it.
+
+Splitting a loaded text block copies even attributes that violate a rule. Neither half needs to pass the rules for every block. When the same transaction inserted that block with either constructor, the deferred check also follows each successive split. The transaction reports a violation on a surviving block at the step that created it. For example, insert `a`, split it into `a` and `b`, then remove `a`. A missing required attribute on `b` fails at step 1. Restoring a joined block during undo skips this check.
 
 `Applied.inverse` contains the inverse steps in reverse order. Private restoration steps carry the old slices or subtrees. Inverses skip registry checks so that even previously invalid or unregistered data can be restored. Adjacent runs with identical marks join on restoration. Applying the inverse returns a new inverse for redo. An inverse used on a different document still checks the target, offsets, size and every restored ID. It restores saved content at those coordinates, so use it against the result it came from.
 
@@ -129,7 +143,9 @@ Splitting a loaded paragraph copies even attributes that violate a rule. Neither
 
 Splitting `a` at byte `k` into `a` and `b` leaves earlier offsets in `a`. Later offsets `p` move to `b` at `p - k`. Exactly at `k`, `Bias.Before` stays at the end of `a` and `Bias.After` moves to the start of `b`. A caret follows the latter rule. Joining `b` back into `a` leaves every position in `a` unchanged. With either bias, an offset `p` in `b` moves to `a` at the old length of `a` plus `p`. An invalid `Before` or `After` place on the source, or an offset that would overflow, gives `None`. Later steps act on the new block and offset, so removing `b` after a split loses positions that moved there. A hard break maps like three inserted bytes.
 
-Inserting an empty paragraph or leaf, changing marks and setting attributes preserve positions. Text edits leave other blocks and atomic carets alone. Removing a block returns `None` for every ID in its subtree, even if a later step reuses the ID. If a stale mark inverse actually replaces text with different scalar boundaries, it maps as a deletion followed by insertion so surviving positions stay valid.
+Changing among paragraph, quote and heading preserves positions. For each break converted to LF subtract two bytes from every offset after it. For each LF converted to a break add two instead. Both biases keep a position on its original side of each replacement. Offset 0 becomes `After` on conversion to a divider. Both `Before` and `After` become offset 0 on conversion from a divider.
+
+Inserting an empty block, changing marks and setting attributes preserve positions. Text edits leave other blocks and atomic carets alone. Removing a block returns `None` for every ID in its subtree, even if a later step reuses the ID. If a stale mark inverse actually replaces text with different scalar boundaries, it maps as a deletion followed by insertion so surviving positions stay valid.
 
 A [selection](../core/edit/state.blood) has an anchor and a head in that order. They may span blocks. Equal positions give a collapsed selection, also built with `Selection.caret`. A new `EditorState` owns its document and starts without a selection. `select` checks the anchor, then the head, before changing anything. Pass `None` to clear it.
 
@@ -190,7 +206,7 @@ For example, start just before `!`. Type `h`, `e`, `y`, two spaces, `y`, `o`, `u
 | Three Backspaces | <code>hey&nbsp;&nbsp;│!</code> |
 | Delete | <code>hey&nbsp;&nbsp;│</code> |
 
-All other edits stand alone, including a break, split, join, block removal, range replacement, mark, several clusters, input with a line terminator and every direct `apply`. Undo, redo and an actual selection change through `select`, `move_selection`, `select_all` or a zero-step transaction close a group. Call `state.close_history_group()` on a pause, blur or save. The core has no clock.
+In code a single LF typed at a caret, including Enter and Shift+Enter, counts as typing white space. All other edits stand alone, including a hard break, split, join, type change, block insertion or removal, range replacement, mark, several clusters and every direct `apply`. Undo, redo and an actual selection change through `select`, `move_selection`, `select_all` or a zero-step transaction close a group. Call `state.close_history_group()` on a pause, blur or save. The core has no clock.
 
 ### Limits and reset
 
@@ -200,6 +216,7 @@ Count 64 bytes per entry, 64 per stored step and the content held by that step:
 
 - A stored insertion or a run in a restored slice counts its UTF-8 text bytes plus the canonical encoded length of each mark other than the five plain core marks, attributes included. Every run counts its own marks, even when neighbours carry the same one. The five flags, commas between marks and the `marks` wrapper count nothing.
 - An inline node counts its whole canonical encoded length, with its label, attributes and marks.
+- A type change counts any saved level as an attribute value and converted content as a restored slice.
 - A removed block counts its whole canonical encoded length, with its subtree. A joined block counts that of its emptied shell.
 - An extension value counts its canonical encoded length, a language its tag and two quotes, and a direction five bytes. An absent value counts zero.
 - IDs, names, offsets and saved selections are covered by the fixed 64 bytes.
@@ -236,7 +253,7 @@ Pass a `Motion` with `unit`, `way` and optional `extend` to `state.moved_selecti
 
 `state.select_all()` sets the anchor to the first position and the head to the last. It returns true only if the selection changed. Like movement, a changed selection closes the current history group. In one empty paragraph the result is a caret at 0, so `delete_selection()` gives `NothingToChange`.
 
-Deleting everything leaves a caret at 0 in one empty paragraph. Keep the first block when it takes text, otherwise the last if it takes text. A surviving paragraph keeps its ID and attributes. With two atomic ends, use a fresh paragraph even if there were paragraphs between them. A new one saves as `{"id":"b-0","kind":"paragraph"}` with its assigned ID. There is no content or placeholder text. The host can draw a placeholder.
+Deleting everything leaves a caret at 0 in one empty text block. Keep the first block when it takes text, otherwise the last if it takes text. A surviving text block keeps its ID, type and attributes. With two atomic ends, use a fresh paragraph even if there were paragraphs between them. A new one saves as `{"id":"b-0","kind":"paragraph"}` with its assigned ID. There is no content or placeholder text. The host can draw a placeholder.
 
 A document with zero blocks is valid and saves with `"blocks":[]`. It has no position, `select_all()` returns false and every command gives `NoSelection`. To start editing, apply a transaction with `Step.insert_paragraph` and a selection at offset 0 in that paragraph.
 
@@ -247,7 +264,7 @@ An input method can show several candidates before the user accepts one. The [co
 - `state.begin_composition()` takes the current selection in document order and widens it to whole clusters. A caret inside a cluster goes to its end. The selection itself stays put. The initial text is empty. The first applicable `CompositionError` is `AlreadyComposing`, then `NoSelection`.
 - `state.update_composition(text)` copies the entire candidate, including empty text and raw line terminators. Only commit checks the document size limit. Updating or committing without a composition gives `NotComposing`.
 - `state.cancel_composition()` discards the candidate and returns true, or false when there was none. It preserves the current selection.
-- [`state.commit_composition(registry)`](../core/command/compose.blood) ends the composition and returns `Some(applied)` for one transaction. Nonempty text acts exactly like `insert_text(text)` at the saved place, including replacement across blocks, conversion of line terminators to hard breaks and creation of a paragraph at an atomic caret. Empty text acts like `delete_selection()`. At a caret or a gap covering nothing, empty text ends the composition with `None` and leaves the selection alone.
+- [`state.commit_composition(registry)`](../core/command/compose.blood) ends the composition and returns `Some(applied)` for one transaction. Nonempty text acts exactly like `insert_text(text)` at the saved place, including replacement across blocks, conversion of line terminators to LF in code or hard breaks elsewhere and creation of a paragraph at an atomic caret. Empty text acts like `delete_selection()`. At a caret or a gap covering nothing, empty text ends the composition with `None` and leaves the selection alone.
 
 Commit runs the hooks for `InsertText` or `DeleteSelection` with the corresponding command and the original state, including the live selection and composition. A veto or transaction error gives `CompositionError.Refused(cause)` with the command error. The entire state stays intact. The host can update and try again or cancel. A successful transaction leaves the usual command caret. Its inverse restores the document and the selection held just before commit.
 
@@ -288,7 +305,7 @@ Commands read a caret inside a cluster at its end and widen a nonempty range out
 
 The [range builder](../core/command/range.blood) takes the ordered selection and builds the deletion once for all replacements. Write `T(p,s)` for byte offset `s` in a text block, `B(x)` for `Before` and `A(x)` for `After` an atomic block. A caret removes nothing. In one block, `T(p,s)..T(p,e)` deletes the bytes from `s` up to `e` and leaves `T(p,s)`. Selecting `B(x)..A(x)` removes the whole block and leaves the gap described below.
 
-Across blocks, take the first block's part, then remove each intervening block in document order, including its entire subtree. Take the last block's part next. Finally, if both ends take text, join the last onto the first.
+Across blocks, take the first block's part, then remove each intervening block in document order, including its entire subtree. Take the last block's part next. Finally, if both ends take text, join the last onto the first. If exactly one is code, convert the second to the first’s type before joining, in the same transaction. Backspace and Delete use this rule too. The resulting block keeps the first block's ID and attributes. Undo restores both blocks exactly. Two non-code text blocks join directly even when their types differ.
 
 | Start | First block |
 | --- | --- |
@@ -310,13 +327,13 @@ Use the first applicable site for the result.
 4. A surviving last atomic block leaves `B(q)`.
 5. When both ends are gone, use the first position after the gap, otherwise the last position before it. If neither exists the document is empty.
 
-With no block between, `A(p)..B(q)`, `T(p,len)..B(q)` and `A(p)..T(q,0)` cover nothing. A deletion gives `NothingToChange`. An insertion still uses the site. By contrast, `T(p,len)..T(q,0)` covers the paragraph boundary and joins the blocks.
+With no block between, `A(p)..B(q)`, `T(p,len)..B(q)` and `A(p)..T(q,0)` cover nothing. A deletion gives `NothingToChange`. An insertion still uses the site. By contrast, `T(p,len)..T(q,0)` covers the block boundary and joins the blocks.
 
 ### Marks across blocks
 
-The five plain marks are `Bold`, `Italic`, `Underline`, `Strikethrough` and `Code`. Any combination is valid. A mark command works on the text runs touched by the widened selection. It skips atomic blocks and inline nodes, including marks on the nodes. The first and last paragraphs contribute only their selected portions. Each intervening paragraph contributes all its text.
+The five plain marks are `Bold`, `Italic`, `Underline`, `Strikethrough` and `Code`. Any combination is valid. A mark command works on the text runs touched by the widened selection. It skips code, atomic blocks and inline nodes, including marks on the nodes. Only the selected portions of eligible text blocks contribute.
 
-A toggle removes a mark only when every eligible run carries it. Otherwise it adds the mark everywhere. Toggle, set, clear and clear formatting each produce one step per paragraph with selected text, in document order, in a single undo entry. Clearing formatting keeps `link`, unregistered marks and registered marks with `clearable: false`. Text outside the selection keeps every mark.
+A toggle removes a mark only when every eligible run carries it. Otherwise it adds the mark everywhere. Toggle, set, clear and clear formatting each produce one step per eligible block with selected text, in document order, in a single undo entry. Clearing formatting keeps `link`, unregistered marks and registered marks with `clearable: false`. Text outside the selection keeps every mark.
 
 ### Links
 
@@ -343,15 +360,15 @@ A link's extent is the longest sequence of adjacent text runs in one block with 
 
 Both reads return a `LinkSpan` with block ID and half-open byte offsets when a link exists. Its `destination` is `Some(href)` only if `Href.from_str` accepts the stored string unchanged, including at its ends. Otherwise the span still identifies the label for editing, with `destination: None`. A host may open only the checked destination. Raw attributes from `Marks.opaque()` are document data. Loading, saving and editing the label preserve even an unsafe string.
 
-`Command.set_link` and `Command.remove_link` widen the command range to the outer edges of any links it overlaps. Selecting two letters of a link therefore targets the whole label. A caret targets the extent at the command position. At the boundary of two different links a caret targets the left link, while a range starting there leaves the left link alone. Each command applies one step per eligible block with selected text, preserving the label, skipping nodes and clearing pending marks. An unlinked caret or a range without text gives `NothingToChange`, as does removal without a link. An entirely atomic range gives `NotText`.
+`Command.set_link` and `Command.remove_link` widen the command range to the outer edges of any links it overlaps. Selecting two letters of a link therefore targets the whole label. A caret targets the extent at the command position. At the boundary of two different links a caret targets the left link, while a range starting there leaves the left link alone. Each command applies one step per eligible block with selected text, preserving the label, skipping nodes and clearing pending marks. An unlinked caret or a range without text gives `NothingToChange`, as does removal without a link. An entirely atomic range gives `NotText`. A range whose only text blocks are code gives `NotAllowed`.
 
-`Command.insert_link` replaces the ordinary command range without widening to link edges. Each text piece takes the marks of `insert_text` with a fresh link carrying only the supplied `href`. Line terminators become unmarked breaks. An atomic site gets a paragraph. An empty label gives `NothingToChange`. Each link command makes one undo entry.
+`Command.insert_link` replaces the ordinary command range without widening to link edges. Each text piece takes the marks of `insert_text` with a fresh link carrying only the supplied `href`. Line terminators become unmarked breaks. An atomic site gets a paragraph. An insertion site in code gives `NotAllowed` before an empty label gives `NothingToChange`. Each link command makes one undo entry.
 
 With a bold linked `cat`, typing `s` after the `t` continues bold outside the link. Typing before the `c` also stays outside it. Inserting or replacing text inside `cat` keeps the destination. Deleting the `t` and typing it again keeps the link through pending marks. Clearing formatting removes bold and leaves the link.
 
 ### What typed text takes
 
-A command replacing a nonempty range copies the complete mark set of the first text run touched, in document order, even when the selection starts in an atomic block. Replacing a bold word therefore keeps it bold. Replacing a word bold only in its second half takes the plain first half's marks. A range containing no text uses the caret rule at its start.
+In code, strip all six core marks from the computed set, even when the replacement starts just before formatted text in another block. A command replacing a nonempty range copies the complete mark set of the first text run touched, in document order, even when the selection starts in an atomic block. Replacing a bold word therefore keeps it bold. Replacing a word bold only in its second half takes the plain first half's marks. A range containing no text uses the caret rule at its start.
 
 At a caret use the pending set if present. Otherwise use the first matching row. An atomic caret starts a paragraph with no inherited marks.
 
@@ -369,24 +386,27 @@ Every nonempty piece of one insertion, including a composition commit, takes the
 
 ### Pending marks
 
-`state.pending_marks()` lends the complete set chosen for typing. `Some` with an empty set means type plain text. `None` means follow the caret rule. Pending marks stay outside the document, saved bytes and history. A change closes the open group.
+`state.pending_marks()` lends the complete set chosen for typing. `Some` with an empty set means type plain text. `None` means follow the caret rule. Pending marks stay outside the document, saved bytes and history. They are never set in code. A change closes the open group.
 
 - A caret toggle starts with what typing would take and flips one mark. Clear formatting at a caret removes the clearable marks from the same source. Both keep the selection, run hooks and apply zero steps. Preparation and availability leave the state alone. Only a successful command updates the pending set.
-- A deletion sets the marks of the first text it removes. Deleting only a node or block, selecting an object or joining paragraphs clears them.
-- Enter and Shift+Enter keep an existing pending set. Otherwise they choose only the inclusive marks that typing would take before the edit, including for a replacement.
+- Outside code a deletion sets the marks of the first text it removes. Deleting only a node or block, selecting an object or joining text blocks clears them.
+- Outside code Enter and Shift+Enter keep an existing pending set. Otherwise they choose only the inclusive marks that typing would take before the edit, including for a replacement.
 - Typing at a caret and a nonempty composition commit use and retain pending marks. Beginning, updating or cancelling a composition, clearing history, an unchanged selection and an empty transaction without a selection keep them too.
 - A selection change through `select`, `move_selection` or `select_all` clears them. So do an outside `apply` with steps or a selection, other commands, undo, redo and `replace_document`. A refusal leaves them untouched.
 
 ### Commands
 
-An insertion at an atomic site first makes a paragraph with the next free ID. At `B(x)` it goes before `x`, at `A(x)` before the next surviving block or at the end. An empty document after deletion takes a paragraph at the end. A command that creates a bare paragraph can fail with `Refused(Step(i, MissingAttribute))` if the registry requires an attribute on every block.
+A text, break or node insertion at an atomic site first makes a paragraph with the next free ID. At `B(x)` it goes before `x`, at `A(x)` before the next surviving block or at the end. An empty document after deletion takes a paragraph at the end. A command that creates a bare paragraph can fail with `Refused(Step(i, MissingAttribute))` if the registry requires an attribute on every block.
 
 | Command | Steps | Selection afterwards |
 | --- | --- | --- |
-| `insert_text(text)` | Replace the range with text pieces and hard breaks. Empty input gives `NothingToChange` even over a range. | Caret after all pieces and breaks. |
+| `set_block_type(to)` | Visit both endpoint blocks and all blocks between in document order. Skip unrecognized and already matching blocks. Apply one step per change as one undo entry. | Map the original selection, keeping its direction. Clear pending marks. |
+| `insert_divider()` | Convert the empty text block at a collapsed caret, keeping its ID. Otherwise insert a fresh divider after the ordered range's last block, even an atomic one. Keep all selected content. | Caret at `After` on the divider. |
+| `insert_paragraph()` | Insert a fresh paragraph after the ordered range's last block without deleting anything. Use it to leave code by keyboard. | Caret at 0 in the new paragraph. |
+| `insert_text(text)` | Replace the range with text and line endings appropriate to the target. Empty input gives `NothingToChange` even over a range. | Caret after all pieces and breaks. |
 | `insert_node(kind, label, attributes)` | Replace the range with an unmarked registered node. | Caret three bytes after the insertion point. |
-| `insert_break()` (Shift+Enter) | Replace the range with one bare hard break. | Caret three bytes after the insertion point. |
-| `split_block()` (Enter) | Delete the range and split at the text site. At any other site create one paragraph. | Caret at 0 in the new block. |
+| `insert_break()` (Shift+Enter) | Replace the range with LF in code or a bare hard break elsewhere. | Advance one byte in code and three elsewhere. |
+| `split_block()` (Enter) | Delete the range and use the [Enter rules](#enter-and-backspace-by-block-type). | After the LF in code, otherwise at 0 in the resulting block. |
 | `delete_selection()` | Delete the range. Refuse if no steps result. Create a paragraph if no block survives. | Caret at the site or at 0 in the new paragraph. |
 | `delete_backward()`, `delete_forward()` | Delete a range as above. At a caret use the table below. | As above or as in the table. |
 | `toggle_mark(mark)` | Remove an active mark, otherwise add it throughout. At a caret flip the pending mark. | Widened range in the original direction or unchanged caret. |
@@ -398,7 +418,7 @@ An insertion at an atomic site first makes a paragraph with the next free ID. At
 | `clear_mark(name)` | Remove a registered mark. Refuse a caret or inactive coverage. | Widened range in the original direction. |
 | `insert_block(id, kind, label, attributes)` | Insert a registered leaf after the selected top-level block, including an atomic one. | Exact original selection. |
 
-`Command.insert_text` converts CR LF together, a lone LF or CR, U+2028 and U+2029 into one `insert_break` step each. Only nonempty pieces between them produce `insert_text` steps. Count the UTF-8 bytes of those pieces plus three per break for the caret. `Step.insert_text` itself preserves raw scalars.
+In code, typing, pasting and committed composition convert CR LF together, a lone LF or CR, U+2028 and U+2029 into one LF each. Every other byte stays intact, including tabs, repeated spaces and blank lines. No edit normalizes stored text around the insertion. Elsewhere `Command.insert_text` converts CR LF together, a lone LF or CR, U+2028 and U+2029 into one `insert_break` step each. Only nonempty pieces between them produce `insert_text` steps. Count the UTF-8 bytes of those pieces plus three per break for the caret. `Step.insert_text` itself preserves raw scalars.
 
 ```blood
 state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(id, 1))))?
@@ -414,6 +434,18 @@ let _ = state.run(bloodyrichtext.Command.insert_break(), registry)?
 assert state.selection() is .Some(s) && s.head.at == .Offset(8)
 ```
 
+### Enter and Backspace by block type
+
+Enter uses the block and caret left after deleting a range. Backspace here starts with a collapsed caret. At offset 0 it first changes a heading, quote or code block in place, even in the first block of a document. The next press follows the paragraph rule.
+
+| Block | Enter | Backspace at the start |
+| --- | --- | --- |
+| Paragraph | Split. Both halves keep the attributes. | Use the neighbour rules below. |
+| Heading | At the end, including empty, split and turn the new half into a paragraph without a level. Otherwise both halves keep the level. | Become a paragraph. |
+| Quote | An empty quote becomes a paragraph in place. Otherwise split into two quotes. | Become a paragraph. |
+| Code | Insert LF, as for Shift+Enter. | Become a paragraph, turning LF into breaks. |
+| Divider | At either outside caret, insert a paragraph there. | At `Before` use the previous neighbour. At `After` select the divider. Backspace again removes it. |
+
 ### Backspace and Delete at a caret
 
 Read each column at the edge named for that key. “Stop” means `NothingToChange`. Selecting a block leaves `Selection.block(x)` with zero steps. This is an available command, calls hooks and leaves the object ready for removal on a second press.
@@ -421,16 +453,18 @@ Read each column at the edge named for that key. “Stop” means `NothingToChan
 | Caret or neighbour | Backspace | Delete |
 | --- | --- | --- |
 | Cluster or node in that direction | Remove the preceding unit and move to its start. | Remove the following unit and stay. |
-| At the start / end of paragraph `p`, no neighbour | Stop. | Stop. |
-| Text neighbour `q` | If `q` is empty, remove it and stay at `T(p,0)`. Otherwise join `p` onto `q` and use the old end of `q`. | If `p` is empty, remove it and use `T(q,0)`. Otherwise join `q` onto `p` and stay at the old end of `p`. |
+| At the start of a paragraph or end of any text block, no neighbour | Stop. | Stop. |
+| Text neighbour `q` | If `q` is an empty paragraph, remove it and stay at `T(p,0)`. Otherwise join `p` onto `q` and use the old end of `q`. | If `p` is an empty paragraph and `q` is outside code, remove `p` and use `T(q,0)`. Otherwise join `q` onto `p` and stay at the old end of `p`. |
 | Atomic neighbour `x` | If `p` is empty, remove it and use `A(x)`. Otherwise select `x`. | If `p` is empty, remove it and use `B(x)`. Otherwise select `x`. |
-| `A(x)` | Select `x`. | Select the next atomic block if adjacent. Remove an adjacent empty paragraph and stay. Otherwise stop. |
-| `B(x)` | Select the previous atomic block if adjacent. Remove an adjacent empty paragraph and stay. Otherwise stop. | Select `x`. |
+| `A(x)` | Select `x`. | Select the next atomic block if adjacent. Remove an adjacent empty text block and stay. Otherwise stop. |
+| `B(x)` | Select the previous atomic block if adjacent. Remove an adjacent empty text block and stay. Otherwise stop. | Select `x`. |
 
 ### Refusals and coverage
 
-The first `CommandError` wins. Check `Composing`, then `NoSelection`. Only `insert_block` can give `SelectionSpansBlocks`. A mark command gives `NotText` if no block in the range takes marks. `NotAllowed` is reserved for block kinds that forbid an operation. Next comes `NothingToChange`, including a range without eligible text, an inactive named mark to clear or no formatting to remove. Then come the first [hook](extensions.md#allow-or-veto-a-command) giving `Vetoed(name)` and finally `Refused` carrying a transaction error. A refusal preserves the whole state.
+The first `CommandError` wins. Check `Composing`, then `NoSelection`. Only `insert_block` can give `SelectionSpansBlocks`. For `set_block_type`, check `NotText` if the range has no recognized block, `NotAllowed` if converting to a divider would discard content, then `NothingToChange` if every recognized block already matches. The two block insertion commands proceed directly to hooks and transaction checks.
 
-[EditorState.mark_coverage](../core/command/query.blood) uses the same widened range across blocks. It reports `Active` for all eligible text marked, `Mixed` for some and `Inactive` for none. With no selection, a range without eligible text or an atomic caret, the answer is `Inactive`. A text caret reports pending marks or what typing would take.
+Mark and link formatting commands give `NotText` if the range has no text block, then `NotAllowed` if all text blocks are code. Next comes `NothingToChange`, including a range without eligible text, an inactive named mark to clear or no formatting to remove. Then come the first [hook](extensions.md#allow-or-veto-a-command) giving `Vetoed(name)` and finally `Refused` carrying a transaction error. A refusal preserves the whole state.
+
+[EditorState.mark_coverage](../core/command/query.blood) uses the same widened range across blocks. It reports `Active` for all eligible text marked, `Mixed` for some and `Inactive` for none. With no selection, a range without eligible text, a code caret or an atomic caret, the answer is `Inactive`. A text caret reports pending marks or what typing would take.
 
 `EditorState.extension_mark_coverage(name, registry)` applies the same rules to a `Name` among the other marks. It includes unregistered marks. A range compares names alone. At a caret the registry and equality of attributes matter for the edge rule. Passing a plain core name always gives `Inactive` here. Use `mark_coverage` for those five.

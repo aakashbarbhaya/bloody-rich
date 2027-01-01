@@ -113,7 +113,7 @@ IDs are 1–64 ASCII letters, digits, underscores or hyphens. A prefix uses the 
 
 ### Commands
 
-Both calls check the command code (14), parameter (4 for a bad mark, otherwise 13), argument UTF-8 (3), argument shape (16 for a rejected destination, otherwise 13), then handle (2). A malformed request to `state_available` returns a status and leaves its output untouched. Use coverage, history, composition and selection reads to refresh a toolbar. Polling availability for every button runs a dry run for each command, copying each touched block.
+Both calls check the command code (14), parameter (4 for a bad mark, 17 for a bad block type, otherwise 13), argument UTF-8 (3), argument shape (16 for a rejected destination, otherwise 13), then handle (2). A malformed request to `state_available` returns a status and leaves its output untouched. Use coverage, history, composition and selection reads to refresh a toolbar. Polling availability for every button runs a dry run for each command, copying each touched block.
 
 | Code | Name | Parameter | Argument |
 | --- | --- | --- | --- |
@@ -127,8 +127,13 @@ Both calls check the command code (14), parameter (4 for a bad mark, otherwise 1
 | 8 | `COMMAND_CLEAR_FORMATTING` | 0 | Empty |
 | 10 | `COMMAND_SPLIT_BLOCK` | 0 | Empty |
 | 11 | `COMMAND_INSERT_BREAK` | 0 | Empty |
+| 12 | `COMMAND_SET_BLOCK_TYPE` | Block type below | Empty |
+| 13 | `COMMAND_INSERT_DIVIDER` | 0 | Empty |
+| 14 | `COMMAND_INSERT_PARAGRAPH` | 0 | Empty |
 
-Toggle and clear formatting act across text blocks. At a text caret they update [pending marks](editing.md#pending-marks) without changing the saved bytes or creating an undo entry. The [editing script](../proof/fixture/README.md#editing-script) exercises these calls through the C and JavaScript hosts and the corresponding engine operations directly on desktop. All compare with the same canonical bytes.
+Block type parameters are `BLOCK_PARAGRAPH` (1), `BLOCK_QUOTE` (2), `BLOCK_CODE` (3), `BLOCK_DIVIDER` (4) and `BLOCK_HEADING_1` through `BLOCK_HEADING_6` (11 through 16). Codes 5 through 7 are reserved for list items. Every unassigned value gives `INVALID_BLOCK_TYPE`. The editing script exercises conversions, Enter, Backspace, both insertions and refusals in code and on nonempty text.
+
+Toggle and clear formatting skip code and atomic blocks. At a caret in eligible text they update [pending marks](editing.md#pending-marks) without changing the saved bytes or creating an undo entry. The [editing script](../proof/fixture/README.md#editing-script) exercises these calls through the C and JavaScript hosts and the corresponding engine operations directly on desktop. All compare with the same canonical bytes.
 
 The script sets a link, changes its destination at a caret, types at its trailing edge and inside its label, rejects two invalid destinations and removes a second link. A `refused` line accepts any non-`OK` status and requires unchanged saved bytes and selection. The desktop host also counts a failed destination check. The two-string `insert_link` command and link reads stay in the core.
 
@@ -176,6 +181,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 14 | `INVALID_COMMAND` | Unknown command code |
 | 15 | `INVALID_END` | Unknown selection end |
 | 16 | `INVALID_LINK` | `InvalidHref` from `COMMAND_SET_LINK` |
+| 17 | `INVALID_BLOCK_TYPE` | Unknown type parameter for `COMMAND_SET_BLOCK_TYPE` |
 | 100 | `DECODE_MALFORMED_JSON` | `MalformedJson` |
 | 101 | `DECODE_LONE_SURROGATE` | `LoneSurrogate` |
 | 102 | `DECODE_TRAILING_CONTENT` | `TrailingContent` |
@@ -203,6 +209,8 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 128 | `DECODE_UNEXPECTED_MEMBER` | `UnexpectedMember` |
 | 129 | `DECODE_NEWER_VERSION` | `NewerVersion` |
 | 130 | `DECODE_OLDER_VERSION` | `OlderVersion` |
+| 131 | `DECODE_INVALID_ATTRIBUTE` | `InvalidAttribute` at the heading level value |
+| 132 | `DECODE_INVALID_CONTENT` | `InvalidContent` at a forbidden code mark or break |
 | 200 | `EDIT_BLOCK_OUT_OF_RANGE` | `BlockOutOfRange` |
 | 201 | `EDIT_DUPLICATE_ID` | `DuplicateId` |
 | 202 | `EDIT_OFFSET_OUT_OF_RANGE` | `OffsetOutOfRange` |
@@ -210,6 +218,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 204 | `EDIT_INVERTED_RANGE` | `InvertedRange` |
 | 205 | `EDIT_DOCUMENT_TOO_LARGE` | `DocumentTooLarge` |
 | 206 | `EDIT_UNRECOGNIZED_BLOCK` | `UnrecognizedBlock` |
+| 207 | `EDIT_NOT_ALLOWED` | `NotAllowed` when adding a core mark to code |
 | 300 | `POSITION_UNKNOWN_BLOCK` | `PositionError.UnknownBlock` |
 | 301 | `POSITION_INERT_ANCESTOR` | `PositionError.InertAncestor` |
 | 302 | `POSITION_NOT_TEXT` | `PositionError.NotText` |
@@ -223,7 +232,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 404 | `COMMAND_NOTHING_TO_CHANGE` | `CommandError.NothingToChange` |
 | 405 | `COMMAND_VETOED` | `CommandError.Vetoed` |
 | 406 | `COMMAND_REFUSED` | `CommandError.Refused` |
-| 407 | `COMMAND_NOT_ALLOWED` | `CommandError.NotAllowed` (reserved for a block that forbids the operation) |
+| 407 | `COMMAND_NOT_ALLOWED` | `CommandError.NotAllowed` for a forbidden mark, link or divider conversion |
 | 500 | `COMPOSITION_ALREADY_COMPOSING` | `CompositionError.AlreadyComposing` |
 | 501 | `COMPOSITION_NO_SELECTION` | `CompositionError.NoSelection` |
 | 502 | `COMPOSITION_NOT_COMPOSING` | `CompositionError.NotComposing` |

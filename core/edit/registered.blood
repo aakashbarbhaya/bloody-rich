@@ -175,6 +175,7 @@ priv fn change_marks(mut block: Block, mut total: u64, start: u64, end: u64, tar
     if start == end { return [] }
     let items: Vec<Inline> = []
     append_slice(mut items, block.content, start, end)
+    if block.kind == CODE && target.is_none() { return items }
     if items.view_of().all({ item => item.view() is .Node(_) }) { return items }
     let changed: Vec<Inline> = []
     for item in move items {

@@ -7,7 +7,7 @@ function complain(text) { print "reads-check: " text > "/dev/stderr"; failed = 1
 # that a value stores. Add a shape only for a constructor. Any other function fails the check,
 # which cannot see what it reads.
 function constructs(params) {
-    return params ~ /^((, )?[a-z0-9_]+: (str|bool|i64|u64|\[u8\]))*\)/ ||
+    return params ~ /^((, )?[a-z0-9_]+: (str|bool|i64|u8|u64|\[u8\]))*\)/ ||
         params ~ /^move [a-z0-9_]+: (str|Vec<Value>|Vec<\(str, Value\)>)\) -> Value( |$)/ ||
         params ~ /^move [a-z0-9_]+: Option<Language>\) -> Step$/ ||
         params ~ /^move [a-z0-9_]+: Document\) -> EditorState$/

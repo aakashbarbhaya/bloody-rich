@@ -213,7 +213,7 @@ priv fn track_paragraphs(mut created: Vec<(u64, BlockId)>, i: u64, edit: Step) {
         .Split(id, _, .Fresh(next)) => {
             if created.view_of().any({ entry => entry.1 == id }) { created.push((i, next.clone())) }
         }
-        .Paragraph(id, _) => created.push((i, id.clone()))
+        .CoreBlock(id, _, _) => created.push((i, id.clone()))
         _ => ()
     }
 }
@@ -280,7 +280,7 @@ test "random transactions agree with sequential edits check inverse redo and all
             assert check.err() == transaction_failure(result)
             assert_valid(sequential)
             if was_valid { registry.validate(sequential)? }
-            if edit.data is .Paragraph(id, _) {
+            if edit.data is .CoreBlock(id, _, _) {
                 // Alone it lacks what a later step may supply. Without rules
                 // only the structure can refuse it.
                 if result is .Err(.Step(0, .MissingAttribute)) {

@@ -53,7 +53,7 @@ priv fn replace_slice(mut block: Block, mut total: u64, start: u64, end: u64,
     old
 }
 
-// Paragraphs have neither a label nor children. Keep all opaque attributes,
+// Text blocks have neither a label nor children. Keep all opaque attributes,
 // including names that have no public setter.
 priv fn text_shell(block: Block, id: BlockId) -> Block {
     Block { id: id.clone(), kind: block.kind.clone(), attrs: block.attrs.clone(),

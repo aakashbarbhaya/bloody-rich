@@ -107,7 +107,7 @@ pub fn Block.direction(block: Block) -> Option<Direction> { block.dir }
 /// Attributes kept without interpretation, in ascending name order.
 pub fn Document.opaque_attributes(doc: Document) -> [(Name, Value)] { doc.attrs.opaque.view_of() }
 
-/// Attributes kept without interpretation, in ascending name order.
+/// Attributes other than language and direction, including kind-specific values, in ascending name order.
 pub fn Block.opaque_attributes(block: Block) -> [(Name, Value)] { block.attrs.opaque.view_of() }
 
 priv fn opaque_index(attrs: Attributes, name: Name) -> u64 {
@@ -150,7 +150,7 @@ pub fn Document.set_block_extension(mut doc: Document, index: u64, name: Extensi
 }
 
 priv fn set_direction_with_limit(mut doc: Document, index: u64, dir: Option<Direction>, limit: u64) fails { EditError } {
-    require_editable(doc, index)?
+    require_recognized(doc, index)?
     change_direction(mut doc.blocks[index], mut doc.encoded_len, dir, limit)?
 }
 
@@ -163,7 +163,7 @@ priv fn change_direction(mut block: Block, mut total: u64, dir: Option<Direction
 
 priv fn set_language_with_limit(mut doc: Document, owner: Option<u64>, move lang: Option<Language>, limit: u64) fails { EditError } {
     if owner is .Some(i) {
-        require_editable(doc, i)?
+        require_recognized(doc, i)?
         change_block_language(mut doc.blocks[i], mut doc.encoded_len, move lang, limit)?
     } else {
         change_language(mut doc.lang, mut doc.encoded_len, !doc.attrs.opaque.is_empty(), move lang, limit)?
@@ -186,7 +186,7 @@ priv fn change_language(mut current: Option<Language>, mut total: u64, others: b
 
 priv fn set_extension_with_limit(mut doc: Document, owner: Option<u64>, name: ExtensionName, move value: Option<Value>, limit: u64) fails { EditError } {
     if owner is .Some(i) {
-        require_editable(doc, i)?
+        require_recognized(doc, i)?
         change_block_extension(mut doc.blocks[i], mut doc.encoded_len, name, move value, limit)?
     } else {
         change_extension(mut doc.attrs, mut doc.encoded_len, doc.lang.is_some(), name, move value, limit)?

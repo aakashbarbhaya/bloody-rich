@@ -64,7 +64,7 @@ priv fn anchor_place(draft: WorkingCopy, doc: Document, before: Option<BlockId>)
 priv fn check_target(block: Block, attribute: bool, registry: Registry, inverse: bool) fails { StepError } {
     if is_text_block(block) { return }
     if attribute {
-        if inverse || registry.block(block.kind.name()).is_some() { return }
+        if block.kind.is_recognized() || inverse || registry.block(block.kind.name()).is_some() { return }
     }
     fail .UnrecognizedBlock
 }
@@ -162,7 +162,7 @@ priv fn apply_step(mut draft: WorkingCopy, doc: Document, edit: Step, registry: 
     mut mapping: Mapping, limit: u64) -> StepData fails { StepError } {
     match edit.data {
         .Edit(id, action) => {
-            let attribute = action is .Direction(_) | .Language(_) | .Extension(_, _)
+            let attribute = action is .SetType(_) | .RestoreType(_) | .Direction(_) | .Language(_) | .Extension(_, _)
             let (slot, _) = working_slot(mut draft, doc, id, attribute, registry, edit.inverse)?
             .Edit(id.clone(), apply_block_edit(mut draft.blocks[slot], mut draft.total, action, mut mapping, limit, registry, edit.inverse)?)
         }
@@ -172,6 +172,7 @@ priv fn apply_step(mut draft: WorkingCopy, doc: Document, edit: Step, registry: 
                 .Fresh(new_id) => text_shell(draft.blocks[slot], new_id)
                 .Restore(saved) => saved.clone()
             }
+            if (draft.blocks[slot].kind == CODE) != (right.kind == CODE) { fail .NotAllowed }
             split_content(mut draft.blocks[slot], mut draft.total, at, mut right) catch { e => fail step_error(e) }
             let next = link_at(draft, doc, place).next
             let new_id = right.id.clone()
@@ -182,15 +183,16 @@ priv fn apply_step(mut draft: WorkingCopy, doc: Document, edit: Step, registry: 
         .Join(target, source) => {
             let (slot, place) = working_slot(mut draft, doc, target, false, registry, edit.inverse)?
             let (right, _) = detach_block(mut draft, doc, source, .Some(place))?
+            if (draft.blocks[slot].kind == CODE) != (right.kind == CODE) { fail .NotAllowed }
             let length = draft.blocks[slot].text_len()
             draft.locations.insert(source.clone(), .Absent)
             join_content(mut draft.blocks[slot], mut draft.total, mut right, limit) catch { e => fail step_error(e) }
             mapping.entries.push(.Join(target.clone(), length, source.clone()))
             .Split(target.clone(), length, .Restore(move right))
         }
-        .Paragraph(id, before) => {
+        .CoreBlock(id, kind, before) => {
             let at = anchor_place(draft, doc, before)?
-            stage_insert(mut draft, doc, empty_paragraph(id), at, limit)?
+            stage_insert(mut draft, doc, empty_core_block(id, kind), at, limit)?
         }
         .Leaf(id, kind, label, attributes, before) => {
             let at = anchor_place(draft, doc, before)?

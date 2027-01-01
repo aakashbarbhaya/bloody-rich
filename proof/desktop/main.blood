@@ -152,6 +152,22 @@ priv fn script_command(name: str, param: u64, text: str) -> Option<bloodyrichtex
             }
             bloodyrichtext.Command.toggle_mark(mark)
         }
+        "set_block_type" => {
+            let kind: bloodyrichtext.BlockType = match param {
+                1 => .Paragraph
+                2 => .Quote
+                3 => .Code
+                4 => .Divider
+                11 | 12 | 13 | 14 | 15 | 16 => {
+                    let .Ok(level) = try bloodyrichtext.HeadingLevel.new((param - 10).to_u8()) else { return .None }
+                    .Heading(level)
+                }
+                _ => return .None
+            }
+            bloodyrichtext.Command.set_block_type(kind)
+        }
+        "insert_divider" => bloodyrichtext.Command.insert_divider()
+        "insert_paragraph" => bloodyrichtext.Command.insert_paragraph()
         "clear_formatting" => bloodyrichtext.Command.clear_formatting()
         "delete_selection" => bloodyrichtext.Command.delete_selection()
         "delete_backward" => bloodyrichtext.Command.delete_backward()
@@ -160,7 +176,7 @@ priv fn script_command(name: str, param: u64, text: str) -> Option<bloodyrichtex
         "insert_break" => bloodyrichtext.Command.insert_break()
         _ => fail BadScript {}
     }
-    if param != 0 && name != "toggle_mark" { return .None }
+    if param != 0 && name != "toggle_mark" && name != "set_block_type" { return .None }
     if !text.is_empty() && name != "insert_text" && name != "set_link" { return .None }
     .Some(move request)
 }

@@ -71,7 +71,8 @@ priv fn replaced_marks(doc: Document, range: SelectionRange) -> Option<Marks> {
 
 priv fn mark_at_caret(data: MarkCommand, state: EditorState, pos: Position, registry: Registry) -> Marks fails { CommandError } {
     let .Some(block) = state.document().block(pos.block) else { fail .NotText }
-    if !takes_marks(block) { fail .NotText }
+    if !is_text_block(block) { fail .NotText }
+    if !takes_marks(block) { fail .NotAllowed }
     let marks = typing_marks(state, pos, registry)
     match data {
         .ToggleMark(mark) => {
@@ -110,7 +111,12 @@ priv fn build_mark(data: MarkCommand, state: EditorState, s: Selection, registry
             .ClearFormatting => has_formatting(marks, registry)
         }
     }
-    let .Some(coverage) = result else { fail .NotText }
+    let .Some(coverage) = result else {
+        for block in blocks_between(doc, range.start.block, range.end.block, true) {
+            if is_text_block(block) { fail .NotAllowed }
+        }
+        fail .NotText
+    }
     if coverage == .Inactive && !(data is .ToggleMark(_)) { fail .NothingToChange }
     // Each marked block must hold at least one copy. Stop building at
     // an already impossible prefix, leaving hooks and step errors in order.

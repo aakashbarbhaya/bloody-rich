@@ -2,7 +2,8 @@ namespace bloodyrichtext_bridge
 
 test "session decoder checks the command, parameter, UTF-8 and argument in order" {
     let cases: Vec<(u32, bloodyrichtext.Command.Id)> = [
-        (2, .DeleteSelection), (3, .DeleteBackward), (4, .DeleteForward), (7, .RemoveLink), (8, .ClearFormatting), (10, .SplitBlock), (11, .InsertBreak)
+        (2, .DeleteSelection), (3, .DeleteBackward), (4, .DeleteForward), (7, .RemoveLink), (8, .ClearFormatting), (10, .SplitBlock), (11, .InsertBreak),
+        (13, .InsertDivider), (14, .InsertParagraph)
     ]
     for (code, expected) in cases {
         assert decode_command(code, 0, "") is .Ok(c) && c.id() == expected
@@ -10,6 +11,17 @@ test "session decoder checks the command, parameter, UTF-8 and argument in order
         assert decode_command(code, 0, b"\xff").err() == .Some(3)
         assert decode_command(code, 0, "x").err() == .Some(13)
     }
+    for param in [0u32, 5, 6, 7, 8, 9, 10, 17, std.u32.MAX] {
+        assert decode_command(12, param, b"\xff").err() == .Some(17)
+    }
+    assert decode_command(12, 1, b"\xff").err() == .Some(3)
+    assert decode_command(12, 1, "x").err() == .Some(13)
+    for param in [1u32, 2, 3, 4, 11, 12, 13, 14, 15, 16] {
+        assert decode_command(12, param, "") is .Ok(c) && c.id() == .SetBlockType
+        if param > 10 { assert core_block_type(param) is .Some(.Heading(level)) && level.get() == param - 10 }
+    }
+    assert core_block_type(1) == .Some(.Paragraph) && core_block_type(2) == .Some(.Quote)
+    assert core_block_type(3) == .Some(.Code) && core_block_type(4) == .Some(.Divider)
     assert decode_command(99, 1, b"\xff").err() == .Some(14)
     assert decode_command(1, 1, b"\xff").err() == .Some(13)
     assert decode_command(1, 0, b"\xff").err() == .Some(3)
@@ -119,5 +131,27 @@ test "session group closing separates consecutive keys and text reads see the li
     assert state_undo(h, mut changed) == 1 && changed == 1
     assert host_offset(h, 1, 2, 1, mut result) == 1 && result == 1
     assert host_offset(h, 1, 6, 1, mut result) == 202 && result == 1
+    assert state_free(h) == 1
+}
+
+test "core block bridge preserves code on a refused mark and checks the type before the handle" {
+    let input = blocks(r#"{"id":"c","kind":"code","content":[{"text":"a\nb"}]}"#)
+    let h: u64 = 0
+    let offset: u64 = 0
+    assert load_json(input, mut h, mut offset) == 1
+    for mark in 1..=5 { assert add_mark(h, 0, 0, 1, mark.to_u32()) == 207 }
+    assert_saved(h, input)
+    assert free_document(h) == 1
+    let available: u32 = 77
+    assert state_available(0, 12, 5, b"\xff", mut available) == 17 && available == 77
+    assert state_run(0, 12, 0, "") == 17
+    assert state_new(input, mut h, mut offset) == 1
+    assert state_select(h, "c", 1, 0, "c", 1, 0) == 1
+    assert state_run(h, 5, 1, "") == 407
+    assert state_run(h, 12, 4, "") == 407
+    assert state_available(h, 12, 4, "", mut available) == 1 && available == 0
+    assert state_run(h, 12, 16, "") == 1
+    assert state_run(h, 13, 0, "") == 1
+    assert state_run(h, 14, 0, "") == 1
     assert state_free(h) == 1
 }
