@@ -29,6 +29,7 @@ test "proof ABI 3 pins every status and selector number" {
     assert command_status(.NoSelection) == 401
     assert command_status(.SelectionSpansBlocks) == 402
     assert command_status(.NotText) == 403
+    assert command_status(.NotAllowed) == 407
     assert command_status(.NothingToChange) == 404
     assert command_status(.Vetoed(bloodyrichtext.ExtensionName.from_str("app.test")?)) == 405
     assert command_status(.Refused(.Selection(.UnknownBlock))) == 406
@@ -60,6 +61,7 @@ test "proof ABI 3 pins every status and selector number" {
     assert COMMAND_DELETE_BACKWARD == 3
     assert COMMAND_DELETE_FORWARD == 4
     assert COMMAND_TOGGLE_MARK == 5
+    assert COMMAND_CLEAR_FORMATTING == 8
     assert COMMAND_SPLIT_BLOCK == 10
     assert COMMAND_INSERT_BREAK == 11
     assert UNIT_UTF16 == 1
@@ -72,6 +74,9 @@ test "proof ABI 3 pins every status and selector number" {
     assert offset_status(.NotScalarBoundary) == 203
     assert MARK_BOLD == 1
     assert MARK_ITALIC == 2
+    assert MARK_UNDERLINE == 3
+    assert MARK_STRIKETHROUGH == 4
+    assert MARK_CODE == 5
 
     assert decode_status(.MalformedJson) == 100
     assert decode_status(.LoneSurrogate) == 101
@@ -118,7 +123,7 @@ test "no status shares the number reserved for a call that did not complete" {
         INVALID_END, POSITION_UNKNOWN_BLOCK, POSITION_INERT_ANCESTOR, POSITION_NOT_TEXT, POSITION_NOT_ATOMIC,
         POSITION_OFFSET_OUT_OF_RANGE, POSITION_NOT_SCALAR_BOUNDARY, COMMAND_COMPOSING, COMMAND_NO_SELECTION,
         COMMAND_SELECTION_SPANS_BLOCKS, COMMAND_NOT_TEXT, COMMAND_NOTHING_TO_CHANGE, COMMAND_VETOED,
-        COMMAND_REFUSED, COMPOSITION_ALREADY_COMPOSING, COMPOSITION_NO_SELECTION, COMPOSITION_NOT_COMPOSING,
+        COMMAND_REFUSED, COMMAND_NOT_ALLOWED, COMPOSITION_ALREADY_COMPOSING, COMPOSITION_NO_SELECTION, COMPOSITION_NOT_COMPOSING,
         COMPOSITION_REFUSED, HISTORY_COMPOSING, HISTORY_REFUSED,
         DECODE_MALFORMED_JSON, DECODE_LONE_SURROGATE, DECODE_TRAILING_CONTENT, DECODE_WRONG_TYPE,
         DECODE_MISSING_MEMBER, DECODE_UNKNOWN_MEMBER, DECODE_DUPLICATE_KEY, DECODE_WRONG_FORMAT,
@@ -250,7 +255,7 @@ test "previously unknown names now survive an exported load and save" {
 }
 
 test "exported load preserves formerly unknown marks and leaves the offset alone" {
-    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["link","underline"]}]}]}"#
+    let input = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["link","sub"]}]}]}"#
     let h: u64 = 0
     let offset: u64 = 123
     assert load_json(input, mut h, mut offset) == 1

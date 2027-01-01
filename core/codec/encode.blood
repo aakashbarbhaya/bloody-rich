@@ -58,21 +58,20 @@ priv fn write_marks(mut writer: std.json.Writer, marks: Marks) {
     if (marks == Marks {}) { return }
     writer.key("marks")
     writer.begin_array()
-    let bold = marks.contains(.Bold)
-    let italic = marks.contains(.Italic)
-    for mark in marks.opaque() {
-        if bold && mark.name.value > "bold" {
-            writer.str("bold")
-            bold = false
+    let i: u64 = 0
+    for mark in PLAIN_MARKS {
+        if !marks.contains(mark) { continue }
+        let name = mark_name(mark)
+        while i < marks.opaque.len() && marks.opaque[i].name.value < name {
+            write_opaque_mark(mut writer, marks.opaque[i])
+            i += 1
         }
-        if italic && mark.name.value > "italic" {
-            writer.str("italic")
-            italic = false
-        }
-        write_opaque_mark(mut writer, mark)
+        writer.str(name)
     }
-    if bold { writer.str("bold") }
-    if italic { writer.str("italic") }
+    while i < marks.opaque.len() {
+        write_opaque_mark(mut writer, marks.opaque[i])
+        i += 1
+    }
     writer.end_array()
 }
 

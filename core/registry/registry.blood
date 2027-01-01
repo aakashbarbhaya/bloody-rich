@@ -34,6 +34,10 @@ pub struct InlineSpec {
 @derive(Eq)
 pub struct MarkSpec {
     pub name: ExtensionName
+    /// Continue at a text edge even when the other side lacks this mark.
+    pub inclusive: bool = true
+    /// Remove this mark with clear_formatting.
+    pub clearable: bool = true
     pub attributes: Vec<AttributeSpec> = []
 }
 

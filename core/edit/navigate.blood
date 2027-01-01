@@ -79,11 +79,12 @@ priv fn neighbour(doc: Document, from_id: Option<view BlockId>, way: Motion.Way)
     doc.blocks.get_view(i)
 }
 
-// A contiguous walk between two distinct blocks in document order.
-priv fn blocks_between(doc: Document, first: BlockId, last: BlockId) -> [Block] from { doc } {
+// A contiguous walk in document order, optionally including the endpoints.
+priv fn blocks_between(doc: Document, first: BlockId, last: BlockId, inclusive: bool) -> [Block] from { doc } {
     let blocks = doc.blocks()
     let start = doc.block_index(first) ?? blocks.len()
     let end = doc.block_index(last) ?? 0
+    if inclusive && start <= end && end < blocks.len() { return blocks[start..end + 1] }
     if start >= end { return blocks[..0] }
     blocks[start + 1..end]
 }

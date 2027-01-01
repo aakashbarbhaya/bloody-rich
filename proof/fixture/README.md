@@ -10,7 +10,7 @@ All positions are UTF-8 byte offsets in the text **at that step**.
 5. Try adding italic to [16, 20). Require `NotScalarBoundary` (203).
 6. Try inserting `中` at offset 0 of block 3. Require `UnrecognizedBlock` (206).
 
-Keep `link` and `underline` on all four fragments of the original bold text.
+Keep the unrecognized `link` and the core mark `underline` on all four fragments of the original bold text.
 Keep the poll, both children, and the opaque attributes on the document and
 title intact. Keep the final `e` and combining acute accent separate. Compare the saved
 bytes with [expected.json](expected.json), including the absence of a final
@@ -57,7 +57,7 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 
 `select` sets the anchor then head. `expect` checks both ends in that order. Use `o` for a UTF-8 byte offset, `b` for before an atomic block and `a` for after it. Write 0 for either atomic offset. `move` takes an extend flag, with 1 keeping the anchor. `all` selects the document. `close` ends a history group. `begin`, `update`, `commit` and `cancel` drive composition.
 
-`run` requires success. `refused` requires a core `CommandError` (400–499 on the bridge), identical saved bytes and an identical selection, including absence. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `split_block` and `insert_break`. Only `insert_text` takes text. Only `toggle_mark` takes a nonzero parameter, 1 for bold or 2 for italic.
+`run` requires success. `refused` requires a core `CommandError` (400–499 on the bridge), identical saved bytes and an identical selection, including absence. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `clear_formatting`, `split_block` and `insert_break`. Only `insert_text` takes text. Only `toggle_mark` takes a nonzero parameter, 1 for bold, 2 for italic, 3 for underline, 4 for strikethrough or 5 for code. Clear formatting is command 8 with parameter 0 and no argument.
 
 1. Seed IDs with `web` and type a word in `p1`. In `p2` type `é` after the flag. A cluster move and Backspace cross the whole family emoji, from byte 12 to 37 and back.
 2. Check both sides of `x1`. Replace from inside `p1` to inside `p3`, removing `p2` and the entire unrecognized leaf and joining the ends.
@@ -66,6 +66,9 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 5. Update a composition twice and cancel it. Commit the next candidate after a refused command. The first candidate stays out of the saved bytes.
 6. Close the group, type and split. Undo three times to the caret before commit. Redo once to restore only the commit.
 7. Move by word and document with and without extension, checking both ends after each move. Deselect, select all and require empty insertion to leave the range and bytes alone.
+8. Split off ` end` as `web-2`. Combine underline, strikethrough and code across both paragraphs.
+9. Toggle code at its trailing edge. Type `a`, `b` and a no-break space (U+00A0, two UTF-8 bytes). One undo must take the caret from byte 6 back to byte 2.
+10. Type `!` at that edge to leave code and `+` after `Good` to continue bold. Replace the middle of `days` with `AY`. Clear formatting backwards across the split, leaving formatted text on both sides.
 
 From the workspace root, `blood test -k 'core derives'` checks both expected documents. After deliberately extending the script, regenerate its output through the desktop core and inspect the change before running the proofs.
 

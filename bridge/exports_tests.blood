@@ -82,7 +82,7 @@ test "exports validate even empty edits and reject errors atomically" {
     assert insert_text(h, 0, std.u64.MAX, b"\xff") == INVALID_UTF8
     assert add_mark(h, 0, 0, 2, 0) == INVALID_MARK
     assert remove_mark(h, 2, 0, 2, std.u32.MAX) == INVALID_MARK
-    assert add_mark(h, 0, 0, 2, 3) == INVALID_MARK
+    assert add_mark(h, 0, 0, 2, 6) == INVALID_MARK
     assert add_mark(h, 0, 2, 2, 1) == OK
     assert remove_mark(h, 0, 4, 4, 2) == EDIT_NOT_SCALAR_BOUNDARY
     assert add_mark(h, 0, 0, 5, 1) == EDIT_NOT_SCALAR_BOUNDARY
@@ -186,6 +186,14 @@ test "each mark can be added and removed on a later block" {
     let gap = r#"{"id":"b","kind":"paragraph"}"#
     let both = r#"{"id":"b","kind":"paragraph","content":[{"text":"a\u0000b","marks":["bold","italic"]}]}"#
     assert_saved(h, SAMPLE.replace(gap, both))
+    for (code, name) in [(3u32, "underline"), (4, "strikethrough"), (5, "code")] {
+        assert add_mark(h, 1, 0, 3, code) == OK
+        let all = if code == 5 { both.replace(r#""italic""#, r#""code","italic""#) }
+            else { both.replace(r#""italic""#, "\"italic\",\"$name\"") }
+        assert_saved(h, SAMPLE.replace(gap, all))
+        assert remove_mark(h, 1, 0, 3, code) == OK
+        assert_saved(h, SAMPLE.replace(gap, both))
+    }
     assert remove_mark(h, 1, 0, 3, 2) == OK
     assert_saved(h, SAMPLE.replace(gap, both.replace(r#","italic""#, "")))
     assert free_document(h) == OK

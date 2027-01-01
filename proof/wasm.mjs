@@ -79,7 +79,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
       equal(api.bloodyrichtext_insert_text(h, 0n, 5n, 0, 0), OK);
       equal(api.bloodyrichtext_insert_text(h, 0n, 4n, 0, 0), INSIDE_SCALAR);
       equal(api.bloodyrichtext_add_mark(h, 4n, 0n, 1n, BOLD), BAD_BLOCK);
-      equal(api.bloodyrichtext_remove_mark(h, 0n, 0n, 1n, 3), INVALID_MARK);
+      equal(api.bloodyrichtext_remove_mark(h, 0n, 0n, 1n, 6), INVALID_MARK);
       input(Uint8Array.of(0xff), (p, n) => {
         equal(api.bloodyrichtext_insert_text(h, 0n, 0n, p, n), INVALID_UTF8);
       });
@@ -190,7 +190,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
   const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
   const data = value => typeof value === 'string' ? utf8.encode(value) : value;
   const commands = { insert_text: 1, delete_selection: 2, delete_backward: 3, delete_forward: 4,
-    toggle_mark: 5, split_block: 10, insert_break: 11 };
+    toggle_mark: 5, clear_formatting: 8, split_block: 10, insert_break: 11 };
 
   scratch(88, out => {
     const place = out + 8, offset = out + 16, id = out + 24;

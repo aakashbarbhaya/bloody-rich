@@ -15,8 +15,9 @@ pub fn Selection.caret(position: Position) -> Selection {
 /// Whether anchor and head coincide.
 pub fn Selection.is_collapsed(selection: Selection) -> bool { selection.anchor == selection.head }
 
-/// A document with its selection, composition, block IDs and bounded undo history.
+/// A document with its selection, pending marks, composition, block IDs and bounded undo history.
 pub struct EditorState {
+    priv pending: Option<Marks> = .None
     priv history: History = History {}
     priv ids: IdSource
     priv composition: Option<Composition> = .None
@@ -32,6 +33,14 @@ pub fn EditorState.new(move document: Document) -> EditorState {
 
 /// Borrow the current document.
 pub fn EditorState.document(state: EditorState) -> view Document { state.document }
+
+/// The full mark set chosen for typing, including an explicitly empty set.
+pub fn EditorState.pending_marks(state: EditorState) -> Option<view Marks> from { state } {
+    match state.pending {
+        .Some(marks) => .Some(marks)
+        .None => .None
+    }
+}
 
 /// Borrow the current selection, if any.
 pub fn EditorState.selection(state: EditorState) -> Option<view Selection> from { state } {
@@ -57,6 +66,7 @@ pub fn EditorState.select(mut state: EditorState, move selection: Option<Selecti
 priv fn change_selection(mut state: EditorState, move selection: Option<Selection>) -> bool {
     if state.selection == selection { return false }
     state.close_history_group()
+    state.pending = .None
     state.selection = move selection
     true
 }
@@ -71,13 +81,23 @@ priv fn map_selection(mapping: Mapping, selection: Option<Selection>) -> Option<
 /// Apply atomically, mapping both ends after insertions unless a selection was supplied.
 /// The inverse restores both the previous document and the previous selection.
 pub fn EditorState.apply(mut state: EditorState, transaction: Transaction, registry: Registry) -> Applied fails { TransactionError } {
-    apply_to_state(mut state, transaction, registry, .Some(.Isolated))?
+    let pending: PendingChange = if transaction.is_empty() && transaction.selection.is_none() && !transaction.clear_selection {
+        .Keep
+    } else { .Set(.None) }
+    apply_to_state(mut state, transaction, registry, .Some(.Isolated), move pending)?
 }
+
+priv enum PendingChange { Keep, Set(Option<Marks>) }
 
 // The only application path for a state. Playback alone omits recording.
 priv fn apply_to_state(mut state: EditorState, transaction: Transaction, registry: Registry,
-    record: Option<HistoryGroup>) -> Applied fails { TransactionError } {
+    record: Option<HistoryGroup>, move pending: PendingChange) -> Applied fails { TransactionError } {
     let applied = state.document.apply(transaction, registry)?
+    // Close the previous group before recording the key that chose a new set.
+    if move pending is .Set(next_marks) && state.pending != next_marks {
+        state.close_history_group()
+        state.pending = move next_marks
+    }
     advance_ids(mut state.ids, state.document)
     if std.mem.take(mut state.composition) is .Some(value) {
         state.composition = map_composition(state.document, applied.mapping, move value)

@@ -10,7 +10,7 @@ priv fn draw_tree(mut t: std.Tape) -> str {
     for i in 0..t.pick(4) {
         leaf = "{\"id\":\"n$i\",\"kind\":\"group\",\"children\":[$leaf]}"
     }
-    let marks = "[\"a\",\"bold\",{\"kind\":\"link\",\"attrs\":{\"app.data\":[$text],\"href\":$text}},\"underline\"]"
+    let marks = "[\"a\",\"bold\",{\"kind\":\"link\",\"attrs\":{\"app.data\":[$text],\"href\":$text}},\"sub\"]"
     let node = "{\"kind\":\"app.user\",\"label\":$text,\"attrs\":{\"dir\":null,\"lang\":[$text]},\"marks\":$marks}"
     let content = "{\"text\":$text,\"marks\":$marks},$node"
     let child = "{\"id\":\"child\",\"kind\":\"paragraph\",\"content\":[$node,{\"text\":\"hi\",\"marks\":[\"italic\"]}]}"

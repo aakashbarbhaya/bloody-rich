@@ -73,12 +73,23 @@ pub fn InlineNode.opaque_attribute(node: InlineNode, name: Name) -> Option<view 
 pub fn InlineNode.marks(node: InlineNode) -> view Marks { node.marks }
 
 @derive(Copy, Eq, Show)
-pub enum Mark { Bold, Italic }
+pub enum Mark { Bold, Italic, Underline, Strikethrough, Code }
 
 @derive(Copy, Eq)
-priv struct CoreMarks {
-    bold: bool = false
-    italic: bool = false
+priv struct CoreMarks { bits: u8 = 0 }
+
+priv fn mark_bit(mark: Mark) -> u8 {
+    match mark {
+        .Bold => 1
+        .Italic => 2
+        .Underline => 4
+        .Strikethrough => 8
+        .Code => 16
+    }
+}
+
+priv fn has_mark(core: CoreMarks, mark: Mark) -> bool {
+    (core.bits & mark_bit(mark)) != 0
 }
 
 @derive(Eq)
@@ -89,20 +100,14 @@ pub struct Marks {
 }
 
 pub fn Marks.contains(marks: Marks, mark: Mark) -> bool {
-    match mark {
-        .Bold => marks.core.bold
-        .Italic => marks.core.italic
-    }
+    has_mark(marks.core, mark)
 }
 
 /// Unrecognized marks in ascending name order.
 pub fn Marks.opaque(marks: Marks) -> [OpaqueMark] { marks.opaque.view_of() }
 
 priv fn set_mark(mut core: CoreMarks, mark: Mark, present: bool) {
-    match mark {
-        .Bold => core.bold = present
-        .Italic => core.italic = present
-    }
+    if has_mark(core, mark) != present { core.bits ^= mark_bit(mark) }
 }
 
 @derive(Eq)

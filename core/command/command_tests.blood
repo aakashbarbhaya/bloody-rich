@@ -23,7 +23,9 @@ priv fn assert_command_result(original: EditorState, command: Command, registry:
     assert_state_valid(state)
     // A prepared transaction applied directly always starts closed.
     state.close_history_group()
-    assert same_state(state, prepared)
+    // Only running a command also applies its pending mark change.
+    assert prepared.pending_marks().is_none()
+    assert same_except_pending(state, prepared)
     assert encode(state.document()) == expected
     assert state.selection() is .Some(s) && s == selection
     let _ = state.apply(applied.inverse, registry)?
@@ -101,9 +103,10 @@ test "commands refuse in order and availability matches preparation and run" {
         expect_unavailable(state, command, .NoSelection)
         if id == .ToggleMark {
             state.select(.Some(Selection { anchor: Position.before(a), head: Position.text(p, 0) }))?
-            expect_unavailable(state, command, .SelectionSpansBlocks)
+            expect_unavailable(state, command, .NothingToChange)
             state.select(.Some(Selection.caret(Position.after(a))))?
             expect_unavailable(state, command, .NotText)
+            continue
         }
         if id == .DeleteForward { state.select(.Some(Selection.caret(Position.after(a))))? }
         else { state.select(.Some(span(p, 0, 0)))? }
@@ -115,7 +118,7 @@ test "commands refuse in order and availability matches preparation and run" {
     expect_unavailable(state, Command.insert_text("x".repeat(16_777_216)), .Refused(.Step(1, .DocumentTooLarge)))
     let text = EditorState.new(paragraph("ab")?)
     text.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
-    expect_unavailable(text, Command.toggle_mark(.Bold), .NothingToChange)
+    assert Command.toggle_mark(.Bold).is_available(text, Registry.new())
 }
 
 test "coverage skips nodes uses the typing side and widens interior offsets" {
@@ -137,7 +140,7 @@ test "coverage skips nodes uses the typing side and widens interior offsets" {
     for s in [span(q, 0, 0), Selection.caret(Position.before(c)),
         Selection { anchor: Position.text(p, 0), head: Position.text(q, 0) }] {
         state.select(.Some(s.clone()))?
-        assert state.mark_coverage(.Bold) == .Inactive
+        assert state.mark_coverage(.Bold) == (if s.anchor.block == p { .Mixed } else { .Inactive })
     }
 }
 

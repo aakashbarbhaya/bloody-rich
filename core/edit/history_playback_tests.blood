@@ -75,7 +75,7 @@ test "history plays a typing group back as one step equal to its keys" {
     let cases: Vec<(str, u64, Vec<str>, u64)> = [
         (r#"{"text":"ab"}"#, 1, ["x", "y", "z"], 0), (r#"{"text":"ab"}"#, 0, ["x", " ", " "], 0),
         (r#"{"text":"éé"}"#, 2, ["é", "は", "👨‍👩‍👧‍👦"], 0), (r#"{"text":"ab"}"#, 2, ["e", "\u{301}", "\u{323}", "x"], 0),
-        (rich.clone(), 1, ["x", "y"], 0), (rich.clone(), 2, ["x", "y"], 0), (rich.clone(), 5, ["x", "é"], 5), (rich, 6, ["x", "y"], 5)]
+        (rich.clone(), 1, ["x", "y"], 0), (rich.clone(), 2, ["x", "y"], 0), (rich.clone(), 5, ["x", "é"], 0), (rich, 6, ["x", "y"], 5)]
     for (runs, at, keys, marks) in cases {
         let input = with_runs(runs)
         let state = EditorState.new(checked_decode(input)?)
@@ -101,14 +101,14 @@ test "history plays typing into an empty paragraph back to the empty paragraph" 
 test "history plays Backspace and Delete groups back as one step equal to their keys" {
     let p = BlockId.from_str("b1")?
     let mixed = r#"{"text":"ab","marks":["bold"]},{"kind":"break"},{"text":"cé"},{"kind":"n","label":"Z"},{"text":"👨‍👩‍👧‍👦d","marks":["italic","x.m"]}"#
-    // Runs, the caret for Backspace, the caret for Delete, and the keys.
-    let cases: Vec<(str, u64, u64, u64)> = [
-        (r#"{"text":"abcdef"}"#, 4, 1, 3), (r#"{"text":"aéは☕z"}"#, 9, 1, 3),
-        ("{\"text\":\"xe\u{301}👨‍👩‍👧‍👦y\"}", 29, 1, 2), (r#"{"text":"ab"}"#, 2, 0, 2),
-        (r#"{"text":"ab"},{"kind":"n"},{"kind":"break"},{"text":"cd"}"#, 9, 1, 4),
-        (r#"{"text":"ab"},{"text":"cd","marks":["bold"]},{"text":"ef"}"#, 5, 1, 4),
-        (mixed.clone(), 11, 1, 5), (mixed, 37, 0, 8)]
-    for (runs, end, start, n) in cases {
+    // Runs, the caret for Backspace, the caret for Delete, key count and expected groups.
+    let cases: Vec<(str, u64, u64, u64, u64)> = [
+        (r#"{"text":"abcdef"}"#, 4, 1, 3, 1), (r#"{"text":"aéは☕z"}"#, 9, 1, 3, 1),
+        ("{\"text\":\"xe\u{301}👨‍👩‍👧‍👦y\"}", 29, 1, 2, 1), (r#"{"text":"ab"}"#, 2, 0, 2, 1),
+        (r#"{"text":"ab"},{"kind":"n"},{"kind":"break"},{"text":"cd"}"#, 9, 1, 4, 3),
+        (r#"{"text":"ab"},{"text":"cd","marks":["bold"]},{"text":"ef"}"#, 5, 1, 4, 3),
+        (mixed.clone(), 11, 1, 5, 4), (mixed, 37, 0, 8, 5)]
+    for (runs, end, start, n, groups) in cases {
         let input = with_runs(runs)
         for backward in [true, false] {
             let state = EditorState.new(checked_decode(input)?)
@@ -117,10 +117,12 @@ test "history plays Backspace and Delete groups back as one step equal to their 
             for _ in 0..n {
                 history_key(mut state, if backward { Command.delete_backward() } else { Command.delete_forward() })?
             }
-            assert_depths(state, 1, 0)
-            compare_group(mut state, p, 1)?
+            // Changing the deleted mark set starts another group, including
+            // a transition between a node and an unmarked text run.
+            assert_depths(state, groups, 0)
+            for _ in 0..groups { compare_group(mut state, p, 1)? }
             assert encode(state.document()) == input
-            assert state.history.redo.weight == 128
+            assert state.history.redo.weight == 128 * groups
         }
     }
 }
@@ -143,6 +145,7 @@ test "history merges no steps into no step" {
     let p = BlockId.from_str("p")?
     assert merge_group([]).is_none()
     assert merge_restores([], p, 0).is_none()
+    assert merge_insertions([], p, 0).is_none()
 }
 
 test "history plays an entry whose steps do not touch back one step at a time" {
@@ -184,6 +187,7 @@ test "history refuses a damaged group whole and forgets both stacks" {
         let state = EditorState.new(paragraph("abcdef")?)
         state.select(.Some(span(p, 3, 3)))?
         history_key(mut state, Command.insert_break())?
+        if command.id() == .DeleteBackward { state.select(.Some(span(p, 3, 3)))? }
         for _ in 0..2 { history_key(mut state, command)? }
         assert_depths(state, 2, 0)
         // Only code inside the core can swap the document under its history.
@@ -199,4 +203,20 @@ test "history refuses a damaged group whole and forgets both stacks" {
     assert (try state.undo(registry)).err() == .Some(.Refused(.Step(1, .OffsetOutOfRange)))
     assert_depths(state, 0, 0)
     assert state.document() == paragraph("ab")?
+}
+
+test "history merges contiguous insertions only when the first marks suffice" {
+    let id = BlockId.from_str("b1")?
+    let bold = Marks { core: CoreMarks { bits: 1 } }
+    let first = text_step(id, 1, "a", .Some(bold.clone()))
+    let expected = text_step(id, 1, "ab", .Some(bold.clone()))
+    expected.inverse = true
+    // Backspace removed b then a. Playback inserts a then b.
+    for next in [Step.insert_text(id, 2, "b"), text_step(id, 2, "b", .Some(bold.clone()))] {
+        assert merge_group([next.clone(), first.clone()]) == .Some(expected.clone())
+    }
+    assert merge_group([text_step(id, 2, "b", .Some(bold.clone())), Step.insert_text(id, 1, "a")]).is_none()
+    assert merge_group([text_step(id, 2, "b", .Some(Marks {})), first.clone()]).is_none()
+    assert merge_group([Step.insert_text(id, 3, "b"), first.clone()]).is_none()
+    assert merge_group([Step.insert_text(BlockId.from_str("b2")?, 2, "b"), first]).is_none()
 }

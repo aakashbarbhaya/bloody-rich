@@ -44,6 +44,7 @@ priv fn model_mark(mut block: ModelBlock, start: u64, end: u64, mark: Mark, pres
         match mark {
             .Bold => block.bold[i] = present
             .Italic => block.italic[i] = present
+            _ => assert false
         }
     }
 }
@@ -82,7 +83,7 @@ priv fn assert_matches_model(doc: Document, model: Vec<ModelBlock>) needs { std.
                     let others = run.marks().opaque()
                     let extra: Extra = .Plain
                     if !others.is_empty() {
-                        assert others.len() == 2 && others[0].name().as_str() == "link" && others[1].name().as_str() == "underline"
+                        assert others.len() == 2 && others[0].name().as_str() == "link" && others[1].name().as_str() == "sub"
                         assert others[1].attributes().is_empty()
                         let attrs = others[0].attributes()
                         assert attrs.len() == 1 && attrs[0].0.as_str() == "ref"
@@ -217,7 +218,7 @@ test "edit sequences match IDs, text, marks and canonical JSON after each step" 
                 parts.push(r#"{"kind":"app.user","label":"@Zoë","attrs":{"id":3},"marks":["bold","pin"]}"#)
                 item.text.push("\u{fffc}")
             } else {
-                parts.push("{\"text\":\"éa\",\"marks\":[{\"kind\":\"link\",\"attrs\":{\"ref\":$j}},\"underline\"]}")
+                parts.push("{\"text\":\"éa\",\"marks\":[{\"kind\":\"link\",\"attrs\":{\"ref\":$j}},\"sub\"]}")
                 item.text.push("éa")
             }
             for _ in 0..3 {

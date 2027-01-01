@@ -136,6 +136,10 @@ priv fn script_command(name: str, param: u64, text: str) -> bloodyrichtext.Comma
         "insert_text" if param == 0 => bloodyrichtext.Command.insert_text(text)
         "toggle_mark" if text.is_empty() && param == 1 => bloodyrichtext.Command.toggle_mark(.Bold)
         "toggle_mark" if text.is_empty() && param == 2 => bloodyrichtext.Command.toggle_mark(.Italic)
+        "toggle_mark" if text.is_empty() && param == 3 => bloodyrichtext.Command.toggle_mark(.Underline)
+        "toggle_mark" if text.is_empty() && param == 4 => bloodyrichtext.Command.toggle_mark(.Strikethrough)
+        "toggle_mark" if text.is_empty() && param == 5 => bloodyrichtext.Command.toggle_mark(.Code)
+        "clear_formatting" if text.is_empty() && param == 0 => bloodyrichtext.Command.clear_formatting()
         _ if param != 0 || !text.is_empty() => fail BadScript {}
         "delete_selection" => bloodyrichtext.Command.delete_selection()
         "delete_backward" => bloodyrichtext.Command.delete_backward()

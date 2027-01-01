@@ -204,8 +204,11 @@ test "absent lookups avoid block IDs and extension names in use" {
 }
 
 priv fn assert_mark_reads(marks: Marks, stored: Marks) needs { std.r#test.Asserts } {
-    assert Marks.contains(marks, .Bold) == stored.core.bold
-    assert Marks.contains(marks, .Italic) == stored.core.italic
+    assert Marks.contains(marks, .Bold) == ((stored.core.bits & 1) != 0)
+    assert Marks.contains(marks, .Italic) == ((stored.core.bits & 2) != 0)
+    assert Marks.contains(marks, .Underline) == ((stored.core.bits & 4) != 0)
+    assert Marks.contains(marks, .Strikethrough) == ((stored.core.bits & 8) != 0)
+    assert Marks.contains(marks, .Code) == ((stored.core.bits & 16) != 0)
     let others = Marks.opaque(marks)
     assert others.len() == stored.opaque.len()
     for i in 0..others.len() {
@@ -309,17 +312,19 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     let command = Command.toggle_mark(mark)
     let saved_command = command.clone()
     assert Command.id(command) == .ToggleMark
-    assert !Command.is_available(command, state, registry)
-    assert (try Command.prepare(command, state, registry)).err() == .Some(.NothingToChange)
+    assert Command.is_available(command, state, registry)
+    assert Command.prepare(command, state, registry)?.is_empty()
+    assert EditorState.pending_marks(state).is_none()
     assert EditorState.document(state) == doc
     assert EditorState.selection(state) is .Some(s) && s == selection
     assert EditorState.mark_coverage(state, mark) == .Inactive
-    assert EditorState.extension_mark_coverage(state, lang.as_name()) == .Inactive
+    assert EditorState.extension_mark_coverage(state, lang.as_name(), registry) == .Inactive
     let steps: Vec<Step> = [Step.insert_block(id, lang, .None, [], .None), Step.insert_node(id, 0, lang, .None, []),
-        Step.set_mark(id, 0, 1, lang, []), Step.clear_mark(id, 0, 1, lang), Step.set_node_extension(id, 0, lang, .None)]
+        Step.clear_formatting(id, 0, 1), Step.set_mark(id, 0, 1, lang, []), Step.clear_mark(id, 0, 1, lang), Step.set_node_extension(id, 0, lang, .None)]
     for step in steps { assert !step.inverse }
     assert Command.set_mark(lang, []).id() == .SetMark
     assert Command.clear_mark(lang).id() == .ClearMark
+    assert Command.clear_formatting().id() == .ClearFormatting
     assert Command.insert_node(lang, .None, []).id() == .InsertNode
     assert Command.insert_block(id, lang, .None, []).id() == .InsertBlock
     assert !EditorState.can_undo(state) && !EditorState.can_redo(state)

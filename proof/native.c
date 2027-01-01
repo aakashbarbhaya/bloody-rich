@@ -479,6 +479,7 @@ static void command(uint64_t h, Field line, int refused) {
         {"delete_backward", BLOODYRICHTEXT_COMMAND_DELETE_BACKWARD},
         {"delete_forward", BLOODYRICHTEXT_COMMAND_DELETE_FORWARD},
         {"toggle_mark", BLOODYRICHTEXT_COMMAND_TOGGLE_MARK},
+        {"clear_formatting", BLOODYRICHTEXT_COMMAND_CLEAR_FORMATTING},
         {"split_block", BLOODYRICHTEXT_COMMAND_SPLIT_BLOCK},
         {"insert_break", BLOODYRICHTEXT_COMMAND_INSERT_BREAK},
         {NULL, 0}
@@ -608,7 +609,7 @@ int main(int argc, char **argv) {
     EXPECT(bloodyrichtext_insert_text(h, 0, 5, NULL, 0), BLOODYRICHTEXT_OK);
     EXPECT(bloodyrichtext_insert_text(h, 0, 4, NULL, 0), BLOODYRICHTEXT_EDIT_NOT_SCALAR_BOUNDARY);
     EXPECT(bloodyrichtext_add_mark(h, 4, 0, 1, BLOODYRICHTEXT_MARK_BOLD), BLOODYRICHTEXT_EDIT_BLOCK_OUT_OF_RANGE);
-    EXPECT(bloodyrichtext_remove_mark(h, 0, 0, 1, 3), BLOODYRICHTEXT_INVALID_MARK);
+    EXPECT(bloodyrichtext_remove_mark(h, 0, 0, 1, 6), BLOODYRICHTEXT_INVALID_MARK);
     const uint8_t bad[] = {0xff};
     EXPECT(bloodyrichtext_insert_text(h, 0, 0, bad, sizeof bad), BLOODYRICHTEXT_INVALID_UTF8);
 

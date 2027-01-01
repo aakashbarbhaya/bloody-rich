@@ -177,7 +177,7 @@ test "registry random registrations and validation agree with a JSON oracle" (se
     model.sort_by { a, b => a.id.cmp(b.id) }
     let before = registry.clone()
     // Give some of draw_tree's undotted fields extension names, retaining
-    // canonical key order and the mark position between bold and underline.
+    // canonical key order and the mark position between bold and sub.
     let input = draw_tree(mut t).replace("\"dir\":{", "\"app.data\":{")
         .replace("\"align\":", "\"app.data\":").replace("\"z\":", "\"app.n\":")
         .replace("\"dir\":null", "\"a.b\":null").replace("\"lang\":", "\"app.data\":")

@@ -19,6 +19,10 @@ priv fn same_stack(a: HistoryStack, b: HistoryStack) -> bool {
 }
 
 priv fn same_state(a: EditorState, b: EditorState) -> bool {
+    a.pending == b.pending && same_except_pending(a, b)
+}
+
+priv fn same_except_pending(a: EditorState, b: EditorState) -> bool {
     same_content(a, b) && a.ids == b.ids && a.composition == b.composition &&
         a.history.group == b.history.group && a.history.limits == b.history.limits &&
         same_stack(a.history.undo, b.history.undo) && same_stack(a.history.redo, b.history.redo)

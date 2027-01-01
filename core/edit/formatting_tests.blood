@@ -1,0 +1,52 @@
+namespace bloodyrichtext
+
+test "clear formatting clips runs preserves other owners and joins equal sets" {
+    let id = BlockId.from_str("b1")?
+    let registry = editing_registry()?
+    registry.register_mark(MarkSpec { name: ExtensionName.from_str("x.keep")?, clearable: false })?
+    let full = r#"["bold","code","italic",{"kind":"link","attrs":{"href":"/"}},"strikethrough","sub","underline","x.keep",{"kind":"x.m","attrs":{"x.a":true}}]"#
+    let kept = r#"[{"kind":"link","attrs":{"href":"/"}},"sub","x.keep"]"#
+    let node = r#"{"kind":"n","marks":["bold","x.m"]}"#
+    let left = r#"{"text":"abc","marks":FULL}"#.replace("FULL", full)
+    let middle = r#"{"text":"d","marks":KEPT}"#.replace("KEPT", kept)
+    let right = r#"{"text":"ef","marks":FULL}"#.replace("FULL", full)
+    let input = with_runs("$left,$middle,$node,$right")
+    let cases: Vec<(u64, u64, str)> = [
+        (0, 0, "$left,$middle,$node,$right"), (2, 2, "$left,$middle,$node,$right"),
+        (4, 7, "$left,$middle,$node,$right"), (9, 9, "$left,$middle,$node,$right"),
+        (0, 1, r#"{"text":"a","marks":KEPT},{"text":"bc","marks":FULL},M,N,R"#),
+        (1, 2, r#"{"text":"a","marks":FULL},{"text":"b","marks":KEPT},{"text":"c","marks":FULL},M,N,R"#),
+        (1, 4, r#"{"text":"a","marks":FULL},{"text":"bcd","marks":KEPT},N,R"#),
+        (2, 8, r#"{"text":"ab","marks":FULL},{"text":"cd","marks":KEPT},N,{"text":"e","marks":KEPT},{"text":"f","marks":FULL}"#),
+        (0, 9, r#"{"text":"abcd","marks":KEPT},N,{"text":"ef","marks":KEPT}"#)]
+    for (a, b, expected) in cases {
+        let items = expected.replace("FULL", full).replace("KEPT", kept).replace("M", middle).replace("N", node).replace("R", right)
+        assert_registered_bytes(registry, input, Step.clear_formatting(id, a, b), with_runs(items))?
+    }
+    let doc = checked_decode(input)?
+    refuse_step_on(doc, Step.clear_formatting(id, 10, 1), .InvertedRange)
+    refuse_step_on(doc, Step.clear_formatting(id, 0, 5), .NotScalarBoundary)
+    refuse_step_on(doc, Step.clear_formatting(id, 6, 6), .NotScalarBoundary)
+    refuse_step_on(doc, Step.clear_formatting(id, 0, 10), .OffsetOutOfRange)
+}
+
+test "explicit insertion joins either equal neighbour both or neither and undoes exactly" {
+    let p = BlockId.from_str("b1")?
+    let cases: Vec<(str, u64, u64, str)> = [
+        (r#"{"text":"a","marks":["code"]},{"kind":"n"},{"text":"x","marks":["code"]}"#, 1, 5,
+            r#"{"text":"aZ","marks":["code"]}"#),
+        (r#"{"text":"x","marks":["code"]},{"kind":"n"},{"text":"b","marks":["code"]}"#, 0, 4,
+            r#"{"text":"Zb","marks":["code"]}"#),
+        (r#"{"text":"a","marks":["code"]},{"kind":"n"},{"text":"x","marks":["code"]},{"kind":"n"},{"text":"b","marks":["code"]}"#, 1, 8,
+            r#"{"text":"aZb","marks":["code"]}"#),
+        (r#"{"text":"a"},{"text":"x","marks":["code"]},{"text":"b"}"#, 1, 2,
+            r#"{"text":"a"},{"text":"Z","marks":["code"]},{"text":"b"}"#)]
+    for (runs, start, end, expected) in cases {
+        let state = EditorState.new(checked_decode(with_runs(runs))?)
+        state.select(.Some(span(p, start, end)))?
+        let cmd = Command.insert_text("Z")
+        let tx = cmd.prepare(state, Registry.new())?
+        assert tx.len() == 2 && tx.steps[1].data is .Edit(_, .Insert(_, _, .Some(m))) && m.contains(.Code)
+        assert_command_result(state, cmd, Registry.new(), with_runs(expected), span(p, start + 1, start + 1))?
+    }
+}

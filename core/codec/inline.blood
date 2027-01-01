@@ -66,6 +66,26 @@ priv fn read_inline(mut p: std.json.Pull) -> Inline fails { DecodeError, std.jso
     Inline { data: .Node(InlineNode { kind: name, label, attrs, marks, encoded_len }) }
 }
 
+// The wire order is independent of the enum and bridge codes.
+priv const PLAIN_MARKS: [Mark; 5] = [.Bold, .Code, .Italic, .Strikethrough, .Underline]
+
+priv fn mark_name(mark: Mark) -> str {
+    match mark {
+        .Bold => "bold"
+        .Code => "code"
+        .Italic => "italic"
+        .Strikethrough => "strikethrough"
+        .Underline => "underline"
+    }
+}
+
+priv fn plain_mark(name: Name) -> Option<Mark> {
+    for mark in PLAIN_MARKS {
+        if name.value == mark_name(mark) { return .Some(mark) }
+    }
+    .None
+}
+
 priv fn read_attributed_mark(mut p: std.json.Pull, mut attrs: Attributes) -> Name fails { DecodeError, std.json.Bad } {
     p.enter_object()?
     let kind: Option<Name> = .None
@@ -86,7 +106,7 @@ priv fn read_attributed_mark(mut p: std.json.Pull, mut attrs: Attributes) -> Nam
     let missing = DecodeError { kind: .MissingMember, offset: p.offset() - 1 }
     let .Some(name) = move kind else { fail missing }
     if attrs_at == 0 { fail missing }
-    if name.value == "bold" || name.value == "italic" {
+    if plain_mark(name).is_some() {
         fail DecodeError { kind: .UnexpectedMember, offset: attrs_at }
     }
     name
@@ -94,8 +114,7 @@ priv fn read_attributed_mark(mut p: std.json.Pull, mut attrs: Attributes) -> Nam
 
 // Only a non-increasing name can repeat. Search the sorted prefix once on error.
 priv fn repeated_mark(marks: Marks, name: Name) -> bool {
-    if name.value == "bold" { return marks.core.bold }
-    if name.value == "italic" { return marks.core.italic }
+    if plain_mark(name) is .Some(mark) { return marks.contains(mark) }
     let i = marks.opaque.view_of().partition_point { mark => mark.name < name }
     i < marks.opaque.len() && marks.opaque[i].name == name
 }
@@ -119,8 +138,7 @@ priv fn read_marks(mut p: std.json.Pull) -> Marks fails { DecodeError, std.json.
             fail DecodeError { kind: .MarkOrder, offset }
         }
         previous = name.value.clone()
-        if name.value == "bold" { marks.core.bold = true }
-        else if name.value == "italic" { marks.core.italic = true }
+        if plain_mark(name) is .Some(mark) { set_mark(mut marks.core, mark, true) }
         else {
             let encoded_len = opaque_mark_bytes(name, attrs)
             marks.opaque_len += encoded_len

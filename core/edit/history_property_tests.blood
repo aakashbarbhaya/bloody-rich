@@ -109,23 +109,41 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         return
     }
     let choices = ["a", " ", "é", "は", "x", "two", "\n"]
-    let i = t.pick(14)
+    let i = t.pick(19)
+    let mark = MODEL_MARKS[t.pick(5)]
     let command = if i < choices.len() { Command.insert_text(choices[i]) }
         else if i < 10 { Command.delete_backward() }
         else if i < 12 { Command.delete_forward() }
-        else if i == 12 { Command.split_block() } else { Command.delete_selection() }
+        else if i == 12 { Command.split_block() }
+        else if i == 13 { Command.delete_selection() }
+        else if i < 17 { Command.toggle_mark(mark) } else { Command.clear_formatting() }
+    let prepared = try command.prepare(state, registry)
     let .Ok(result) = try state.run(command, registry) else {
+        assert prepared.is_err()
         assert same_state(state, saved)
         return
     }
+    let .Ok(tx) = move prepared else { fail NotFound {} }
+    let twin = saved.clone()
+    assert (try twin.apply(tx, registry)).is_ok()
+    assert_state_valid(twin)
+    assert_state_valid(state)
+    assert same_content(twin, state)
+    if saved.pending != state.pending { model.open = .None }
     if result.inverse.is_empty() {
         if state.selection != before.selection { model.open = .None }
+        if i >= 14 {
+            let point = history_point(state)
+            assert (try state.run(Command.insert_text("k"), registry)).is_ok()
+            assert_state_valid(state)
+            model_record(mut model, move point, state, .Some(.InsertText), false)?
+        }
         return
     }
     let kind: Option<Command.Id> = .None
     if before.selection is .Some(s) && s.anchor == s.head && s.head.at is .Offset(_) && result.inverse.len() == 1 {
         if i < 5 { kind = .Some(.InsertText) }
-        else if i >= 7 && i < 12 && result.inverse.steps[0].data is .Edit(_, .RestoreContent(_, _)) {
+        else if i >= 7 && i < 12 && tx.steps[0].data is .Edit(_, .Range(_, _, .Delete)) {
             kind = .Some(command.id())
         }
     }

@@ -49,7 +49,7 @@ priv fn delete_range(doc: Document, range: SelectionRange, mut tx: Transaction) 
             let len = block.text_len()
             if s < len { tx.push(Step.delete_text(first, s, len)) }
         } else if range.start.at == .Before { tx.push(Step.remove_block(first)) }
-        for block in blocks_between(doc, first, last) { tx.push(Step.remove_block(block.id())) }
+        for block in blocks_between(doc, first, last, false) { tx.push(Step.remove_block(block.id())) }
         if range.end.at is .Offset(e) {
             if e > 0 { tx.push(Step.delete_text(last, 0, e)) }
             if range.start.at is .Offset(_) { tx.push(Step.join_block(first, last)) }

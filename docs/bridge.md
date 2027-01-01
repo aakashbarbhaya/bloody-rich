@@ -56,7 +56,7 @@ Each call returns an `int32_t` status. All pointers belong to the caller and are
 | `bloodyrichtext_save(handle, out_ptr, out_len, written)` | On success copy the canonical JSON and write the byte count to a `uint64_t`. Leave spare bytes untouched. A short or zero capacity returns 5 and changes neither output. |
 | `bloodyrichtext_free(handle)` | Release the document once. Later calls with that handle, including another free, return 2. |
 
-Handles, block indices and positions use `uint64_t`. Block indices are zero-based and address top-level blocks only. The core refuses edits inside an unrecognized block before validating offsets or ranges. Positions are UTF-8 byte offsets on scalar boundaries within that block. Count each inline node as the three UTF-8 bytes of U+FFFC, regardless of the label length. A position inside one gives status 203. Mark IDs use `uint32_t`, with `BLOODYRICHTEXT_MARK_BOLD` = 1 and `BLOODYRICHTEXT_MARK_ITALIC` = 2. Input pairs are `const uint8_t *` and `size_t`. The output pair is `uint8_t *` and `size_t`.
+Handles, block indices and positions use `uint64_t`. Block indices are zero-based and address top-level blocks only. The core refuses edits inside an unrecognized block before validating offsets or ranges. Positions are UTF-8 byte offsets on scalar boundaries within that block. Count each inline node as the three UTF-8 bytes of U+FFFC, regardless of the label length. A position inside one gives status 203. Mark IDs use `uint32_t`, with `BLOODYRICHTEXT_MARK_BOLD` = 1, `BLOODYRICHTEXT_MARK_ITALIC` = 2, `BLOODYRICHTEXT_MARK_UNDERLINE` = 3, `BLOODYRICHTEXT_MARK_STRIKETHROUGH` = 4 and `BLOODYRICHTEXT_MARK_CODE` = 5. The document edits, session toggle and session coverage use the same IDs. Input pairs are `const uint8_t *` and `size_t`. The output pair is `uint8_t *` and `size_t`.
 
 The three [text reads](editing.md#grapheme-clusters) work on unrecognized blocks too. They take a `uint64_t` offset, a `uint32_t` unit or direction and a writable `uint64_t *result`. Only success writes the result. The document stays unchanged. Prefix these constants with `BLOODYRICHTEXT_` in C.
 
@@ -88,9 +88,9 @@ State calls validate host input before borrowing the session, then check the han
 | `state_selection(handle, end, id, id_len, place, offset)` | Check end (15), handle (2), presence (11), then capacity (5). Copy the ID without a terminator, write its length, place and byte offset (0 for either atomic place). A 64-byte buffer always fits. |
 | `state_move(handle, unit, way, extend, changed)` | Check unit, way, then extend (12). Move in logical order. With extend 1 keep the anchor. Write whether the selection changed, 0 without a selection. |
 | `state_select_all(handle, changed)` | Select from first to last position and write whether the selection changed. |
-| `state_run(handle, command, param, argument)` | Decode as below, check the handle and run the command. An engine refusal gives 400–406. |
+| `state_run(handle, command, param, argument)` | Decode as below, check the handle and run the command. An engine refusal gives 400–407. |
 | `state_available(handle, command, param, argument, available)` | Same decoding and handle checks. Write 1 for a command the engine would accept and 0 for one it would refuse. |
-| `state_coverage(handle, mark, coverage)` | Check the mark (4) before the handle. Write the core mark coverage. |
+| `state_coverage(handle, mark, coverage)` | Check the mark (4) before the handle. Write coverage across selected text or the mark typing would take at a caret. |
 | `state_begin_composition(handle)` | Capture the current selection. Check for an open composition (500) before a missing selection (501). |
 | `state_update_composition(handle, text)` | Check UTF-8 (3), handle, then open composition (502). Replace the entire provisional text. |
 | `state_commit_composition(handle, changed)` | Require an open composition (502). Write whether commit applied a transaction. A refusal (503) keeps the composition open. |
@@ -121,11 +121,12 @@ Both calls check the command code (14), parameter (4 for a bad mark, otherwise 1
 | 2 | `COMMAND_DELETE_SELECTION` | 0 | Empty |
 | 3 | `COMMAND_DELETE_BACKWARD` | 0 | Empty |
 | 4 | `COMMAND_DELETE_FORWARD` | 0 | Empty |
-| 5 | `COMMAND_TOGGLE_MARK` | `MARK_BOLD` (1) or `MARK_ITALIC` (2) | Empty |
+| 5 | `COMMAND_TOGGLE_MARK` | A mark ID from 1 to 5 | Empty |
+| 8 | `COMMAND_CLEAR_FORMATTING` | 0 | Empty |
 | 10 | `COMMAND_SPLIT_BLOCK` | 0 | Empty |
 | 11 | `COMMAND_INSERT_BREAK` | 0 | Empty |
 
-The [editing script](../proof/fixture/README.md#editing-script) exercises these calls through the C and JavaScript hosts and the corresponding engine operations directly on desktop. All compare with the same canonical bytes.
+Toggle and clear formatting act across text blocks. At a text caret they update [pending marks](editing.md#pending-marks) without changing the saved bytes or creating an undo entry. The [editing script](../proof/fixture/README.md#editing-script) exercises these calls through the C and JavaScript hosts and the corresponding engine operations directly on desktop. All compare with the same canonical bytes.
 
 ## Lifetime and host obligations
 
@@ -217,6 +218,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 404 | `COMMAND_NOTHING_TO_CHANGE` | `CommandError.NothingToChange` |
 | 405 | `COMMAND_VETOED` | `CommandError.Vetoed` |
 | 406 | `COMMAND_REFUSED` | `CommandError.Refused` |
+| 407 | `COMMAND_NOT_ALLOWED` | `CommandError.NotAllowed` (reserved for a block that forbids the operation) |
 | 500 | `COMPOSITION_ALREADY_COMPOSING` | `CompositionError.AlreadyComposing` |
 | 501 | `COMPOSITION_NO_SELECTION` | `CompositionError.NoSelection` |
 | 502 | `COMPOSITION_NOT_COMPOSING` | `CompositionError.NotComposing` |

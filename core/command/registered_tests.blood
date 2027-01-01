@@ -48,7 +48,8 @@ test "registered commands agree on selection refusals and report the exact faili
         expect_unavailable(state, command, .NoSelection)
         state.select(.Some(Selection { anchor: Position.before(a), head: Position.text(p, 0) }))?
         if id == .InsertNode { expect_unavailable(state, command, .Refused(.Step(1, .Unregistered))) }
-        else { expect_unavailable(state, command, .SelectionSpansBlocks) }
+        else if id == .InsertBlock { expect_unavailable(state, command, .SelectionSpansBlocks) }
+        else { expect_unavailable(state, command, .Refused(.Step(0, .Unregistered))) }
         state.select(.Some(Selection.caret(Position.after(a))))?
         if id == .InsertNode { expect_unavailable(state, command, .Refused(.Step(1, .Unregistered))) }
         else if id != .InsertBlock { expect_unavailable(state, command, .NotText) }
@@ -80,15 +81,15 @@ test "extension coverage finds registered and unknown names skips nodes and igno
         (5, 5, .Inactive), (1, 1, .Active), (8, 8, .Active), (0, 11, .Mixed), (8, 9, .Mixed), (9, 9, .Inactive)]
     for name in [Name.from_str("x.m")?, Name.from_str("u")?] {
         state.select(.None)?
-        assert state.extension_mark_coverage(name) == .Inactive
+        assert state.extension_mark_coverage(name, Registry.new()) == .Inactive
         for (lo, hi, want) in cases {
             state.select(.Some(span(p, lo, hi)))?
-            assert state.extension_mark_coverage(name) == want
-            for core in ["bold", "italic", "x.missing"] { assert state.extension_mark_coverage(Name.from_str(core)?) == .Inactive }
+            assert state.extension_mark_coverage(name, Registry.new()) == want
+            for core in ["bold", "italic", "underline", "strikethrough", "code", "x.missing"] { assert state.extension_mark_coverage(Name.from_str(core)?, Registry.new()) == .Inactive }
         }
         state.select(.Some(Selection.caret(Position.after(a))))?
-        assert state.extension_mark_coverage(name) == .Inactive
+        assert state.extension_mark_coverage(name, Registry.new()) == .Inactive
         state.select(.Some(Selection { anchor: Position.before(a), head: Position.text(p, 1) }))?
-        assert state.extension_mark_coverage(name) == .Inactive
+        assert state.extension_mark_coverage(name, Registry.new()) == .Mixed
     }
 }

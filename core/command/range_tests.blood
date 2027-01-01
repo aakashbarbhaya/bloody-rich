@@ -85,8 +85,8 @@ test "range replacement prepares the tail then whole blocks then head join and i
     state.select(.Some(Selection { anchor: Position.text(q, 1), head: Position.text(p, 1) }))?
     let cmd = Command.insert_text("x\r\ny")
     let expected = steps_of([Step.delete_text(p, 1, 2), Step.remove_block(c), Step.remove_block(u),
-        Step.delete_text(q, 0, 1), Step.join_block(p, q), Step.insert_text(p, 1, "x"),
-        Step.insert_break(p, 2), Step.insert_text(p, 5, "y")])
+        Step.delete_text(q, 0, 1), Step.join_block(p, q), text_step(p, 1, "x", .Some(Marks {})),
+        Step.insert_break(p, 2), text_step(p, 5, "y", .Some(Marks {}))])
     expected.set_selection(.Some(span(p, 6, 6)))
     assert cmd.prepare(state, Registry.new())? == expected
     let bytes = with_blocks(paragraph_json("p", r#"{"text":"ax"},{"kind":"break"},{"text":"yd"}"#))

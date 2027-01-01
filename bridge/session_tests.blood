@@ -2,7 +2,7 @@ namespace bloodyrichtext_bridge
 
 test "session decoder checks the command, parameter, UTF-8 and argument in order" {
     let cases: Vec<(u32, bloodyrichtext.Command.Id)> = [
-        (2, .DeleteSelection), (3, .DeleteBackward), (4, .DeleteForward), (10, .SplitBlock), (11, .InsertBreak)
+        (2, .DeleteSelection), (3, .DeleteBackward), (4, .DeleteForward), (8, .ClearFormatting), (10, .SplitBlock), (11, .InsertBreak)
     ]
     for (code, expected) in cases {
         assert decode_command(code, 0, "") is .Ok(c) && c.id() == expected
@@ -14,7 +14,7 @@ test "session decoder checks the command, parameter, UTF-8 and argument in order
     assert decode_command(1, 1, b"\xff").err() == .Some(13)
     assert decode_command(1, 0, b"\xff").err() == .Some(3)
     assert decode_command(1, 0, "") is .Ok(c) && c.id() == .InsertText
-    assert decode_command(5, 3, b"\xff").err() == .Some(4)
+    assert decode_command(5, 6, b"\xff").err() == .Some(4)
     assert decode_command(5, 1, b"\xff").err() == .Some(3)
     assert decode_command(5, 2, "x").err() == .Some(13)
 
@@ -59,8 +59,18 @@ test "session exports preserve the selection and committed bytes through a provi
     assert state_available(h, 5, 1, "", mut result) == 1 && result == 1
     assert state_run(h, 5, 1, "") == 1
     assert state_coverage(h, 1, mut result) == 1 && result == 3
+    for code in [3u32, 4, 5] {
+        assert state_run(h, 5, code, "") == 1
+        assert state_coverage(h, code, mut result) == 1 && result == 3
+    }
+    assert state_available(h, 8, 0, "", mut result) == 1 && result == 1
+    assert state_run(h, 8, 0, "") == 1
+    for code in [1u32, 3, 4, 5] {
+        assert state_coverage(h, code, mut result) == 1 && result == 1
+    }
+    for _ in 0..4 { assert state_undo(h, mut result) == 1 && result == 1 }
     assert state_close_history_group(h) == 1
-    assert state_history(h, mut result, mut redo) == 1 && result == 1 && redo == 0
+    assert state_history(h, mut result, mut redo) == 1 && result == 1 && redo == 1
     assert state_undo(h, mut result) == 1 && result == 1
     assert state_begin_composition(h) == 1
     assert state_composing(h, mut result) == 1 && result == 1

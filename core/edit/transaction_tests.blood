@@ -112,8 +112,8 @@ test "transaction inverse stores the deleted slice alone and revalidates stale r
     let long = paragraph("a".repeat(100_000))?
     let tx = single_step(Step.delete_text(id, 50_000, 50_010))
     let result = assert_round_trip(long, tx, with_runs(r#"{"text":"FILL"}"#.replace("FILL", "a".repeat(99_990))))?
-    assert result.inverse.steps[0].data is .Edit(_, .RestoreContent(50000, items)) && items.len() == 1
-        && items[0].view() is .Text(run) && run.text() == "aaaaaaaaaa"
+    assert result.inverse.steps[0].data is .Edit(_, .Insert(50000, text, .Some(marks)))
+        && text == "aaaaaaaaaa" && marks == Marks {}
     assert_refusal(Document.new(), result.inverse, .Step(0, .UnknownBlock))
     assert_refusal(paragraph("x")?, result.inverse, .Step(0, .OffsetOutOfRange))
     assert_limited(long, result.inverse, encode(long).len(), .Step(0, .DocumentTooLarge))

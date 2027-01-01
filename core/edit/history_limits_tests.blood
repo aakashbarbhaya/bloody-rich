@@ -206,3 +206,41 @@ test "history counts a structural inverse without a payload at the base weight" 
     assert state.history.undo.weight == 128
     assert_depths(state, 1, 0)
 }
+
+test "explicit typing groups restore exact marks and count the listed attribute bytes on redo" {
+    let id = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let mark = r#"{"kind":"x.big","attrs":{"x.v":"DATA"}}"#.replace("DATA", "a".repeat(2048))
+    let input = with_runs(r#"{"text":"x","marks":[MARK]}"#.replace("MARK", mark))
+    let expected = with_runs(r#"{"text":"x","marks":[MARK]},{"text":"ab ","marks":["code",MARK]}"#.replace("MARK", mark))
+    let weight = 128 + 3 + mark.len()
+    for bound in [weight - 1, weight] {
+        let state = EditorState.new(checked_decode(input)?)
+        state.select(.Some(span(id, 1, 1)))?
+        state.set_history_limits(HistoryLimits { bytes: bound })
+        history_key(mut state, Command.toggle_mark(.Code))?
+        for key in ["a", "b", " "] {
+            let cmd = Command.insert_text(key)
+            let tx = cmd.prepare(state, registry)?
+            assert tx.len() == 1
+            if key == "a" { assert tx.steps[0].data is .Edit(_, .Insert(1, _, .Some(m))) && m.contains(.Code) }
+            else { assert tx.steps[0].data is .Edit(_, .Insert(_, _, .None)) }
+            history_key(mut state, cmd)?
+        }
+        assert_depths(state, 1, 0)
+        assert state.history.undo.weight == 256 && encode(state.document()) == expected
+        assert state.undo(registry)?.is_some()
+        assert encode(state.document()) == input && state.selection == .Some(span(id, 1, 1))
+        if bound < weight {
+            assert_depths(state, 0, 0)
+        } else {
+            assert_depths(state, 0, 1)
+            assert state.history.redo.weight == weight
+            assert state.history.redo.entries.back() is .Some(entry) && entry.steps.len() == 1 &&
+                entry.steps[0].data is .Edit(_, .Insert(1, _, .Some(m))) && m.contains(.Code)
+            assert state.redo(registry)?.is_some()
+            assert_depths(state, 1, 0)
+            assert state.selection == .Some(span(id, 4, 4)) && encode(state.document()) == expected
+        }
+    }
+}

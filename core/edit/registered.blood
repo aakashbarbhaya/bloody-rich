@@ -106,10 +106,33 @@ priv fn change_node(mut block: Block, mut total: u64, at: u64, name: ExtensionNa
     old
 }
 
+priv fn clearable(mark: OpaqueMark, registry: Registry) -> bool {
+    mark.name.as_str() != "link" && registry.mark(mark.name) is .Some(spec) && spec.clearable
+}
+
+priv fn retain_marks(mut marks: Marks, keep: OpaqueMark -> bool) {
+    marks.opaque.retain(keep)
+    marks.opaque_len = 0
+    for mark in marks.opaque { marks.opaque_len += mark.encoded_len }
+}
+
+priv fn clear_formatting(mut marks: Marks, registry: Registry) {
+    marks.core = CoreMarks {}
+    retain_marks(mut marks) { mark => !clearable(mark, registry) }
+}
+
+priv fn remove_named(mut marks: Marks, name: Name) {
+    let (i, found) = find_spec(marks.opaque) { m => m.name.cmp(name) }
+    if found is .Some(previous) {
+        marks.opaque_len -= previous.encoded_len
+        let _ = marks.opaque.try_remove(i)
+    }
+}
+
 // Coalesce runs without the target mark first. Every surviving run in the
 // slice will have the same replacement, even when its attributes are large.
-priv fn change_marks(mut block: Block, mut total: u64, start: u64, end: u64, name: Name,
-    mark: Option<OpaqueMark>, limit: u64) -> Vec<Inline> fails { StepError } {
+priv fn change_marks(mut block: Block, mut total: u64, start: u64, end: u64, target: Option<view Name>,
+    mark: Option<OpaqueMark>, registry: Registry, limit: u64) -> Vec<Inline> fails { StepError } {
     validate_span(block, start, end) catch { e => fail step_error(e) }
     if start == end { return [] }
     let items: Vec<Inline> = []
@@ -120,11 +143,8 @@ priv fn change_marks(mut block: Block, mut total: u64, start: u64, end: u64, nam
         match move item.data {
             .Node(node) => changed.push(Inline { data: .Node(move node) })
             .Text(run) => {
-                let (i, found) = find_spec(run.marks.opaque) { m => m.name.cmp(name) }
-                if found is .Some(previous) {
-                    run.marks.opaque_len -= previous.encoded_len
-                    let _ = run.marks.opaque.try_remove(i)
-                }
+                if target is .Some(name) { remove_named(mut run.marks, name) }
+                else { clear_formatting(mut run.marks, registry) }
                 append_run(mut changed, move run)
             }
         }
@@ -139,7 +159,7 @@ priv fn change_marks(mut block: Block, mut total: u64, start: u64, end: u64, nam
             room -= next.encoded_len
             let data = std.mem.replace(mut item.data, .Text(Run { text: "" }))
             if move data is .Text(run) {
-                let i = run.marks.opaque.view_of().partition_point { m => m.name < name }
+                let i = run.marks.opaque.view_of().partition_point { m => m.name < next.name }
                 insert_spec(mut run.marks.opaque, i, next.clone())
                 run.marks.opaque_len += next.encoded_len
                 item.data = .Text(move run)

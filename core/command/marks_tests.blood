@@ -1,0 +1,219 @@
+namespace bloodyrichtext
+
+test "typing and coverage agree inside runs at seams across breaks and beside nodes" {
+    let registry = editing_registry()?
+    let id = BlockId.from_str("b1")?
+    let edge = ExtensionName.from_str("x.edge")?
+    registry.register_mark(MarkSpec { name: edge.clone(), inclusive: false })?
+    assert registry.mark(edge.as_name()) is .Some(spec) && !spec.inclusive && spec.clearable
+    assert registry.mark(Name.from_str("x.m")?) is .Some(spec) && spec.inclusive && spec.clearable
+    let cases: Vec<(str, u64, str, str)> = [
+        (r#"{"text":"ab","marks":["code","link","x.edge"]}"#, 1, "code link x.edge",
+            r#"{"text":"aZb","marks":["code","link","x.edge"]}"#),
+        (r#"{"text":"a","marks":["bold"]}"#, 1, "bold", r#"{"text":"aZ","marks":["bold"]}"#),
+        (r#"{"text":"a","marks":["italic"]}"#, 1, "italic", r#"{"text":"aZ","marks":["italic"]}"#),
+        (r#"{"text":"a","marks":["underline"]}"#, 1, "underline", r#"{"text":"aZ","marks":["underline"]}"#),
+        (r#"{"text":"a","marks":["strikethrough"]}"#, 1, "strikethrough", r#"{"text":"aZ","marks":["strikethrough"]}"#),
+        (r#"{"text":"a","marks":["code"]}"#, 1, "", r#"{"text":"a","marks":["code"]},{"text":"Z"}"#),
+        (r#"{"text":"a","marks":["link"]}"#, 1, "", r#"{"text":"a","marks":["link"]},{"text":"Z"}"#),
+        (r#"{"text":"a","marks":["x.edge"]}"#, 1, "", r#"{"text":"a","marks":["x.edge"]},{"text":"Z"}"#),
+        (r#"{"text":"a","marks":["sub","x.m"]}"#, 1, "sub x.m", r#"{"text":"aZ","marks":["sub","x.m"]}"#),
+        (r#"{"text":"a","marks":["bold","code","link","x.edge"]},{"text":"b","marks":["code","link","x.edge"]}"#, 1,
+            "bold code link x.edge", r#"{"text":"aZ","marks":["bold","code","link","x.edge"]},{"text":"b","marks":["code","link","x.edge"]}"#),
+        (r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"a"}}]},{"text":"b","marks":[{"kind":"link","attrs":{"href":"b"}}]}"#, 1, "",
+            r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"a"}}]},{"text":"Z"},{"text":"b","marks":[{"kind":"link","attrs":{"href":"b"}}]}"#),
+        (r#"{"text":"a","marks":["bold","code"]},{"kind":"break"}"#, 4, "bold",
+            r#"{"text":"a","marks":["bold","code"]},{"kind":"break"},{"text":"Z","marks":["bold"]}"#),
+        (r#"{"text":"a","marks":["italic"]},{"kind":"break"},{"kind":"break"}"#, 7, "italic",
+            r#"{"text":"a","marks":["italic"]},{"kind":"break"},{"kind":"break"},{"text":"Z","marks":["italic"]}"#),
+        (r#"{"text":"a","marks":["bold","code"]},{"kind":"break"},{"text":"b","marks":["code","italic"]}"#, 4, "bold code",
+            r#"{"text":"a","marks":["bold","code"]},{"kind":"break"},{"text":"Z","marks":["bold","code"]},{"text":"b","marks":["code","italic"]}"#),
+        (r#"{"text":"a","marks":["bold","code","link","x.edge"]}"#, 0, "bold",
+            r#"{"text":"Z","marks":["bold"]},{"text":"a","marks":["bold","code","link","x.edge"]}"#),
+        (r#"{"text":"a","marks":["bold"]},{"kind":"n"},{"text":"b","marks":["italic"]}"#, 4, "italic",
+            r#"{"text":"a","marks":["bold"]},{"kind":"n"},{"text":"Zb","marks":["italic"]}"#),
+        (r#"{"text":"a","marks":["bold"]},{"kind":"n"},{"kind":"break"}"#, 7, "",
+            r#"{"text":"a","marks":["bold"]},{"kind":"n"},{"kind":"break"},{"text":"Z"}"#),
+        ("", 0, "", r#"{"text":"Z"}"#)]
+    let core: Vec<(Mark, str)> = [(.Bold, "bold"), (.Italic, "italic"), (.Underline, "underline"),
+        (.Strikethrough, "strikethrough"), (.Code, "code")]
+    for (input, at, active, output) in cases {
+        let state = EditorState.new(checked_decode(with_blocks(paragraph_json("b1", input)))?)
+        state.select(.Some(span(id, at, at)))?
+        for (mark, name) in core {
+            assert state.mark_coverage(mark) == (if active.contains(name) { .Active } else { .Inactive })
+        }
+        for name in ["sub", "link", "x.edge", "x.m"] {
+            assert state.extension_mark_coverage(Name.from_str(name)?, registry) == (if active.contains(name) { .Active } else { .Inactive })
+        }
+        let cmd = Command.insert_text("Z")
+        assert cmd.prepare(state, registry)?.len() == 1
+        assert_command_result(state, cmd, registry, with_runs(output), span(id, at + 1, at + 1))?
+    }
+}
+
+test "replacement keeps the first selected text set across words nodes paragraphs and line terminators" {
+    let bold = r#"{"text":"word","marks":["bold"]}"#
+    let kept = r#"{"text":"Z","marks":["bold"]}"#
+    expect_command(with_runs(bold), 0, 4, Command.insert_text("Z"), with_runs(kept), 1, 1)?
+    expect_command(with_runs(r#"{"text":"wo","marks":["bold"]},{"text":"rd"}"#), 4, 0,
+        Command.insert_text("Z"), with_runs(kept), 1, 1)?
+    expect_command(with_runs(r#"{"text":"word","marks":[{"kind":"link","attrs":{"href":"url"}}]}"#), 0, 4,
+        Command.insert_text("Z"), with_runs(r#"{"text":"Z","marks":[{"kind":"link","attrs":{"href":"url"}}]}"#), 1, 1)?
+    expect_command(with_runs(r#"{"text":"a","marks":["bold","code"]},{"kind":"n"},{"text":"b"}"#), 1, 4, Command.insert_text("Z"),
+        with_runs(r#"{"text":"a","marks":["bold","code"]},{"text":"Z","marks":["bold"]},{"text":"b"}"#), 2, 2)?
+    expect_command(with_runs(bold), 0, 4, Command.insert_text("Z\r\nZ"),
+        with_runs("$kept,{\"kind\":\"break\"},$kept"), 5, 5)?
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let u = BlockId.from_str("u")?
+    let first = paragraph_json("p", bold)
+    let last = paragraph_json("q", r#"{"text":"next","marks":["code"]}"#)
+    let state = EditorState.new(checked_decode(with_blocks("$BOX_U,$first,$last"))?)
+    for start in [Position.before(u), Position.text(p, 0)] {
+        state.select(.Some(Selection { anchor: Position.text(q, 4), head: start.clone() }))?
+        let block = if start.at == .Before { "q" } else { "p" }
+        let prefix = if start.at == .Before { "" } else { "$BOX_U," }
+        let expected = paragraph_json(block, kept)
+        assert_command_result(state, Command.insert_text("Z"), Registry.new(), with_blocks("$prefix$expected"),
+            span(BlockId.from_str(block)?, 1, 1))?
+    }
+}
+
+test "cross block marks skip objects preserve direction and round trip one entry per command" {
+    let registry = editing_registry()?
+    let m = ExtensionName.from_str("x.m")?
+    let node = r#"{"kind":"chip","marks":["bold","x.m"]}"#
+    let atom = r#"{"id":"a","kind":"card","content":[{"text":"opaque","marks":["bold"]}]}"#
+    let a = r#"{"text":"a","marks":["bold"]}"#
+    let b = r#"{"text":"b"}"#
+    let left = paragraph_json("p", "$a,$node")
+    let middle = paragraph_json("q", "$node,$b")
+    let right = paragraph_json("r", b)
+    let plain = with_blocks("$BOX_U,$left,$atom,$middle,$right,$BOX_V")
+    let bold = plain.replace(b, r#"{"text":"b","marks":["bold"]}"#)
+    let both = bold.replace(r#""marks":["bold"]"#, r#""marks":["bold","x.m"]"#)
+        .replace(r#""opaque","marks":["bold","x.m"]"#, r#""opaque","marks":["bold"]"#)
+    let clear = plain.replace(a, r#"{"text":"a"}"#)
+    let cases = [(Command.toggle_mark(.Bold), plain.clone(), bold.clone(), Coverage.Mixed, Coverage.Active),
+        (Command.toggle_mark(.Bold), bold.clone(), clear.clone(), .Active, .Inactive),
+        (Command.set_mark(m, []), bold.clone(), both.clone(), .Active, .Active),
+        (Command.clear_mark(m), both.clone(), bold.clone(), .Active, .Active),
+        (Command.clear_formatting(), both.clone(), clear.clone(), .Active, .Inactive)]
+    for (cmd, input, expected, before, after) in cases {
+        let state = EditorState.new(checked_decode(input)?)
+        assert state.select_all()
+        let selection = state.selection.clone()
+        assert state.mark_coverage(.Bold) == before
+        assert state.extension_mark_coverage(m.as_name(), registry) == (if input == both { .Active } else { .Inactive })
+        let tx = cmd.prepare(state, registry)?
+        assert tx.len() == 3
+        let applied = state.run(cmd, registry)?
+        assert_depths(state, 1, 0)
+        assert applied.inverse.len() == 3 && state.selection == selection
+        assert state.mark_coverage(.Bold) == after && encode(state.document()) == expected
+        assert state.extension_mark_coverage(m.as_name(), registry) == (if expected == both { .Active } else { .Inactive })
+        state.select(.None)?
+        assert state.undo(registry)?.is_some()
+        assert_depths(state, 0, 1)
+        assert state.selection == selection && encode(state.document()) == input
+        state.select(.None)?
+        assert state.redo(registry)?.is_some()
+        assert_depths(state, 1, 0)
+        assert state.selection == selection && encode(state.document()) == expected
+    }
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let state = EditorState.new(checked_decode(plain)?)
+    let backward = Selection { anchor: Position.text(q, 4), head: Position.text(p, 0) }
+    state.select(.Some(backward.clone()))?
+    assert state.mark_coverage(.Bold) == .Mixed
+    let first_two = middle.replace(b, r#"{"text":"b","marks":["bold"]}"#)
+    assert_command_result(state, Command.toggle_mark(.Bold), registry,
+        with_blocks("$BOX_U,$left,$atom,$first_two,$right,$BOX_V"), backward)?
+}
+
+test "mark refusals prefer composition selection block text change and hooks before the transaction" {
+    let registry = Registry.new()
+    let p = BlockId.from_str("p")?
+    let m = ExtensionName.from_str("x.m")?
+    let hook = ExtensionName.from_str("x.guard")?
+    let cmd = Command.set_mark(m, [])
+    registry.register_hook(CommandHook { name: hook.clone(), command: .SetMark, check: { _, _ => .Veto } })?
+    let text = paragraph_json("p", r#"{"text":"x"}"#)
+    let state = EditorState.new(checked_decode(with_blocks("$BOX_U,$text"))?)
+    state.select(.Some(span(p, 0, 1)))?
+    state.begin_composition()?
+    state.select(.None)?
+    assert_unavailable(state, cmd, .Composing, registry)
+    assert state.cancel_composition()
+    assert_unavailable(state, cmd, .NoSelection, registry)
+    let atoms = EditorState.new(checked_decode(with_blocks("$BOX_U,$BOX_V"))?)
+    assert atoms.select_all()
+    let nodes = EditorState.new(checked_decode(with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"kind":"n","marks":["bold"]}]},{"id":"q","kind":"paragraph"}"#))?)
+    assert nodes.select_all()
+    for mark in [Command.toggle_mark(.Code), Command.clear_mark(m), cmd.clone(), Command.clear_formatting()] {
+        assert_unavailable(atoms, mark, .NotText, registry)
+        assert_unavailable(nodes, mark, .NothingToChange, registry)
+    }
+    assert atoms.mark_coverage(.Bold) == .Inactive && nodes.mark_coverage(.Bold) == .Inactive
+    assert state.select_all()
+    assert_unavailable(state, cmd, .Vetoed(hook.clone()), registry)
+    expect_unavailable(state, cmd, .Refused(.Step(0, .Unregistered)))
+    expect_unavailable(state, Command.clear_formatting(), .NothingToChange)
+    expect_unavailable(state, Command.clear_mark(m), .NothingToChange)
+}
+
+test "large repeated marks keep the first failing step and hook precedence" {
+    let registry = editing_registry()?
+    let name = ExtensionName.from_str("x.m")?
+    let big = "a".repeat(4_194_304)
+    let rows = [paragraph_json("p$i", r#"{"text":"a"}"#) for i in 0..10]
+    let state = EditorState.new(checked_decode(with_blocks(std.text.join(rows, ",")))?)
+    assert state.select_all()
+    let set = Command.set_mark(name, [(ExtensionName.from_str("x.big")?, Value.string(big.clone()))])
+    assert_unavailable(state, set, .Refused(.Step(3, .DocumentTooLarge)), registry)
+    let veto = ExtensionName.from_str("x.guard")?
+    registry.register_hook(CommandHook { name: veto.clone(), command: .SetMark, check: { _, _ => .Veto } })?
+    assert_unavailable(state, set, .Vetoed(veto.clone()), registry)
+    let input = with_runs(r#"{"text":"a","marks":[{"kind":"x.m","attrs":{"x.big":"DATA"}}]}"#.replace("DATA", big))
+    let rich = EditorState.new(checked_decode(input)?)
+    assert rich.select_all()
+    // Delete, then four text pieces separated by three breaks.
+    assert_unavailable(rich, Command.insert_text("a\nb\nc\nd\ne\nf"), .Refused(.Step(7, .DocumentTooLarge)), registry)
+}
+
+test "every toggle widens both ends of a backward cross block selection and skips empty intervals" {
+    let first = paragraph_json("p", r#"{"text":"xé"}"#)
+    let last = paragraph_json("q", r#"{"text":"éy"}"#)
+    let gap = r#"{"id":"n","kind":"paragraph","content":[{"kind":"chip"}]},{"id":"empty","kind":"paragraph"}"#
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let original = Selection { anchor: Position.text(q, 1), head: Position.text(p, 2) }
+    let widened = Selection { anchor: Position.text(q, 3), head: Position.text(p, 1) }
+    let input = with_blocks("$first,$gap,$BOX_U,$last")
+    let registry = Registry.new()
+    let cases: Vec<(Mark, str)> = [(.Bold, "bold"), (.Italic, "italic"), (.Underline, "underline"),
+        (.Strikethrough, "strikethrough"), (.Code, "code")]
+    for (mark, name) in cases {
+        let state = EditorState.new(checked_decode(input)?)
+        state.select(.Some(original.clone()))?
+        let toggle = Command.toggle_mark(mark)
+        let run = r#"{"text":"é","marks":["NAME"]}"#.replace("NAME", name)
+        let left = paragraph_json("p", "{\"text\":\"x\"},$run")
+        let right = paragraph_json("q", "$run,{\"text\":\"y\"}")
+        let marked = with_blocks("$left,$gap,$BOX_U,$right")
+        let result = state.run(toggle, registry)?
+        assert_depths(state, 1, 0)
+        assert result.inverse.len() == 2 && state.selection == .Some(widened.clone())
+        assert state.mark_coverage(mark) == .Active && encode(state.document()) == marked
+        assert state.undo(registry)?.is_some()
+        assert_depths(state, 0, 1)
+        assert state.selection == .Some(original.clone()) && encode(state.document()) == input
+        assert state.redo(registry)?.is_some()
+        assert_depths(state, 1, 0)
+        assert state.selection == .Some(widened.clone()) && encode(state.document()) == marked
+        history_key(mut state, toggle)?
+        assert state.mark_coverage(mark) == .Inactive && encode(state.document()) == input
+    }
+}

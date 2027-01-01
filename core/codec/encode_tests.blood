@@ -186,6 +186,9 @@ priv fn assert_wire_marks(item: std.json.DocNode, mut fields: Vec<str>, marks: M
     needs { std.r#test.Asserts } fails { NotFound } {
     let names = [mark.name().as_str().to_owned() for mark in marks.opaque()]
     if marks.contains(.Bold) { names.push("bold") }
+    if marks.contains(.Code) { names.push("code") }
+    if marks.contains(.Underline) { names.push("underline") }
+    if marks.contains(.Strikethrough) { names.push("strikethrough") }
     if marks.contains(.Italic) { names.push("italic") }
     if names.is_empty() { return }
     names.sort()
@@ -196,7 +199,7 @@ priv fn assert_wire_marks(item: std.json.DocNode, mut fields: Vec<str>, marks: M
     for k in 0..names.len() {
         let .Some(mark) = array.at(k) else { fail NotFound {} }
         let name = names[k]
-        if name == "bold" || name == "italic" {
+        if name == "bold" || name == "italic" || name == "code" || name == "strikethrough" || name == "underline" {
             assert mark.as_str() == .Some(name.clone())
             continue
         }

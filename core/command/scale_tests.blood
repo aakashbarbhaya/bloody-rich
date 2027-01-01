@@ -54,3 +54,32 @@ test "select all scale skips taken IDs deletes all paragraphs and restores every
     for elapsed in replay { assert elapsed > 0 && elapsed < 10 * replay[0] }
     for elapsed in creation { assert elapsed > 0 && elapsed < 10 * creation[0] }
 }
+
+test "select all scale covers and toggles every paragraph in one transaction" {
+    let times: Vec<(u64, u64)> = []
+    let registry = Registry.new()
+    for n in [2500u64, 5000, 10000] {
+        let paragraphs = [paragraph_json("p$i", r#"{"text":"ab"}"#) for i in 0..n]
+        let bytes = with_blocks(std.text.join(paragraphs, ","))
+        let marked = bytes.replace(r#"{"text":"ab"}"#, r#"{"text":"ab","marks":["underline"]}"#)
+        let doc = checked_decode(bytes)?
+        let coverage = std.u64.MAX
+        let toggle = std.u64.MAX
+        for _ in 0..3 {
+            let state = EditorState.new(doc.clone())
+            assert state.select_all()
+            let begin = std.perf.now_ns()
+            let answer = state.mark_coverage(.Underline)
+            coverage = std.num.min(coverage, std.perf.now_ns() - begin)
+            assert answer == .Inactive
+            let start = std.perf.now_ns()
+            let changed = state.run(Command.toggle_mark(.Underline), registry)?
+            toggle = std.num.min(toggle, std.perf.now_ns() - start)
+            assert_depths(state, 1, 0)
+            assert changed.inverse.len() == n && state.mark_coverage(.Underline) == .Active
+            assert encode(state.document()) == marked
+        }
+        times.push((coverage, toggle))
+    }
+    check_paragraph_growth(times)
+}

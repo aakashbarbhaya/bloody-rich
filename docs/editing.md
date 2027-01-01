@@ -94,7 +94,8 @@ Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and 
 | `join_block(target, source)` | Append the immediately following block's content, merge adjacent runs with equal marks and free the source ID. Keep the target's own attributes. | Split at the old target length, restoring the source ID, kind, language, direction and attributes. |
 | `insert_break(block, offset)` | Insert `{"kind":"break"}` at a scalar boundary without consulting the registry. The break has no label, attributes or marks. | Delete its three bytes. |
 | `delete_text` | Remove a range, including whole covered nodes. | Reinsert its clipped runs with complete marks and its nodes. |
-| `add_mark`, `remove_mark` | Set or clear bold or italic on text in the range. Skip nodes and keep all other marks. | Restore the original slice, including partially marked runs. |
+| `add_mark`, `remove_mark` | Set or clear bold, italic, underline, strikethrough or code on text in the range. Skip nodes and keep all other marks. | Restore the original slice, including partially marked runs. |
+| `clear_formatting(block, start, end)` | Remove all five plain core marks and clearable registered marks on text in the range. Keep nodes, `link`, unregistered marks and protected registered marks. Join equal neighbours. | Restore the original slice. |
 | `set_block_direction`, `set_block_language`, `set_block_extension` | Set a block override or extension. Pass `None` to clear it. | Restore the old value or absence. |
 | `set_language`, `set_extension` | Set or clear the document's own value. An explicit null is a value. | Restore the old value or absence. |
 | `insert_paragraph` | Insert an empty paragraph before the given top-level block or append with `None`. | Remove that paragraph. |
@@ -150,7 +151,7 @@ The [ID source](../core/edit/ids.blood) belongs to the state. It starts with pre
 
 `state.seed_block_ids(prefix)` restarts the search at zero with a host-supplied prefix. Use distinct prefixes for different devices. The prefix must be 1 to 43 ASCII letters, digits, underscores or hyphens. This leaves room for a hyphen and all 20 digits of the counter. A bad prefix gives `InvalidBlockId` and leaves the state unchanged. Registered block insertion still takes a caller-supplied ID.
 
-`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `composition()`, `next_block_id()`, both history depths and the limits.
+`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `pending_marks()`, `composition()`, `next_block_id()`, both history depths and the limits.
 
 ## Undo and redo
 
@@ -175,7 +176,7 @@ assert state.undo(registry)?.is_some()
 
 ### Grouping keys
 
-Typing one grapheme cluster at a text caret joins consecutive typing at the caret the last key left. A committed composition of one cluster follows the same rule. White space belongs to the preceding word. A non-space cluster after white space starts a new entry. The first scalar of each cluster determines white space. Backspace and Delete each group successive deletions of one cluster or inline node in the same direction. A change of direction starts another entry.
+Typing one grapheme cluster at a text caret joins consecutive typing at the caret the last key left. A committed composition of one cluster follows the same rule. White space belongs to the preceding word. A non-space cluster after white space starts a new entry. The first scalar of each cluster determines white space. Backspace and Delete each group successive deletions of one cluster or inline node in the same direction. A change of direction or of the pending marks starts another entry.
 
 For example, start just before `!`. Type `h`, `e`, `y`, two spaces, `y`, `o`, `u`. Press Backspace three times, then Delete once. The bar below marks the caret. Undo walks up the table and redo walks down it.
 
@@ -195,7 +196,7 @@ All other edits stand alone, including a break, split, join, block removal, rang
 
 Count 64 bytes per entry, 64 per stored step and the content held by that step:
 
-- Each run in a restored slice counts its UTF-8 text bytes plus the canonical encoded length of each of its marks other than bold and italic (extension marks and marks the core does not recognize), attributes included. Every run counts its own marks, even when neighbours carry the same one. Bold, italic, the commas between marks and the `marks` wrapper count nothing.
+- A stored insertion or a run in a restored slice counts its UTF-8 text bytes plus the canonical encoded length of each mark other than the five plain core marks, attributes included. Every run counts its own marks, even when neighbours carry the same one. The five flags, commas between marks and the `marks` wrapper count nothing.
 - An inline node counts its whole canonical encoded length, with its label, attributes and marks.
 - A removed block counts its whole canonical encoded length, with its subtree. A joined block counts that of its emptied shell.
 - An extension value counts its canonical encoded length, a language its tag and two quotes, and a direction five bytes. An absent value counts zero.
@@ -309,6 +310,40 @@ Use the first applicable site for the result.
 
 With no block between, `A(p)..B(q)`, `T(p,len)..B(q)` and `A(p)..T(q,0)` cover nothing. A deletion gives `NothingToChange`. An insertion still uses the site. By contrast, `T(p,len)..T(q,0)` covers the paragraph boundary and joins the blocks.
 
+### Marks across blocks
+
+The five plain marks are `Bold`, `Italic`, `Underline`, `Strikethrough` and `Code`. Any combination is valid. A mark command works on the text runs touched by the widened selection. It skips atomic blocks and inline nodes, including marks on the nodes. The first and last paragraphs contribute only their selected portions. Each intervening paragraph contributes all its text.
+
+A toggle removes a mark only when every eligible run carries it. Otherwise it adds the mark everywhere. Toggle, set, clear and clear formatting each produce one step per paragraph with selected text, in document order, in a single undo entry. Clearing formatting keeps `link`, unregistered marks and registered marks with `clearable: false`. Text outside the selection keeps every mark.
+
+### What typed text takes
+
+A command replacing a nonempty range copies the complete mark set of the first text run touched, in document order, even when the selection starts in an atomic block. Replacing a bold word therefore keeps it bold. Replacing a word bold only in its second half takes the plain first half's marks. A range containing no text uses the caret rule at its start.
+
+At a caret use the pending set if present. Otherwise use the first matching row. An atomic caret starts a paragraph with no inherited marks.
+
+| Caret in a text block | Marks for typing |
+| --- | --- |
+| Strictly inside a run | All its marks. |
+| A run ends here | That run's marks, subject to the edge rule below. |
+| Only hard breaks separate the caret from the preceding run | That run's marks, with the same edge rule. |
+| A run starts here | Its inclusive marks only. |
+| Anywhere else | None. |
+
+Bold, italic, underline, strikethrough and unregistered marks continue at an edge. The exceptions are `code`, the reserved name `link` and registered marks with `inclusive: false`. Keep one of these only when the run starting at the caret also carries the equal mark, including its attributes. Typing after bold code continues bold and leaves code. Typing before code at the start of a block stays outside it. Typing between bold linked text and plain text with the same link continues both bold and the link. Two different destinations end the link.
+
+Every nonempty piece of one insertion, including a composition commit, takes the same marks across converted line terminators. Breaks and inserted nodes carry none. Commands supply explicit marks in one text step when ordinary inheritance differs, when replacing a range and after a converted break. The public `Step.insert_text` keeps its original left-first inheritance.
+
+### Pending marks
+
+`state.pending_marks()` lends the complete set chosen for typing. `Some` with an empty set means type plain text. `None` means follow the caret rule. Pending marks stay outside the document, saved bytes and history. A change closes the open group.
+
+- A caret toggle starts with what typing would take and flips one mark. Clear formatting at a caret removes the clearable marks from the same source. Both keep the selection, run hooks and apply zero steps. Preparation and availability leave the state alone. Only a successful command updates the pending set.
+- A deletion sets the marks of the first text it removes. Deleting only a node or block, selecting an object or joining paragraphs clears them.
+- Enter and Shift+Enter keep an existing pending set. Otherwise they choose only the inclusive marks that typing would take before the edit, including for a replacement.
+- Typing at a caret and a nonempty composition commit use and retain pending marks. Beginning, updating or cancelling a composition, clearing history, an unchanged selection and an empty transaction without a selection keep them too.
+- A selection change through `select`, `move_selection` or `select_all` clears them. So do an outside `apply` with steps or a selection, other commands, undo, redo and `replace_document`. A refusal leaves them untouched.
+
 ### Commands
 
 An insertion at an atomic site first makes a paragraph with the next free ID. At `B(x)` it goes before `x`, at `A(x)` before the next surviving block or at the end. An empty document after deletion takes a paragraph at the end. A command that creates a bare paragraph can fail with `Refused(Step(i, MissingAttribute))` if the registry requires an attribute on every block.
@@ -321,7 +356,8 @@ An insertion at an atomic site first makes a paragraph with the next free ID. At
 | `split_block()` (Enter) | Delete the range and split at the text site. At any other site create one paragraph. | Caret at 0 in the new block. |
 | `delete_selection()` | Delete the range. Refuse if no steps result. Create a paragraph if no block survives. | Caret at the site or at 0 in the new paragraph. |
 | `delete_backward()`, `delete_forward()` | Delete a range as above. At a caret use the table below. | As above or as in the table. |
-| `toggle_mark(mark)` | Remove an active mark, otherwise add it throughout. Refuse a caret or a range with only nodes. | Widened range in the original direction. |
+| `toggle_mark(mark)` | Remove an active mark, otherwise add it throughout. At a caret flip the pending mark. | Widened range in the original direction or unchanged caret. |
+| `clear_formatting()` | Clear plain core and clearable registered marks on selected text. At a caret clear them for typing. | Widened range in the original direction or unchanged caret. |
 | `set_mark(name, attributes)` | Set or replace a registered mark. Refuse a caret or a range with only nodes. | Widened range in the original direction. |
 | `clear_mark(name)` | Remove a registered mark. Refuse a caret or inactive coverage. | Widened range in the original direction. |
 | `insert_block(id, kind, label, attributes)` | Insert a registered leaf after the selected top-level block, including an atomic one. | Exact original selection. |
@@ -357,8 +393,8 @@ Read each column at the edge named for that key. “Stop” means `NothingToChan
 
 ### Refusals and coverage
 
-The first `CommandError` wins. Check `Composing` first, then `NoSelection`. Marks and registered block insertion require one block (`SelectionSpansBlocks`), and marks require text (`NotText`). Then check `NothingToChange`, the first [hook](extensions.md#allow-or-veto-a-command) giving `Vetoed(name)`, and finally `Refused` carrying the transaction error. A refusal preserves the whole state.
+The first `CommandError` wins. Check `Composing`, then `NoSelection`. Only `insert_block` can give `SelectionSpansBlocks`. A mark command gives `NotText` if no block in the range takes marks. `NotAllowed` is reserved for block kinds that forbid an operation. Next comes `NothingToChange`, including a range without eligible text, an inactive named mark to clear or no formatting to remove. Then come the first [hook](extensions.md#allow-or-veto-a-command) giving `Vetoed(name)` and finally `Refused` carrying a transaction error. A refusal preserves the whole state.
 
-[EditorState.mark_coverage](../core/command/query.blood) uses the same widened range. It reports `Active` for all text marked, `Mixed` for some, and `Inactive` for none. It skips nodes. A caret reports the marks typing would take, preferring the run ending there and then the run starting there. With no adjacent text, no selection, only nodes, an atomic block or a selection across blocks, the answer is `Inactive`.
+[EditorState.mark_coverage](../core/command/query.blood) uses the same widened range across blocks. It reports `Active` for all eligible text marked, `Mixed` for some and `Inactive` for none. With no selection, a range without eligible text or an atomic caret, the answer is `Inactive`. A text caret reports pending marks or what typing would take.
 
-`EditorState.extension_mark_coverage(name)` applies the same rules to a `Name` among the other marks. It works independently of registration and ignores differences in attributes. Passing `bold` or `italic` here always gives `Inactive`. Use `mark_coverage` for those two.
+`EditorState.extension_mark_coverage(name, registry)` applies the same rules to a `Name` among the other marks. It includes unregistered marks. A range compares names alone. At a caret the registry and equality of attributes matter for the edge rule. Passing a plain core name always gives `Inactive` here. Use `mark_coverage` for those five.

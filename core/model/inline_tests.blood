@@ -1,7 +1,7 @@
 namespace bloodyrichtext
 
 priv const CHIP: str = r#"{"kind":"app.user","label":"Zoë","attrs":{"id":1},"marks":["bold","pin"]}"#
-priv const LINK: str = r#"{"kind":"link","attrs":{"href":"é"}},"underline""#
+priv const LINK: str = r#"{"kind":"link","attrs":{"href":"é"}},"sub""#
 
 priv fn linked(text: str) -> str { "{\"text\":\"$text\",\"marks\":[$LINK]}" }
 

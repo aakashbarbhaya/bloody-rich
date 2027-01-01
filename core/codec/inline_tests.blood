@@ -101,10 +101,10 @@ test "inline node and mark attributes enforce the complete opaque value grammar"
 test "inline canonical bytes merge both mark forms with core names and preserve node identity" {
     let tail = with_runs(r#"{"kind":"icon","marks":["a","bold","italic"]}"#)
     assert encode(checked_decode(tail)?) == tail
-    let raw = r#"{"marks":["a","bold",{"attrs":{"lang":false,"dir":[{"z":0,"a":1}]},"kind":"code"},"italic","z"],"text":"é"},{"marks":["a","bold","italic",{"attrs":{"x":true},"kind":"link"}],"attrs":{"lang":1,"dir":null},"label":"a\n\"","kind":"app.user"},{"kind":"icon"},{"kind":"icon"},{"text":"\ufffc"}"#
-    let canonical = r#"{"text":"é","marks":["a","bold",{"kind":"code","attrs":{"dir":[{"a":1,"z":0}],"lang":false}},"italic","z"]},{"kind":"app.user","label":"a\n\"","attrs":{"dir":null,"lang":1},"marks":["a","bold","italic",{"kind":"link","attrs":{"x":true}}]},{"kind":"icon"},{"kind":"icon"},{"text":"￼"}"#
+    let raw = r#"{"marks":["a","bold",{"attrs":{"lang":false,"dir":[{"z":0,"a":1}]},"kind":"highlight"},"italic","z"],"text":"é"},{"marks":["a","bold","italic",{"attrs":{"x":true},"kind":"link"}],"attrs":{"lang":1,"dir":null},"label":"a\n\"","kind":"app.user"},{"kind":"icon"},{"kind":"icon"},{"text":"\ufffc"}"#
+    let canonical = r#"{"text":"é","marks":["a","bold",{"kind":"highlight","attrs":{"dir":[{"a":1,"z":0}],"lang":false}},"italic","z"]},{"kind":"app.user","label":"a\n\"","attrs":{"dir":null,"lang":1},"marks":["a","bold","italic",{"kind":"link","attrs":{"x":true}}]},{"kind":"icon"},{"kind":"icon"},{"text":"￼"}"#
     let escaped_input = raw
-    for key in ["kind", "label", "marks", "attrs", "text", "a", "bold", "italic", "code", "z", "link", "dir", "lang", "x", "app.user", "icon"] {
+    for key in ["kind", "label", "marks", "attrs", "text", "a", "bold", "italic", "highlight", "z", "link", "dir", "lang", "x", "app.user", "icon"] {
         escaped_input = escaped_input.replace("\"$key\"", "\"${escaped(key)}\"")
     }
     for kind in ["paragraph", "card"] {
@@ -138,5 +138,55 @@ test "inline attributed mark at 102 containers loads and one more gives a schema
         let input = with_blocks(wrap_tree(leaf, 31, false))
         if depth == 32 { assert encode(checked_decode(input)?) == input }
         else { assert_rejected(input, .ValueTooDeep)? }
+    }
+}
+
+test "plain core marks have one spelling and share name order with attributed marks" {
+    let cases: Vec<(Mark, str)> = [(.Bold, "bold"), (.Code, "code"), (.Italic, "italic"),
+        (.Strikethrough, "strikethrough"), (.Underline, "underline")]
+    for (mark, name) in cases {
+        let raw = with_runs(r#"{"text":"a","marks":["NAME"]}"#.replace("NAME", name))
+        let doc = checked_decode(raw)?
+        assert encode(doc) == raw
+        let .Text(run) = doc.blocks()[0].content()[0].view() else { fail NotFound {} }
+        assert run.marks().contains(mark) && run.marks().opaque().is_empty()
+        reject_inline(r#"{"text":"a","marks":[{"kind":"NAME","attrs":^{"a":1}}]}"#.replace("NAME", name), .UnexpectedMember)?
+        reject_inline(r#"{"text":"a","marks":["NAME",{"kind":"z","attrs":{"a":1}},^"NAME"]}"#.replace("NAME", name), .DuplicateMark)?
+        reject_inline(r#"{"text":"a","marks":["a","NAME",^{"kind":"a","attrs":{"a":1}}]}"#.replace("NAME", name), .DuplicateMark)?
+        reject_inline(r#"{"text":"a","marks":[{"kind":"z","attrs":{"a":1}},^"NAME"]}"#.replace("NAME", name), .MarkOrder)?
+        reject_inline(r#"{"text":"a","marks":["NAME",^"a"]}"#.replace("NAME", name), .MarkOrder)?
+    }
+    let bytes = with_runs(r#"{"text":"a","marks":["a","bold","code","highlight","italic",{"kind":"link","attrs":{"href":"x"}},"strikethrough","sub","underline","z"]}"#)
+    let doc = checked_decode(bytes)?
+    assert encode(doc) == bytes
+    let .Text(run) = doc.blocks()[0].content()[0].view() else { fail NotFound {} }
+    assert run.marks().opaque().len() == 5
+    for (mark, _) in cases { assert run.marks().contains(mark) }
+}
+
+test "plain core marks fit exactly including quotes and the preceding comma" {
+    let all = with_runs(r#"{"text":"a","marks":["bold","code","italic","strikethrough","underline","z"]}"#)
+    let id = BlockId.from_str("b1")?
+    let cases: Vec<(Mark, str)> = [(.Bold, "bold"), (.Italic, "italic"), (.Code, "code"),
+        (.Underline, "underline"), (.Strikethrough, "strikethrough")]
+    for (mark, name) in cases {
+        let without = all.replace("\"$name\",", "")
+        assert_step_bytes(all, Step.remove_mark(id, 0, 1, mark), without)?
+        assert_step_bytes(without, Step.add_mark(id, 0, 1, mark), all)?
+        let doc = checked_decode(without)?
+        let limit = without.len() + name.len() + 3
+        assert limit == all.len()
+        assert (try edit_range(mut doc, 0, 0, 1, .Set(mark, true), limit - 1)).err() == .Some(.DocumentTooLarge)
+        assert_valid(doc)
+        assert encode(doc) == without
+        edit_range(mut doc, 0, 0, 1, .Set(mark, true), limit)?
+        assert_valid(doc)
+        assert encode(doc) == all
+        doc.remove_mark(0, 0, 1, mark)?
+        assert_valid(doc)
+        assert encode(doc) == without
+        doc.add_mark(0, 0, 1, mark)?
+        assert_valid(doc)
+        assert encode(doc) == all
     }
 }

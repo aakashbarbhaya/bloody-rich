@@ -260,7 +260,7 @@ priv fn append_run(mut out: Vec<Inline>, move run: Run) {
 }
 
 // Remember where the previous fragment's opaque marks live and only
-// copy the two editable bits. A surviving node resets the join candidate.
+// copy the editable bits. A surviving node resets the join candidate.
 @derive(Copy)
 priv struct Boundaries {
     added: u64 = 0

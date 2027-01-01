@@ -59,3 +59,31 @@ deselect
 all
 refused insert_text 0
 expect p1 o 0 p1 o 28
+# Split off " end" and combine three marks across the seam.
+select p1 o 24 p1 o 24
+run split_block 0
+expect web-2 o 0 web-2 o 0
+select p1 o 20 web-2 o 2
+run toggle_mark 3
+run toggle_mark 4
+run toggle_mark 5
+expect p1 o 20 web-2 o 2
+# Type two letters and a no-break space with pending code, undo once.
+select web-2 o 2 web-2 o 2
+run toggle_mark 5
+run insert_text 0 a
+run insert_text 0 b
+run insert_text 0  
+expect web-2 o 6 web-2 o 6
+undo
+expect web-2 o 2 web-2 o 2
+# Leave code, continue bold, replace the middle of "days".
+run insert_text 0 !
+select p1 o 4 p1 o 4
+run insert_text 0 +
+select p1 o 22 p1 o 24
+run insert_text 0 AY
+expect p1 o 24 p1 o 24
+select web-2 o 1 p1 o 24
+run clear_formatting 0
+expect web-2 o 1 p1 o 24

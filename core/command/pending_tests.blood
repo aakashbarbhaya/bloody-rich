@@ -1,0 +1,196 @@
+namespace bloodyrichtext
+
+test "pending code survives typing through a word boundary and a committed composition" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let input = with_runs(r#"{"text":"x","marks":["code"]}"#)
+    let state = EditorState.new(checked_decode(input)?)
+    state.select(.Some(span(p, 1, 1)))?
+    let toggle = Command.toggle_mark(.Code)
+    assert state.mark_coverage(.Code) == .Inactive
+    let before = state.clone()
+    assert toggle.is_available(state, registry) && toggle.prepare(state, registry)?.is_empty()
+    assert same_state(state, before)
+    history_key(mut state, toggle)?
+    assert_depths(state, 0, 0)
+    assert same_content(state, before) && encode(state.document()) == input
+    let first = Command.insert_text("a").prepare(state, registry)?
+    // Plain inheritance already continues code here.
+    assert first.steps[0] == Step.insert_text(p, 1, "a")
+    for key in ["a", "b", " ", "c"] {
+        history_key(mut state, Command.insert_text(key))?
+        assert state.pending_marks() is .Some(marks) && marks.contains(.Code)
+        assert state.mark_coverage(.Code) == .Active
+    }
+    assert_depths(state, 2, 0)
+    assert encode(state.document()) == with_runs(r#"{"text":"xab c","marks":["code"]}"#)
+    state.begin_composition()?
+    state.update_composition("é")?
+    assert state.commit_composition(registry)?.is_some()
+    assert_depths(state, 2, 0)
+    assert state.pending_marks() is .Some(marks) && marks.contains(.Code)
+    assert encode(state.document()) == with_runs(r#"{"text":"xab cé","marks":["code"]}"#)
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 1, 1)
+    assert state.pending_marks().is_none() && encode(state.document()) == with_runs(r#"{"text":"xab ","marks":["code"]}"#)
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 0, 2)
+    assert encode(state.document()) == input
+}
+
+test "pending changes run hooks close typing and leave undo redo and saved bytes alone" {
+    let p = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("")?)
+    state.select(.Some(span(p, 0, 0)))?
+    history_key(mut state, Command.insert_text("a"))?
+    let registry = Registry.new()
+    let veto = ExtensionName.from_str("x.veto")?
+    for cmd in [Command.toggle_mark(.Bold), Command.clear_formatting()] {
+        let before = state.clone()
+        assert cmd.is_available(state, registry)
+        let tx = cmd.prepare(state, registry)?
+        assert tx.is_empty() && tx.selection == state.selection && same_state(state, before)
+        let blocked = Registry.new()
+        blocked.register_hook(CommandHook { name: veto.clone(), command: cmd.id(), check: { _, _ => .Veto } })?
+        assert_unavailable(state, cmd, .Vetoed(veto.clone()), blocked)
+        history_key(mut state, cmd)?
+        assert_depths(state, 1, 0)
+        assert state.history.group == .Isolated && state.can_undo() == before.can_undo()
+        assert state.pending_marks() is .Some(m) && m.contains(.Bold) == (cmd.id() == .ToggleMark)
+        assert same_content(state, before) && encode(state.document()) == with_runs(r#"{"text":"a"}"#)
+    }
+    expect_unavailable(state, Command.clear_formatting(), .NothingToChange)
+    history_key(mut state, Command.insert_text("b"))?
+    assert_depths(state, 2, 0)
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 1, 1)
+    history_key(mut state, Command.toggle_mark(.Underline))?
+    assert_depths(state, 1, 1)
+    assert state.redo(registry)?.is_some()
+    assert_depths(state, 2, 0)
+    assert state.pending_marks().is_none()
+}
+
+test "pending marks survive unchanged selection composition history clearing and refusals" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let state = EditorState.new(paragraph("")?)
+    state.select(.Some(span(p, 0, 0)))?
+    history_key(mut state, Command.toggle_mark(.Italic))?
+    let pending = state.pending.clone()
+    state.select(.Some(span(p, 0, 0)))?
+    assert state.pending == pending
+    assert !state.move_selection(Motion { unit: .Cluster, way: .Forward }) && state.pending == pending
+    assert !state.select_all() && state.pending == pending
+    state.begin_composition()?
+    assert state.pending == pending
+    state.update_composition("x")?
+    assert state.pending == pending
+    assert state.cancel_composition() && state.pending == pending
+    state.clear_history()
+    assert state.pending == pending
+    let _ = state.apply(Transaction.new(), registry)?
+    assert_state_valid(state)
+    assert state.pending == pending
+    let bad = single_step(Step.delete_text(p, 0, 1))
+    assert (try state.apply(bad, registry)).is_err() && state.pending == pending
+    expect_unavailable(state, Command.insert_text(""), .NothingToChange)
+    expect_unavailable(state, Command.insert_node(ExtensionName.from_str("x.n")?, .None, []), .Refused(.Step(0, .Unregistered)))
+    assert state.pending == pending
+    history_key(mut state, Command.insert_text("a"))?
+    assert state.pending == pending
+    for event in ["select", "move", "all", "apply selection", "apply step", "node", "block", "undo", "empty redo", "replace"] {
+        let copy = state.clone()
+        match event {
+            "select" => copy.select(.None)?
+            "move" => assert copy.move_selection(Motion { unit: .Cluster, way: .Backward })
+            "all" => assert copy.select_all()
+            "apply selection" => {
+                let tx = Transaction.new()
+                tx.set_selection(.Some(span(p, 1, 1)))
+                let _ = copy.apply(tx, registry)?
+            }
+            "apply step" => { let _ = copy.apply(single_step(Step.add_mark(p, 0, 1, .Bold)), registry)? }
+            "node" => { let _ = copy.run(Command.insert_node(ExtensionName.from_str("x.n")?, .None, []), editing_registry()?)? }
+            "block" => {
+                let cmd = Command.insert_block(BlockId.from_str("q")?, ExtensionName.from_str("x.b")?, .None, [])
+                let _ = copy.run(cmd, editing_registry()?)?
+            }
+            "undo" => assert copy.undo(registry)?.is_some()
+            "empty redo" => assert copy.redo(registry)?.is_none()
+            _ => { let _ = copy.replace_document(Document.new()) }
+        }
+        assert_state_valid(copy)
+        assert copy.pending_marks().is_none()
+    }
+}
+
+test "deletion carries the first text marks into retyping but a node join or block clears them" {
+    let p = BlockId.from_str("b1")?
+    let input = with_runs(r#"{"text":"a"},{"text":"b","marks":["code",{"kind":"link","attrs":{"href":"x"}}]},{"text":"c"}"#)
+    let expected = with_runs(r#"{"text":"a"},{"text":"Z","marks":["code",{"kind":"link","attrs":{"href":"x"}}]},{"text":"c"}"#)
+    for (cmd, sel) in [(Command.delete_selection(), span(p, 1, 2)), (Command.delete_backward(), span(p, 2, 2)),
+        (Command.delete_forward(), span(p, 1, 1))] {
+        let state = EditorState.new(checked_decode(input)?)
+        state.select(.Some(sel.clone()))?
+        history_key(mut state, cmd)?
+        assert state.pending_marks() is .Some(m) && m.contains(.Code)
+        assert state.extension_mark_coverage(Name.from_str("link")?, Registry.new()) == .Active
+        history_key(mut state, Command.insert_text("Z"))?
+        assert encode(state.document()) == expected
+    }
+    let a = paragraph_json("b1", r#"{"text":"a"}"#)
+    let b = paragraph_json("q", r#"{"text":"b"}"#)
+    for input in [with_runs(r#"{"text":"a"},{"kind":"n"}"#), with_blocks("$a,$b"), with_blocks("$a,$BOX_U")] {
+        let state = EditorState.new(checked_decode(input)?)
+        state.select(.Some(span(p, 1, 1)))?
+        history_key(mut state, Command.toggle_mark(.Bold))?
+        history_key(mut state, Command.delete_forward())?
+        assert state.pending_marks().is_none()
+        if state.selected_object().is_some() {
+            history_key(mut state, Command.delete_selection())?
+            assert state.pending_marks().is_none()
+        }
+    }
+}
+
+test "Enter and break retain only inclusive formatting unless a pending set overrides it" {
+    let p = BlockId.from_str("b1")?
+    let input = with_runs(r#"{"text":"ab","marks":["bold","code","link","sub","x.edge"]}"#)
+    let registry = Registry.new()
+    registry.register_mark(MarkSpec { name: ExtensionName.from_str("x.edge")?, inclusive: false })?
+    for command in [Command.split_block(), Command.insert_break()] {
+        for (at, end, pending) in [(1u64, 1u64, false), (1, 1, true), (0, 2, false)] {
+            let state = EditorState.new(checked_decode(input)?)
+            state.select(.Some(span(p, at, end)))?
+            if pending {
+                let _ = state.run(Command.toggle_mark(.Underline), registry)?
+                assert_state_valid(state)
+            }
+            let _ = state.run(command, registry)?
+            assert_state_valid(state)
+            assert state.pending_marks() is .Some(m) && m.contains(.Bold) && m.contains(.Code) == pending
+            assert state.mark_coverage(.Underline) == (if pending { .Active } else { .Inactive })
+            for name in ["link", "sub", "x.edge"] {
+                let want: Coverage = if pending || name == "sub" { .Active } else { .Inactive }
+                assert state.extension_mark_coverage(Name.from_str(name)?, registry) == want
+            }
+        }
+    }
+}
+
+test "caret clear keeps link unregistered and protected marks even when the result is empty of formatting" {
+    let input = with_runs(r#"{"text":"ab","marks":["bold","code","link","sub","x.keep","x.m"]}"#)
+    let registry = editing_registry()?
+    registry.register_mark(MarkSpec { name: ExtensionName.from_str("x.keep")?, clearable: false })?
+    let state = EditorState.new(checked_decode(input)?)
+    let p = BlockId.from_str("b1")?
+    state.select(.Some(span(p, 1, 1)))?
+    let _ = state.run(Command.clear_formatting(), registry)?
+    assert_depths(state, 0, 0)
+    assert encode(state.document()) == input
+    assert_unavailable(state, Command.clear_formatting(), .NothingToChange, registry)
+    let _ = state.run(Command.insert_text("Z"), registry)?
+    assert_state_valid(state)
+    assert encode(state.document()) == with_runs(r#"{"text":"a","marks":["bold","code","link","sub","x.keep","x.m"]},{"text":"Z","marks":["link","sub","x.keep"]},{"text":"b","marks":["bold","code","link","sub","x.keep","x.m"]}"#)
+}

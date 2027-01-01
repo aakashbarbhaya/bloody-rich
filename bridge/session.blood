@@ -85,6 +85,9 @@ priv fn core_mark(code: u32) -> Option<bloodyrichtext.Mark> {
     match code {
         MARK_BOLD => .Some(.Bold)
         MARK_ITALIC => .Some(.Italic)
+        MARK_UNDERLINE => .Some(.Underline)
+        MARK_STRIKETHROUGH => .Some(.Strikethrough)
+        MARK_CODE => .Some(.Code)
         _ => .None
     }
 }
@@ -110,6 +113,7 @@ priv fn decode_command(code: u32, param: u32, text: [u8]) -> Result<bloodyrichte
             let .Some(mark) = core_mark(param) else { return .Err(INVALID_MARK) }
             without_text(0, text, bloodyrichtext.Command.toggle_mark(mark))
         }
+        COMMAND_CLEAR_FORMATTING => without_text(param, text, bloodyrichtext.Command.clear_formatting())
         COMMAND_SPLIT_BLOCK => without_text(param, text, bloodyrichtext.Command.split_block())
         COMMAND_INSERT_BREAK => without_text(param, text, bloodyrichtext.Command.insert_break())
         _ => .Err(INVALID_COMMAND)

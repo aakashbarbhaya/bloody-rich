@@ -344,7 +344,7 @@ test "registered edits check canonical growth last including mark splits and rep
     let mark = registered_mark(registry, m, .Some([(big.clone(), Value.string("x".repeat(200)))]))?
     let block = doc.blocks[0].clone()
     let total = doc.encoded_len
-    assert (try change_marks(mut block, mut total, 0, 7, m.as_name(), mark, 300)).err() == .Some(.DocumentTooLarge)
+    assert (try change_marks(mut block, mut total, 0, 7, .Some(m.as_name()), mark, registry, 300)).err() == .Some(.DocumentTooLarge)
     assert block == doc.blocks[0] && total == doc.encoded_len
 }
 

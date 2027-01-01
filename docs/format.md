@@ -127,15 +127,15 @@ For a hard line break write the bare inline node `{"kind":"break"}` without a la
 
 Keep all other inline kinds as inert data. A node's fallback label is its explicit label if present, otherwise its kind name. In plain text substitute this label for each node other than a break, including in a block whose only content is nodes.
 
-Omit `marks` when there are none. Otherwise it is a nonempty array applying to the whole element. A mark without attributes is a name string. A mark with attributes is an object with exactly two required members, `kind` (its name string) and `attrs` (a nonempty attributes object). The recognized marks `bold` and `italic` are always plain strings. Keep all other well-formed names in either form, including their attributes, without interpretation.
+Omit `marks` when there are none. Otherwise it is a nonempty array applying to the whole element. A mark without attributes is a name string. A mark with attributes is an object with exactly two required members, `kind` (its name string) and `attrs` (a nonempty attributes object). The five core marks `bold`, `code`, `italic`, `strikethrough` and `underline` are always plain strings. They combine freely. The object form of any of the five gives `UnexpectedMember` at the first byte of the `attrs` value. Keep all other well-formed names in either form, including their attributes, without interpretation.
 
-Compare the decoded names in ascending byte order across both forms. Each name may appear once per array. Adjacent text runs must have different marks. Compare the full sets, including attribute names and values. Inline nodes never merge and separate the runs on their two sides.
+Compare the decoded names in ascending byte order across both forms. Each name may appear once per array. For example, `["bold","code","italic",{"kind":"link","attrs":{"href":"/"}},"strikethrough","underline"]` is in canonical order. Adjacent text runs must have different marks. Compare the full sets, including attribute names and values. Inline nodes never merge and separate the runs on their two sides.
 
 ### Offsets and edits
 
 The format stores no offsets. Edit spans are half-open UTF-8 byte ranges within one block. `Block.to_text` writes one U+FFFC (three bytes) per node. Inverted ranges give `InvertedRange`, offsets past the end give `OffsetOutOfRange` and offsets inside a scalar, including either interior byte of a node, give `NotScalarBoundary`.
 
-In a paragraph, insert inside a run or join the run ending at the boundary, otherwise the run starting there. Take the whole mark set of the joined run. With no adjacent run, insert a new unmarked run. Deletion removes any covered node whole. Adding or removing bold or italic affects only the text in range, leaving every node and its marks intact. A split retains all other marks on both parts. Join neighboring text runs whenever their mark sets become equal.
+For a model edit or `Step.insert_text`, insert inside a run or join the run ending at the boundary, otherwise the run starting there. Take the whole mark set of the joined run. With no adjacent run, insert a new unmarked run. Deletion removes any covered node whole. [Typing commands](editing.md#what-typed-text-takes) also account for mark edges and pending marks. Adding or removing any of the five core marks affects only the text in range, leaving every node and its marks intact. A split retains all other marks on both parts. Join neighboring text runs whenever their mark sets become equal.
 
 ## Canonical form
 
@@ -178,7 +178,7 @@ Within a content element, check each member in reading order, including the cont
 Within `marks` take one element at a time.
 
 1. Require a string or object. Any other element gives `WrongType` at its first byte. An invalid name in either form gives `InvalidName` at its opening quote.
-2. In an object check members in reading order. At its closing brace report `MissingMember` there if either `kind` or `attrs` is absent. Then for `bold` or `italic` report `UnexpectedMember` at the opening brace of the `attrs` value.
+2. In an object check members in reading order. At its closing brace report `MissingMember` there if either `kind` or `attrs` is absent. Then for any of the five plain core marks report `UnexpectedMember` at the opening brace of the `attrs` value.
 3. After validating the element, report `DuplicateMark` if any earlier name matches, otherwise `MarkOrder` if the name sorts before its predecessor. Both point to the opening quote or brace of the offending element.
 
 Within `attrs`, check each name first, then uniqueness, then its value. A malformed name gives `InvalidName` at the first byte of the member’s value. An invalid direction or language string gives `InvalidDirection` or `InvalidLanguage` at its opening quote.
@@ -247,7 +247,7 @@ A refused block. The error points at the quote before `Lunch?`, even though `chi
 {"id":"q","children":[{"id":"a","kind":"paragraph"}],"label":"Lunch?","kind":"paragraph"}
 ```
 
-A paragraph with a link and a mention. The node occupies bytes [3, 6) and plain text reads `Hi @Zoë`. Both marks on the text survive a split.
+A paragraph with an unrecognized mark named `link`, underline and a mention. The node occupies bytes [3, 6) and plain text reads `Hi @Zoë`. Both marks on the text survive a split.
 
 ```json
 {"format":"bloodyrich","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi ","marks":[{"kind":"link","attrs":{"href":"https://example.org/café"}},"underline"]},{"kind":"app.mention","label":"@Zoë","attrs":{"app.user":42},"marks":["app.pin"]}]}]}

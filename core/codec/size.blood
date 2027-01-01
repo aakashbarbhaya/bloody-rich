@@ -60,12 +60,9 @@ priv fn opaque_mark_bytes(name: Name, attrs: Attributes) -> u64 {
 priv fn marks_bytes(marks: Marks, core: CoreMarks) -> u64 {
     let size = marks.opaque_len
     let count = marks.opaque.len()
-    if core.bold {
-        size += r#""bold""#.len()
-        count += 1
-    }
-    if core.italic {
-        size += r#""italic""#.len()
+    for mark in PLAIN_MARKS {
+        if !has_mark(core, mark) { continue }
+        size += mark_name(mark).len() + 2
         count += 1
     }
     if count == 0 { return 0 }

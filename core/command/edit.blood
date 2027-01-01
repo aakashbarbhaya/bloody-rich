@@ -1,34 +1,62 @@
 namespace bloodyrichtext
 
-priv fn build_edit(data: EditCommand, doc: Document, range: SelectionRange, ids: IdSource,
-    mut tx: Transaction) -> Selection fails { CommandError } {
+priv fn build_edit(data: EditCommand, state: EditorState, range: SelectionRange, registry: Registry,
+    mut tx: Transaction, mut pending: PendingChange) -> Selection fails { CommandError } {
+    let doc = state.document()
     if data is .InsertText(text) && text.is_empty() { fail .NothingToChange }
     let site = delete_range(doc, range, mut tx)?
     if data is .DeleteBackward | .DeleteForward | .DeleteSelection {
         if range.start == range.end {
             if data is .DeleteSelection { fail .NothingToChange }
             let way: Motion.Way = if data is .DeleteBackward { .Backward } else { .Forward }
-            return delete_at(doc, range.start, way, mut tx)?
+            return delete_at(doc, range.start, way, mut tx, mut pending)?
         }
         if tx.is_empty() { fail .NothingToChange }
+        pending = .Set(replaced_marks(doc, range))
         if site.caret is .Some(pos) { return Selection.caret(pos) }
+    }
+    let marks = Marks {}
+    let explicit = range.start != range.end
+    if data is .InsertText(_) | .SplitBlock | .InsertBreak {
+        marks = if explicit { replaced_marks(doc, range) ?? typing_marks(state, range.start, registry) }
+            else { typing_marks(state, range.start, registry) }
+        if data is .InsertText(_) {
+            if !explicit {
+                pending = .Keep
+                explicit = !inherits(doc, range.start, marks)
+            }
+        } else if state.pending_marks().is_some() {
+            pending = .Keep
+        } else {
+            pending = .Set(.Some(at_edge(marks.clone(), .None, registry)))
+        }
     }
     if site.caret is .Some(pos) && pos.at is .Offset(at) {
         if data is .SplitBlock {
-            let fresh = free_id(doc, ids, ids.next).1
+            let fresh = free_id(doc, state.ids, state.ids.next).1
             tx.push(Step.split_block(pos.block, at, fresh))
             return Selection.caret(Position.text(fresh, 0))
         }
-        return insert_at(data, pos.block, at, mut tx)
+        return insert_at(data, pos.block, at, marks, explicit, mut tx)
     }
-    let fresh = free_id(doc, ids, ids.next).1
+    let fresh = free_id(doc, state.ids, state.ids.next).1
     tx.push(Step.insert_paragraph(fresh, site.before))
-    insert_at(data, fresh, 0, mut tx)
+    insert_at(data, fresh, 0, marks, explicit, mut tx)
 }
 
-priv fn insert_at(data: EditCommand, id: BlockId, at: u64, mut tx: Transaction) -> Selection {
+// Keep the ordinary public step when its left-first inheritance agrees.
+priv fn inherits(doc: Document, pos: Position, marks: Marks) -> bool {
+    if pos.at is .Offset(at) && doc.block(pos.block) is .Some(block) {
+        if (try locate(block, at)) is .Ok(.Run(i, _)) && run_marks_at(block, i) is .Some(run) {
+            return run == marks
+        }
+    }
+    marks == Marks {}
+}
+
+priv fn insert_at(data: EditCommand, id: BlockId, at: u64, marks: Marks, explicit: bool, mut tx: Transaction) -> Selection {
     let end = match data {
-        .InsertText(text) => insert_lines(id, at, text, mut tx)
+        .InsertText(text) => insert_lines(id, at, text, marks, explicit, mut tx)
         .InsertNode(kind, label, attributes) => {
             tx.push(Step.insert_node(id, at, kind, label, attributes.clone()))
             at + INLINE_OBJECT.len()
@@ -43,11 +71,15 @@ priv fn insert_at(data: EditCommand, id: BlockId, at: u64, mut tx: Transaction) 
     Selection.caret(Position.text(id, end))
 }
 
-priv fn push_piece(mut tx: Transaction, id: BlockId, offset: u64, piece: str) {
-    tx.push(Step.insert_text(id, offset, piece))
+priv fn push_piece(mut tx: Transaction, id: BlockId, offset: u64, piece: str, marks: Marks, explicit: bool) {
+    if explicit { tx.push(text_step(id, offset, piece, .Some(marks.clone()))) }
+    else { tx.push(Step.insert_text(id, offset, piece)) }
 }
 
-priv fn insert_lines(id: BlockId, at: u64, text: str, mut tx: Transaction) -> u64 {
+priv fn insert_lines(id: BlockId, at: u64, text: str, marks: Marks, explicit: bool, mut tx: Transaction) -> u64 {
+    // Breaks keep pieces in distinct runs. Once their marks alone exceed
+    // the limit, the steps so far must already fail the ordinary dry run.
+    let room = MAX_DOCUMENT_BYTES
     let offset = at
     let start: u64 = 0
     let i: u64 = 0
@@ -56,8 +88,10 @@ priv fn insert_lines(id: BlockId, at: u64, text: str, mut tx: Transaction) -> u6
         let c = scalar.c
         if c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 {
             if start < i {
-                push_piece(mut tx, id, offset, text[start..i])
+                push_piece(mut tx, id, offset, text[start..i], marks, explicit || start > 0)
                 offset += i - start
+                if marks.opaque_len > room { return offset }
+                room -= marks.opaque_len
             }
             tx.push(Step.insert_break(id, offset))
             offset += INLINE_OBJECT.len()
@@ -67,19 +101,21 @@ priv fn insert_lines(id: BlockId, at: u64, text: str, mut tx: Transaction) -> u6
         i += scalar.len
     }
     if start < i {
-        push_piece(mut tx, id, offset, text[start..i])
+        push_piece(mut tx, id, offset, text[start..i], marks, explicit || start > 0)
     }
     offset + (i - start)
 }
 
-priv fn delete_at(doc: Document, pos: Position, way: Motion.Way, mut tx: Transaction) -> Selection fails { CommandError } {
+priv fn delete_at(doc: Document, pos: Position, way: Motion.Way, mut tx: Transaction, mut pending: PendingChange) -> Selection fails { CommandError } {
     let forward = way == .Forward
     let .Some(block) = doc.block(pos.block) else { fail .NotText }
     if pos.at is .Offset(at) {
         let other = if forward { block.next_cluster(at) ?? .None } else { block.prev_cluster(at) ?? .None }
         if other is .Some(n) {
             let start = std.num.min(at, n)
-            tx.push(Step.delete_text(pos.block, start, std.num.max(at, n)))
+            let end = std.num.max(at, n)
+            pending = .Set(first_marks(block, start, end))
+            tx.push(Step.delete_text(pos.block, start, end))
             return Selection.caret(Position.text(pos.block, start))
         }
     } else if (forward && pos.at == .Before) || (!forward && pos.at == .After) {

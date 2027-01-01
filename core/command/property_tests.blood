@@ -61,69 +61,72 @@ priv fn cell_index(cells: [ScalarCell], byte: u64) -> u64 {
     cells.len()
 }
 
-priv fn adjacent_marks(cells: [ScalarCell], i: u64) -> Marks {
-    if i > 0 && cells[i - 1].node.is_none() { return cells[i - 1].marks.clone() }
-    if i < cells.len() && cells[i].node.is_none() { return cells[i].marks.clone() }
-    Marks {}
+priv const MODEL_MARKS: [Mark; 5] = [.Bold, .Italic, .Underline, .Strikethrough, .Code]
+
+priv fn model_bit(mark: Mark) -> u8 {
+    match mark { .Bold => 1, .Italic => 2, .Underline => 4, .Strikethrough => 8, .Code => 16 }
 }
 
-priv fn model_has(marks: Marks, mark: Mark) -> bool {
-    if mark == .Bold { marks.core.bold } else { marks.core.italic }
-}
-
-priv fn model_coverage(cells: [ScalarCell], a: u64, h: u64, mark: Mark) -> Coverage {
-    cell_coverage(cells, a, h, { marks => model_has(marks, mark) })
-}
+priv fn model_has(marks: Marks, mark: Mark) -> bool { (marks.core.bits & model_bit(mark)) != 0 }
 
 priv fn has_model_mark(marks: Marks) -> bool {
     for mark in marks.opaque { if mark.name.as_str() == "0.m" { return true } }
     false
 }
 
-priv fn cell_coverage(cells: [ScalarCell], a: u64, h: u64, has: Marks -> bool) -> Coverage {
-    let breaks = model_breaks(cells)
-    let (lo, hi) = model_bounds(breaks, a, h)
-    let start = cell_index(cells, breaks[lo])
-    if lo == hi { return if has(adjacent_marks(cells, start)) { .Active } else { .Inactive } }
-    let marked: u64 = 0
-    let count: u64 = 0
-    for i in start..cell_index(cells, breaks[hi]) {
-        if cells[i].node.is_some() { continue }
-        count += 1
-        if has(cells[i].marks) { marked += 1 }
-    }
-    if marked == 0 { .Inactive } else if marked == count { .Active } else { .Mixed }
+// The only non-inclusive names in the generated documents are link and code.
+priv fn adjacent_marks(cells: [ScalarCell], i: u64) -> Marks {
+    let left = i
+    while left > 0 && cells[left - 1].node is .Some(item) && item.view() is .Node(n) && n.is_break() { left -= 1 }
+    let a = if left > 0 && cells[left - 1].node.is_none() { cells[left - 1].marks.clone() } else { Marks {} }
+    let b = if i < cells.len() && cells[i].node.is_none() { cells[i].marks.clone() } else { Marks {} }
+    let result = if left > 0 && cells[left - 1].node.is_none() { a.clone() } else { b.clone() }
+    if !model_has(a, .Code) || !model_has(b, .Code) { result.core.bits &= 15 }
+    result.opaque.retain { m => m.name.as_str() != "link" || (a.opaque.contains(m) && b.opaque.contains(m)) }
+    result.opaque_len = 0
+    for m in result.opaque { result.opaque_len += m.encoded_len }
+    result
 }
 
-priv fn mark_cells(mut cells: Vec<ScalarCell>, a: u64, h: u64, kind: Command.Id,
-    mark: Mark, extra: OpaqueMark) -> Option<(u64, u64)> fails { NotFound } {
-    let breaks = model_breaks(cells)
-    let (lo, hi) = model_bounds(breaks, a, h)
-    let start = cell_index(cells, breaks[lo])
-    let end = cell_index(cells, breaks[hi])
-    if kind == .ClearMark && cell_coverage(cells, a, h, has_model_mark) == .Inactive { return .None }
-    let set = model_coverage(cells, a, h, mark) != .Active
-    let changed = false
-    for i in start..end {
-        if cells[i].node.is_some() { continue }
-        changed = true
-        // The fixture mark sorts before every other mark in draw_tree.
-        if kind == .SetMark {
-            if !has_model_mark(cells[i].marks) {
-                cells[i].marks.opaque.insert(0, extra.clone())?
-                cells[i].marks.opaque_len += extra.encoded_len
-            }
-        } else if kind == .ClearMark {
-            if has_model_mark(cells[i].marks) {
-                let _ = cells[i].marks.opaque.remove(0)?
-                cells[i].marks.opaque_len -= extra.encoded_len
-            }
-        } else if mark == .Bold { cells[i].marks.core.bold = set }
-        else { cells[i].marks.core.italic = set }
+priv fn selected_cells(blocks: [CellBlock], start: (u64, u64), end: (u64, u64)) -> Vec<(u64, u64)> {
+    let selected: Vec<(u64, u64)> = []
+    for i in start.0..=end.0 {
+        if blocks[i].kind != "paragraph" { continue }
+        let byte: u64 = 0
+        for j in 0..blocks[i].cells.len() {
+            let cell = blocks[i].cells[j]
+            if (i, byte) >= start && (i, byte) < end && cell.node.is_none() { selected.push((i, j)) }
+            byte += cell.text.len()
+        }
     }
-    if !changed { return .None }
-    if a > h { return .Some((breaks[hi], breaks[lo])) }
-    return .Some((breaks[lo], breaks[hi]))
+    selected
+}
+
+priv fn model_format(mut marks: Marks, kind: Command.Id, mark: Mark, extra: OpaqueMark, set: bool) fails { NotFound } {
+    if kind == .ToggleMark {
+        if model_has(marks, mark) != set { marks.core.bits ^= model_bit(mark) }
+    } else if kind == .SetMark {
+        if !has_model_mark(marks) {
+            marks.opaque.insert(0, extra.clone())?
+            marks.opaque_len += extra.encoded_len
+        }
+    } else {
+        if kind == .ClearFormatting { marks.core = CoreMarks {} }
+        if has_model_mark(marks) {
+            let _ = marks.opaque.remove(0)?
+            marks.opaque_len -= extra.encoded_len
+        }
+    }
+}
+
+priv fn model_coverage(marks: [Marks], mark: Mark) -> Coverage {
+    cell_coverage(marks, { value => model_has(value, mark) })
+}
+
+priv fn cell_coverage(marks: [Marks], has: Marks -> bool) -> Coverage {
+    let marked: u64 = 0
+    for item in marks { if has(item) { marked += 1 } }
+    if marked == 0 { .Inactive } else if marked == marks.len() { .Active } else { .Mixed }
 }
 
 // A point in the model is (block number, byte), with 0 and 1 flanking
@@ -247,7 +250,7 @@ priv fn model_key(mut blocks: Vec<CellBlock>, i: u64, byte: u64, back: bool) -> 
     .Some(Selection.block(blocks[target].id))
 }
 
-priv fn type_cells(mut cells: Vec<ScalarCell>, byte: u64, kind: Command.Id, text: str, items: [Inline]) -> u64 fails { NotFound } {
+priv fn type_cells(mut cells: Vec<ScalarCell>, byte: u64, kind: Command.Id, text: str, items: [Inline], formatting: Marks) -> u64 fails { NotFound } {
     let index = cell_index(cells, byte)
     if kind == .InsertNode || kind == .InsertBreak {
         let node = if kind == .InsertNode { items[0].clone() } else { items[2].clone() }
@@ -264,7 +267,7 @@ priv fn type_cells(mut cells: Vec<ScalarCell>, byte: u64, kind: Command.Id, text
             cells.insert(at, ScalarCell { text: "\u{fffc}", marks: Marks {}, node: .Some(items[2].clone()) })?
             caret += 3
         } else {
-            let marks = adjacent_marks(cells, at)
+            let marks = formatting.clone()
             cells.insert(at, ScalarCell { text: normalized[i..next].clone(), marks })?
             caret += next - i
         }
@@ -275,15 +278,11 @@ priv fn type_cells(mut cells: Vec<ScalarCell>, byte: u64, kind: Command.Id, text
 }
 
 priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), kind: Command.Id,
-    mark: Mark, text: str, items: [Inline], extra: OpaqueMark) -> Option<Selection> fails { NotFound, InvalidBlockId } {
+    mark: Mark, text: str, items: [Inline], extra: OpaqueMark, mut pending: Option<Marks>) -> Option<Selection> fails { NotFound, InvalidBlockId } {
     if kind == .InsertBlock {
         let selected = Selection { anchor: cell_position(blocks, a), head: cell_position(blocks, h) }
         blocks.insert(a.0 + 1, CellBlock { id: BlockId.from_str("added")?, kind: "x.b" })?
         return .Some(move selected)
-    }
-    if kind is .ToggleMark | .SetMark | .ClearMark {
-        let .Some((lo, hi)) = mark_cells(mut blocks[a.0].cells, a.1, h.1, kind, mark, extra)? else { return .None }
-        return .Some(span(blocks[a.0].id, lo, hi))
     }
     if kind == .InsertText && text.is_empty() { return .None }
     let delete = kind is .DeleteSelection | .DeleteBackward | .DeleteForward
@@ -295,6 +294,35 @@ priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), 
     let (j, hi) = std.num.max(a, h)
     let start = rounded_point(blocks[i], lo, a == h)
     let end = rounded_point(blocks[j], hi, true)
+    let selected = selected_cells(blocks, (i, start), (j, end))
+    let cells = blocks[i].cells
+    let formatting = if !selected.is_empty() {
+        let (x, y) = selected[0]
+        blocks[x].cells[y].marks.clone()
+    } else if blocks[i].kind == "paragraph" { adjacent_marks(cells, cell_index(cells, start)) } else { Marks {} }
+    if kind is .ToggleMark | .SetMark | .ClearMark | .ClearFormatting {
+        if a == h {
+            if kind is .SetMark | .ClearMark { return .None }
+            let old = formatting.clone()
+            model_format(mut formatting, kind, mark, extra, !model_has(old, mark))?
+            if old == formatting { return .None }
+            pending = .Some(move formatting)
+            return .Some(span(blocks[i].id, lo, lo))
+        }
+        let all = [blocks[x].cells[y].marks.clone() for (x, y) in selected]
+        let set = model_coverage(all, mark) != .Active
+        let changed = false
+        for (x, y) in selected {
+            let old = blocks[x].cells[y].marks.clone()
+            model_format(mut blocks[x].cells[y].marks, kind, mark, extra, set)?
+            if old != blocks[x].cells[y].marks { changed = true }
+        }
+        if selected.is_empty() || (!changed && kind != .SetMark) { return .None }
+        let left = cell_position(blocks, (i, start))
+        let right = cell_position(blocks, (j, end))
+        if a > h { return .Some(Selection { anchor: right, head: left }) }
+        return .Some(Selection { anchor: left, head: right })
+    }
     let before = blocks.clone()
     let (k, byte) = if a == h { (i, start) } else { splice_cells(mut blocks, (i, start), (j, end)) }
     let fresh = BlockId.from_str("b-0")?
@@ -315,24 +343,40 @@ priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), 
         k += 1
         byte = 0
     }
-    if kind != .SplitBlock { byte = type_cells(mut blocks[k].cells, byte, kind, text, items)? }
+    if kind != .SplitBlock { byte = type_cells(mut blocks[k].cells, byte, kind, text, items, formatting)? }
     .Some(span(blocks[k].id, byte, byte))
 }
 
-priv fn check_cell_coverage(state: EditorState, blocks: [CellBlock], extension: ExtensionName)
-    needs { std.r#test.Asserts } {
-    if state.selection() is .Some(s) && s.anchor.block == s.head.block &&
-        s.anchor.at is .Offset(a) && s.head.at is .Offset(h) {
-        for block in blocks {
-            if block.id != s.anchor.block { continue }
-            for m in [Mark.Bold, Mark.Italic] { assert state.mark_coverage(m) == model_coverage(block.cells, a, h, m) }
-            assert state.extension_mark_coverage(extension.as_name()) == cell_coverage(block.cells, a, h, has_model_mark)
-            return
+priv fn model_point(blocks: [CellBlock], pos: Position) -> (u64, u64) fails { NotFound } {
+    for i in 0..blocks.len() {
+        if blocks[i].id == pos.block {
+            return (i, match pos.at { .Before => 0, .After => 1, .Offset(n) => n })
         }
-        assert false
     }
-    assert state.mark_coverage(.Bold) == .Inactive && state.mark_coverage(.Italic) == .Inactive
-    assert state.extension_mark_coverage(extension.as_name()) == .Inactive
+    fail NotFound {}
+}
+
+priv fn check_cell_coverage(state: EditorState, blocks: [CellBlock], extension: ExtensionName, registry: Registry)
+    needs { std.r#test.Asserts } fails { NotFound } {
+    let marks: Vec<Marks> = []
+    if state.selection() is .Some(s) {
+        let a = model_point(blocks, s.anchor)?
+        let h = model_point(blocks, s.head)?
+        let (i, lo) = std.num.min(a, h)
+        let (j, hi) = std.num.max(a, h)
+        let start = rounded_point(blocks[i], lo, a == h)
+        let end = rounded_point(blocks[j], hi, true)
+        if a == h && blocks[i].kind == "paragraph" {
+            let cells = blocks[i].cells
+            marks.push(state.pending.clone() ?? adjacent_marks(cells, cell_index(cells, start)))
+        } else {
+            for (x, y) in selected_cells(blocks, (i, start), (j, end)) { marks.push(blocks[x].cells[y].marks.clone()) }
+        }
+    }
+    for m in MODEL_MARKS {
+        assert state.mark_coverage(m) == model_coverage(marks, m)
+    }
+    assert state.extension_mark_coverage(extension.as_name(), registry) == cell_coverage(marks, has_model_mark)
 }
 
 test "random commands match a scalar model for availability selection marks and undo" (seed: u64, mut t: std.Tape) {
@@ -375,39 +419,52 @@ test "random commands match a scalar model for availability selection marks and 
         a = if mode == 2 { (i, cell_end(blocks[i])) } else { (i + 1, 0u64) }
         h = a
     }
-    let mark: Mark = if t.bool() { .Bold } else { .Italic }
+    let mark = MODEL_MARKS[t.pick(5)]
     let samples = [t.utf8(6), "é\u{301}x", "\r\n", "\na\r\u{2028}b\u{2029}", ""]
     let text = samples[t.pick(samples.len())]
     let choices: Vec<(Command.Id, Command)> = [
         (.InsertText, Command.insert_text(text)), (.DeleteSelection, Command.delete_selection()),
         (.DeleteBackward, Command.delete_backward()), (.DeleteForward, Command.delete_forward()),
         (.ToggleMark, Command.toggle_mark(mark)), (.SetMark, Command.set_mark(extension, [])),
-        (.ClearMark, Command.clear_mark(extension)), (.SplitBlock, Command.split_block()), (.InsertBreak, Command.insert_break()),
+        (.ClearFormatting, Command.clear_formatting()), (.ClearMark, Command.clear_mark(extension)), (.SplitBlock, Command.split_block()), (.InsertBreak, Command.insert_break()),
         (.InsertNode, Command.insert_node(ExtensionName.from_str("x.n")?, .None, [])),
         (.InsertBlock, Command.insert_block(inserted, ExtensionName.from_str("x.b")?, .None, []))]
-    let (kind, command) = choices[t.pick(choices.len())]
+    // Exercise a formatting command on text even when a random point
+    // would have landed on the card. Keep both caret and range cases.
+    let choice = if (mode == 4 || mode == 5) && (blocks[0].id == p || blocks[1].id == p) {
+        let i: u64 = if blocks[0].id == p { 0 } else { 1 }
+        a = (i, 1)
+        h = if mode == 4 { a } else { (i, 0u64) }
+        if t.bool() { 4u64 } else { 6u64 }
+    } else { t.pick(choices.len()) }
+    let (kind, command) = choices[choice]
     let watched = if t.bool() { kind } else { choices[t.pick(choices.len())].0 }
     let hook = ExtensionName.from_str("app.guard")?
     registry.register_hook(CommandHook { name: hook.clone(), command: watched, check: veto_p })?
     if mode == 0 {
-        check_cell_coverage(state, blocks, extension)
+        check_cell_coverage(state, blocks, extension, registry)?
         assert_unavailable(state, command, .NoSelection, registry)
         return
     }
     let selection = Selection { anchor: cell_position(blocks, a), head: cell_position(blocks, h) }
     let veto = watched == kind && selection.anchor.block == p
     state.select(.Some(move selection))?
-    check_cell_coverage(state, blocks, extension)
-    let marking = kind is .ToggleMark | .SetMark | .ClearMark
-    if a.0 != h.0 && (marking || kind == .InsertBlock) {
+    check_cell_coverage(state, blocks, extension, registry)?
+    let marking = kind is .ToggleMark | .SetMark | .ClearMark | .ClearFormatting
+    if a.0 != h.0 && kind == .InsertBlock {
         assert_unavailable(state, command, .SelectionSpansBlocks, registry)
         return
     }
-    if marking && blocks[a.0].kind != "paragraph" {
+    let eligible = false
+    for i in std.num.min(a.0, h.0)..=std.num.max(a.0, h.0) {
+        if blocks[i].kind == "paragraph" { eligible = true }
+    }
+    if marking && !eligible {
         assert_unavailable(state, command, .NotText, registry)
         return
     }
-    let .Some(expected) = model_command(mut blocks, a, h, kind, mark, text, items, extra)? else {
+    let pending: Option<Marks> = .None
+    let .Some(expected) = model_command(mut blocks, a, h, kind, mark, text, items, extra, mut pending)? else {
         assert_unavailable(state, command, .NothingToChange, registry)
         return
     }
@@ -420,12 +477,38 @@ test "random commands match a scalar model for availability selection marks and 
     let tx = command.prepare(state, registry)?
     assert tx.selection() is .Some(s) && s == expected
     assert same_state(state, before)
+    let prepared = state.clone()
+    let _ = prepared.apply(tx, registry)?
+    assert_state_valid(prepared)
     let applied = state.run(command, registry)?
+    assert same_content(prepared, state)
+    if marking { assert state.pending == pending }
     assert_state_valid(state)
     assert state.selection() is .Some(s) && s == expected
     assert cell_blocks(state.document()) == blocks
-    check_cell_coverage(state, blocks, extension)
+    check_cell_coverage(state, blocks, extension, registry)?
     registry.validate(state.document())?
+    if marking && a == h && watched != .InsertText {
+        let typed = state.clone()
+        let key = Command.insert_text("Z")
+        let key_tx = key.prepare(typed, registry)?
+        assert key_tx.len() == 1
+        let _ = typed.run(key, registry)?
+        assert_state_valid(typed)
+        let at = rounded_point(blocks[a.0], a.1, true)
+        let expected_cells = blocks.clone()
+        let _ = type_cells(mut expected_cells[a.0].cells, at, .InsertText, "Z", items, pending.clone() ?? Marks {})?
+        assert cell_blocks(typed.document()) == expected_cells && typed.pending == pending
+        assert typed.undo(registry)?.is_some()
+        assert_state_valid(typed)
+        assert same_content(typed, state)
+    }
+    if !tx.is_empty() {
+        let replay = state.clone()
+        assert replay.undo(registry)?.is_some()
+        assert_state_valid(replay)
+        assert same_content(replay, before)
+    }
     let _ = state.apply(applied.inverse, Registry.new())?
     assert_state_valid(state)
     assert same_content(state, before) && encode(state.document()) == encode(before.document())

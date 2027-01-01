@@ -4,44 +4,70 @@ namespace bloodyrichtext
 @derive(Copy, Eq, Show)
 pub enum Coverage { Inactive, Mixed, Active }
 
-/// Read a mark over the command range, or the marks typing would inherit at a caret.
-pub fn EditorState.mark_coverage(state: EditorState, mark: Mark) -> Coverage {
-    let .Ok(range) = try text_selection(state) else { return .Inactive }
-    coverage_of(range, { marks => marks.contains(mark) }) ?? .Inactive
+priv fn takes_marks(block: Block) -> bool { is_text_block(block) }
+
+// The range is already in document order and rounded to whole clusters.
+priv fn local_offsets(block: Block, range: SelectionRange) -> (u64, u64) {
+    let start = if block.id() == range.start.block && range.start.at is .Offset(n) { n } else { 0u64 }
+    let end = if block.id() == range.end.block && range.end.at is .Offset(n) { n } else { block.text_len() }
+    (start, end)
 }
 
-// None distinguishes a node-only range from entirely unmarked text for toggles.
-priv fn coverage_of(range: TextSelection, has: Marks -> bool) -> Option<Coverage> {
-    let block = range.block
-    if range.start == range.end {
-        let .Ok(.Run(i, _)) = try locate(block, range.start) else { return .None }
-        let .Text(run) = block.content()[i].view() else { return .None }
-        return .Some(if has(run.marks()) { .Active } else { .Inactive })
-    }
+// Lend the elements touched by a nonempty interval, including partial runs.
+priv fn touched(block: Block, start: u64, end: u64) -> [Inline] from { block } {
+    let items = block.content()
+    if start == end { return items[..0] }
+    let first: u64 = 0
     let base: u64 = 0
-    let result: Option<Coverage> = .None
-    for item in block.content() {
-        if base >= range.end { break }
-        match item.view() {
-            .Node(_) => base += INLINE_OBJECT.len()
-            .Text(run) => {
-                base += run.text().len()
-                if base <= range.start { continue }
-                let next: Coverage = if has(run.marks()) { .Active } else { .Inactive }
-                if result is .Some(previous) && previous != next { return .Some(.Mixed) }
-                result = .Some(next)
-            }
+    for i in 0..items.len() {
+        base += match items[i].view() {
+            .Node(_) => INLINE_OBJECT.len()
+            .Text(run) => run.text().len()
+        }
+        if base <= start { first = i + 1 }
+        if base >= end { return items[first..i + 1] }
+    }
+    items[first..]
+}
+
+priv fn named_mark(marks: Marks, name: Name) -> Option<view OpaqueMark> from { marks } {
+    find_spec(marks.opaque, { m => m.name.cmp(name) }).1
+}
+
+// None distinguishes a range without a markable block from unmarked text.
+priv fn range_coverage(doc: Document, range: SelectionRange, has: Marks -> bool) -> Option<Coverage> {
+    let eligible = false
+    let marked = false
+    let unmarked = false
+    for block in blocks_between(doc, range.start.block, range.end.block, true) {
+        if !takes_marks(block) { continue }
+        eligible = true
+        let (start, end) = local_offsets(block, range)
+        for item in touched(block, start, end) {
+            let .Text(run) = item.view() else { continue }
+            if has(run.marks()) { marked = true } else { unmarked = true }
+            if marked && unmarked { return .Some(.Mixed) }
         }
     }
-    result
+    if !eligible { return .None }
+    .Some(if marked { .Active } else { .Inactive })
+}
+
+priv fn coverage_of(state: EditorState, registry: Registry, has: Marks -> bool) -> Coverage {
+    let .Some(s) = state.selection() else { return .Inactive }
+    let .Some(range) = cluster_range(state.document(), s) else { return .Inactive }
+    if !s.is_collapsed() { return range_coverage(state.document(), range, has) ?? .Inactive }
+    let .Some(block) = state.document().block(range.start.block) else { return .Inactive }
+    if !takes_marks(block) { return .Inactive }
+    if has(typing_marks(state, range.start, registry)) { .Active } else { .Inactive }
+}
+
+/// Read a mark over the command range, or the marks typing would take at a caret.
+pub fn EditorState.mark_coverage(state: EditorState, mark: Mark) -> Coverage {
+    coverage_of(state, Registry.new(), { marks => marks.contains(mark) })
 }
 
 /// Coverage by name among non-core marks, whether registered or unregistered.
-pub fn EditorState.extension_mark_coverage(state: EditorState, name: Name) -> Coverage {
-    let .Ok(range) = try text_selection(state) else { return .Inactive }
-    extension_coverage(range, name)
-}
-
-priv fn extension_coverage(range: TextSelection, name: Name) -> Coverage {
-    coverage_of(range, { marks => find_spec(marks.opaque, { m => m.name.cmp(name) }).1.is_some() }) ?? .Inactive
+pub fn EditorState.extension_mark_coverage(state: EditorState, name: Name, registry: Registry) -> Coverage {
+    coverage_of(state, registry, { marks => named_mark(marks, name).is_some() })
 }

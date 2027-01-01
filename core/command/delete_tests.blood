@@ -113,7 +113,7 @@ test "select all distinguishes no blocks from a first empty paragraph" {
     let name = ExtensionName.from_str("x.n")?
     for cmd in [Command.insert_text("x"), Command.insert_node(name, .None, []), Command.split_block(),
         Command.insert_break(), Command.delete_selection(), Command.delete_forward(), Command.delete_backward(),
-        Command.toggle_mark(.Bold), Command.clear_mark(name), Command.set_mark(name, []), Command.insert_block(id, name, .None, [])] {
+        Command.toggle_mark(.Bold), Command.clear_formatting(), Command.clear_mark(name), Command.set_mark(name, []), Command.insert_block(id, name, .None, [])] {
         expect_unavailable(state, cmd, .NoSelection)
     }
     let tx = single_step(Step.insert_paragraph(id, .None))

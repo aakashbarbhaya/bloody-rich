@@ -69,6 +69,7 @@ priv const COMMAND_NOT_TEXT: i32 = 403
 priv const COMMAND_NOTHING_TO_CHANGE: i32 = 404
 priv const COMMAND_VETOED: i32 = 405
 priv const COMMAND_REFUSED: i32 = 406
+priv const COMMAND_NOT_ALLOWED: i32 = 407
 
 priv const COMPOSITION_ALREADY_COMPOSING: i32 = 500
 priv const COMPOSITION_NO_SELECTION: i32 = 501
@@ -80,6 +81,9 @@ priv const HISTORY_REFUSED: i32 = 601
 
 priv const MARK_BOLD: u32 = 1
 priv const MARK_ITALIC: u32 = 2
+priv const MARK_UNDERLINE: u32 = 3
+priv const MARK_STRIKETHROUGH: u32 = 4
+priv const MARK_CODE: u32 = 5
 
 priv const UNIT_UTF16: u32 = 1
 priv const UNIT_SCALARS: u32 = 2
@@ -113,6 +117,7 @@ priv const COMMAND_DELETE_SELECTION: u32 = 2
 priv const COMMAND_DELETE_BACKWARD: u32 = 3
 priv const COMMAND_DELETE_FORWARD: u32 = 4
 priv const COMMAND_TOGGLE_MARK: u32 = 5
+priv const COMMAND_CLEAR_FORMATTING: u32 = 8
 
 priv const COMMAND_SPLIT_BLOCK: u32 = 10
 priv const COMMAND_INSERT_BREAK: u32 = 11
@@ -185,6 +190,7 @@ priv fn command_status(error: bloodyrichtext.CommandError) -> i32 {
         .NoSelection => COMMAND_NO_SELECTION
         .SelectionSpansBlocks => COMMAND_SELECTION_SPANS_BLOCKS
         .NotText => COMMAND_NOT_TEXT
+        .NotAllowed => COMMAND_NOT_ALLOWED
         .NothingToChange => COMMAND_NOTHING_TO_CHANGE
         .Vetoed(_) => COMMAND_VETOED
         .Refused(_) => COMMAND_REFUSED

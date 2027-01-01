@@ -224,7 +224,7 @@ test "every envelope error wins over schema errors on either side" {
         r#""attrs":{"dir":"rtl","a.b":1e2}"#, r#""blocks":[{"attrs":{"lang":"EN"}}]"#,
         r#""extra":1"#, r#""blocks":false"#, r#""blocks":[],"blocks":[]"#,
         r#""blocks":[{"id":"bad id","kind":"heading","extra":0,"content":[]},{"id":1,"id":2},0]"#,
-        r#""blocks":[{"id":"a","kind":"paragraph"},{"id":"a","content":[{"text":""},{"marks":["code"]},{}]}]"#,
+        r#""blocks":[{"id":"a","kind":"paragraph"},{"id":"a","content":[{"text":""},{"marks":["highlight"]},{}]}]"#,
     ]
     let envelope: Vec<(str, DecodeError.Kind)> = [
         (r#""version":1,"format":^null"#, .WrongType),
@@ -295,8 +295,8 @@ test "unknown members and names fail without echoing text" {
     assert_schema_error(with_runs(r#"{"text":"a","extra":^0}"#), .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"kind":"heading"^}"#), .MissingMember)?
     assert_schema_error(with_blocks(r#"{"kind": ^""}"#), .InvalidName)?
-    let underline = with_runs(r#"{"text":"a","marks":["underline"]}"#)
-    assert encode(checked_decode(underline)?) == underline
+    let sub = with_runs(r#"{"text":"a","marks":["sub"]}"#)
+    assert encode(checked_decode(sub)?) == sub
     assert_schema_error(with_runs(r#"{"text":"a","marks":["bold", ^"Italic"]}"#), .InvalidName)?
     assert_schema_error(r#"{"version":1,"format":"bloodyrich","private user content":^42}"#, .UnknownMember)?
 }
@@ -386,7 +386,7 @@ test "noncanonical marks and empty runs are rejected on load" {
     assert_schema_error(with_runs(r#"{"text":"a","marks":["italic",^"bold"]}"#), .MarkOrder)?
     // Each mark is checked in turn, so a later duplicate or unknown name cannot win.
     assert_schema_error(with_runs(r#"{"text":"a","marks":["italic",^"bold","italic"]}"#), .MarkOrder)?
-    assert_schema_error(with_runs(r#"{"text":"a","marks":["italic",^"bold","code"]}"#), .MarkOrder)?
+    assert_schema_error(with_runs(r#"{"text":"a","marks":["italic",^"bold","highlight"]}"#), .MarkOrder)?
     assert_schema_error(with_runs(r#"{"text": ^""}"#), .EmptyRun)?
 }
 
@@ -413,7 +413,7 @@ test "adjacent runs must differ in marks" {
 test "the first schema error in reading order is reported" {
     assert_schema_error(r#"{"extra":^1,"blocks":{},"version":1,"format":"bloodyrich"}"#, .UnknownMember)?
     assert_schema_error(with_blocks(r#"{"kind":"heading","extra":^1}, 2"#), .UnknownMember)?
-    assert_schema_error(with_runs(r#"{"marks":["code",^"code"],"text":""}"#), .DuplicateMark)?
+    assert_schema_error(with_runs(r#"{"marks":["highlight",^"highlight"],"text":""}"#), .DuplicateMark)?
     // Members are checked as they come. The kind is not resolved ahead of them.
     assert_schema_error(with_blocks(r#"{"attrs":^{},"kind":"app.card"}"#), .EmptyOptional)?
     assert_schema_error(with_blocks(r#"{"kind":"app.card","attrs":^{}}"#), .EmptyOptional)?

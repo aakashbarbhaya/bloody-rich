@@ -75,6 +75,7 @@ pub fn EditorState.set_history_limits(mut state: EditorState, limits: HistoryLim
 pub fn EditorState.replace_document(mut state: EditorState, move document: Document) -> Document {
     state.clear_history()
     state.selection = .None
+    state.pending = .None
     state.composition = .None
     state.ids = initial_ids(document, state.ids.prefix.clone())
     std.mem.replace(mut state.document, move document)
@@ -147,14 +148,17 @@ priv fn replay(mut state: EditorState, registry: Registry, redo: bool) -> Option
     if state.composition.is_some() { fail .Composing }
     state.close_history_group()
     let item = if redo { pop_entry(mut state.history.redo) } else { pop_entry(mut state.history.undo) }
-    let .Some(entry) = move item else { return .None }
+    let .Some(entry) = move item else {
+        state.pending = .None
+        return .None
+    }
     if entry.chronological {
         if merge_group(entry.steps) is .Some(step) { entry.steps = [move step] }
         else { entry.steps.reverse() }
     }
     let selection = if redo { entry.after.clone() } else { entry.before.clone() }
     let tx = Transaction { steps: move entry.steps, clear_selection: selection.is_none(), selection }
-    let applied = apply_to_state(mut state, tx, registry, .None) catch {
+    let applied = apply_to_state(mut state, tx, registry, .None, .Set(.None)) catch {
         e => {
             state.clear_history()
             fail HistoryError.Refused(e)
@@ -169,13 +173,14 @@ priv fn replay(mut state: EditorState, registry: Registry, redo: bool) -> Option
 }
 
 // A run of keys in one block undoes as one step. Typing left deletions that
-// each start where the last ended. Deleting left slices to restore, and those
-// go back in document order. None when the steps do not touch.
+// each start where the last ended. Deleting left exact insertions or slices
+// to restore in document order. Fall back to individual steps on a mismatch.
 priv fn merge_group(steps: [Step]) -> Option<Step> {
     if steps.is_empty() { return .None }
     let .Edit(id, first) = steps[0].data else { return .None }
     let edit = match first {
         .Range(start, _, _) => merge_deletions(steps, id, start)?
+        .Insert(at, _, _) => merge_insertions(steps, id, at)?
         .RestoreContent(at, _) => merge_restores(steps, id, at)?
         _ => return .None
     }
@@ -190,6 +195,25 @@ priv fn merge_deletions(steps: [Step], id: BlockId, start: u64) -> Option<BlockE
         end = b
     }
     .Some(.Range(start, end, .Delete))
+}
+
+// The inverse of a deletion within one run is an exact insertion. Read
+// Backspace inverses in playback order and Delete inverses in text order.
+priv fn merge_insertions(steps: [Step], id: BlockId, first: u64) -> Option<BlockEdit> {
+    let n = steps.len()
+    if n == 0 { return .None }
+    let .Edit(_, .Insert(last, _, _)) = steps[n - 1].data else { return .None }
+    let forward = first == last
+    let text = ""
+    let marks: Option<Marks> = .None
+    for i in 0..n {
+        let .Edit(block, .Insert(at, piece, explicit)) = steps[if forward { i } else { n - 1 - i }].data else { return .None }
+        if block != id || at != last + (if forward { 0 } else { text.len() }) { return .None }
+        if i == 0 { marks = explicit.clone() }
+        else if explicit.is_some() && explicit != marks { return .None }
+        text.push(piece)
+    }
+    .Some(.Insert(last, move text, move marks))
 }
 
 // Delete keeps one offset, so its slices are already in document order.
@@ -212,8 +236,8 @@ priv fn merge_restores(steps: [Step], id: BlockId, first: u64) -> Option<BlockEd
 }
 
 // Only inverses reach the stacks. A run in a stored slice counts its raw text
-// and the canonical bytes of each extension mark, without the commas between
-// them. Bold and italic are flags and count nothing. A node counts whole.
+// and the canonical bytes of each mark other than the five plain core marks,
+// without commas between them. A node counts whole.
 priv fn history_slice_bytes(items: [Inline]) -> u64 {
     let size: u64 = 0
     for item in items {
@@ -244,7 +268,7 @@ priv fn step_weight(steps: [Step]) -> u64 {
             .Language(lang) => history_language_bytes(lang)
             .Extension(_, value) => history_value_bytes(value)
             .Edit(_, edit) => match edit {
-                .Insert(_, text) => text.len()
+                .Insert(_, text, marks) => text.len() + (if marks is .Some(m) { m.opaque_len } else { 0 })
                 .RestoreContent(_, items) => history_slice_bytes(items)
                 .RestoreMarks(_, _, items) => history_slice_bytes(items)
                 .Language(lang) => history_language_bytes(lang)

@@ -317,7 +317,7 @@ test "registered content and a vetoing application hook work across packages" {
     let link = bloodyrichtext.ExtensionName.from_str("app.link")?
     let url = bloodyrichtext.ExtensionName.from_str("app.url")?
     let _ = state.run(bloodyrichtext.Command.set_mark(link, [(url.clone(), bloodyrichtext.Value.string("/"))]), registry)?
-    assert state.extension_mark_coverage(link.as_name()) == .Active
+    assert state.extension_mark_coverage(link.as_name(), registry) == .Active
     state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(p, 2))))?
     let user = bloodyrichtext.ExtensionName.from_str("app.user")?
     let _ = state.run(bloodyrichtext.Command.insert_node(user, .Some("@Sam"), []), registry)?

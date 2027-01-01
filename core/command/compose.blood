@@ -6,7 +6,7 @@ pub fn EditorState.commit_composition(mut state: EditorState, registry: Registry
     let .Some(value) = state.composition() else { fail .NotComposing }
     let place = Selection { anchor: value.start.clone(), head: value.end.clone() }
     let command = if value.text.is_empty() { Command.delete_selection() } else { Command.insert_text(value.text) }
-    let tx = build_at(command, state, place, registry) catch {
+    let (tx, pending) = build_at(command, state, place, registry) catch {
         // An empty deletion includes gaps between adjacent atomic blocks.
         CommandError.NothingToChange => {
             let _ = state.cancel_composition()
@@ -15,7 +15,7 @@ pub fn EditorState.commit_composition(mut state: EditorState, registry: Registry
         e => fail CompositionError.Refused(e)
     }
     let group = command_group(command, tx, place.is_collapsed())
-    let applied = apply_to_state(mut state, tx, registry, .Some(group)) catch { e => fail CompositionError.Refused(.Refused(e)) }
+    let applied = apply_to_state(mut state, tx, registry, .Some(group), move pending) catch { e => fail CompositionError.Refused(.Refused(e)) }
     let _ = state.cancel_composition()
     .Some(move applied)
 }

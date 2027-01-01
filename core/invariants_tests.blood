@@ -152,7 +152,7 @@ priv fn check_marks(marks: Marks, i: u64, j: u64) fails { Violation } {
         let mark = marks.opaque[k]
         let name = mark.name.value
         if !valid_name(name) { fail .InvalidMark(i, j, k) }
-        if name == "bold" || name == "italic" { fail .DefinedMark(i, j, k) }
+        if name == "bold" || name == "italic" || name == "code" || name == "strikethrough" || name == "underline" { fail .DefinedMark(i, j, k) }
         if k > 0 && marks.opaque[k - 1].name.value >= name { fail .UnsortedMarks(i, j, k) }
         check_inline_attrs(mark.attrs, i, j, .Some(k))?
         let writer = std.json.Writer.new()
@@ -337,7 +337,7 @@ test "invariants accept extension values at every limit on both owners" {
 }
 
 test "invariants accept every change of marks between one-byte runs" {
-    let sets = [CoreMarks {}, CoreMarks { bold: true }, CoreMarks { italic: true }, CoreMarks { bold: true, italic: true }]
+    let sets = [CoreMarks { bits: i.to_u8() } for i in 0..32]
     for left in sets {
         for right in sets {
             if left == right { continue }
@@ -543,11 +543,11 @@ test "inline invariants locate forged node and mark data and every cached length
         node.marks.opaque[k].encoded_len += 1
         expect_node_fault(doc, node, .WrongMarkSize(1, 1, k))
     }
-    for name in ["a.", "bold", "italic", "a", "0"] {
+    for name in ["a.", "bold", "italic", "code", "strikethrough", "underline", "a", "0"] {
         node = good.clone()
         node.marks.opaque[1].name.value = name.clone()
         let expected: Violation = if name == "a." { .InvalidMark(1, 1, 1) }
-            else if name == "bold" || name == "italic" { .DefinedMark(1, 1, 1) }
+            else if name == "bold" || name == "italic" || name == "code" || name == "strikethrough" || name == "underline" { .DefinedMark(1, 1, 1) }
             else { .UnsortedMarks(1, 1, 1) }
         expect_node_fault(doc, node, expected)
     }

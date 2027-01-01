@@ -26,7 +26,8 @@ priv enum SplitOff { Fresh(BlockId), Restore(Block) }
 
 @derive(Eq)
 priv enum BlockEdit {
-    Insert(u64, str)
+    Insert(u64, str, Option<Marks>)
+    ClearFormatting(u64, u64)
     Break(u64)
     Range(u64, u64, Change)
     Direction(Option<Direction>)
@@ -60,7 +61,16 @@ pub enum StepError {
 
 /// Insert text at a UTF-8 scalar boundary, inheriting adjacent marks.
 pub fn Step.insert_text(block: BlockId, offset: u64, text: str) -> Step {
-    Step { data: .Edit(block.clone(), .Insert(offset, text.clone())) }
+    text_step(block, offset, text, .None)
+}
+
+priv fn text_step(block: BlockId, offset: u64, text: str, move marks: Option<Marks>) -> Step {
+    Step { data: .Edit(block.clone(), .Insert(offset, text.clone(), move marks)) }
+}
+
+/// Remove plain core and clearable registered marks from text only.
+pub fn Step.clear_formatting(block: BlockId, start: u64, end: u64) -> Step {
+    Step { data: .Edit(block.clone(), .ClearFormatting(start, end)) }
 }
 
 /// Cut a text block at an offset. What follows moves into a new block right
@@ -183,8 +193,13 @@ priv fn insert_inline(mut block: Block, mut total: u64, at: u64, move node: Inli
 priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
     mut mapping: Mapping, limit: u64, registry: Registry, inverse: bool) -> BlockEdit fails { StepError } {
     match edit {
-        .Insert(at, text) => {
-            insert_block_text(mut block, mut total, at, text, limit) catch { e => fail step_error(e) }
+        .Insert(at, text, marks) => {
+            if marks is .Some(explicit) {
+                let item = text_item(Run { text: text.clone(), marks: explicit.clone() })
+                let _ = replace_slice(mut block, mut total, at, at, [move item], limit) catch { e => fail step_error(e) }
+            } else {
+                insert_block_text(mut block, mut total, at, text, limit) catch { e => fail step_error(e) }
+            }
             mapping.entries.push(.Insert(block.id.clone(), at, text.len()))
             .Range(at, at + text.len(), .Delete)
         }
@@ -192,6 +207,11 @@ priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
             let old = edit_block_range(mut block, mut total, start, end, change, limit, true) catch { e => fail step_error(e) }
             if change is .Delete {
                 mapping.entries.push(.Delete(block.id.clone(), start, end))
+                if old.len() == 1 && old[0].view() is .Text(_) {
+                    if old.try_remove(0) is .Some(item) && move item.data is .Text(run) {
+                        return .Insert(start, move run.text, .Some(move run.marks))
+                    }
+                }
                 return .RestoreContent(start, move old)
             }
             .RestoreMarks(start, end, move old)
@@ -217,9 +237,13 @@ priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
             let node = registered_node(registry, kind, label, attributes)?
             insert_inline(mut block, mut total, at, move node, mut mapping, limit)?
         }
+        .ClearFormatting(start, end) => {
+            let old = change_marks(mut block, mut total, start, end, .None, .None, registry, limit)?
+            .RestoreMarks(start, end, move old)
+        }
         .MarkRange(start, end, name, attributes) => {
             let mark = registered_mark(registry, name, attributes)?
-            let old = change_marks(mut block, mut total, start, end, name.as_name(), mark, limit)?
+            let old = change_marks(mut block, mut total, start, end, .Some(name.as_name()), mark, registry, limit)?
             .RestoreMarks(start, end, move old)
         }
         .NodeExtension(at, name, value) => {

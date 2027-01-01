@@ -34,6 +34,11 @@ Use a stable dotted [name](format.md#names) for each registration. The same name
 | `register_block_attribute` | `AttributeSpec` | `block_attribute` | `block_attributes` |
 | `register_hook` | `CommandHook` | `hook` | `hooks` |
 
+A `MarkSpec` has two independent options. Both default to `true` and affect editing only.
+
+- `inclusive` lets typing continue the mark at an edge. Set it to `false` to require the same name and equal attributes on both sides. Pass the registry to `state.extension_mark_coverage(name, registry)` so caret coverage follows the [typing rule](editing.md#what-typed-text-takes).
+- `clearable` lets `clear_formatting` remove the mark from selected text or pending marks. Set it to `false` to protect a mark such as a comment anchor. The named `clear_mark` command can still remove it. Clear formatting keeps unregistered marks, including `link`.
+
 A kind or mark can declare its own attributes. Registration checks for a repeated kind or mark first, then an empty fallback label, an inverted integer range and repeated attributes. A block kind and the rules for every block cannot both declare the same attribute. A refusal returns a `RegistryError` and leaves the registry unchanged.
 
 ## Validate a document
@@ -62,7 +67,7 @@ Pass the same registry to [transactions and commands](editing.md#steps-and-trans
 | `insert_block` | `insert_block` | Create a registered leaf with a fresh ID, optional label and attributes. The step inserts before a named top-level block or appends. The command inserts after the selected block, even an atomic one, and keeps the selection. |
 | `insert_node` | `insert_node` | Insert an unmarked node with an optional label and attributes in a paragraph. The command replaces selected content and puts the caret three bytes past the insertion point. |
 | `set_mark` | `set_mark` | Set the mark on text runs, replacing all its attributes. Leave nodes, their marks and other marks alone. |
-| `clear_mark` | `clear_mark` | Remove this mark from text only. Both mark commands preserve the direction of the widened selection. |
+| `clear_mark` | `clear_mark` | Remove this mark from text only. Both mark commands work across blocks and preserve the direction of the widened selection. |
 | `set_node_extension` | | Set or clear an attribute of the registered node starting at the offset. |
 | `set_block_direction`, `set_block_language`, `set_block_extension` | | Change a paragraph or a registered top-level block. |
 | `set_extension` | | Change an attribute of the document itself. |
@@ -116,7 +121,7 @@ test "registered content and a vetoing application hook work across packages" {
     let link = bloodyrichtext.ExtensionName.from_str("app.link")?
     let url = bloodyrichtext.ExtensionName.from_str("app.url")?
     let _ = state.run(bloodyrichtext.Command.set_mark(link, [(url.clone(), bloodyrichtext.Value.string("/"))]), registry)?
-    assert state.extension_mark_coverage(link.as_name()) == .Active
+    assert state.extension_mark_coverage(link.as_name(), registry) == .Active
     state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(p, 2))))?
     let user = bloodyrichtext.ExtensionName.from_str("app.user")?
     let _ = state.run(bloodyrichtext.Command.insert_node(user, .Some("@Sam"), []), registry)?
