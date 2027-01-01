@@ -70,7 +70,6 @@ row('Previous cluster at 100,000 bytes in 1,000 runs', ['cluster_end', null, nul
 row('Decode just under 16 MiB', ['decode_near_limit', null, null], 'ms');
 row('Encode just under 16 MiB', ['encode_near_limit', null, null], 'ms');
 group('Formatting and lists', 'Note', 'Article', 'Report');
-row('Type one key in the report', [null, null, 'report_key']);
 row('Toggle at a caret and type one key', ['note', 'article', 'report'].map(doc => doc + '_fmt_pending'));
 row('Type at the trailing edge of a link', ['note', 'article', 'report'].map(doc => doc + '_fmt_edge'));
 row('Toggle bold on a sentence', ['note', 'article', 'report'].map(doc => doc + '_fmt_sentence'));
@@ -100,6 +99,18 @@ row('Backspace at start of middle item', [2500, 5000, 10000].map(n => 'bulk_back
 group('One key in 100,000 characters', 'Pending bold', 'Link edge', '—');
 row('Type one character', ['hot_pending', 'hot_edge', null]);
 group('Toolbar reads', 'Caret', 'Selection', 'Whole report');
-row('Five coverages and selected link', ['hot_caret', 'hot_sentence', 'hot_report']);
+row('Five coverages, selected link and 13 permissions', ['hot_caret', 'hot_sentence', 'hot_report']);
+group('Instances and policies', 'Note', 'Article', 'Report');
+for (const [action, label] of Object.entries({
+  key: 'Type one key via EditorState.run', forward: 'Type one key via Editor.run',
+  restricted: 'Type with all core features disabled', refused: 'Refuse a disabled bold toggle',
+})) row(label, ['note', 'article', 'report'].map(doc => doc + '_' + action));
+group('Host insertion in report', 'Empty history', '100 entries', '—');
+row('Insert one character via apply_host', ['report_host', 'report_history', null]);
+group('Whole value', 'Report', '10,000 paragraphs', '—');
+row('Update with an equal value', ['report_equal', 'many_equal', null]);
+row('Update with a change in the last paragraph', ['report_changed', 'many_changed', null]);
+group('Lifecycle', 'Blank', 'Load report', '—');
+row('Create or load an EditorState', ['blank', 'report_load', null]);
 assert.equal(rows.size, 0);
 console.log(table.join('\n'));
