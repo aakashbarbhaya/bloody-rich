@@ -2,7 +2,7 @@
 
 Completed work items of Phase 2, in the order they were done: what each had to satisfy, what was built, how it was verified and how review went. The current state of the work is in the [progress tracker](../../IMPLEMENTATION_PROGRESS.md); decisions cited as ADR-001 onward are in the [decision log](../decisions.md). Phase 1 is in [phase-1.md](phase-1.md).
 
-The first three items were worked as one chunk under rule 13 of the tracker: designed together, implemented one after another with only `blood test`, `blood check` and `blood lint` between them, and verified once. Their verification, review and timing are recorded once, in the last section.
+The items were worked in chunks under rule 13 of the tracker: designed together, implemented one after another with only `blood test`, `blood check` and `blood lint` between them, and verified once. Each chunk's verification, review and timing are recorded once, in a section after its items: AR1-06, P2-01 and P2-02 first, then P2-03, P2-04, P2-05, P2-10 and the comparison harness CMP-01.
 
 ## AR1-06 — Positions anchored by block ID and the ID index
 
@@ -199,3 +199,241 @@ Measured in release mode on the development Mac, medians. Decoding a document ju
 **Time.** Design took about 30 minutes (baseline, the architectural review, probes of the index, the clusters and the working copy, fourteen decisions, three briefs). Implementation took 36 minutes of Astra's time over four briefs (5, 8, 13 and 10 minutes), each committed locally after the fast checks. The testing pass took 28 minutes, the fix for F-01 29, the full review about 15, the fixes of round 1 14, the second review about 10, and the fuzz campaign 80, with the second review, Fable's injected bugs and the final checks running beside it. On the clock the chunk took four hours and ten minutes, from about 21:50 to 02:00, for three items in four briefs, against two hours for the two items of the first chunk. Implementing first and testing once held: the expensive steps ran once for three items, and the first full review covered all of them. What it cost beyond the ideal was one cycle of remediation and delta review (about 40 minutes) and the 15 minutes of the superseded campaign. Rules 14 to 17 of the tracker come from this chunk.
 
 **Outstanding issues.** R1-04 is carried forward. The engine is not behind a bridge export, so the playground and the WebAssembly build do not use it yet (AR1-08). `proof/native.sh` passes both fixtures to the iOS simulator and Android runs too, and those argument changes have not been run (ADR-031). The fourth architectural review runs in the design stage of the next chunk.
+
+## P2-03 — Selection and navigation
+
+**Requirement.** "Support forward/backward selection across blocks, word/line movement, and atomic object selection with carets before or after non-text blocks."
+
+**Decisions.** ADR-060 (the reading half of the hard break), ADR-061 (words without Unicode tables of the core's own), ADR-062 (document order, logical lines, one predicate for "takes text"), ADR-063 (movement is not a command).
+
+**Probed before the brief**: the standard library has grapheme clusters but no UAX #29 word boundaries, and classes a scalar as alphanumeric or white space (`é`, `日`, `ก` and `5` are alphanumeric, U+00A0 is white space, punctuation, an emoji and a lone combining mark are neither); the decoder keeps a raw U+000A, U+000D, U+2028 and U+2029 in a paragraph's text and keeps `{"kind":"break"}` as an inline node with or without a label, attributes and marks, so a break needs no new format version.
+
+**Acceptance criteria.**
+
+1. `Document.position_order` gives the document order of every pair of valid positions (text offsets, `Before`, `After`, across text and atomic blocks) and refuses an invalid one with its `PositionError`, the first argument first. `SelectionRange` gives a selection's ends in order with `backward`, for forward, backward and collapsed selections.
+2. `Block.next_word_end` and `Block.prev_word_start` follow ADR-061 on a literal table: punctuation, spaces, digits, apostrophes, combining sequences, emoji, scripts without spaces, inline nodes, hard breaks, offsets inside a cluster, a word across a mark boundary, both refusals. A word read is linear in what it crosses, shown at three sizes.
+3. `Block.line_start` and `Block.line_end` give the logical line between hard breaks; a raw newline in text and an inline node that is not a break are not boundaries.
+4. `Document.move_position` follows the table of ADR-063 for every unit and direction at every kind of place: inside a run, inside a cluster, beside and across an inline node, at a block's first and last position, in an empty paragraph, on `Before` and `After`, across atomic blocks in a row, with an atomic block first and last, and at both ends of the document. It never lands inside a cluster or a node from a boundary.
+5. `EditorState.moved_selection` and `move_selection` move and extend: a range collapses to its edge in the direction of travel, extending keeps the anchor and can cross blocks and come back, and the selection's ends always exist in the document. Movement runs no hook and builds no transaction.
+6. An atomic block is selected as `Before`..`After` and an inline node as its three bytes; `EditorState.selected_object` reports exactly those, in both directions, and nothing else (not a text range, a literal U+FFFC, a hard break or two objects).
+7. A hard break is recognized by its kind whatever else it carries; plain text writes one LF for it; `Block.to_text`, the offset space, the cluster reads and host offsets are unchanged around it. `docs/format.md` says what a writer may produce and what a raw line terminator in a paragraph means.
+8. No selection call writes to a document (the P2-03 half of P1-04): a test runs every state-changing selection call and every read of the item and compares the document, its canonical bytes and its index with a clone after each; one tape-driven property does the same for random motion sequences and checks the motions against a model of caret stops written in the test.
+9. `is_text_block` is the one private predicate for "takes text" in the edit and command layers, and the neighbouring block comes from one private function. Every new public read is in `core/reads_tests.blood` and `proof/run.sh reads-check` passes.
+
+**Implementation summary.** Committed as `00e7c92`. `InlineNode.is_break` recognizes a hard break by its kind, and plain text writes one LF for it with or without a registry. `core/text/word.blood` adds `Block.next_word_end` and `prev_word_start` on the segment lookup it shares with the cluster reads; `core/text/line.blood` adds `Block.line_start` and `line_end`. `core/edit/navigate.blood` holds `Motion` with its `Unit` (cluster, word, line, block, document) and `Way`, `SelectionRange`, `SelectedObject`, `Document.position_order`, `selection_range`, `first_position`, `last_position` and `move_position`, `Selection.block` and `node`, and `EditorState.selection_range`, `selected_object`, `moved_selection` and `move_selection`; `select_all` came with P2-04. A move is a read that computes a position and a state change that writes only the selection. Every top-level block has a first and a last position, so an atomic block is entered at `Before`, crossed to `After` and left by the same rule that crosses a paragraph's edge. A backward word search scans its segment forward once instead of looking back through Unicode data per step.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| The order of all 324 pairs of 18 positions, range direction, refusals in argument order | `core/edit/navigate_tests.blood` |
+| Word walks over scripts, punctuation, quotes, partial clusters, marks, nodes and breaks; both refusals | `core/text/word_tests.blood` |
+| Logical lines between breaks; raw terminators and other nodes are no boundary | `core/text/line_tests.blood` |
+| 18 places by 10 motions, the hard clusters of the fixture, empty documents; collapse, extension and return to the anchor; exactly one object | `core/edit/navigate_tests.blood` |
+| LF for a break in plain text; offsets, clusters and host offsets unchanged around it | `core/plain_text_tests.blood` |
+| No selection call or read changes the document, its bytes or its index | `core/reads_tests.blood` |
+| Random walks against caret stops enumerated in the test | The property in `core/edit/navigation_property_tests.blood` |
+| Word reads at 25,000, 50,000 and 100,000 letters in one and 1,000 runs; movement among 10,000 blocks | `core/edit/navigation_scale_tests.blood` |
+
+**Checkbox.** Stays open. Everything the core can do is built and verified: selection forward and backward across blocks, movement by cluster, word, logical line, block and document, object selection, and carets before and after atomic blocks. "Line movement" as a person means it is movement between the lines a layout wraps, which exists only in a host's view; it is verified in Phase 4, and the box is ticked then. The P1-04 box also stays open for Phase 4's rendering; its selection half is met here.
+
+**Outstanding issues.** A run of letters in a script written without spaces is one word (ADR-061); a host that knows better computes its target and calls `select`. The playground's caret is still the browser's (`PG-02`).
+
+## P2-04 — Basic text editing, with AR1-07
+
+**Requirement.** "Support insert, replace, delete, paragraph split/join, hard line breaks, and select all; deleting everything leaves a valid caret, and empty docs never serialize placeholder text." AR1-07, one spelling for a line break, was settled first.
+
+**Decisions.** ADR-060 (a hard break is the inline node kind `break`; a raw line terminator in a paragraph is white space; the format stays at version 1), ADR-064 (`split_block`, `join_block` and `insert_break`, with mapping across blocks), ADR-065 (the state owns a deterministic source of block IDs), ADR-066 (one range builder; what each command does across blocks and at a block's edge; what deleting everything leaves).
+
+**Probed before the brief**: what the decoder does with raw line terminators and stored breaks (as for P2-03), and an ID made of a prefix and a counter checked against the document's index. Considered and rejected: a join that names one block and means "the block before it", which P2-08's nested blocks would redefine; an ID passed by the caller on every Backspace.
+
+**Acceptance criteria**, part a (steps):
+
+1. `Step.split_block`, `Step.join_block` and `Step.insert_break` exist as in ADR-064, with literal expected bytes for a split at the start, inside a run, at a run boundary, beside a node, inside a marked run and at the end, and for joins that meet runs with equal marks (merged) and different marks. The new block of a split carries the kind, language, direction and every attribute of the first, also attributes the core does not recognize.
+2. Every refusal and its precedence is pinned: unknown, nested and atomic targets, an offset out of range or inside a scalar, a duplicate ID (the block's own included), `CannotJoin` for two text blocks that are not neighbours in that order (an atomic or nested operand is refused earlier by its own resolution, `UnrecognizedBlock`, the target before the source), the document limit.
+3. Each step's inverse restores the canonical bytes exactly, and the inverse of that inverse redoes it: split then join, join then its private inverse with the source's own attributes, language and direction restored, a break. An inverse applied to another document is refused or applies cleanly.
+4. `Mapping.map` carries a position across a split and a join with both biases: before, at and after the offset, in the other block, on an atomic block, and through a later removal of the block it moved to.
+5. A paragraph made by a split is not checked against the registry's rules for every block, so a paragraph loaded with a violation can be split; a split of a paragraph created in the same transaction is checked with it, so `insert_paragraph`, `split_block`, `remove_block` cannot leave an unchecked paragraph. A property keeps "valid before implies valid after".
+6. The transaction property draws the three steps; atomic refusal, `check` against `apply`, the invariant checker, inverses and mapped positions hold. The run prints how often each new step was committed, so that the generator is seen to reach them.
+
+Part b (the ID source and the commands):
+
+7. The state's ID source follows ADR-065: default and seeded prefixes, a candidate in the document skipped, `prepare` twice on one state gives equal transactions, the counter never goes back on undo, a bad prefix refused. A state made from a document of 10,000 blocks named by the default prefix stays linear to create.
+8. One range builder serves every command (ADR-066): a literal table over the two ends (text, `Before`, `After`) with blocks between, including unrecognized blocks with subtrees removed whole, ranges inside one block, a range that covers nothing, clusters widened at both ends, and the caret each leaves.
+9. `Command.insert_text` replaces a selection across blocks, turns each line terminator into a hard break with the caret counted in three-byte breaks, and makes a paragraph at a caret beside an atomic block. `insert_node` and `Command.insert_break` follow the same rule.
+10. `Command.split_block` splits at a text caret, replaces a selection first, and makes a paragraph at an atomic caret; the caret is at the start of the new block.
+11. `delete_backward` and `delete_forward` at a block's edge: join with a text neighbour, remove an empty paragraph instead of joining with it, select an atomic neighbour on the first press and remove it on the second, and refuse at the document's edge. Every case of the table in the brief is pinned in both directions.
+12. `EditorState.select_all` selects from the first position to the last; select all then delete leaves exactly one empty paragraph with the caret in it for a document that starts with a text block, ends with one, or holds none, and its saved bytes hold no text. A document with zero blocks loads, saves, has no caret and accepts a first paragraph.
+13. `is_available`, `prepare` and `run` agree on every state for every command, hooks see the two new command IDs, a refused `run` changes nothing, and every command's inverse restores the bytes and the selection. The command property draws the new commands and selections across blocks against its model.
+14. Select all and delete in 2,500, 5,000 and 10,000 blocks, and its undo, stay linear; the numbers are recorded at verification.
+
+**Implementation summary.** Two briefs.
+
+Part a, committed as `b9bdf44`. `Step.split_block(block, offset, new_id)` cuts a text block and puts what follows into a new block right after it, with the kind, language, direction and every attribute of the first; `Step.join_block(target, source)` appends the block right after the target and frees its ID, merging adjacent runs with equal marks; `Step.insert_break(block, offset)` inserts a bare break. The inverse of a split is the join, and the inverse of a join is a private step that holds only the cut offset and the emptied source block. `Mapping` carries a position from one block to another across both. `Step` and `Transaction` gained `Eq`. In 1,000 seeds of the transaction property, 408 successful transactions committed 461 splits, 372 joins and 461 breaks.
+
+Part b, committed as `14d8792`. `core/edit/ids.blood` gives the state its ID source (`EditorState.seed_block_ids`, `next_block_id`): a prefix, a hyphen and a counter kept at a candidate that is not in the document. `core/command/range.blood` is the one builder that turns a selection into the steps that delete it, and `core/command/edit.blood` builds every editing command on it: insert text (line terminators become breaks), insert node, `Command.insert_break`, `Command.split_block`, and the three deletions, which join at a block's edge, remove an empty paragraph instead of joining with it, and select an atomic neighbour on the first press and remove it on the second. `EditorState.select_all` is a selection change. Deleting everything leaves one empty paragraph with the caret in it, saved as `{"id":…,"kind":"paragraph"}` with no text. In 10,000 seeds of the command property: 606 deletions across blocks, 437 splits, 68 joins by Backspace or Delete, 294 object selections, 808 paragraphs created at atomic carets and 195 deletions that left one empty paragraph.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| Split, join and break: exact bytes, marks, nodes, attributes, empty sides; refusals and their precedence; inverses and stale inverses; the document limit | `core/edit/paragraph_tests.blood`, `core/edit/transaction_tests.blood` |
+| Mapping across a split and a join with both biases, through later edits and a removal | `core/edit/paragraph_tests.blood` |
+| Which paragraphs a transaction checks against the registry's rules: loaded, created, split from either, removed, an ID used again | `core/edit/paragraph_tests.blood`, `core/edit/rules_tests.blood` |
+| The ID source: seeds, bad prefixes, collisions in a row, nested collisions, undo, `prepare` twice, the largest suffix | `core/edit/ids_tests.blood`, `core/command/command_tests.blood` |
+| The range builder over all nine pairs of ends in both directions, subtrees, gaps, widened clusters, the exact steps and the caret | `core/command/range_tests.blood` |
+| Insertion and Enter: replacement across blocks, every line terminator, doubled LF, nodes, atomic carets, required attributes | `core/command/insert_tests.blood` |
+| Deletion at every edge in both directions, empty neighbours, marked joins, two presses for an object, select all in every shape of document, zero blocks | `core/command/delete_tests.blood` |
+| Availability against `prepare` and `run`, hooks and both new command IDs, inverses | `core/command/command_tests.blood`, `core/command/hook_tests.blood`, the property in `core/command/property_tests.blood` |
+| Random transactions with the three new steps | The property in `core/edit/property_tests.blood` |
+| State creation, select all and delete, undo, 1,000 splits and joins at 2,500, 5,000 and 10,000 paragraphs | `core/command/scale_tests.blood`, `core/edit/scale_tests.blood` |
+
+**Checkbox.** Ticked. Every part of the text is built in the core and verified on Blood on macOS: insert, replace, delete, split, join, hard breaks, select all, the caret after deleting everything, and the saved form of an empty paragraph and of an empty document. On WebAssembly the same pure sources are compiled and the proofs load, edit through the model and save documents with stored breaks and empty paragraphs; no command crosses the proof bridge yet, as for P2-02 before it (AR1-08, `PG-02`).
+
+**Outstanding issues.** `CommandError.SelectionSpansBlocks` remains for the mark commands, the coverage queries and `insert_block` until P2-06. What typing after a break inherits is decided with pending marks in P2-06. A command that must create a paragraph beside an atomic block is refused under a rule that requires an attribute on every block, until P2-08 creates a block with its attributes in one step.
+
+## P2-05 — Provisional composition state
+
+**Requirement.** "Model IME composition as provisional edits separate from committed text, undo history, and save events until committed or canceled."
+
+**Decision.** ADR-067: a composition is state beside the document, not text in it.
+
+**Considered and rejected**: applying each provisional update to the document and reverting it. A save in between would write uncommitted text, the history would record it, and every position would be mapped through every update.
+
+**Acceptance criteria.**
+
+1. `begin_composition`, `update_composition`, `commit_composition` and `cancel_composition` follow ADR-067, with every refusal typed: no selection, already composing, not composing, a commit the command layer refuses (which leaves the composition in place).
+2. While a composition lasts, the document equals a clone taken before it began: `==`, canonical bytes and index, after begin, after every update and after cancel. The history depth does not change until the commit.
+3. A commit equals one `insert_text` at the place on a twin state: the same bytes and the same selection; it is one undo step; empty text deletes a range and does nothing at a caret; line terminators become breaks; a place across blocks and one at an atomic caret work as the commands do.
+4. While composing, `prepare`, `is_available` and `run` refuse every command with `Composing` before any other reason, undo and redo refuse, `can_undo` and `can_redo` are false, and selection changes are allowed without moving the place.
+5. A transaction applied from elsewhere maps the place: text inserted before, at and after a caret place and both ends of a range, a deletion over it, a split inside it, and the removal of its block, which drops the composition. The place's ends always exist in the document and are in order.
+6. One tape-driven property against a model in the test: random begin, update, select, apply, commit and cancel; the bytes never change before a commit, and a commit equals the model's insertion.
+
+**Implementation summary.** Committed as `b39260d`. `core/edit/composition.blood` holds `Composition` (the place as two positions, taken from the selection widened to whole clusters, and the provisional text) and its mapping under a transaction applied from elsewhere; `EditorState` gains `composition`, `begin_composition`, `update_composition` and `cancel_composition`, and `core/command/compose.blood` adds `commit_composition`, which builds one ordinary transaction through the builder `insert_text` uses, with its hooks. `CommandError.Composing` is the first refusal of every command. `CompositionError` sits at the core's root because its `Refused` payload names the command layer. In 1,000 seeds the property reached 698 commits over a range (474 of them across blocks), 649 dropped compositions and 31 collapsed places.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| The four calls, typed refusals, a vetoed commit that can be tried again, 1 MiB of provisional text | `core/command/compose_tests.blood` |
+| The document, its bytes, its index and the history depth unchanged until the commit | `core/command/compose_tests.blood`, `core/reads_tests.blood` |
+| A commit against a twin command: bytes, selection, breaks, empty text, one undo step | `core/command/compose_tests.blood`, `core/edit/history_group_tests.blood` |
+| Every command refused with `Composing` first; undo and redo refused; movement allowed | `core/command/compose_tests.blood`, `core/edit/history_tests.blood` |
+| The place mapped under edits at its edges, a deletion over it, a split, a join, a removed block, an ID used again | `core/command/compose_mapping_tests.blood` |
+| Random sessions against a twin state | The property in `core/command/compose_property_tests.blood` |
+
+**Checkbox.** Stays open. Provisional text is separate from the committed text and from the history, and that is verified: the bytes a save would write are equal before, during and after a cancelled composition, and a committed one equals one insertion. "Save events" do not exist until Phase 3 (P3-02), so the third part of the text cannot be verified yet; the box is ticked with it. A real IME is Phase 4 (P4-04).
+
+**Outstanding issues.** A host that shows the provisional text inline adds its length to its own offsets; the core offers no mapping for it until P4-04 shows a need.
+
+## P2-10 — Undo and redo
+
+**Requirement.** "Group consecutive typing and treat each atomic transaction as one step; restore selection on undo/redo and reset history when loading a new document."
+
+**Decisions.** ADR-068 (the state owns the history; `EditorState` has no `Eq`), ADR-069 (grouping without a clock; the bounds and their weights).
+
+**Considered and rejected**: a history value beside the state, passed to every call, which a direct `apply` or a selection change would desynchronize; a timestamp to group typing, which the core cannot have and stay pure and deterministic; weights taken from heap sizes, which would make macOS and WebAssembly drop different entries.
+
+**Acceptance criteria.**
+
+1. Every transaction with steps that `run` or `apply` commits is one undo entry, and one with no steps is none. `undo` restores the bytes and the selection from before the edit; `redo` restores the bytes and the selection from after it, also when the caret was moved in between. For every command of the chunk and of P2-02.
+2. A new edit clears redo. `can_undo`, `can_redo`, `undo_depth` and `redo_depth` report the stacks. A refused transaction or command leaves the history as it was.
+3. Grouping follows ADR-069 on a literal script: typed clusters join; a word boundary starts an entry; cluster deletions in one direction join and a change of direction does not; a selection change, `close_history_group`, undo, redo, a break, a split, a join, a replaced range, text of several clusters and a direct `apply` each end the group. A group is undone and redone as one step with the selections of its ends.
+4. The bounds hold: with a depth of n the oldest entry goes first; with a byte bound the entries dropped are exactly those the stated weights predict, on both stacks; an entry that alone exceeds the bound is not kept; limits of zero keep nothing; setting smaller limits trims at once.
+5. `EditorState.replace_document` returns the old document and clears the selection, the composition and the history; a new state has an empty history; `clear_history` empties both stacks.
+6. `EditorState` no longer derives `Eq`; the tests that compared states compare the document, the selection, the composition and the history, and are no weaker than before.
+7. One tape-driven property: random commands, transactions, selection changes and group closings on random states; undo everything and the bytes equal the start; redo everything and they equal the end; the invariant checker after every step; the depth and byte bounds never exceeded.
+8. Typing one character as a command in a paragraph of 100,000 characters with the history on is measured against the same with limits of zero; undoing a group of 1,000 typed characters and a select-all deletion of 10,000 blocks are measured; the numbers are recorded at verification.
+
+**Implementation summary.** Committed as `2949146`, with the playback of groups in `ffd1690` and the weight of marks in `17f12cf`, after the testing pass and the review (see the chunk below). `core/edit/history.blood` holds two stacks of entries inside `EditorState`. An entry is the inverse steps of one transaction, never a document, with the selection from before the edit and the one from after it. `EditorState.apply` and `run` are the one path that changes a document, and it records; `undo`, `redo`, `can_undo`, `can_redo`, `undo_depth`, `redo_depth`, `close_history_group`, `clear_history`, `history_limits`, `set_history_limits` and `replace_document` are the surface. Typing and one-cluster deletions join the entry on top by what they are and where they start; a word boundary, any selection change, undo, redo and `close_history_group` end a group. `HistoryLimits` bounds the entries (100) and their bytes (twice the document limit): an entry weighs 64 bytes, 64 for each step, and the bytes of the content its steps hold, where a saved run counts its text and the encoded length of each of its marks other than bold and italic. A group records one inverse per key and is merged into one step by the history the first time it is played back. In 1,000 seeds the property reached 408 typing joins, 115 deletion joins, 3,680 evictions and 416 redos after a partial undo.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| Undo and redo of all eleven kinds of command and of a transaction of several steps: literal bytes and both selections, also no selection | `core/edit/history_tests.blood` |
+| Redo cleared by an edit; refused edits; selection-only changes; a damaged entry clears the history | `core/edit/history_tests.blood` |
+| The grouping script, every event that closes a group, deletion direction, a composition's commit | `core/edit/history_group_tests.blood` |
+| Exact weights on both stacks, the oldest dropped first, an entry too large to keep, zero limits, trimming at once, the weight of marks with a 1 MiB attribute | `core/edit/history_limits_tests.blood` |
+| A group played back as one step equal to its keys: typing, both deletions, restored runs with equal and different marks, keys that do not touch, no steps | `core/edit/history_playback_tests.blood` |
+| Replacing the document and clearing the history | `core/edit/history_tests.blood` |
+| States compared by document, selection, composition, both stacks, weights, group, limits and ID source | `core/edit/state_tests.blood`, `core/command/command_tests.blood` |
+| Random sessions against snapshots: rewind to the start, replay to the end, bounds never exceeded | The property in `core/edit/history_property_tests.blood` |
+| The cost of recording per key, playback of 1,000 to 16,000 keys, 10,000 isolated edits, 10,000 paragraphs deleted and restored | `core/edit/history_scale_tests.blood`, `core/command/scale_tests.blood` |
+
+**Checkbox.** Ticked. Consecutive typing is grouped, each transaction is one step, undo and redo restore the selection, and the history is reset when a document is replaced and empty in a new state. Verified on Blood on macOS; on WebAssembly as for P2-04.
+
+**Outstanding issues.** A weight counts content bytes and is not a heap size. Two suggestions of the second review wait for P2-11, when `core/edit/history.blood` is next changed: a comment that should say "each mark other than bold and italic" (R2-01), and an arm of the weight function that no stored inverse reaches (R2-02). A host update that must not be undoable is P2-11's.
+
+## CMP-01 — Comparison harness
+
+**Requirement.** The owner's request of 2027-01-01: sizes, performance and functionality measured against popular web editors and kept current, in realistic conditions. Decision: ADR-070.
+
+**Acceptance criteria.**
+
+1. `compare/run.sh size`, `model` and `all` run from the repository, install their packages outside the checkout with scripts disabled, and send nothing private in any request.
+2. Sizes are reported minified, gzip and Brotli with installed versions; ours has the WebAssembly file and the JavaScript beside it as separate rows.
+3. The documents are generated deterministically and are the same in words and paragraphs for every editor; each timed action is followed by an assertion that the document changed as expected; a number is never shown for work that was not done.
+4. Every table says its level (engine only, no browser) and what it does not show; the stress cases are a separate, labelled table; what our build cannot do behind the proof bridge is marked as such.
+5. The feature table has a row for each user-visible line of Phases 1 to 4, and every cell that is not ours and not "not checked" names its source.
+6. `docs/comparison.md` holds the harness's output from the final tree, with the date and the versions.
+
+**Implementation summary.** Committed as `b7df133`, with the native benchmark in `1a95be5`. `compare/` has its own `package.json` and lockfile (118 entries, all from the public registry) and is never part of the library, the playground or the published page. `compare/run.sh size` bundles a minimal rich-text setup of Quill, ProseMirror, Lexical, TipTap and Slate with esbuild and prints minified, gzip and Brotli sizes beside our WebAssembly file and its JavaScript. `compare/run.sh model` generates a note, an article, a report of about 50 pages and a multilingual article from a fixed seed and runs ten actions a person performs on the engines of ProseMirror, Lexical and Slate and on ours through the proof bridge, with an assertion after each action; a stress table is separate. What our bridge cannot do says "not behind the bridge yet". `compare/run.sh engine`, added in the testing pass, runs the same documents and actions on the core natively with `blood bench` (105 measurements) and prints the table "Bloody Rich Text natively", which stands in for those cells and says that it is not like for like. The feature table has 41 rows with a source for every assessed cell. The harness gates nothing; only the lead runs it, once per chunk.
+
+**Outstanding issues.** Whole-editor keystroke latency in a browser is CMP-02, in Phase 4. `blood bench` does not expose its sample count to a benchmark's checksum run, a question kept for the toolchain.
+
+## P2-03, P2-04, P2-05, P2-10 and CMP-01 — the chunk, tested once
+
+The third chunk worked under rule 13 of the tracker, and the first with four items of the editing engine in five briefs. The fourth architectural review ran in its design stage; its outcome is in the tracker's table of reviews.
+
+**Acceptance criteria.**
+
+1. Every criterion of the items holds on the final tree on Blood on macOS and on WebAssembly.
+2. `blood test`, `blood test --release`, `blood check` and `blood lint` (zero findings) pass; one `--fuzz 300s` campaign over every property passes on the final Blood sources, by hash.
+3. `proof/run.sh` passes for `desktop`, `node`, `chrome`, `header-check` and `reads-check`; the proof ABI is still 2 and `bridge/` is unchanged, so `native` and `native-asan` are not run.
+4. The playground is built and both checks pass; it renders a stored hard break as a line break, its notice says what the core can do that the page cannot show yet, and it was looked at in light, dark and at 360 px.
+5. The injected-bug sweep covers every condition, early return, guard and fallback of the non-test code the chunk changed, and every survivor has a test or a reason.
+6. One full review approves with every dimension at 9 or more and no open finding.
+7. The documents are current: `docs/editing.md`, `docs/format.md`, `docs/architecture.md`, `docs/learnings.md`, `docs/playground.md`, `docs/comparison.md`, the decision log, the history and the tracker.
+
+**Playground.** The proof bridge did not change, so the page still edits through the model. It now draws a stored hard break as a line break with a small return mark, keeping one U+FFFC per break in its offsets, and shows a raw line terminator in a paragraph as a space. A "Line breaks" sample holds an address with one break, two breaks in a row and a break at the end of a paragraph; its saved JSON shows `{"kind":"break"}`. The notice says that the core can now move and extend a selection by character, word, logical line or block, type across paragraphs, split with Enter, join with Backspace, handle composition and undo, and that the proof bridge has no calls for these yet (`PG-02`). Committed as `3e34097`.
+
+**A finding before review (F-01).** The brief for the testing pass asked that typing 100,000 keys into one paragraph be linear, which contradicted a cost the last chunk had accepted (a transaction copies each block it touches; R1-04, P4-11). To meet it, the testing pass put fast paths into the transaction applier: one that inserted at a caret without the working copy, and two that batched adjacent deletions and restorations. The measurements were good and the design was wrong: the applier had two paths, and the dry run could drift from the real one. The lead ruled that a group's playback is the history's business. Opus returned `core/edit/transaction.blood` to its content of `b39260d`, byte for byte, and merges a group into one step in `core/edit/history.blood` the first time it is played back: adjacent deletions become one range, and restored slices are joined in document order through the model's slice operation. The scale test now bounds what the history adds per key and how undo and redo grow. Undoing 16,000 typed keys takes 0.12 ms and undoing 16,000 Backspace or Delete presses about 1 ms. Typing a word of 100,000 keys is again not linear (372 ms against 23 ms for 25,000), which is R1-04 and waits for P4-11. Committed with the tests of the testing pass as `ffd1690`.
+
+**Testing and verification.** On the approved tree, by the hash of its inputs (Blood sources `884547c5…`, proof inputs `acddd970…`, playground `b44a55b4…`), every command with exit code 0. `BLOOD_NO_VERDICT_CACHE=1 blood test` (352 of 352, 19 of them tape-driven properties) by Opus in the checkout and by Neon in a scratch copy; `blood test --release` (352 of 352), `blood check`, `blood lint` (0 findings) and `proof/run.sh` for `desktop` and `reads-check` by Opus; `proof/run.sh node`, `chrome` and `header-check`, `playground/build.sh`, `node playground/check.mjs` (932 checks), `node playground/browser-check.mjs` (569 checks) and `git diff --check` by Fable. Astra's testing pass had run all of these on the tree as first tested (343 tests then), with `blood test --fuzz 30s` over the 19 properties. By Fable on the same hash: the fuzz campaign, 19 properties for 300 seconds each, 50,260 cases, none failing (the cases per property are in the table below). It ran as three jobs at the same time, each in its own scratch copy with one `blood test --fuzz 300s -k <property>` per property, and took 35 minutes, from 05:28 to 06:04; the fuzzer uses one core, and the jobs did not collide. Two single jobs over all 19 properties gave no result: the first, started beside round 1, was stopped after 18 minutes when the review's first finding meant the Blood sources would change, and the second, started at 05:01 on the final sources, was stopped after an hour when the parallel jobs had finished (a single job prints nothing until it ends). Fable looked at the built page in headless Chrome in light, in dark and at 360 px with the Line breaks sample: each break starts a new line after its return mark, the status line reads "Block 0 · bytes 13–16" for a selection across one break, and nothing overflows at 360 px.
+
+Not run: `native` and `native-asan`, because `bridge/`, `proof/native.c` and `proof/fixture/` did not change. Not run under ADR-031: `desktop-x64`, `native-x64`, `bun`, `firefox`, `ios-sim`, `android`, `linux-arm64`, `linux-x64`. Docker, the simulator and the emulator were not started.
+
+| Property, 300 seconds each | Cases |
+| --- | ---: |
+| a migration chain yields what its steps describe or changes nothing | 4,925 |
+| arbitrary bytes and mutated documents decode safely | 5,063 |
+| cluster and host reads agree with a forward walk and scalar counts | 6,290 |
+| constructed extension values round trip with fixed canonical bytes | 2,154 |
+| edit sequences match IDs, text, marks and canonical JSON after each step | 693 |
+| escape spellings preserve every key and string in a tree | 2,192 |
+| member order and whitespace preserve trees and locate forbidden values | 1,319 |
+| random commands match a scalar model for availability selection marks and undo | 1,714 |
+| random composition keeps bytes in step with outside edits and one command per commit | 142 |
+| random history replays each retained snapshot across branches grouping and limits | 293 |
+| random navigation agrees with model stops and preserves every document and anchor | 285 |
+| random transactions agree with sequential edits check inverse redo and all mapped positions | 784 |
+| registry random registrations and validation agree with a JSON oracle | 549 |
+| replacement agrees with decode on generated, mutated and arbitrary bytes | 2,823 |
+| schema errors are reported exactly and only for well-formed JSON | 14,972 |
+| small limits accept exactly the edits whose canonical bytes fit | 789 |
+| small load limits count input bytes and canonical encoding never grows | 2,254 |
+| unrecognized content survives edits and refusals byte for byte | 458 |
+| bridge operations match the core after each step | 2,561 |
+
+Injected bugs, each in a scratch copy, one at a time, with `blood check` first so that a refusal by the compiler could not pass for a catch. Astra swept every condition, early return, guard and fallback the chunk changed in Blood and JavaScript: 671, of which 635 were caught and 36 change nothing on any input the code supports (each with its reason in the handoff); 43 that first survived were caught with a test added or on a run of the whole suite. Opus, with the fix for F-01: 27, all caught. Neon in round 1: 68, 67 caught; the survivor was the untested condition of R1-02. Opus, with the fixes of round 1: 38, 36 caught, and 2 that change nothing (a weight arm that no stored inverse reaches, which became R2-02; a comparison of slots that agrees with its stricter form because slots only grow). Neon in round 2: 28, 26 caught; its 2 survivors were the same two. Fable: 26 in the core (movement, mapping, the range builder and the editing commands, the ID source, composition, the history, the state, the draft, slices, words and command dispatch), all caught; two of them only by the tests that name the behaviour, after a first run whose `-k` had picked other tests.
+
+Measured in release mode on the development Mac with `compare/run.sh engine` on the final tree, medians; the whole table is "Bloody Rich Text natively" in `docs/comparison.md`. Every action on the note, the article and the 50-page report stayed under 1 ms: a typed key 0.8 to 1.2 µs, six Backspaces over a word 6 to 9 µs, Enter then Backspace 3 to 10 µs, 500 words inserted as eight paragraphs 7 to 11 µs, select all and delete the report 0.33 ms and its undo 0.28 ms, undoing 200 typed characters 29 to 34 µs, a move by word through a paragraph 7 to 17 µs. Select all and delete in 2,500, 5,000 and 10,000 paragraphs: 1.6, 3.3 and 6.8 ms; its undo 1.7, 3.6 and 7.3 ms; its redo 1.3, 2.7 and 5.6 ms (P2-04 criterion 14). Creating a state over 10,000 blocks named by the default prefix: 0.10 ms. 1,000 splits took 1.3 to 1.4 ms and 1,000 joins 1.0 to 1.1 ms at all three sizes. Undoing 1,000, 4,000 and 16,000 typed keys: 0.01, 0.03 and 0.12 ms; the same numbers of Backspaces: 0.06, 0.25 and 1.00 ms. One key in a paragraph of 100,000 characters: 5.4 µs with the history on and 5.2 µs with limits of zero, a difference inside the noise (P2-10 criterion 8). Recording 5,000, 10,000 and 20,000 isolated edits at a depth of 10,000: 2.7, 5.4 and 11.1 ms. A word read across 25,000, 50,000 and 100,000 letters: 117, 233 and 461 µs. Typing one word of 25,000, 50,000 and 100,000 keys: 23, 57 and 372 ms, which is not linear and is R1-04. A previous-cluster read at 100,000 bytes across 1,000 runs: 6.6 µs against 18.1 µs at `470192e`; decoding a document just under 16 MiB: 76.1 ms against 78.2 ms.
+
+**Review outcome.** Two rounds. In round 1 a fresh Neon read the requirements, the decisions and the code before any report, ran the suite, the five proofs and the playground checks in a scratch copy, and returned `CHANGES REQUIRED`: one criterion of P2-10 (the byte bound) not met, test completeness and performance at 8, the other eleven dimensions at 9 or 10. Opus fixed the four findings, and a second fresh Neon reviewed the difference between the two snapshots and returned `APPROVED`: every finding closed at its cause, no new finding above a suggestion, type safety at 10 and the other twelve dimensions at 9. It confirmed that the P2-04 and P2-10 checkboxes can be ticked and that P2-03 and P2-05 stay open for the reasons above. The fixes of round 1 are committed as `17f12cf`.
+
+| Finding | Severity | Summary | Disposition |
+| --- | --- | --- | --- |
+| F-01 | (the lead's, before review) | The testing pass added fast paths to the transaction applier to meet a scale criterion that contradicted an accepted cost. | Fixed before round 1, see above. |
+| R1-01 | Medium | The weight of a history entry counted a saved run's text and not its marks, so entries holding large mark attributes escaped `HistoryLimits.bytes`. | Fixed: a run weighs its text and the encoded length of each mark other than bold and italic. Literal weights on both stacks and an eviction test with a 1 MiB attribute, seen to fail on the old code (`129 != 174`). |
+| R1-02 | Low | No test split a loaded paragraph in a transaction that also created one, and a changed comparison in `created_here` survived. | Fixed: two tests, one for each order of the slots; a neighbouring survivor found by Opus is caught too. |
+| R1-03 | Low | `free_ids` was called only by tests. | Fixed: removed; consecutive collisions and the largest suffix are tested through `next_block_id` and `apply`. |
+| R1-04 | Suggestion | `merge_group` indexed its first step without a guard. | Fixed: `merge_group` and `merge_restores` return nothing for no steps, with a test that trapped before. |
+| R2-01 | Suggestion | The documents and a comment said "extension marks" where the weight counts every mark other than bold and italic. | `docs/editing.md` corrected. The comment in `core/edit/history.blood` waits for P2-11, so that the tested sources do not change for a comment. |
+| R2-02 | Suggestion | One arm of the weight function is reached by no stored inverse. | Deferred to P2-11, when the history is next changed. |
+
+**Time.** Design took about 20 minutes to the first brief (baseline, the architectural review, probes of line terminators, stored breaks and the ID source, eleven decisions), with the later briefs written while Astra implemented. Implementation took about 47 minutes over five briefs (8 to 10 minutes each), with the harness built beside them, each committed locally after the fast checks. The testing pass took 39 minutes, the fix for F-01 21, the full review 17, the fixes of round 1 16 and the second review about 10. The fuzz campaign took 35 minutes as three parallel jobs, after 18 minutes and an hour of single jobs that were stopped. On the clock the chunk took about four hours and twenty minutes, from 02:00 to 06:20, for four items of the engine in five briefs and the harness, against four hours and ten minutes for the three items of the chunk before. Implementing first and testing once held again: the sweep, the full review and the campaign ran once for four items. What it cost beyond the ideal: the remediation of F-01, which the lead's own testing brief caused (21 minutes; rule 18 of the tracker), one cycle of remediation and delta review (about 26 minutes), and about half an hour of waiting for a campaign that ran on one core of eight until it was split. Rule 18 and the additions to rules 3 and 14 come from this chunk.
+
+**Outstanding issues.** R1-04 of the last chunk still stands and now shows in typing: every key copies the paragraph it types into (P4-11). No command, movement, composition or history call crosses the proof bridge, so the page and the WebAssembly build do not use them yet; `PG-02` in the next chunk adds a typing surface as proof ABI 3, and AR1-08 remains the real channel. The marks a selection across blocks can take, and what typing after a break inherits, are P2-06's. The fifth architectural review is due after five more completed items or at the end of Phase 2.
