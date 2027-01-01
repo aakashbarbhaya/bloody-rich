@@ -35,7 +35,7 @@ The table was calculated independently with JavaScript string lengths, scalar it
 
 ## Editing script
 
-Start with [editing.json](editing.json) in session `a`. Run [editing.script](editing.script) through `Editor` on desktop or through [proof ABI 5](../../docs/bridge.md#editing-sessions) in JavaScript and C. Compare the saved bytes of `a` with [editing-expected.json](editing-expected.json), with no final newline.
+Start with [editing.json](editing.json) in session `a`. Run [editing.script](editing.script) through `Editor` on desktop or through [proof ABI 6](../../docs/bridge.md#editing-sessions) in JavaScript and C. Compare the saved bytes of `a` with [editing-expected.json](editing-expected.json), with no final newline.
 
 The script is UTF-8, one operation per line. Skip empty lines and lines beginning with `#`. Separate fields with one ASCII space. The final text, destination, JSON or byte argument takes the rest of the line, including spaces. A second space after the parameter therefore inserts a leading space. Decode `\n` as LF and `\\` as one backslash. Other characters stay literal. Omitting optional command or composition text gives empty bytes. Double a JSON backslash in the script so the JSON decoder still sees it. Fail on an unknown operation, a malformed field, unexpected status or failed assertion.
 
@@ -59,11 +59,22 @@ status <confirmed|edited|pending|draft|failed|conflicted> <none|error|timeout|in
 timing off
 timing <quiet> <max|->
 due <now> <0|1> <due_at|->
-save <attempt> <epoch> <revision>
+save <attempt> <key> <epoch> <revision>
 nosave <pending|conflicted|notcurrent|nothing>
-finish <attempt> <confirmed|error|timeout|interrupted|conflicted> <0|1>
+finish <attempt> confirmed <host_revision> <0|1>
+finish <attempt> <error|timeout|interrupted|conflicted> <0|1>
 draft <epoch> <revision> <0|1>
-copy <epoch> <revision> <0|1>
+copy <epoch> <revision> <copy_revision> <0|1>
+restart <saved|unsaved> <base|-> <now>
+base <revision|->
+rebase <revision> <0|1>
+undraft
+draftwrite <slot> <account|->
+draftcheck <slot> <account|-> <document|-> <store_revision|-> <current|stale|foreign>
+draftrestore <slot> <now>
+readonly <0|1>
+composing <0|1>
+reject <status> <verb> <inputs>
 policy <disabled mask> <hidden mask>
 policies <disabled mask> <hidden mask>
 link <start> <end> [destination]
@@ -93,7 +104,9 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 
 `status` checks status, failure, close warning and the attempt in flight (0 if absent). Times use monotonic milliseconds supplied by the script. `timing` disables debounce or sets the quiet period and optional maximum. `due` checks both the due flag and the deadline, using `-` for none.
 
-`save` begins a write and checks its number and change ID. `nosave` requires the named refusal and unchanged status. `finish` reports an attempt's outcome. `draft` reports a stored local draft and `copy` a switch to a saved copy. The last field on each report checks whether the controller accepted it.
+`save` begins a write and checks its number, retry key and change ID. `nosave` requires the named refusal and unchanged status. `finish` reports an attempt's outcome. `draft` reports a stored local draft and `copy` a switch to a saved copy. The last field on each report checks whether the controller accepted it.
+
+See [the ABI 6 script fields](../../docs/bridge.md#editing-script-fields) for scope tokens, slots and exact rejection checks. `restart` states how the document stands in the store. `base` checks its revision and `rebase` reports a reviewed revision. `draftwrite` stores bytes independently of the controller. `draftcheck` compares their scope and `draftrestore` opens the stored document. `undraft` reports deletion. `readonly` sets and reads the switch and `composing` checks the current composition flag.
 
 `link` checks a whole extent in UTF-8 bytes. Supply the exact checked destination or omit it to require an extent without one. Both bridge hosts check that a buffer one byte short leaves the destination bytes and count untouched, then read with exactly enough space. `nolink` requires no extent. For `run insert_link <n> <destination><label>` (command 18), count the destination's UTF-8 bytes in `n`. The label starts at that byte with no separator.
 
@@ -141,6 +154,15 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 38. A conflict blocks saving and survives another key. Continue as a copy of the older revision, name the copy and save the newer edit.
 39. With timing off require no deadline. Enable a quiet period and maximum, check both deadlines just before and at expiry, then disable timing.
 40. Interleave two sessions with separate events, names, deadlines and attempts. Store a draft in `a`, free `b` during the two saves and confirm `a` at revision 133.
+41. Keep the original fixture in a slot. On a short document, restart saved, reject a rebase while writing, confirm with another revision and check the next key.
+42. Fail three attempts with an error, a timeout and an interruption. Edit between retries and check the key and base.
+43. Keep both versions during a conflict. Rebase on the reviewed revision and confirm under a new key.
+44. Resolve another conflict by reloading and naming the server revision.
+45. Continue with a saved copy and check its base.
+46. After a timeout write a draft. Check current, stale and foreign scopes and malformed records. Restore in a new session, confirm, discard and edit again.
+47. Restore the stale record, conflict on its old base and resolve by rebasing.
+48. Revoke writes. Check every mutation refusal, navigate, save earlier edits and open another document. Restore write access and type.
+49. Revoke during composition, check the document and empty queue, then restore the original fixture for the final byte comparison.
 
 From the workspace root, `blood test -k 'core derives'` checks both expected documents. After deliberately extending the script, regenerate its output through the desktop core and inspect the change before running the proofs.
 

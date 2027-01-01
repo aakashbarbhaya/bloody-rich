@@ -25,6 +25,8 @@ priv const INVALID_FEATURE: i32 = 19
 priv const INVALID_DOCUMENT_ID: i32 = 20
 priv const INVALID_OUTCOME: i32 = 21
 priv const READ_ONLY: i32 = 22
+priv const INVALID_HOST_REVISION: i32 = 23
+priv const INVALID_ACCOUNT_ID: i32 = 24
 
 priv const DECODE_MALFORMED_JSON: i32 = 100
 priv const DECODE_LONE_SURROGATE: i32 = 101
@@ -94,6 +96,15 @@ priv const SAVE_PENDING: i32 = 700
 priv const SAVE_CONFLICTED: i32 = 701
 priv const SAVE_NOT_CURRENT: i32 = 702
 priv const SAVE_NOTHING_TO_SAVE: i32 = 703
+
+priv const DRAFT_TOO_LARGE: i32 = 800
+priv const DRAFT_NOT_A_DRAFT: i32 = 801
+priv const DRAFT_UNSUPPORTED_VERSION: i32 = 802
+priv const DRAFT_MALFORMED: i32 = 803
+
+priv const VERDICT_CURRENT: u32 = 1
+priv const VERDICT_STALE: u32 = 2
+priv const VERDICT_FOREIGN: u32 = 3
 
 priv const STATUS_CONFIRMED: u32 = 1
 priv const STATUS_EDITED: u32 = 2
@@ -352,13 +363,14 @@ priv fn warning_code(warning: bloodyrichtext.CloseWarning) -> u32 {
     }
 }
 
-priv fn save_outcome(code: u32) -> Option<bloodyrichtext.SaveOutcome> {
-    match code {
-        OUTCOME_CONFIRMED => .Some(.Confirmed(proof_revision()?))
-        OUTCOME_ERROR => .Some(.Failed(.Error))
-        OUTCOME_TIMEOUT => .Some(.Failed(.Timeout))
-        OUTCOME_INTERRUPTED => .Some(.Failed(.Interrupted))
-        OUTCOME_CONFLICTED => .Some(.Conflicted)
-        _ => .None
+priv fn draft_status(error: bloodyrichtext.DraftError) -> i32 {
+    match error {
+        .TooLarge => DRAFT_TOO_LARGE
+        .NotADraft => DRAFT_NOT_A_DRAFT
+        .UnsupportedVersion(_) => DRAFT_UNSUPPORTED_VERSION
+        .Malformed => DRAFT_MALFORMED
+        .Document(.Decode(e)) => decode_status(e.kind)
+        // Strict state_new rejects a document needing migration as older.
+        .Document(.Migration(_)) => DECODE_OLDER_VERSION
     }
 }

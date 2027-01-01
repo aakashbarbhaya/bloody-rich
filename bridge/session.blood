@@ -6,14 +6,9 @@ priv struct Session {
     priv saver: bloodyrichtext.SaveController
 }
 
-// ABI 5 has no revision field. Use the same placeholder throughout the proof.
-priv fn proof_revision() -> Option<bloodyrichtext.HostRevision> {
-    (try bloodyrichtext.HostRevision.from_str("0")).ok()
-}
-
-priv fn new_session(move state: bloodyrichtext.EditorState) -> Option<Session> {
-    let saver = bloodyrichtext.SaveController.new(state.change_id(), proof_revision()?)
-    .Some(Session { state, saver })
+priv fn new_session(move state: bloodyrichtext.EditorState) -> Session {
+    let saver = bloodyrichtext.SaveController.unsaved(state.change_id(), .None, 0)
+    Session { state, saver }
 }
 
 priv fn with_session(handle: u64, edit: (mut Session) -> i32) -> i32 {
@@ -223,7 +218,6 @@ priv fn session_document(json: [u8], mut offset: u64) -> Result<bloodyrichtext.D
 // slot directly so the decoded value passes to the state without a deep copy.
 priv fn set_document(handle: u64, json: [u8], mut offset: u64, update: bool) -> Result<bool, i32> {
     let doc = session_document(json, mut offset)?
-    let .Some(revision) = proof_revision() else { return .Err(INVALID_ARGUMENT) }
     match move std.hot.try_box_lease<Session>(handle, std.hot.box_key<Session>()) {
         .Busy | .Invalid => .Err(INVALID_HANDLE)
         .Claimed(pair) => {
@@ -235,7 +229,7 @@ priv fn set_document(handle: u64, json: [u8], mut offset: u64, update: bool) -> 
                 }
             } else {
                 let _ = session.state.replace_document(move doc)
-                session.saver.restart(session.state.change_id(), move revision)
+                session.saver.restart_unsaved(session.state.change_id(), .None, 0)
                 .Ok(true)
             }
             std.hot.box_restore(move lease, move session)

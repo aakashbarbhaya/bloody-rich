@@ -16,6 +16,10 @@ priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
 
 // Validate all three fixtures before writing either output.
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() == 2 && (args[0] == "write-draft" || args[0] == "read-draft") {
+        restart_proof(args[0], args[1]) catch { BadScript {} => return error("Draft restart failed") }
+        return 0
+    }
     if args.len() != 7 { return error("Usage: desktop INPUT OUTPUT CLUSTERS TABLE EDITING SCRIPT EDITED") }
     let bytes = std.sys.Fs.read(args[0]) catch {
         e => return error("Cannot read input: $e")
@@ -249,13 +253,8 @@ priv struct Session {
     saver: bloodyrichtext.SaveController
 }
 
-// The ABI 5 fixture carries no store revisions.
-priv fn proof_revision() -> bloodyrichtext.HostRevision fails { BadScript } {
-    bloodyrichtext.HostRevision.from_str("0") catch { bloodyrichtext.InvalidHostRevision {} => fail BadScript {} }
-}
-
-priv fn Session.new(move editor: bloodyrichtext.Editor) -> Session fails { BadScript } {
-    let saver = bloodyrichtext.SaveController.new(editor.state().change_id(), proof_revision()?)
+priv fn Session.new(move editor: bloodyrichtext.Editor) -> Session {
+    let saver = bloodyrichtext.SaveController.unsaved(editor.state().change_id(), .None, 0)
     Session { editor, saver }
 }
 
@@ -272,7 +271,14 @@ priv fn optional_time(field: str) -> Option<u64> fails { BadScript } {
 priv fn take_event(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController, now: u64)
     -> Option<bloodyrichtext.ChangeEvent> fails { BadScript } {
     let event = editor.take_change()
-    if event is .Some(next) && !saver.record(next, now) { fail BadScript {} }
+    if event is .Some(next) && next.id.revision > saver.current().revision {
+        let suffix = next
+        if suffix.base_revision < saver.current().revision {
+            suffix.base_revision = saver.current().revision
+            suffix.count = suffix.id.revision - suffix.base_revision
+        }
+        if !saver.record(suffix, now) { fail BadScript {} }
+    }
     event
 }
 
@@ -343,10 +349,11 @@ priv fn save_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.S
         "due" if f.len() == 4 => {
             if saver.due(decimal(f[1])?) != script_flag(f[2])? || saver.due_at() != optional_time(f[3])? { fail BadScript {} }
         }
-        "save" if f.len() == 4 => {
+        "save" if f.len() == 5 => {
             let .Ok(active) = try saver.begin(at) else { fail BadScript {} }
-            if active.id() != decimal(f[1])? || active.change().epoch != decimal(f[2])? ||
-                active.change().revision != decimal(f[3])? { fail BadScript {} }
+            if active.id() != decimal(f[1])? || active.key() != decimal(f[2])? ||
+                active.change().epoch != decimal(f[3])? ||
+                active.change().revision != decimal(f[4])? { fail BadScript {} }
         }
         "nosave" if f.len() == 2 => {
             let before = saver.clone()
@@ -359,29 +366,15 @@ priv fn save_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.S
             }
             if refusal != f[1] || saver != before { fail BadScript {} }
         }
-        "finish" if f.len() == 4 => {
-            let number = decimal(f[1])?
-            let outcome: bloodyrichtext.SaveOutcome = match f[2] {
-                "confirmed" => .Confirmed(proof_revision()?)
-                "error" => .Failed(.Error)
-                "timeout" => .Failed(.Timeout)
-                "interrupted" => .Failed(.Interrupted)
-                "conflicted" => .Conflicted
-                _ => fail BadScript {}
-            }
-            let applied = saver.in_flight() is .Some(active) && active.id() == number && saver.finish(active, move outcome, at)
-            if applied != script_flag(f[3])? { fail BadScript {} }
-        }
-        "draft" | "copy" if f.len() == 4 => {
+        "draft" if f.len() == 4 => {
             let id = bloodyrichtext.ChangeId { epoch: decimal(f[1])?, revision: decimal(f[2])? }
-            let applied = if op == "draft" { saver.draft_stored(id) } else { saver.saved_as_copy(id, at, proof_revision()?) }
-            if applied != script_flag(f[3])? { fail BadScript {} }
+            if saver.draft_stored(id) != script_flag(f[3])? { fail BadScript {} }
         }
         _ => fail BadScript {}
     }
 }
 
-priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController, line: str)
+priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController, mut slots: Slots, line: str)
     fails { BadScript, bloodyrichtext.PositionError, bloodyrichtext.CommandError, bloodyrichtext.CompositionError,
         bloodyrichtext.HistoryError, bloodyrichtext.InvalidBlockId } {
     let f = line.split(" ")
@@ -417,7 +410,7 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext
         }
         "replace" if f.len() >= 2 => {
             if (try editor.load(argument(line, op.len() + 1))).is_err() { fail BadScript {} }
-            saver.restart(editor.state().change_id(), proof_revision()?)
+            saver.restart_unsaved(editor.state().change_id(), .None, 0)
         }
         "host" if f.len() >= 3 => {
             if f[1] != "0" && f[1] != "1" { fail BadScript {} }
@@ -447,6 +440,7 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext
         }
         "policy" | "policies" if f.len() == 3 => {
             let policy = script_policy(decimal(f[1])?, decimal(f[2])?)?
+            policy.set_read_only(editor.state().policy().is_read_only())
             if op == "policy" { editor.set_policy(move policy) }
             else if editor.state().policy() != policy { fail BadScript {} }
         }
@@ -458,8 +452,34 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext
             } else if f.len() != 3 { fail BadScript {} }
         }
         "docid" | "docids" | "change" | "event" | "drain" | "noevent" | "status" | "timing" |
-        "due" | "save" | "nosave" | "finish" | "draft" | "copy" => save_step(mut editor, mut saver, line, f)?
+        "due" | "save" | "nosave" | "draft" => save_step(mut editor, mut saver, line, f)?
+        "readonly" | "composing" if f.len() == 2 => {
+            let expected = script_flag(f[1])?
+            if op == "readonly" {
+                let policy = editor.state().policy().to_owned()
+                policy.set_read_only(expected)
+                editor.set_policy(move policy)
+                if editor.state().policy().is_read_only() != expected { fail BadScript {} }
+            } else if editor.state().composition().is_some() != expected { fail BadScript {} }
+        }
+        "reject" if f.len() >= 3 => {
+            let expected = decimal(f[1])?
+            let before = snapshot(editor.state())
+            let controller = saver.clone()
+            let name = editor.state().document_id().cloned()
+            if expected == 22 { blocked(mut editor, line, f)? }
+            else if expected <= 1 || persistence_step(mut editor, mut saver, mut slots, f[2..], true)? != expected {
+                fail BadScript {}
+            }
+            if before != snapshot(editor.state()) || saver != controller || name != editor.state().document_id().cloned() {
+                fail BadScript {}
+            }
+        }
+        "restart" | "base" | "finish" | "copy" | "rebase" | "draftwrite" | "draftcheck" | "draftrestore" => {
+            if persistence_step(mut editor, mut saver, mut slots, f, false)? != 1 { fail BadScript {} }
+        }
         _ if f.len() != 1 => fail BadScript {}
+        "undraft" => saver.draft_discarded()
         "nolink" => {
             if editor.state().selected_link().is_some() { fail BadScript {} }
         }
@@ -477,8 +497,9 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext
 
 priv fn play(input: [u8], script: str) -> Result<str, u64> {
     let doc = bloodyrichtext.decode(input) catch { bloodyrichtext.DecodeError { .. } => return .Err(0) }
-    let a: Option<Session> = .Some(Session.new(bloodyrichtext.Editor.with_document(move doc, bloodyrichtext.Registry.new())) catch { BadScript {} => return .Err(0) })
+    let a: Option<Session> = .Some(Session.new(bloodyrichtext.Editor.with_document(move doc, bloodyrichtext.Registry.new())))
     let b: Option<Session> = .None
+    let slots = Slots {}
     let second = false
     let freed: Option<bool> = .None
     let lines = script.lines()
@@ -491,7 +512,7 @@ priv fn play(input: [u8], script: str) -> Result<str, u64> {
         } else if line == "create b" {
             if freed != .Some(true) { return .Err(i + 1) }
             freed = .None
-            b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())) catch { BadScript {} => return .Err(0) })
+            b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())))
             second = true
         } else if line == "session a" || line == "session b" || line == "free" {
             if line == "free" {
@@ -505,18 +526,208 @@ priv fn play(input: [u8], script: str) -> Result<str, u64> {
             if !second && a.is_none() { return .Err(i + 1) }
             if second && b.is_none() {
                 if freed == .Some(true) { return .Err(i + 1) }
-                b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())) catch { BadScript {} => return .Err(0) })
+                b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())))
             }
         } else if second {
             let .Some(session) = move b else { return .Err(i + 1) }
-            script_step(mut session.editor, mut session.saver, line) catch { _ => return .Err(i + 1) }
+            script_step(mut session.editor, mut session.saver, mut slots, line) catch { _ => return .Err(i + 1) }
             b = .Some(move session)
         } else {
             let .Some(session) = move a else { return .Err(i + 1) }
-            script_step(mut session.editor, mut session.saver, line) catch { _ => return .Err(i + 1) }
+            script_step(mut session.editor, mut session.saver, mut slots, line) catch { _ => return .Err(i + 1) }
             a = .Some(move session)
         }
     }
     let .Some(first) = move a else { return .Err(lines.len()) }
     .Ok(bloodyrichtext.encode(first.editor.state().document()))
+}
+
+// The two host slots outlive either editor. The other names are refusal fixtures.
+priv struct Slots {
+    original: str = ""
+    local: str = ""
+}
+
+priv fn draft_bytes(slots: Slots, name: str) -> str fails { BadScript } {
+    match name {
+        "original" if !slots.original.is_empty() => slots.original.clone()
+        "local" if !slots.local.is_empty() => slots.local.clone()
+        "large" => "x".repeat(bloodyrichtext.MAX_DRAFT_BYTES + 1)
+        "plain" => bloodyrichtext.encode(bloodyrichtext.Document.new())
+        "future" => r#"{"format":"bloodyrichtext-draft","version":2}"#
+        "truncated" => r#"{"format":"bloodyrichtext-draft","version":1"#
+        _ => fail BadScript {}
+    }
+}
+
+priv fn token(field: str) -> str fails { BadScript } {
+    if field.is_empty() { fail BadScript {} }
+    if field == "-" || field == "\"\"" { return "" }
+    field.clone()
+}
+
+priv fn lend<T>(value: Option<T>) -> Option<view T> from { value } {
+    match value {
+        .Some(item) => .Some(item)
+        .None => .None
+    }
+}
+
+priv fn draft_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController,
+    mut slots: Slots, f: [str], reject: bool) -> u64 fails { BadScript } {
+    let writing = f[0] == "draftwrite"
+    let checking = f[0] == "draftcheck"
+    if checking {
+        if f.len() != (if reject { 5 } else { 6 }) { fail BadScript {} }
+    } else if f.len() != 3 { fail BadScript {} }
+    if writing && f[1] != "local" && f[1] != "original" { fail BadScript {} }
+    let bytes = if writing { "" } else { draft_bytes(slots, f[1])? }
+    if checking {
+        for i in 2..5 { if f[i].is_empty() { fail BadScript {} } }
+    }
+    let owner: Option<bloodyrichtext.AccountId> = .None
+    if (writing || checking) && f[2] != "-" {
+        let .Ok(id) = try bloodyrichtext.AccountId.from_str(token(f[2])?) else { return 24 }
+        owner = .Some(move id)
+    }
+    if writing {
+        let record = bloodyrichtext.encode_draft(editor.state().snapshot(), lend(owner), saver.base())
+        if f[1] == "local" { slots.local = move record } else { slots.original = move record }
+        return 1
+    }
+    let name: Option<bloodyrichtext.DocumentId> = .None
+    let store: Option<bloodyrichtext.HostRevision> = .None
+    if checking && f[3] != "-" {
+        let .Ok(id) = try bloodyrichtext.DocumentId.from_str(token(f[3])?) else { return 20 }
+        name = .Some(move id)
+    }
+    if checking && f[4] != "-" {
+        let .Ok(revision) = try bloodyrichtext.HostRevision.from_str(token(f[4])?) else { return 23 }
+        store = .Some(move revision)
+    }
+    let now = if checking { 0 } else { decimal(f[2])? }
+    let record = bloodyrichtext.decode_draft(bytes) catch {
+        bloodyrichtext.DraftError.TooLarge => return 800
+        bloodyrichtext.DraftError.NotADraft => return 801
+        bloodyrichtext.DraftError.UnsupportedVersion(_) => return 802
+        bloodyrichtext.DraftError.Malformed => return 803
+        bloodyrichtext.DraftError.Document(_) => fail BadScript {}
+    }
+    if reject { fail BadScript {} }
+    if checking {
+        let verdict = match record.scope.verdict(lend(owner), lend(name), lend(store)) {
+            .Current => "current"
+            .Stale => "stale"
+            .Foreign => "foreign"
+        }
+        if verdict != f[5] { fail BadScript {} }
+    } else {
+        let _ = editor.replace_document(move record.document)
+        editor.set_document_id(move record.scope.document)
+        let at = editor.state().change_id()
+        saver.restart_unsaved(at, move record.scope.base, now)
+        if !saver.draft_stored(at) { fail BadScript {} }
+    }
+    1
+}
+
+// Desktop exercises the typed operations directly. Return the corresponding
+// proof code so a rejection must name the exact reason on all three hosts.
+priv fn persistence_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController,
+    mut slots: Slots, f: [str], reject: bool) -> u64 fails { BadScript } {
+    let at = editor.state().change_id()
+    let fields: u64 = if reject { 4 } else { 5 }
+    match f[0] {
+        "draftwrite" | "draftcheck" | "draftrestore" => return draft_step(mut editor, mut saver, mut slots, f, reject)?
+        "base" if !reject && f.len() == 2 => {
+            if saver.base() is .Some(base) {
+                if f[1] == "-" || base.as_str() != token(f[1])? { fail BadScript {} }
+            } else if f[1] != "-" { fail BadScript {} }
+        }
+        "restart" if f.len() == 4 => {
+            let now = decimal(f[3])?
+            if f[1] != "saved" && f[1] != "unsaved" { fail BadScript {} }
+            if f[2] == "-" {
+                if f[1] == "saved" { return 13 }
+                saver.restart_unsaved(at, .None, now)
+            } else {
+                let .Ok(base) = try bloodyrichtext.HostRevision.from_str(token(f[2])?) else { return 23 }
+                if f[1] == "saved" { saver.restart(at, move base) }
+                else { saver.restart_unsaved(at, .Some(move base), now) }
+            }
+        }
+        "rebase" if f.len() == fields - 2 => {
+            let .Ok(base) = try bloodyrichtext.HostRevision.from_str(token(f[1])?) else { return 23 }
+            if reject || saver.rebase(move base) != script_flag(f[2])? { fail BadScript {} }
+        }
+        "copy" if f.len() == fields => {
+            let id = bloodyrichtext.ChangeId { epoch: decimal(f[1])?, revision: decimal(f[2])? }
+            let .Ok(base) = try bloodyrichtext.HostRevision.from_str(token(f[3])?) else { return 23 }
+            if reject || saver.saved_as_copy(id, at, move base) != script_flag(f[4])? { fail BadScript {} }
+        }
+        "finish" if f.len() >= 3 => {
+            let number = decimal(f[1])?
+            let confirmed = f[2] == "confirmed"
+            if f.len() != (if confirmed || reject { fields } else { 4 }) { fail BadScript {} }
+            let text = if confirmed || reject { token(f[3])? } else { "" }
+            let outcome: bloodyrichtext.SaveOutcome = match f[2] {
+                "confirmed" => {
+                    let .Ok(base) = try bloodyrichtext.HostRevision.from_str(text) else { return 23 }
+                    .Confirmed(move base)
+                }
+                "error" => .Failed(.Error)
+                "timeout" => .Failed(.Timeout)
+                "interrupted" => .Failed(.Interrupted)
+                "conflicted" => .Conflicted
+                _ => fail BadScript {}
+            }
+            if !confirmed && !text.is_empty() { return 13 }
+            if reject { fail BadScript {} }
+            let applied = saver.in_flight() is .Some(active) && active.id() == number && saver.finish(active, move outcome, at)
+            if applied != script_flag(f[f.len() - 1])? { fail BadScript {} }
+        }
+        _ => fail BadScript {}
+    }
+    1
+}
+
+priv fn blocked(mut editor: bloodyrichtext.Editor, line: str, f: [str]) fails { BadScript } {
+    let start = f[0].len() + f[1].len() + f[2].len() + 3
+    match f[2] {
+        "run" if f.len() >= 5 => {
+            let text = argument(line, start + f[3].len() + f[4].len() + 2)
+            let .Some(command) = script_command(f[3], decimal(f[4])?, text)? else { fail BadScript {} }
+            if (try editor.run(command)).err() != .Some(.ReadOnly) { fail BadScript {} }
+        }
+        "host" if f.len() >= 4 => {
+            let .Ok(doc) = try bloodyrichtext.decode(argument(line, start)) else { fail BadScript {} }
+            if (try editor.update_document(move doc)).err() != .Some(bloodyrichtext.ReadOnly {}) { fail BadScript {} }
+        }
+        "begin" if f.len() == 3 => {
+            if (try editor.begin_composition()).err() != .Some(.ReadOnly) { fail BadScript {} }
+        }
+        "undo" if f.len() == 3 => {
+            if (try editor.undo()).err() != .Some(.ReadOnly) { fail BadScript {} }
+        }
+        "redo" if f.len() == 3 => {
+            if (try editor.redo()).err() != .Some(.ReadOnly) { fail BadScript {} }
+        }
+        _ => fail BadScript {}
+    }
+}
+
+priv fn restart_proof(mode: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { BadScript } {
+    let s = Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new()))
+    let slots = Slots {}
+    let steps = if mode == "write-draft" {
+        "docid notes\nrestart saved r1 0\nrun insert_text 0 Café\ndrain 1 1\ndraftwrite local owner"
+    } else {
+        slots.local = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => fail BadScript {} }
+        "draftcheck local owner notes r1 current\ndraftrestore local 2\nstatus draft none draft 0\nbase r1\ndocids notes"
+    }
+    for line in steps.lines() {
+        script_step(mut s.editor, mut s.saver, mut slots, line) catch { _ => fail BadScript {} }
+    }
+    if mode == "write-draft" { std.sys.write_text(path, slots.local) catch { _ => fail BadScript {} } }
+    std.sys.Stdio.write_out(bloodyrichtext.encode(s.editor.state().document())) catch { _ => fail BadScript {} }
 }

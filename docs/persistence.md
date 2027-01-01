@@ -34,11 +34,13 @@ controller.restart(state.change_id(), move revision)
 
 ## Across the bridge
 
-[Proof ABI 5](bridge.md#change-events-and-saving) reads a snapshot with `state_save_length` and `state_save` for the versioned bytes, `state_change` for the change ID and `state_document_id` for the host name. Serialize these reads with editing. Use `state_set_document_id` to name a document after opening or replacing it.
+[Proof ABI 6](bridge.md#change-events-and-saving) gives every session a controller. Opening, creating or replacing a document leaves it unsaved with no base. Name it with `state_set_document_id`. For bytes loaded from a store, call `state_save_restart` with both flags set and the revision fetched with those bytes. For a new document, restart unsaved at the host's clock time so debounce starts then.
 
-Each session owns its controller. `state_take_change` removes and records one event. Drain before `state_save_begin`, then take the snapshot before editing again. Report the attempt with `state_save_finish`, a stored draft with `state_save_draft` or a switch to a copy with `state_save_copy`. Read status, failure, close warning and the active attempt with `state_save_status`. Set timing with `state_save_timing` and read both timer answers with `state_save_due`.
+`state_take_change` removes and records one event. Drain before `state_save_begin`. Keep its attempt, key and change ID together. Before more editing, read the base with `state_save_base`, the name with `state_document_id` and the committed bytes with `state_save_length` and `state_save`. The same snapshot outside a write gets its change ID from `state_change`. Serialize all these reads with editing.
 
-ABI 5 uses a fixed revision internally. The revision check, retry key and draft record below are available in the Blood core only.
+Apply [the store's check](#the-stores-check) and report the result with `state_save_finish`. Include the new revision only for success. Read status, failure, close warning and active attempt with `state_save_status`. Set timing with `state_save_timing` and query it with `state_save_due`. For a conflict, reload and restart, switch with `state_save_copy` and the copy's revision, or explicitly resolve with `state_save_rebase`.
+
+Read a [draft record](bridge.md#drafts) with `state_draft_length` and `state_draft`. Report successful storage with `state_save_draft`. Before offering restore, call `draft_check` with the account, document ID and current store revision. `state_draft_restore` restores the record and its original base together. Report deletion with `state_save_draft_discard`. The host owns storage and authorizes each write independently of [read-only mode](bridge.md#read-only-sessions).
 
 ## Change IDs
 

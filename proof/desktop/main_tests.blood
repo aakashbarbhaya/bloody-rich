@@ -366,9 +366,10 @@ test "editing script sessions require live slots and always save the first edito
 
 test "editing script snapshots include the selection revision origin and policy" {
     let editor = bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())
-    let saver = bloodyrichtext.SaveController.new(editor.state().change_id(), proof_revision()?)
-    script_step(mut editor, mut saver, "run insert_text 0 x")?
-    script_step(mut editor, mut saver, "policy 1 2")?
+    let saver = bloodyrichtext.SaveController.unsaved(editor.state().change_id(), .None, 0)
+    let slots = Slots {}
+    script_step(mut editor, mut saver, mut slots, "run insert_text 0 x")?
+    script_step(mut editor, mut saver, mut slots, "policy 1 2")?
     let saved = snapshot(editor.state())
     assert saved.json == bloodyrichtext.encode(editor.state().document())
     assert saved.selection.is_some() && saved.selection == selection_copy(editor.state())
@@ -427,20 +428,20 @@ test "editing script checks change events, document identity and each save answe
     let blank = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
     let start = "session b\nrun insert_text 0 x"
     let edited = "$start\nevent 9 0 1 0 command 1"
-    let pending = "$edited\nsave 1 0 1"
+    let pending = "$edited\nsave 1 1 0 1"
     assert play(blank, "$edited\ntiming 0 -\ndue 9 1 9\ndraft 0 1 1\nstatus draft none draft 0").is_ok()
-    assert play(blank, "$pending\nreplace $blank\nfinish 1 confirmed 0\nstatus confirmed none none 0").is_ok()
+    assert play(blank, "$pending\nreplace $blank\nrestart saved old 1\nfinish 1 confirmed r1 0\nstatus confirmed none none 0").is_ok()
     assert play(blank, "session b\nfree\ngone\ncreate b\nchange 0 0 0\nnoevent 0").is_ok()
     assert play(blank, "docid  a b\ndocids  a b\ndocid\ndocids").is_ok()
     // A host change still waiting when the save or the copy is reported is not part of what was stored.
     let host = "host 1 $blank"
     let uncovered = "event 9 0 2 1 host 1\nstatus edited none unsaved 0"
-    assert play(blank, "$pending\n$host\nfinish 1 confirmed 1\n$uncovered").is_ok()
-    assert play(blank, "$edited\n$host\ncopy 0 1 1\n$uncovered").is_ok()
+    assert play(blank, "$pending\n$host\nfinish 1 confirmed r1 1\n$uncovered").is_ok()
+    assert play(blank, "$edited\n$host\ncopy 0 1 c1 1\n$uncovered").is_ok()
     let long = "é".repeat(129)
     for bad in ["create b", "docid $long", "docid ", "docids x", "docids ", "timing 1", "timing off -",
         "timing - 2", "timing 2 +1", "due 0 1 -", "due 0 0 0", "due 0 00 -", "drain 1 0", "nosave pending",
-        "event 1 0 1 0 command 1", "save 1 0 0", "status confirmed none unsaved 0", "finish 0 bad 0"] {
+        "event 1 0 1 0 command 1", "save 1 2 0 0", "status confirmed none unsaved 0", "finish 0 bad 0"] {
         assert play(blank, bad) == .Err(1)
     }
     for bad in ["noevent 1", "drain 2 1", "change 1 1 1", "change 0 2 1", "change 0 1 0",
@@ -448,13 +449,54 @@ test "editing script checks change events, document identity and each save answe
         "event 9 0 1 0 undo 1", "event 9 0 1 0 command 2", "event 9 0 1 0 command", "nosave nothing"] {
         assert play(blank, "$start\n$bad") == .Err(3)
     }
-    for bad in ["save 2 0 1", "save 1 1 1", "save 1 0 2", "draft 0 1 0", "copy 0 1 0", "draft 1 1 1",
-        "copy 0 2 1", "draft 0 1 01", "status confirmed none unsaved 0", "status edited error unsaved 0",
+    for bad in ["save 2 1 0 1", "save 1 1 1 1", "save 1 1 0 2", "draft 0 1 0", "copy 0 1 c1 0", "draft 1 1 1",
+        "copy 0 2 c1 1", "draft 0 1 01", "status confirmed none unsaved 0", "status edited error unsaved 0",
         "status edited none draft 0", "status edited none unsaved 1", "nosave notcurrent"] {
         assert play(blank, "$edited\n$bad") == .Err(4)
     }
-    for bad in ["finish 1 error 0", "finish 2 confirmed 1", "finish 1 other 1", "finish 1 timeout 2",
+    for bad in ["finish 1 error 0", "finish 2 confirmed r1 1", "finish 1 other 1", "finish 1 timeout 2",
         "status pending none unsaved 0", "nosave conflicted"] {
         assert play(blank, "$pending\n$bad") == .Err(5)
+    }
+}
+
+test "editing script checks restart times, keys, draft scope and read-only refusals at their line" {
+    let blank = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    let start = "timing 20 -\nrestart unsaved rev 100\ndue 119 0 120\ndocid book\ndraftwrite local café"
+    assert play(blank, "$start\ndraftcheck local café book rev current\ndraftrestore local 200\ndue 219 0 220\nundraft\nstatus edited none unsaved 0").is_ok()
+    for bad in ["restart unknown rev 0", "restart saved - 0", "restart saved rev +0", "restart saved rev 0 extra",
+        "base -", "base other", "base rev extra", "save 1 2 0 0", "finish 1 confirmed - 0", "finish 1 error r 0",
+        "copy 0 0 - 1", "rebase rev 0", "rebase rev 01", "rebase rev 1 extra", "undraft 0",
+        "readonly 2", "readonly 01", "readonly 1 extra", "composing 1", "reject 22 begin", "reject 22 undo",
+        "draftwrite unknown a", "draftwrite local \"\"", "draftwrite local a extra",
+        "draftcheck original café book rev current", "draftcheck local other book rev current",
+        "draftcheck local café other rev current", "draftcheck local café book next current",
+        "draftcheck local café book rev stale", "draftcheck local café book rev current extra",
+        "draftrestore local x", "draftrestore original 0", "draftrestore local 0 extra",
+        "reject 23 restart saved - 0", "reject 13 finish 1 confirmed -", "reject 13 copy 0 0 -",
+        "reject 13 rebase -", "reject 23 draftwrite local \"\"", "reject 801 draftcheck future - - -",
+        "reject 802 draftrestore truncated 3", "reject 1 draftrestore local 3"] {
+        assert play(blank, "$start\n$bad") == .Err(6)
+    }
+    assert play(blank, "readonly 1\nreject 22 run unknown 0") == .Err(2)
+    assert play(blank, "readonly 1\nreject 22 host {") == .Err(2)
+    assert play(blank, "readonly 1\nreject 22 redo extra") == .Err(2)
+}
+
+test "desktop restart refuses missing, malformed and foreign records before printing" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["read-draft", "missing"]) == 1
+        std.sys.write_text("record", "{")?
+        assert run(["read-draft", "record"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert run(["write-draft", "record"]) == 0
+        let before = std.sys.Stdio.Capture.stdout_text()?
+        assert before.contains("Café")
+        let bytes = std.sys.Fs.read_text("record")?
+        std.sys.write_text("foreign", bytes.replace("owner", "other"))?
+        assert run(["read-draft", "foreign"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == before
+        assert run(["read-draft", "record"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "$before$before"
     }
 }

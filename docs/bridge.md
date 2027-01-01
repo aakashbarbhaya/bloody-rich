@@ -1,8 +1,8 @@
 # Bridge proof
 
-Proof ABI **5** is frozen until the full bridge in Phase 4 (ADR-017, ADR-018, ADR-099). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
+Proof ABI **6** is frozen until the full bridge in Phase 4 (ADR-017, ADR-018, ADR-106). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
 
-A document handle supports the original index-based edits. A state handle supports selection, movement, commands, composition, history, host updates, feature policies, link reads, change events and saving (ADR-080, ADR-088, ADR-099). Only the three text reads take either kind. The bridge passes an empty [registry](extensions.md). Registered-content commands, hooks, transactions, mappings and incremental content delivery stay outside this proof. Phase 4 owns the full channel (AR1-08).
+A document handle supports the original index-based edits. A state handle supports selection, movement, commands, composition, history, host updates, feature policies, link reads, change events, saving, drafts and read-only mode (ADR-080, ADR-088, ADR-099, ADR-106). Only the three text reads take either kind. The bridge passes an empty [registry](extensions.md). Registered-content commands, hooks, transactions, mappings and incremental content delivery stay outside this proof. Phase 4 owns the full channel (AR1-08).
 
 ## Run from the workspace root
 
@@ -19,6 +19,8 @@ proof/run.sh reads-check
 ```
 
 `header-check` builds nothing. It checks which constant declarations [header.awk](../proof/header.awk) copies into the C header and which it refuses. `reads-check` builds nothing either. It tests [reads-check.awk](../proof/reads-check.awk) on small samples, then uses it to check that the [read tests](../core/reads_tests.blood) call every public read of the core.
+
+For the restart proof, one desktop process writes a draft to `dist/proof/desktop/draft.json` and prints the committed document. A second process checks the scope, restores the file and prints the restored document. The runner compares the two outputs byte for byte. The JavaScript host keeps copies of the record and comparison bytes, then checks and restores in a fresh WebAssembly instance.
 
 These release proofs ran on macOS arm64 with Xcode clang, Node 26.13.0 and Bun 1.4.4. Wasm uses Homebrew LLD 23.1.8. The runner keeps a `BLOOD_WASM_LD` you set, otherwise uses the Homebrew linker if it is installed, otherwise lets `blood` find `wasm-ld` on `PATH`. Set the variable only when `wasm-ld` is not on `PATH` or an older one shadows it, such as the Android NDK's. The native library is a test of the C boundary. See the [platform matrix](platforms.md) for Linux, Rosetta, browser and mobile commands, prerequisites and results.
 
@@ -44,7 +46,7 @@ Each call returns an `int32_t` status. All pointers belong to the caller and are
 
 | Function | Contract |
 | --- | --- |
-| `bloodyrichtext_abi_version(version)` | Write 5 to a `uint32_t` and return 1 (`OK`). |
+| `bloodyrichtext_abi_version(version)` | Write 6 to a `uint32_t` and return 1 (`OK`). |
 | `bloodyrichtext_load(json_ptr, json_len, handle, offset)` | On success write a new nonzero `uint64_t` handle. On a decode error write only the zero-based byte offset as `uint64_t`. On status 6 write neither. |
 | `bloodyrichtext_insert_text(handle, block, offset, text_ptr, text_len)` | Insert validated UTF-8. An empty insertion still checks the position. |
 | `bloodyrichtext_add_mark(handle, block, start, end, mark)` | Add a mark to [start, end), preserving other marks and skipping inline nodes. |
@@ -82,9 +84,9 @@ State calls validate host input before borrowing the session, then check the han
 | `state_new(json, handle, offset)` | Strict decode and publication as for `load`, with identical statuses and output rules. The new state has no selection, composition or history. |
 | `state_create(handle)` | Publish a blank session with a caret at byte 0 of the empty paragraph `b-0`. As for `state_new`, a failed publication returns 6 and leaves the handle untouched. |
 | `state_replace(handle, json, offset)` | Decode as for `state_new`, check the handle, then replace the document. Clear selection, pending marks, composition and history. Reset revision and origin. Keep the policy, ID prefix and history limits. |
-| `state_update(handle, json, offset, changed)` | Decode as for `state_new`, check the handle, then apply a [whole-document host update](editing.md#host-updates). Write 0 for an equal document, leaving everything intact. Otherwise write 1, keep the selection only when both endpoints remain valid, clear history and advance the revision with origin `Host`. |
+| `state_update(handle, json, offset, changed)` | Decode as for `state_new`, check the handle, then apply a [whole-document host update](editing.md#host-updates). Refuse a read-only session (22) before comparing. Write 0 for an equal document, leaving everything intact. Otherwise write 1, keep the selection only when both endpoints remain valid, clear history and advance the revision with origin `Host`. |
 | `state_revision(handle, revision, origin)` | Check the handle. Write the committed revision and the last origin code. Both start at 0. |
-| `state_set_policy(handle, disabled, hidden)` | Check disabled bits, then hidden bits (19 for any unassigned bit), then the handle. Replace both masks without changing the document, history or revision. |
+| `state_set_policy(handle, disabled, hidden)` | Check disabled bits, then hidden bits (19 for any unassigned bit), then the handle. Replace both masks and keep the read-only flag. |
 | `state_policy(handle, disabled, hidden)` | Check the handle and write both masks, initially 0. |
 | `state_link(handle, present, start, end, has_destination, length)` | Check the handle. Write five zeros without a selected link. Otherwise write 1, the label's half-open byte extent in its block, then 1 and the checked destination's byte count or two zeros for an unchecked destination. |
 | `state_link_destination(handle, out, written)` | Check handle, checked destination (18), then capacity (5). Copy the complete UTF-8 destination without a terminator and write its byte count. |
@@ -96,16 +98,16 @@ State calls validate host input before borrowing the session, then check the han
 | `state_selection(handle, end, id, id_len, place, offset)` | Check end (15), handle (2), presence (11), then capacity (5). Copy the ID without a terminator, write its length, place and byte offset (0 for either atomic place). A 64-byte buffer always fits. |
 | `state_move(handle, unit, way, extend, changed)` | Check unit, way, then extend (12). Move in logical order. With extend 1 keep the anchor. Write whether the selection changed, 0 without a selection. |
 | `state_select_all(handle, changed)` | Select from first to last position and write whether the selection changed. |
-| `state_run(handle, command, param, argument)` | Decode as below, check the handle and run the command. An engine refusal gives 400–408. |
+| `state_run(handle, command, param, argument)` | Decode as below, check the handle and run the command. An engine refusal gives 22 or 400–408. |
 | `state_available(handle, command, param, argument, available)` | Same decoding and handle checks. Write 1 for a command the engine would accept and 0 for one it would refuse. |
 | `state_coverage(handle, mark, coverage)` | Check the mark (4) before the handle. Write coverage across selected text or the mark typing would take at a caret. |
-| `state_begin_composition(handle)` | Capture the current selection. Check for an open composition (500) before a missing selection (501). |
+| `state_begin_composition(handle)` | Capture the current selection. Check for read-only (22), then an open composition (500) before a missing selection (501). |
 | `state_update_composition(handle, text)` | Check UTF-8 (3), handle, then open composition (502). Replace the entire provisional text. |
 | `state_commit_composition(handle, changed)` | Require an open composition (502). Write whether commit applied a transaction. A refusal (503) keeps the composition open. |
 | `state_cancel_composition(handle, cancelled)` | Discard provisional text and write whether a composition was open. |
 | `state_composing(handle, composing)` | Write whether a composition is open. |
-| `state_undo(handle, changed)`, `state_redo(handle, changed)` | Refuse during composition (600), even on an empty stack. Write 1 for playback and 0 for an empty stack. A playback error (601) clears history. |
-| `state_history(handle, can_undo, can_redo)` | Write both availability flags. Both are 0 while composing. |
+| `state_undo(handle, changed)`, `state_redo(handle, changed)` | Refuse when read-only (22) or during composition (600), even on an empty stack. Write 1 for playback and 0 for an empty stack. A playback error (601) clears history. |
+| `state_history(handle, can_undo, can_redo)` | Write both availability flags. Both are 0 while composing or read-only. |
 | `state_close_history_group(handle)` | End the current group, for example on a pause or save. |
 | `state_seed_block_ids(handle, prefix)` | Validate the prefix before the handle (9). Set the prefix for generated IDs such as `web-0`. |
 
@@ -135,11 +137,22 @@ Both masks use the same bits. The [policy](editing.md#feature-policies) can hide
 | `FEATURE_LINK` | 32 | `FEATURE_TASK_LIST` | 4096 |
 | `FEATURE_HEADING` | 64 | All assigned bits | 8191 |
 
+### Read-only sessions
+
+| Function | Contract and check order |
+| --- | --- |
+| `state_set_read_only(handle, read_only)` | Check the flag (13), then handle (2). Keep both feature masks. Enabling drops provisional input, closes the typing group and clears pending marks. |
+| `state_read_only(handle, read_only)` | Check the handle (2), then write the flag, initially 0. |
+
+After host input and handle checks, `state_run`, `state_begin_composition`, `state_undo`, `state_redo` and `state_update` return `READ_ONLY` (22) without editing, writing outputs or emitting an event. Selection and movement work. Replacement and draft restore open a document and keep the policy. `state_set_policy` changes only the masks. Saving earlier edits remains possible. The host independently authorizes each write. See [read-only sessions](editing.md#read-only-sessions).
+
 ### Change events and saving
 
-Each session owns a [save controller](persistence.md#save-states) beside the editor state (ADR-099). Opening, creating and successfully replacing a document start it confirmed. Replacement advances the epoch, clears the document ID and waiting events, and restarts the controller, keeping the timing and attempt sequence. A refused replacement changes nothing. A host update continues the same document.
+Each session owns a [save controller](persistence.md#save-states) beside the editor state (ADR-106). `state_new`, `state_create` and successful `state_replace` start it **unsaved with no base** at time 0. For a saved sample, restart it with the revision from the store. Replacement advances the epoch, clears the document ID and waiting events, and restarts the controller, keeping the timing and attempt sequence. A refused replacement changes nothing. A host update continues the same document.
 
-Prefix the calls with `bloodyrichtext_` and the constants with `BLOODYRICHTEXT_` in C. Times, attempt numbers, epochs, revisions and counts are `uint64_t`. Use one monotonic clock in milliseconds. Flags and codes are `uint32_t`. Only `OK` writes outputs. A stale report returns `OK` with `applied` 0.
+Prefix the calls with `bloodyrichtext_` and the constants with `BLOODYRICHTEXT_` in C. Times, attempt numbers, retry keys, epochs, editor revisions and counts are `uint64_t`. Use one monotonic clock in milliseconds. Flags and codes are `uint32_t`. Only `OK` writes outputs. A stale report returns `OK` with `applied` 0.
+
+Host revisions, account IDs and document IDs are opaque UTF-8 byte pairs (pointer, length). For each optional value check the presence flag first. Require 0 with empty input for absence or 1 for presence (13 otherwise). For a present or required value check UTF-8 (3), then length of 1–256 bytes (23 for a host revision, 24 for an account, 20 for a document ID). Validate all host inputs before checking the session handle (2). A 256-byte buffer suffices for any of the three.
 
 | Function | Contract and check order |
 | --- | --- |
@@ -150,10 +163,14 @@ Prefix the calls with `bloodyrichtext_` and the constants with `BLOODYRICHTEXT_`
 | `state_save_status(handle, status, failure, warning, attempt)` | Write the three codes below and the number in flight or 0. The warning already covers undrained changes. |
 | `state_save_due(handle, now, due, has_due_at, due_at)` | Write whether a save is due, whether a deadline exists and that deadline (0 if absent). Zero can also be a valid deadline. |
 | `state_save_timing(handle, enabled, quiet_ms, has_max, max_ms)` | Reject invalid flags, nonzero fields when disabled or a nonzero maximum without its flag (13) before the handle. Disable automatic timing or set quiet time and an optional maximum from the first unsaved edit. |
-| `state_save_begin(handle, attempt, epoch, revision)` | Start a save for the committed state and write its attempt number and change ID. Refusals in order are 700–703. Drain before retrying 702. |
-| `state_save_finish(handle, attempt, outcome, applied)` | Check outcome (21) before the handle. Apply only to the matching attempt in flight. Write whether accepted. |
+| `state_save_restart(handle, saved, has_base, base, now)` | Check `saved` (0 or 1) and require a base when saved (13). Validate the optional base, then the handle. Restart at the editor's current change ID, confirmed or unsaved. The unsaved start uses `now` for both edit times. Keep timing and the next attempt number. Retire an outstanding attempt, key, draft and trouble. |
+| `state_save_base(handle, out, written, present)` | Check the handle, then capacity (5). Copy the entire base and write its byte count and 1. Without a base write both scalars as 0 and leave the buffer untouched. |
+| `state_save_begin(handle, attempt, key, epoch, revision)` | Check the handle. Start a save for the committed state and write its attempt number, retry key and change ID. Refusals in order are 700–703. Drain before retrying 702. |
+| `state_save_finish(handle, attempt, outcome, revision, applied)` | Check outcome (21). For confirmation validate the required host revision (3, 23). For other outcomes require zero bytes (13). Check the handle. Apply only to the matching attempt in flight. Write whether accepted. |
 | `state_save_draft(handle, epoch, revision, applied)` | Record a local draft only for the controller's current change ID. Write whether accepted. |
-| `state_save_copy(handle, epoch, revision, applied)` | Continue as a saved copy in this epoch at or before the controller's current revision. Write whether accepted. On success the host sets the new document ID separately. |
+| `state_save_copy(handle, epoch, revision, copy_revision, applied)` | Check the required host revision (3, 23), then handle. Continue as a saved copy in this epoch at or before the controller's current revision. Write whether accepted. On success the copy revision becomes the base and the host sets the new document ID separately. |
+| `state_save_rebase(handle, revision, applied)` | Validate the required host revision (3, 23), then the handle. Write 0 and change nothing during a write. Otherwise set the base, end a conflict and write 1. A changed base clears the key. |
+| `state_save_draft_discard(handle)` | Check the handle and clear the controller’s draft after the host deletes it. |
 
 | Field | Codes |
 | --- | --- |
@@ -162,9 +179,45 @@ Prefix the calls with `bloodyrichtext_` and the constants with `BLOODYRICHTEXT_`
 | Warning | `WARNING_NONE` 0, `WARNING_DRAFT_ONLY` 1, `WARNING_UNSAVED` 2 |
 | Outcome | `OUTCOME_CONFIRMED` 1, `OUTCOME_ERROR` 2, `OUTCOME_TIMEOUT` 3, `OUTCOME_INTERRUPTED` 4, `OUTCOME_CONFLICTED` 5 |
 
-Name the document before editing. After an editor call, take [events](editing.md#change-events) until `present` is 0, then read status and the next deadline. Drain before renaming since an event uses the current name. At capacity the newest entry absorbs subsequent changes, keeping its base revision and the latest local origin if any. A cancelled composition emits nothing. A commit that changes the document emits one event.
+Name the document before editing. Restarting the controller leaves queued events available to the host. Taking an event already covered by that restart leaves the controller alone. For a fold spanning the restart the controller records the suffix with the fold’s origin, conservatively treating it as local if any part was local. After an editor call, take [events](editing.md#change-events) until `present` is 0, then read status and the next deadline. Drain before renaming since an event uses the current name. At capacity the newest entry absorbs subsequent changes, keeping its base revision and the latest local origin if any. A cancelled composition emits nothing. A commit that changes the document emits one event.
 
-For an explicit save, retry or due timer, call `state_save_begin`. Read the committed bytes with `state_save_length` and `state_save` and the name with `state_document_id` before allowing any more edits. Keep the returned attempt number with the write. Report its outcome through `state_save_finish` even on failure. Both finish and copy use the editor's change ID at report time. A host update already waiting then cannot carry that confirmation when drained.
+For an explicit save, retry or due timer, call `state_save_begin`. Read the committed bytes with `state_save_length` and `state_save` and the name with `state_document_id` before allowing any more edits. Send the bytes, `state_save_base`, a fresh session identifier per controller, key and attempt number using [the atomic store check](persistence.md#the-stores-check). A retry gets a new attempt number and retains its key across failures and further edits. Report its outcome through `state_save_finish` even on failure. Both finish and copy use the editor's change ID at report time. A host update already waiting then cannot carry that confirmation when drained.
+
+### Drafts
+
+A [draft](persistence.md#drafts) is a versioned byte record containing the committed snapshot, optional account and document ID, and controller base. The host owns storage. Read the length and bytes without editing or changing scope between calls. Neither read marks a draft stored. Report success separately with `state_save_draft`.
+
+| Function | Contract and check order |
+| --- | --- |
+| `state_draft_length(handle, has_account, account, length)` | Validate the optional account (13, 3, 24), check the handle, then write the byte count. |
+| `state_draft(handle, has_account, account, out, written)` | Same checks, then capacity (5). Copy the whole record and write its byte count. Spare bytes stay untouched. |
+| `draft_check(draft, has_account, account, has_document, document, has_revision, revision, verdict)` | No handle. Validate the optional account, document ID and current store revision in order, then decode the draft. Write `VERDICT_FOREIGN` (3) for a different account or document. Otherwise write `VERDICT_CURRENT` (1) for matching bases or `VERDICT_STALE` (2). Absence matches only absence. |
+| `state_draft_restore(handle, draft, now)` | Decode first, then check the handle. In one operation replace the document, set or clear its ID, restart unsaved on the draft's original base at `now` and mark the new state stored as a draft. A refusal leaves the session intact. |
+
+Both decoders check the size, syntax, format, version and fields before loading the embedded document. A document failure gives its own decode status. Check the verdict before offering restore. Leave foreign records alone. Restoring a stale draft retains the old base so the next conditional write can detect a conflict.
+
+### Editing script fields
+
+The [fixture](../proof/fixture/editing.script) uses one space between fields. A scope token is one literal word, `-` for absence or `""` for present empty input. `applied`, `read_only` and `composing` are 0 or 1. Times and IDs use unsigned decimal. Steps 41–49 cover conditional saves, retries, three conflict exits, current and stale restores, read-only and revocation.
+
+```text
+restart saved|unsaved base now
+base token
+save attempt key epoch revision
+finish attempt confirmed host_revision applied
+finish attempt error|timeout|interrupted|conflicted applied
+copy epoch revision copy_revision applied
+rebase host_revision applied
+undraft
+readonly read_only
+composing flag
+draftwrite slot account
+draftcheck slot account document store_revision current|stale|foreign
+draftrestore slot now
+reject status verb inputs
+```
+
+`draftwrite` stores bytes in the host's `local` or `original` slot. For rejection tests `large`, `plain`, `future` and `truncated` supply invalid records. `reject` checks the exact numeric status and unchanged session. Supply only inputs to `restart`, `finish`, `copy`, `rebase`, `draftwrite`, `draftcheck` or `draftrestore`. Always include the revision token for rejected `finish`. For 22 use `run command parameter [text]`, `begin`, `undo`, `redo` or `host json`.
 
 ### Commands
 
@@ -242,7 +295,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 2 | `INVALID_HANDLE` | Unknown, freed, busy or wrong kind of handle |
 | 3 | `INVALID_UTF8` | Invalid text or argument bytes |
 | 4 | `INVALID_MARK` | Unknown numeric mark |
-| 5 | `BUFFER_TOO_SMALL` | Insufficient capacity for JSON, a block ID, a document ID or a destination |
+| 5 | `BUFFER_TOO_SMALL` | Insufficient capacity for JSON, a block ID, a document ID, a base, a draft or a destination |
 | 6 | `HANDLE_UNAVAILABLE` | Could not publish the document or state |
 | 7 | `INVALID_UNIT` | Unknown numeric host unit |
 | 8 | `INVALID_DIRECTION` | Unknown numeric cluster direction |
@@ -259,7 +312,9 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 19 | `INVALID_FEATURE` | Unassigned bit in either policy mask |
 | 20 | `INVALID_DOCUMENT_ID` | Present document ID outside 1–256 bytes |
 | 21 | `INVALID_OUTCOME` | Unknown save outcome |
-| 22 | `READ_ONLY` | Session is read-only (reserved in ABI 5) |
+| 22 | `READ_ONLY` | Session is read-only |
+| 23 | `INVALID_HOST_REVISION` | Host revision outside 1–256 bytes |
+| 24 | `INVALID_ACCOUNT_ID` | Present account ID outside 1–256 bytes |
 | 100 | `DECODE_MALFORMED_JSON` | `MalformedJson` |
 | 101 | `DECODE_LONE_SURROGATE` | `LoneSurrogate` |
 | 102 | `DECODE_TRAILING_CONTENT` | `TrailingContent` |
@@ -322,6 +377,10 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 701 | `SAVE_CONFLICTED` | A conflict is unresolved |
 | 702 | `SAVE_NOT_CURRENT` | The controller has yet to record the committed state |
 | 703 | `SAVE_NOTHING_TO_SAVE` | The current state is confirmed |
+| 800 | `DRAFT_TOO_LARGE` | More than 16 MiB plus 8192 bytes |
+| 801 | `DRAFT_NOT_A_DRAFT` | Missing or wrong draft format |
+| 802 | `DRAFT_UNSUPPORTED_VERSION` | Unsupported draft version |
+| 803 | `DRAFT_MALFORMED` | Invalid draft syntax or fields |
 
 The proof returns only the outer error kind, omitting hook names and nested refusal causes.
 

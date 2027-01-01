@@ -514,11 +514,12 @@ change 0 1 1
 replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"b","kind":"paragraph"}]}
 docids
 change 1 0 0
+restart saved b1 15
 status confirmed none none 0
 session a
 docids résumé 一
-save 1 0 120
-finish 1 confirmed 1
+save 1 1 0 120
+finish 1 confirmed r1 1
 
 # 33. A close warning covers even a waiting event.
 status confirmed none none 0
@@ -528,38 +529,38 @@ status confirmed none unsaved 0
 nosave notcurrent
 event 16 0 121 120 command 1
 status edited none unsaved 0
-save 2 0 121
+save 2 2 0 121
 status pending none unsaved 2
 nosave pending
-finish 2 confirmed 1
+finish 2 confirmed r2 1
 status confirmed none none 0
 
 # 34. A confirmation covers only the bytes that started the save.
 run insert_text 0 e
 event 17 0 122 121 command 1
-save 3 0 122
+save 3 3 0 122
 run insert_text 0  d
 event 18 0 123 122 command 1
 status pending none unsaved 3
-finish 3 confirmed 1
+finish 3 confirmed r3 1
 status edited none unsaved 0
 
 # 35. Retry after failure, reject a late answer and edit after a timeout.
 saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"GoXood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+"},{"text":" new","marks":["italic"]},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"paragraph","content":[{"text":"Head"},{"kind":"break"},{"text":"月line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Rev"}]},{"id":"web-0","kind":"task","attrs":{"indent":1},"content":[{"text":"iew"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish the d"}]}]}
-save 4 0 123
+save 4 4 0 123
 finish 4 error 1
 status failed error unsaved 0
 saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"GoXood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+"},{"text":" new","marks":["italic"]},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"paragraph","content":[{"text":"Head"},{"kind":"break"},{"text":"月line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Rev"}]},{"id":"web-0","kind":"task","attrs":{"indent":1},"content":[{"text":"iew"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish the d"}]}]}
-save 5 0 123
-finish 4 confirmed 0
+save 5 4 0 123
+finish 4 confirmed r4 0
 status pending none unsaved 5
 finish 5 timeout 1
 status failed timeout unsaved 0
-finish 4 confirmed 0
+finish 4 confirmed r4 0
 run insert_text 0 r
 event 19 0 124 123 command 1
 status edited none unsaved 0
-save 6 0 124
+save 6 4 0 124
 finish 6 interrupted 1
 status failed interrupted unsaved 0
 
@@ -567,8 +568,8 @@ status failed interrupted unsaved 0
 draft 0 123 0
 draft 0 124 1
 status failed interrupted draft 0
-save 7 0 124
-finish 7 confirmed 1
+save 7 4 0 124
+finish 7 confirmed r7 1
 status confirmed none none 0
 
 # 37. Only a host change made after confirmation carries it.
@@ -579,35 +580,35 @@ docids résumé 一
 select web-13 o 14 web-13 o 14
 run insert_text 0 f
 event 21 0 126 125 command 1
-save 8 0 126
+save 8 8 0 126
 host 1 {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"GoXood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+"},{"text":" new","marks":["italic"]},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"paragraph","content":[{"text":"Head"},{"kind":"break"},{"text":"月line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Rev"}]},{"id":"web-0","kind":"task","attrs":{"indent":1},"content":[{"text":"iew"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish the draft"}]}]}
-finish 8 confirmed 1
+finish 8 confirmed r8 1
 status confirmed none unsaved 0
 event 22 0 127 126 host 1
 status edited none unsaved 0
-save 9 0 127
-finish 9 confirmed 1
+save 9 9 0 127
+finish 9 confirmed r9 1
 status confirmed none none 0
 
 # 38. Continue as a copy while keeping a newer edit.
 select web-13 o 16 web-13 o 16
 run insert_text 0 s
 event 23 0 128 127 command 1
-save 10 0 128
+save 10 10 0 128
 finish 10 conflicted 1
 status conflicted none unsaved 0
 nosave conflicted
 run insert_text 0  t
 event 24 0 129 128 command 1
 status conflicted none unsaved 0
-copy 1 128 0
-copy 0 128 1
+copy 1 128 c1 0
+copy 0 128 c1 1
 docid
 docids
 docid édition 一
 status edited none unsaved 0
-save 11 0 129
-finish 11 confirmed 1
+save 11 11 0 129
+finish 11 confirmed r11 1
 
 # 39. The quiet period moves with the last edit. The maximum stays fixed.
 timing off
@@ -649,21 +650,202 @@ status edited none unsaved 0
 session b
 docids deuxième
 due 5152 1 5152
-save 1 1 1
+save 1 1 1 1
 status pending none unsaved 1
 session a
 status edited none unsaved 0
 due 5152 0 6103
 draft 0 133 1
 status draft none draft 0
-save 12 0 133
+save 12 12 0 133
 session b
 status pending none unsaved 1
 free
 gone
 status pending none draft 12
-finish 12 confirmed 1
+finish 12 confirmed r12 1
 status confirmed none none 0
 change 0 133 0
 noevent 6103
 docids édition 一
+
+# 41. A conditional save fixes its base until the report arrives.
+draftwrite original -
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"A"}]}]}
+base -
+status edited none unsaved 0
+restart saved v1 6200
+base v1
+status confirmed none none 0
+reject 13 restart saved - 6200
+reject 23 restart saved "" 6200
+reject 23 restart unsaved ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééx 6200
+reject 23 rebase ""
+reject 23 copy 1 0 -
+select p o 1 p o 1
+run insert_text 0 B
+event 6201 1 1 0 command 1
+save 13 13 1 1
+rebase v2 0
+base v1
+reject 23 finish 13 confirmed -
+reject 13 finish 13 error v2
+finish 13 confirmed v2 1
+base v2
+run insert_text 0 C
+event 6202 1 2 1 command 1
+save 14 14 1 2
+
+# 42. Three failures and an intervening edit keep the same key and base.
+finish 14 error 1
+base v2
+save 15 14 1 2
+finish 15 timeout 1
+run insert_text 0 D
+event 6203 1 3 2 command 1
+base v2
+save 16 14 1 3
+finish 16 interrupted 1
+base v2
+
+# 43. Keep the local document and resolve against the reviewed revision.
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"ABCD"}]}]}
+save 17 14 1 3
+finish 17 conflicted 1
+nosave conflicted
+base v2
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"ABCD"}]}]}
+rebase v3 1
+base v3
+status edited none unsaved 0
+save 18 18 1 3
+finish 18 confirmed v4 1
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"ABCD"}]}]}
+
+# 44. Reload the other version after a conflict.
+run insert_text 0 E
+drain 1 6204
+save 19 19 1 4
+finish 19 conflicted 1
+status conflicted none unsaved 0
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Server"}]}]}
+restart saved v5 6205
+status confirmed none none 0
+base v5
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Server"}]}]}
+
+# 45. Leave another conflict by continuing with a copy.
+select p o 6 p o 6
+run insert_text 0 !
+drain 1 6206
+save 20 20 2 1
+finish 20 conflicted 1
+status conflicted none unsaved 0
+copy 2 1 copy1 1
+docid notes
+base copy1
+status confirmed none none 0
+
+# 46. After a timeout restore the scoped draft in a new controller.
+run insert_text 0 ?
+drain 1 6207
+save 21 21 2 2
+finish 21 timeout 1
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Server!?"}]}]}
+reject 24 draftwrite local ""
+reject 24 draftwrite local ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééx
+draftwrite local café
+draftcheck local café notes copy1 current
+draftcheck local café notes copy2 stale
+draftcheck local other notes copy1 foreign
+draftcheck local café other copy1 foreign
+draftcheck local - notes copy1 foreign
+reject 24 draftcheck local "" notes copy1
+reject 20 draftcheck local café "" copy1
+reject 23 draftcheck local café notes ""
+reject 800 draftcheck large - - -
+reject 801 draftcheck plain - - -
+reject 802 draftcheck future - - -
+reject 803 draftcheck truncated - - -
+reject 800 draftrestore large 6208
+reject 801 draftrestore plain 6208
+reject 802 draftrestore future 6208
+reject 803 draftrestore truncated 6208
+status failed timeout unsaved 0
+base copy1
+create b
+base -
+timing 50 -
+draftrestore local 6210
+due 6259 0 6260
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Server!?"}]}]}
+docids notes
+status draft none draft 0
+base copy1
+save 1 1 1 0
+finish 1 confirmed copy2 1
+undraft
+status confirmed none none 0
+select p o 8 p o 8
+run insert_text 0 .
+drain 1 6260
+status edited none unsaved 0
+
+# 47. A stale draft keeps its original base until explicit resolution.
+draftcheck local café notes copy2 stale
+draftrestore local 6270
+base copy1
+save 2 2 2 0
+finish 2 conflicted 1
+nosave conflicted
+rebase copy2 1
+base copy2
+status draft none draft 0
+undraft
+status edited none unsaved 0
+
+# 48. Revocation blocks mutations while navigation, saving and replacement still work.
+select p o 8 p o 8
+run insert_text 0 .
+drain 1 6280
+readonly 1
+reject 22 run insert_text 0 x
+reject 22 run delete_backward 0
+reject 22 run toggle_mark 1
+reject 22 begin
+reject 22 undo
+reject 22 redo
+reject 22 host {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Server!?."}]}]}
+reject 22 host {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Other"}]}]}
+noevent 6281
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Server!?."}]}]}
+select p o 0 p o 0
+move cluster forward 0
+expect p o 1 p o 1
+all
+expect p o 0 p o 9
+policy 1 2
+policies 1 2
+reject 22 run toggle_mark 1
+save 3 3 2 1
+finish 3 confirmed copy3 1
+status confirmed none none 0
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"View"}]}]}
+select p o 4 p o 4
+reject 22 run insert_text 0 x
+noevent 6282
+readonly 0
+run insert_text 0 x
+event 6283 3 1 0 command 1
+
+# 49. Revocation drops provisional text without committing or queuing it.
+begin
+update 月
+composing 1
+readonly 1
+composing 0
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Viewx"}]}]}
+noevent 6284
+readonly 0
+session a
+draftrestore original 6285

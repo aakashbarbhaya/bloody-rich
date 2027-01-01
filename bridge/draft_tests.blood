@@ -1,0 +1,125 @@
+namespace bloodyrichtext_bridge
+
+priv const EMPTY_DRAFT: str = r#"{"format":"bloodyrichtext-draft","version":1,"account":null,"document_id":null,"base":null,"document":{"format":"bloodyrichtext","version":1,"blocks":[]}}"#
+
+test "draft arguments validate account, document and store in order before the record or handle" {
+    let h: u64 = 0
+    assert state_create(mut h) == OK
+    let verdict: u32 = 92
+    let n: u64 = 91
+    let out: [u8; 2] = [7; 2]
+    let cases: Vec<(u32, Vec<u8>, i32)> = [
+        (2, [], 13), (0, [255], 13), (1, [255], 3), (1, Vec.filled<u8>(257, 255), 3),
+        (1, [], 24), (1, std.bytes.of_str("x${"é".repeat(128)}"), 24)
+    ]
+    for (present, bytes, expected) in cases {
+        for handle in [0u64, h] {
+            assert state_draft_length(handle, present, bytes, mut n) == expected
+            assert state_draft(handle, present, bytes, mut out, mut n) == expected
+            assert n == 91 && out == [7, 7]
+        }
+        assert draft_check("{", present, bytes, 1, "", 1, "", mut verdict) == expected
+        let id_status = if expected == 24 { 20 } else { expected }
+        assert draft_check("{", 0, "", present, bytes, 1, "", mut verdict) == id_status
+        let base_status = if expected == 24 { 23 } else { expected }
+        assert draft_check("{", 0, "", 0, "", present, bytes, mut verdict) == base_status
+        assert verdict == 92
+    }
+    assert state_free(h) == OK
+}
+
+test "draft encoding omits provisional text and restore replaces the document, scope and controller together" {
+    let h: u64 = 0
+    let n: u64 = 0
+    let written: u64 = 91
+    let present: u32 = 92
+    let verdict: u32 = 93
+    let failure: u32 = 94
+    let epoch: u64 = 95
+    let revision: u64 = 96
+    let owner = "é".repeat(128)
+    let name: [u8; 4] = [7; 4]
+    assert state_create(mut h) == OK
+    assert state_save_restart(h, 0, 1, "rev", 1) == OK
+    assert state_set_document_id(h, 1, "book") == OK
+    assert state_run(h, 1, 0, "Hi") == OK
+    assert state_begin_composition(h) == OK
+    assert state_update_composition(h, "pending") == OK
+    assert state_draft_length(h, 1, owner, mut n) == OK
+    let bytes = Vec.filled<u8>(n, 7)
+    assert state_draft(h, 1, owner, mut bytes.items.slice_mut(0, n - 1), mut written) == 5
+    assert written == 91 && bytes == Vec.filled<u8>(n, 7)
+    assert state_draft(h, 1, owner, mut bytes.view_of_mut(), mut written) == OK && written == n
+    assert bloodyrichtext.encode(bloodyrichtext.decode_draft(bytes)?.document) == TYPED
+    assert draft_check(bytes, 1, owner, 1, "book", 1, "rev", mut verdict) == OK && verdict == 1
+    assert draft_check(bytes, 1, owner, 1, "book", 1, "next", mut verdict) == OK && verdict == 2
+    assert draft_check(bytes, 1, owner, 1, "book", 0, "", mut verdict) == OK && verdict == 2
+    assert draft_check(bytes, 1, "other", 1, "book", 1, "rev", mut verdict) == OK && verdict == 3
+    assert draft_check(bytes, 1, owner, 0, "", 1, "rev", mut verdict) == OK && verdict == 3
+    assert state_composing(h, mut present) == OK && present == 1
+    assert state_change(h, mut epoch, mut revision, mut n) == OK && n == 1
+    assert state_save_timing(h, 1, 20, 0, 0) == OK
+    assert state_draft_restore(h, EMPTY_DRAFT, 11) == OK
+    assert state_document_id(h, mut name, mut n, mut present) == OK && present == 0
+    assert state_save_base(h, mut name, mut n, mut present) == OK && present == 0
+    assert state_draft_length(h, 0, "", mut n) == OK && n == EMPTY_DRAFT.len()
+    let empty = Vec.filled<u8>(n + 1, 7)
+    assert state_draft(h, 0, "", mut empty.view_of_mut(), mut written) == OK && written == n && empty[n] == 7
+    assert empty.view_of()[..n].eq(std.bytes.of_str(EMPTY_DRAFT))
+    assert draft_check(EMPTY_DRAFT, 0, "", 0, "", 0, "", mut verdict) == OK && verdict == 1
+    assert state_save_begin(h, mut n, mut written, mut epoch, mut revision) == OK && n == 1
+    assert state_draft_restore(h, bytes, 40) == OK
+    assert session_json(h) == .Some(TYPED)
+    assert state_composing(h, mut present) == OK && present == 0
+    assert state_change(h, mut epoch, mut revision, mut n) == OK && (epoch, revision, n) == (2, 0, 0)
+    assert state_document_id(h, mut name, mut n, mut present) == OK && present == 1 && n == 4
+    assert name == ['b', 'o', 'o', 'k']
+    assert state_save_base(h, mut name, mut n, mut present) == OK && present == 1 && n == 3
+    assert name == ['r', 'e', 'v', 'k']
+    assert state_save_due(h, 59, mut present, mut verdict, mut n) == OK && present == 0 && verdict == 1 && n == 60
+    assert state_save_status(h, mut present, mut failure, mut verdict, mut n) == OK
+    assert (present, failure, verdict, n) == (4, 0, 1, 0)
+    assert state_save_draft_discard(h) == OK
+    assert state_save_status(h, mut present, mut failure, mut verdict, mut n) == OK
+    assert (present, failure, verdict, n) == (2, 0, 2, 0)
+    assert state_save_begin(h, mut n, mut written, mut epoch, mut revision) == OK && n == 2 && written == 2
+    assert state_free(h) == OK
+}
+
+test "draft refusals leave committed bytes, name, base, controller and queued edits intact" {
+    let h: u64 = 0
+    let verdict: u32 = 91
+    let n: u64 = 92
+    let revision: u64 = 93
+    let epoch: u64 = 94
+    let h_revision: u64 = 95
+    assert state_create(mut h) == OK
+    assert state_set_document_id(h, 1, "notes") == OK
+    assert state_save_restart(h, 0, 1, "r1", 3) == OK
+    assert state_save_begin(h, mut n, mut revision, mut epoch, mut h_revision) == OK
+    assert state_run(h, 1, 0, "Hi") == OK
+    let before = std.hot.try_with_box<Session, bloodyrichtext.SaveController>(h) { s => s.saver.clone() }
+    let cases: Vec<(str, i32)> = [
+        ("x".repeat(bloodyrichtext.MAX_DRAFT_BYTES + 1), 800), (BLANK, 801),
+        (EMPTY_DRAFT.replace("draft\",\"version\":1", "draft\",\"version\":2"), 802),
+        (EMPTY_DRAFT[..EMPTY_DRAFT.len() - 1].clone(), 803),
+        (EMPTY_DRAFT.replace("\"blocks\":[]", "\"bad\":[]"), 105),
+        (EMPTY_DRAFT.replace("text\",\"version\":1", "text\",\"version\":2"), 129)
+    ]
+    for (bytes, expected) in cases {
+        assert draft_check(bytes, 0, "", 0, "", 0, "", mut verdict) == expected && verdict == 91
+        for handle in [0u64, h] {
+            assert state_draft_restore(handle, bytes, 20) == expected
+            assert session_json(h) == .Some(TYPED)
+            expect_caret(h, 2)
+            let after = std.hot.try_with_box<Session, bloodyrichtext.SaveController>(h) { s => s.saver.clone() }
+            assert before == after
+            let name: [u8; 5] = [7; 5]
+            let present: u32 = 0
+            assert state_document_id(h, mut name, mut n, mut present) == OK && present == 1 && n == 5
+            assert name == ['n', 'o', 't', 'e', 's']
+            assert state_change(h, mut epoch, mut revision, mut n) == OK && (epoch, revision, n) == (0, 1, 1)
+        }
+    }
+    assert state_free(h) == OK
+}

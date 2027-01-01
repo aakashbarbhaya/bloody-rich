@@ -86,6 +86,11 @@ case "$target" in
         "${run[@]}" "$input" "$out/saved.json" "$clusters" "$table" "$editing" "$script" "$out/edited.json"
         cmp "$edited" "$out/edited.json"
         cmp "$expected" "$out/saved.json"
+        rm -f "$out/draft.json"
+        "${run[@]}" write-draft "$out/draft.json" > "$out/before.json"
+        "${run[@]}" read-draft "$out/draft.json" > "$out/after.json"
+        test -s "$out/before.json"
+        cmp "$out/before.json" "$out/after.json"
         # A refused input must exit 1 and create nothing.
         printf '{"format":' > "$out/bad.json"
         rm -f "$out/refused.json" "$out/refused-edited.json"
@@ -200,17 +205,17 @@ if [[ "$target" == desktop || "$target" == node || "$target" == native ]]; then
     reject_step 'status edited ' 'status edited none none 0'
     reject_step '' 'timing off -'
     reject_step 'due 1600 ' 'due 1600 1 1601'
-    reject_step 'save 1 ' 'save 2 0 120'
+    reject_step 'save 1 ' 'save 2 1 0 120'
     reject_step 'nosave nothing' 'nosave pending'
-    reject_step 'finish 1 ' 'finish 1 confirmed 0'
+    reject_step 'finish 1 ' 'finish 1 confirmed r1 0'
     reject_step 'draft 0 124 ' 'draft 0 124 0'
-    reject_step 'copy 0 128 ' 'copy 0 128 0'
+    reject_step 'copy 0 128 ' 'copy 0 128 c1 0'
     # Keep every other field valid. A host must compare each one, even
     # when dropping that comparison would leave identical final bytes.
     for bad in 'docids ' 'other 0 0 1' 'timing unknown' 'timing off extra' 'timing 1 - extra' \
         'change 0 0 0 extra' 'noevent 1 extra' 'drain 0 1 extra' \
         'status confirmed none none 0 extra' 'due 1 00 -' 'due 1 0 0' 'due 1 0 - extra' \
-        'nosave nothing extra' 'finish 9 confirmed 0 extra' 'draft 0 0 1 extra' 'copy 0 0 1 extra'; do
+        'nosave nothing extra' 'finish 9 confirmed r9 0 extra' 'draft 0 0 1 extra' 'copy 0 0 c1 1 extra'; do
         reject_step '' "$bad"
     done
     reject_step 'create b' 'create a'
@@ -231,10 +236,32 @@ if [[ "$target" == desktop || "$target" == node || "$target" == native ]]; then
         reject_step 'status edited ' "$bad"
     done
     reject_step 'due 1600 ' 'due 1600 0 1600'
-    for bad in 'save 1 1 120' 'save 1 0 121' 'save 1 0 120 extra'; do
+    for bad in 'save 1 2 0 120' 'save 1 1 1 120' 'save 1 1 0 121' 'save 1 1 0 120 extra'; do
         reject_step 'save 1 ' "$bad"
     done
-    reject_step 'finish 1 ' 'finish 1 confirmed 01'
+    reject_step 'finish 1 ' 'finish 1 confirmed r1 01'
+    reject_step 'restart saved v1 ' 'restart saved - 6200'
+    reject_step 'restart saved v1 ' $'restart unsaved v1 6200\ndue 7200 1 7201' 1
+    reject_step 'base v1' 'base v2'
+    reject_step 'rebase v2 ' 'rebase v2 1'
+    reject_step 'undraft' 'undraft extra'
+    reject_step 'readonly 1' 'readonly 2'
+    reject_step 'composing 1' 'composing 0'
+    reject_step 'draftwrite local ' 'draftwrite local ""'
+    reject_step 'draftrestore local ' 'draftrestore local +6210'
+    reject_step 'draftrestore local ' $'draftrestore local 6211\ndue 6259 0 6260' 1
+    for bad in 'original café notes copy1 current' 'local other notes copy1 current' 'local café other copy1 current' \
+        'local café notes copy2 current' 'local café notes copy1 stale' 'local café notes copy1 current extra'; do
+        reject_step 'draftcheck local ' "draftcheck $bad"
+    done
+    reject_step 'reject 13 restart ' 'reject 23 restart saved - 6200'
+    reject_step 'reject 23 finish ' 'reject 13 finish 13 confirmed -'
+    reject_step 'reject 23 copy ' 'reject 13 copy 1 0 -'
+    reject_step 'reject 23 rebase ' 'reject 13 rebase ""'
+    reject_step 'reject 24 draftwrite ' 'reject 23 draftwrite local ""'
+    reject_step 'reject 24 draftcheck ' 'reject 23 draftcheck local "" notes copy1'
+    reject_step 'reject 801 draftrestore ' 'reject 803 draftrestore plain 6208'
+    reject_step 'reject 22 undo' 'reject 22 undo extra'
 fi
 if [[ "$target" == node || "$target" == native ]]; then
     for bad in 'revision 1 none' 'revision 0 command' 'revision 0 transaction' 'revision 0 none extra' \

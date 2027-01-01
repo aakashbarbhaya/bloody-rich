@@ -2,7 +2,7 @@ namespace bloodyrichtext_bridge
 
 @export("bloodyrichtext_abi_version")
 pub fn abi_version(mut version: u32) -> i32 {
-    version = 5
+    version = 6
     OK
 }
 
@@ -62,7 +62,7 @@ pub fn state_new(json: [u8], mut handle: u64, mut offset: u64) -> i32 {
         .Ok(value) => move value
         .Err(status) => return status
     }
-    let .Some(session) = new_session(bloodyrichtext.EditorState.new(move doc)) else { return INVALID_ARGUMENT }
+    let session = new_session(bloodyrichtext.EditorState.new(move doc))
     publish(std.hot.try_box_new_shared(move session), mut handle)
 }
 
@@ -249,7 +249,7 @@ pub fn state_seed_block_ids(handle: u64, prefix: [u8]) -> i32 {
 
 @export("bloodyrichtext_state_create")
 pub fn state_create(mut handle: u64) -> i32 {
-    let .Some(session) = new_session(bloodyrichtext.EditorState.blank()) else { return INVALID_ARGUMENT }
+    let session = new_session(bloodyrichtext.EditorState.blank())
     publish(std.hot.try_box_new_shared(move session), mut handle)
 }
 
@@ -287,9 +287,30 @@ pub fn state_revision(handle: u64, mut revision: u64, mut origin: u32) -> i32 {
 pub fn state_set_policy(handle: u64, disabled: u32, hidden: u32) -> i32 {
     if disabled > 8191 || hidden > 8191 { return INVALID_FEATURE }
     with_session(handle) { mut s =>
-        s.state.set_policy(policy_from_masks(disabled, hidden))
+        let policy = policy_from_masks(disabled, hidden)
+        policy.set_read_only(s.state.policy().is_read_only())
+        s.state.set_policy(move policy)
         OK
     }
+}
+
+@export("bloodyrichtext_state_set_read_only")
+pub fn state_set_read_only(handle: u64, read_only: u32) -> i32 {
+    if read_only > 1 { return INVALID_ARGUMENT }
+    with_session(handle) { mut s =>
+        let policy = s.state.policy().to_owned()
+        policy.set_read_only(read_only == 1)
+        s.state.set_policy(move policy)
+        OK
+    }
+}
+
+@export("bloodyrichtext_state_read_only")
+pub fn state_read_only(handle: u64, mut read_only: u32) -> i32 {
+    let answer = std.hot.try_with_box<Session, bool>(handle) { s => s.state.policy().is_read_only() }
+    let .Some(value) = answer else { return INVALID_HANDLE }
+    read_only = flag(value)
+    OK
 }
 
 @export("bloodyrichtext_state_policy")
@@ -329,12 +350,9 @@ pub fn state_link_destination(handle: u64, mut out: [u8], mut written: u64) -> i
 
 @export("bloodyrichtext_state_set_document_id")
 pub fn state_set_document_id(handle: u64, present: u32, id: [u8]) -> i32 {
-    if present > 1 || (present == 0 && !id.is_empty()) { return INVALID_ARGUMENT }
-    let name: Option<bloodyrichtext.DocumentId> = .None
-    if present == 1 {
-        let text = std.text.from_utf8_slice(id) catch { std.Malformed { .. } => return INVALID_UTF8 }
-        let value = bloodyrichtext.DocumentId.from_str(text) catch { bloodyrichtext.InvalidDocumentId {} => return INVALID_DOCUMENT_ID }
-        name = .Some(move value)
+    let name = match move document_name(present, id) {
+        .Err(status) => return status
+        .Ok(value) => move value
     }
     with_session(handle) { mut s =>
         s.state.set_document_id(name.clone())
@@ -350,16 +368,7 @@ pub fn state_document_id(handle: u64, mut out: [u8], mut written: u64, mut prese
             .None => .None
         }
     }
-    let .Some(name) = move answer else { return INVALID_HANDLE }
-    if name is .Some(text) {
-        if out.len() < text.len() { return BUFFER_TOO_SMALL }
-        written = std.slice.copy_bytes(mut out, text)
-        present = 1
-    } else {
-        written = 0
-        present = 0
-    }
-    OK
+    write_name(move answer, mut out, mut written, mut present)
 }
 
 @export("bloodyrichtext_state_change")
@@ -379,10 +388,7 @@ pub fn state_take_change(handle: u64, now: u64, mut present: u32, mut epoch: u64
     mut base_revision: u64, mut origin: u32, mut count: u64) -> i32 {
     let answer = std.hot.try_with_box_mut<Session, Option<bloodyrichtext.ChangeEvent>>(handle) { mut s =>
         let event = s.state.take_change()
-        if event is .Some(next) && !s.saver.record(next, now) {
-            // A broken sequence would make the previous confirmation unreliable.
-            s.saver.restart_unsaved(s.state.change_id(), proof_revision(), now)
-        }
+        if event is .Some(next) { record_change(mut s, next, now) }
         event
     }
     let .Some(event) = answer else { return INVALID_HANDLE }
@@ -439,7 +445,7 @@ pub fn state_save_timing(handle: u64, enabled: u32, quiet_ms: u64, has_max: u32,
 }
 
 @export("bloodyrichtext_state_save_begin")
-pub fn state_save_begin(handle: u64, mut attempt: u64, mut epoch: u64, mut revision: u64) -> i32 {
+pub fn state_save_begin(handle: u64, mut attempt: u64, mut key: u64, mut epoch: u64, mut revision: u64) -> i32 {
     let answer = std.hot.try_with_box_mut<Session, Result<bloodyrichtext.SaveAttempt, bloodyrichtext.SaveError>>(handle) { mut s =>
         try s.saver.begin(s.state.change_id())
     }
@@ -448,6 +454,7 @@ pub fn state_save_begin(handle: u64, mut attempt: u64, mut epoch: u64, mut revis
         .Err(reason) => save_refusal(reason)
         .Ok(active) => {
             attempt = active.id()
+            key = active.key()
             epoch = active.change().epoch
             revision = active.change().revision
             OK
@@ -456,12 +463,21 @@ pub fn state_save_begin(handle: u64, mut attempt: u64, mut epoch: u64, mut revis
 }
 
 @export("bloodyrichtext_state_save_finish")
-pub fn state_save_finish(handle: u64, attempt: u64, outcome: u32, mut applied: u32) -> i32 {
-    let .Some(report) = save_outcome(outcome) else { return INVALID_OUTCOME }
-    change(handle, mut applied) { mut s =>
-        let .Some(active) = s.saver.in_flight() else { return .Ok(false) }
-        if active.id() != attempt { return .Ok(false) }
-        .Ok(s.saver.finish(active, report.clone(), s.state.change_id()))
+pub fn state_save_finish(handle: u64, attempt: u64, outcome: u32, revision: [u8], mut applied: u32) -> i32 {
+    let report = match move save_outcome(outcome, revision) {
+        .Err(status) => return status
+        .Ok(value) => move value
+    }
+    match move std.hot.try_box_lease<Session>(handle, std.hot.box_key<Session>()) {
+        .Busy | .Invalid => INVALID_HANDLE
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let accepted = session.saver.in_flight() is .Some(active) && active.id() == attempt &&
+                session.saver.finish(active, move report, session.state.change_id())
+            std.hot.box_restore(move lease, move session)
+            applied = flag(accepted)
+            OK
+        }
     }
 }
 
@@ -473,9 +489,106 @@ pub fn state_save_draft(handle: u64, epoch: u64, revision: u64, mut applied: u32
 }
 
 @export("bloodyrichtext_state_save_copy")
-pub fn state_save_copy(handle: u64, epoch: u64, revision: u64, mut applied: u32) -> i32 {
-    change(handle, mut applied) { mut s =>
-        let .Some(base) = proof_revision() else { return .Err(INVALID_ARGUMENT) }
-        .Ok(s.saver.saved_as_copy(bloodyrichtext.ChangeId { epoch, revision }, s.state.change_id(), move base))
+pub fn state_save_copy(handle: u64, epoch: u64, revision: u64, copy_revision: [u8], mut applied: u32) -> i32 {
+    match host_revision(copy_revision) {
+        .Err(status) => status
+        .Ok(base) => change(handle, mut applied) { mut s =>
+            .Ok(s.saver.saved_as_copy(bloodyrichtext.ChangeId { epoch, revision }, s.state.change_id(), base.clone()))
+        }
+    }
+}
+
+@export("bloodyrichtext_state_save_restart")
+pub fn state_save_restart(handle: u64, saved: u32, has_base: u32, base: [u8], now: u64) -> i32 {
+    if saved > 1 || (saved == 1 && has_base != 1) { return INVALID_ARGUMENT }
+    let revision = match move optional_revision(has_base, base) {
+        .Err(status) => return status
+        .Ok(value) => move value
+    }
+    with_session(handle) { mut s =>
+        let at = s.state.change_id()
+        if saved == 1 && revision is .Some(value) { s.saver.restart(at, value.clone()) }
+        else { s.saver.restart_unsaved(at, revision.clone(), now) }
+        OK
+    }
+}
+
+@export("bloodyrichtext_state_save_base")
+pub fn state_save_base(handle: u64, mut out: [u8], mut written: u64, mut present: u32) -> i32 {
+    let answer = std.hot.try_with_box<Session, Option<str>>(handle) { s =>
+        match s.saver.base() {
+            .Some(base) => .Some(base.as_str().to_owned())
+            .None => .None
+        }
+    }
+    write_name(move answer, mut out, mut written, mut present)
+}
+
+@export("bloodyrichtext_state_save_rebase")
+pub fn state_save_rebase(handle: u64, revision: [u8], mut applied: u32) -> i32 {
+    match host_revision(revision) {
+        .Err(status) => status
+        .Ok(base) => change(handle, mut applied) { mut s => .Ok(s.saver.rebase(base.clone())) }
+    }
+}
+
+@export("bloodyrichtext_state_save_draft_discard")
+pub fn state_save_draft_discard(handle: u64) -> i32 {
+    with_session(handle) { mut s =>
+        s.saver.draft_discarded()
+        OK
+    }
+}
+
+@export("bloodyrichtext_state_draft_length")
+pub fn state_draft_length(handle: u64, has_account: u32, account: [u8], mut length: u64) -> i32 {
+    match session_draft(handle, has_account, account) {
+        .Err(status) => status
+        .Ok(record) => {
+            length = record.len()
+            OK
+        }
+    }
+}
+
+@export("bloodyrichtext_state_draft")
+pub fn state_draft(handle: u64, has_account: u32, account: [u8], mut out: [u8], mut written: u64) -> i32 {
+    match session_draft(handle, has_account, account) {
+        .Err(status) => status
+        .Ok(record) => save(record, mut out, mut written)
+    }
+}
+
+@export("bloodyrichtext_draft_check")
+pub fn draft_check(draft: [u8], has_account: u32, account: [u8], has_document: u32, document: [u8],
+    has_revision: u32, revision: [u8], mut verdict: u32) -> i32 {
+    match check_draft(draft, has_account, account, has_document, document, has_revision, revision) {
+        .Err(status) => status
+        .Ok(value) => {
+            verdict = match value {
+                .Current => VERDICT_CURRENT
+                .Stale => VERDICT_STALE
+                .Foreign => VERDICT_FOREIGN
+            }
+            OK
+        }
+    }
+}
+
+@export("bloodyrichtext_state_draft_restore")
+pub fn state_draft_restore(handle: u64, draft: [u8], now: u64) -> i32 {
+    let record = bloodyrichtext.decode_draft(draft) catch { e => return draft_status(e) }
+    match move std.hot.try_box_lease<Session>(handle, std.hot.box_key<Session>()) {
+        .Busy | .Invalid => INVALID_HANDLE
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let _ = session.state.replace_document(move record.document)
+            session.state.set_document_id(move record.scope.document)
+            let at = session.state.change_id()
+            session.saver.restart_unsaved(at, move record.scope.base, now)
+            let _ = session.saver.draft_stored(at)
+            std.hot.box_restore(move lease, move session)
+            OK
+        }
     }
 }

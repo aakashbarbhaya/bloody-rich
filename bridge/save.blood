@@ -1,0 +1,95 @@
+namespace bloodyrichtext_bridge
+
+priv fn write_name(move answer: Option<Option<str>>, mut out: [u8], mut written: u64, mut present: u32) -> i32 {
+    let .Some(name) = move answer else { return INVALID_HANDLE }
+    if name is .Some(text) {
+        if out.len() < text.len() { return BUFFER_TOO_SMALL }
+        written = std.slice.copy_bytes(mut out, text)
+        present = 1
+    } else {
+        written = 0
+        present = 0
+    }
+    OK
+}
+
+priv fn document_name(present: u32, bytes: [u8]) -> Result<Option<bloodyrichtext.DocumentId>, i32> {
+    if present > 1 || (present == 0 && !bytes.is_empty()) { return .Err(INVALID_ARGUMENT) }
+    if present == 0 { return .Ok(.None) }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .Err(INVALID_UTF8) }
+    let id = bloodyrichtext.DocumentId.from_str(text) catch { _ => return .Err(INVALID_DOCUMENT_ID) }
+    .Ok(.Some(move id))
+}
+
+priv fn account_name(present: u32, bytes: [u8]) -> Result<Option<bloodyrichtext.AccountId>, i32> {
+    if present > 1 || (present == 0 && !bytes.is_empty()) { return .Err(INVALID_ARGUMENT) }
+    if present == 0 { return .Ok(.None) }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .Err(INVALID_UTF8) }
+    let id = bloodyrichtext.AccountId.from_str(text) catch { _ => return .Err(INVALID_ACCOUNT_ID) }
+    .Ok(.Some(move id))
+}
+
+priv fn host_revision(bytes: [u8]) -> Result<bloodyrichtext.HostRevision, i32> {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .Err(INVALID_UTF8) }
+    let revision = bloodyrichtext.HostRevision.from_str(text) catch { _ => return .Err(INVALID_HOST_REVISION) }
+    .Ok(move revision)
+}
+
+priv fn optional_revision(present: u32, bytes: [u8]) -> Result<Option<bloodyrichtext.HostRevision>, i32> {
+    if present > 1 || (present == 0 && !bytes.is_empty()) { return .Err(INVALID_ARGUMENT) }
+    if present == 0 { return .Ok(.None) }
+    .Ok(.Some(host_revision(bytes)?))
+}
+
+priv fn save_outcome(code: u32, revision: [u8]) -> Result<bloodyrichtext.SaveOutcome, i32> {
+    if code == OUTCOME_CONFIRMED { return .Ok(.Confirmed(host_revision(revision)?)) }
+    let outcome: bloodyrichtext.SaveOutcome = match code {
+        OUTCOME_ERROR => .Failed(.Error)
+        OUTCOME_TIMEOUT => .Failed(.Timeout)
+        OUTCOME_INTERRUPTED => .Failed(.Interrupted)
+        OUTCOME_CONFLICTED => .Conflicted
+        _ => return .Err(INVALID_OUTCOME)
+    }
+    if !revision.is_empty() { return .Err(INVALID_ARGUMENT) }
+    .Ok(move outcome)
+}
+
+// A restart covers all changes up to its ID, even those still queued.
+// A full queue can fold a later change into the last covered entry.
+priv fn record_change(mut session: Session, event: bloodyrichtext.ChangeEvent, now: u64) {
+    let current = session.saver.current()
+    if event.id.epoch == current.epoch && event.id.revision <= current.revision { return }
+    let next = event
+    if next.id.epoch == current.epoch && next.base_revision < current.revision {
+        next.base_revision = current.revision
+        next.count = next.id.revision - current.revision
+    }
+    if !session.saver.record(next, now) {
+        let base = session.saver.base().cloned()
+        session.saver.restart_unsaved(session.state.change_id(), move base, now)
+    }
+}
+
+priv fn lend<T>(value: Option<T>) -> Option<view T> from { value } {
+    match value {
+        .Some(item) => .Some(item)
+        .None => .None
+    }
+}
+
+priv fn session_draft(handle: u64, present: u32, account: [u8]) -> Result<str, i32> {
+    let owner = account_name(present, account)?
+    let result = std.hot.try_with_box<Session, str>(handle) { s =>
+        bloodyrichtext.encode_draft(s.state.snapshot(), lend(owner), s.saver.base())
+    }
+    result.ok_or(INVALID_HANDLE)
+}
+
+priv fn check_draft(draft: [u8], has_account: u32, account: [u8], has_document: u32, document: [u8],
+    has_revision: u32, revision: [u8]) -> Result<bloodyrichtext.DraftVerdict, i32> {
+    let owner = account_name(has_account, account)?
+    let name = document_name(has_document, document)?
+    let store = optional_revision(has_revision, revision)?
+    let record = bloodyrichtext.decode_draft(draft) catch { e => return .Err(draft_status(e)) }
+    .Ok(record.scope.verdict(lend(owner), lend(name), lend(store)))
+}
