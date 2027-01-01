@@ -56,7 +56,6 @@ const saves = savePanel(run, toolbar, report, record => {
 }, data => {
   source.value = decoder.decode(data);
   source.scrollTop = 0;
-  clearError();
   showDocument();
 }, announce);
 
@@ -171,6 +170,11 @@ function refresh(initial = false) {
   if (initial && blocks.length) bridge.select(handle, first(blocks[0]));
   paint();
   const changed = panel.document(text);
+  // Both lines can say that the current document is unchanged.
+  if (initial || changed) {
+    clearError();
+    clearHTMLProblem();
+  }
   if (changed && !$('loader').hidden) showExport(false);
   $('size').textContent = `${count(result.data.length)} of 16,777,216 bytes`;
   $('copied').textContent = '';
@@ -462,7 +466,6 @@ function openHTML() {
     html.focus();
     return;
   }
-  clearHTMLProblem();
   panel.clear();
   const losses = describeLosses(result.losses);
   report('state_import_html', result.status, { log, message: ('Opened HTML. ' + losses).trim(), speak: Boolean(losses) });

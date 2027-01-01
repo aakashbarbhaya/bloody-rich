@@ -257,6 +257,10 @@ function instrument(codes) {
           calls.push(decoder.decode(new Uint8Array(exports.memory.buffer, p, n)));
           return exports.bloodyrichtext_state_update_composition(h, p, n);
         },
+        bloodyrichtext_state_begin_composition(...args) {
+          if (window.refuseStart) return codes.COMPOSITION_REFUSED;
+          return exports.bloodyrichtext_state_begin_composition(...args);
+        },
         bloodyrichtext_state_commit_composition(...args) {
           if (window.refuseCommit) return codes.COMPOSITION_REFUSED;
           return exports.bloodyrichtext_state_commit_composition(...args);
@@ -1040,6 +1044,35 @@ async function permissions() {
   await focusView();
 }
 
+const waitFor = (selector, word) => evaluate(async (selector, word) => {
+  const start = performance.now();
+  const node = document.querySelector(selector);
+  while (!node.textContent.includes(word)) {
+    if (performance.now() - start > 2500) throw new Error(selector + ' still says ' + node.textContent);
+    await new Promise(requestAnimationFrame);
+  }
+}, selector, word);
+
+// What the two boxes of Load say about their last refusal, each with its aria-invalid.
+const problemLines = () => evaluate(() => [['source', 'problem'], ['html', 'html-problem']].map(([box, line]) =>
+  document.getElementById(line).textContent + (document.getElementById(box).ariaInvalid ? ' !' : '')));
+const jsonProblem = 'DECODE_MALFORMED_JSON at byte 1. The current document is unchanged. !';
+const htmlProblem = 'HTML is nested too deeply. The current document is unchanged. !';
+// Refuse one attempt of each box, then return to the tab that was open.
+async function refuseBoth() {
+  await evaluate(() => {
+    const $ = id => document.getElementById(id);
+    const tab = document.querySelector('[role=tab][aria-selected=true]');
+    $('source').value = '{';
+    $('load').click();
+    $('html').value = '<div>'.repeat(257);
+    $('open-html').click();
+    tab.click();
+  });
+  await pause();
+  equal(await problemLines(), [jsonProblem, htmlProblem]);
+}
+
 async function saving() {
   const saved = async (status, json, failure = 'none') => {
     const facts = await evaluate(() => {
@@ -1054,14 +1087,6 @@ async function saving() {
       [status === 'PENDING', status === 'CONFLICTED']);
     await invariant(json, false, true);
   };
-  const waitFor = (selector, word) => evaluate(async (selector, word) => {
-    const start = performance.now();
-    const node = document.querySelector(selector);
-    while (!node.textContent.includes(word)) {
-      if (performance.now() - start > 2500) throw new Error(selector + ' still says ' + node.textContent);
-      await new Promise(requestAnimationFrame);
-    }
-  }, selector, word);
   const plan = async word => {
     await evaluate(word => {
       const menu = document.getElementById('plan');
@@ -1265,7 +1290,9 @@ async function saving() {
   await tap('#save-now');
   await waitFor('#save-status', 'CONFLICTED');
   await saved('CONFLICTED', note('a'));
+  await refuseBoth();
   await tap('#save-copy');
+  equal(await problemLines(), [jsonProblem, htmlProblem], 'a copy of the open document changes neither line');
   await saved('CONFIRMED', note('a'));
   equal(await value('#document-id'), 'document-copy-1');
   equal((await evaluate(() => readState())).id, 'document-copy-1');
@@ -1387,7 +1414,8 @@ async function saving() {
   await clean(2);
 }
 
-const pause = () => new Promise(resolve => setTimeout(resolve, 150));
+// The page's own timer, so that a busy page has first run what was due before.
+const pause = () => evaluate(() => new Promise(resolve => setTimeout(resolve, 150)));
 async function heard(action) {
   await evaluate(() => { window.spoken = []; });
   await action();
@@ -1566,7 +1594,9 @@ async function drafts() {
   await fitsPanel();
   await tap('#save-title');
   await tabThrough(['restore', 'draft-copy', 'discard']);
+  await refuseBoth();
   await tap('#restore');
+  equal(await problemLines(), ['', ''], 'Restore');
   equal(await visible('#recovery'), false);
   equal(await canStore(), true);
   equal(await status(), 'LOCAL DRAFT');
@@ -1606,7 +1636,9 @@ async function drafts() {
   await evaluate(() => new Promise(resolve => setTimeout(resolve, 150)));
   equal(await evaluate(() => spoken), [], 'a visible draft panel does not announce a second time');
   equal(await text('#found'), 'A draft of this document. The server has a newer version.');
+  await refuseBoth();
   await tap('#draft-copy');
+  equal(await problemLines(), ['', ''], 'Save as a copy of a draft');
   equal(await status(), 'CONFIRMED');
   equal(await value('#document-id'), 'document-copy-1');
   equal(await text('#base'), 'r4');
@@ -1654,8 +1686,20 @@ async function readOnlySession() {
   await loadSource(empty);
   await insert('a', original);
   await tap('#save-title');
-  await field('#delay', '700');
-  await tap('#save-now');
+  await field('#delay', '100');
+  // One task, so the save is pending when the session becomes read-only however slow the machine is.
+  // Let it finish before the rest: its report would replace the last call at any later moment.
+  equal(await evaluate(() => {
+    document.getElementById('save-now').click();
+    document.getElementById('read-only').click();
+    return [document.getElementById('save-status').textContent, document.getElementById('read-only').checked];
+  }), ['PENDING', true]);
+  await waitFor('#save-status', 'CONFIRMED');
+  equal(/^state_save_finish\(\d+, 1\) → OK$/.test(await text('#call')), true, 'a save finishes in a read-only session');
+  equal(await evaluate(() => {
+    document.getElementById('read-only').click();
+    return document.getElementById('read-only').checked;
+  }), false);
   await tap('#policy-title');
   await tabThrough(['read-only']);
   await evaluate(() => { window.beforeToggle = document.querySelector('#view p'); });
@@ -1744,12 +1788,6 @@ async function readOnlySession() {
   await tap('#host');
   await refused();
   equal(await text('#problem'), 'READ_ONLY. The current document is unchanged.');
-  await evaluate(async () => {
-    const started = performance.now();
-    while (document.getElementById('save-status').textContent === 'PENDING' && performance.now() - started < 2000) {
-      await new Promise(requestAnimationFrame);
-    }
-  });
   equal(await text('#save-status'), 'CONFIRMED');
   await tap('#policy-title');
   await tap('#read-only');
@@ -1857,6 +1895,7 @@ async function scenarios() {
   await pointer();
   await clipboard();
   await interchange();
+  await loadTab();
   await hostDuringComposition();
   await compositions();
   await rendering();
@@ -2529,6 +2568,22 @@ async function clipboard() {
     return !document.getElementById('view').dispatchEvent(event);
   }), true);
   await invariant(note([marked('rich', 'bold')]));
+  // A host can send the event and its beforeinput in one task. Only the first may act.
+  const twice = (type, inputType) => evaluate((type, inputType) => {
+    const data = new DataTransfer();
+    if (type === 'paste') data.setData('text/plain', 'x');
+    const view = document.getElementById('view');
+    view.dispatchEvent(new ClipboardEvent(type, { clipboardData: data, cancelable: true }));
+    view.dispatchEvent(new InputEvent('beforeinput', { inputType, dataTransfer: data, cancelable: true }));
+    return document.getElementById('call').textContent;
+  }, type, inputType);
+  await loadSource(note('ab'));
+  await select([0, 2]);
+  equal(await twice('paste', 'insertFromPaste'), 'state_paste → OK · Pasted plain text.');
+  await invariant(note('abx'));
+  await select([0, 0], [0, 1]);
+  equal(await twice('cut', 'deleteByCut'), 'state_cut → OK', 'one cut');
+  await invariant(note('bx'));
   await loadSource(note([...line, { kind: 'app.user', label: '@Zoë' }], 'word'));
   await select([1, 2], [0, 0]);
   equal(await heard(() => clipboardKey('cut')), [['refusal', 'HTML only. Flattened 1 unrecognized inline node.']]);
@@ -2549,8 +2604,10 @@ async function clipboard() {
   equal(await readClipboard(), previous);
   await focusView();
   await select([0, 0], [0, 1]);
-  equal(await heard(() => input('deleteByCut', null, note('rd'))),
-    [['refusal', 'Cut blocked. Allow clipboard access and try again.']]);
+  equal(await heard(async () => {
+    await input('deleteByCut', null, note('rd'));
+    await waitFor('#call', 'Cut blocked');
+  }), [['refusal', 'Cut blocked. Allow clipboard access and try again.']]);
   await invariant(note('rd'));
   await evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
@@ -2590,6 +2647,27 @@ async function clipboard() {
   equal(await heard(() => evaluate(() => cut.resolve())), []);
   equal((await invariant(note('ab'), true)).call, 'state_update_composition → OK', 'no cut during a composition');
   await chrome.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+  // A refused composition counts too. In a read-only session the core would refuse the deletion as well,
+  // so the forced refusal in a writable one shows that the page's note alone stops it. Chrome's own
+  // input event would end the attempt, so send the start alone.
+  for (const [setting, status] of [['read-only', 'READ_ONLY'], ['refuseStart', 'COMPOSITION_REFUSED']]) {
+    const set = on => evaluate((setting, on) => {
+      if (setting === 'read-only') document.getElementById(setting).click();
+      else window[setting] = on;
+    }, setting, on);
+    await loadSource(note('ab'));
+    await focusView();
+    await select([0, 1], [0, 2]);
+    await input('deleteByCut', null, note('ab'));
+    await set(true);
+    await evaluate(() => document.getElementById('view').dispatchEvent(new CompositionEvent('compositionstart')));
+    equal(await text('#call'), 'state_begin_composition → ' + status);
+    await pause();
+    equal(await heard(() => evaluate(() => cut.resolve())), []);
+    equal((await invariant(note('ab'))).call, 'state_begin_composition → ' + status, 'no cut during a refused composition');
+    await evaluate(() => document.getElementById('view').dispatchEvent(new CompositionEvent('compositionend')));
+    await set(false);
+  }
   await loadSource(note('ab'));
   await select([0, 1], [0, 2]);
   await input('deleteByCut', null, note('ab'));
@@ -2662,8 +2740,7 @@ async function interchange() {
   equal(await value('#export'), htmlSamples[2].html);
   equal(await value('#source'), typed, 'Open as document leaves the JSON box alone');
   await tap('#load');
-  const problem = 'DECODE_MALFORMED_JSON at byte 2. The current document is unchanged.';
-  equal(await text('#problem'), problem);
+  equal(await problemLines(), ['DECODE_MALFORMED_JSON at byte 2. The current document is unchanged. !', '']);
   const priorBase = await text('#base');
   await field('#html', htmlSamples[0].html);
   const losses = 'Opened HTML. Skipped 1 script or style. Skipped 1 embedded object. Flattened 1 table. Removed 1 unsafe link.';
@@ -2672,7 +2749,8 @@ async function interchange() {
   const opened = documentOf(block('heading', 'Train to Kyoto', { level: 2 }, 'f1'), editable('f2', 'Timetable'),
     editable('f3', 'Osaka'), editable('f4', '08:30'));
   equal((await invariant(opened)).head, ['f1', 0]);
-  equal([await value('#source'), await text('#problem')], [typed, problem]);
+  equal(await value('#source'), typed);
+  equal(await problemLines(), ['', ''], 'the refused Replace no longer speaks of this document');
   equal(await states(), [false, false]);
   equal(await text('#save-status'), 'CONFIRMED');
   equal(await text('#revision'), 'Revision 0 · none');
@@ -2774,6 +2852,66 @@ async function interchange() {
   equal(await heard(() => loadSource('?')), [['refusal', 'state_replace(1 bytes) → DECODE_MALFORMED_JSON']]);
   equal(await text('#export-report'), 'Removed 1 unrecognized mark.');
   await invariant(markedOnly, false, true);
+  await tap('#saved-title');
+  await focusView();
+}
+
+// A refusal says that the current document is unchanged. That stands until the document is another one.
+async function loadTab() {
+  const text = '<p>b</p>';
+  await loadSource(note('a'));
+  await tap('#load-title');
+  equal(await evaluate(() => ['problem', 'html-problem'].map(id =>
+    document.getElementById(id).closest('[role=status], [role=alert], [aria-live]'))), [null, null]);
+  const act = (id, field, value) => evaluate((id, field, value) => {
+    if (field) document.getElementById(field).value = value;
+    document.getElementById(id).click();
+  }, id, field, value);
+  const sample = name => evaluate(name => {
+    const menu = document.getElementById('samples');
+    menu.value = [...menu.options].find(option => option.text === name).value;
+    menu.dispatchEvent(new Event('change'));
+  }, name);
+  for (const [name, action, left = ['', '']] of [
+    ['Replace', () => act('load', 'source', note('a'))],
+    ['Update as host', () => act('host', 'source', note('ab'))],
+    ['Update as host, unchanged', () => act('host', 'source', note('ab')), ['', htmlProblem]],
+    ['Open as document', () => act('open-html', 'html', text)],
+    ['Paste at the selection', () => act('paste-html', 'html', text)],
+    ['typing', () => chrome.send('Input.insertText', { text: 'c' })],
+    ['an HTML sample', () => sample(htmlSamples[0].name), [jsonProblem, '']],
+    ['a document sample', () => sample('Plain text')],
+  ]) {
+    await refuseBoth();
+    if (name === 'typing') await focusView();
+    equal(await heard(action), [], name + ' announces nothing');
+    equal(await problemLines(), left, name);
+  }
+
+  // The server has to know the imported document, not the one before it.
+  const long = '{ "note": ' + '\n'.repeat(60);
+  await evaluate(long => {
+    const source = document.getElementById('source');
+    source.value = long;
+    source.scrollTop = 200;
+  }, long);
+  equal(await evaluate(() => document.getElementById('source').scrollTop), 200);
+  await act('open-html', 'html', text);
+  equal(await evaluate(() => document.getElementById('source').scrollTop), 200, 'Open as document keeps the scroll position');
+  equal(await value('#source'), long);
+  await tap('#save-title');
+  await tap('#another');
+  await field('#delay', '0');
+  await focusView();
+  await key('End', ctrl);
+  await insert('c', documentOf(editable('f1', 'bc')));
+  await tap('#save-now');
+  await waitFor('#save-status', 'CONFLICTED');
+  await refuseBoth();
+  await tap('#reload');
+  await invariant(documentOf(editable('f1', 'b'), editable('server-1', 'Edited elsewhere.')), false, true);
+  equal(await problemLines(), ['', ''], 'Reload the server’s version');
+  await field('#delay', '800');
   await tap('#saved-title');
   await focusView();
 }

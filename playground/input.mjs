@@ -142,13 +142,13 @@ export async function writeClipboard(clip) {
 export function listen(view, run, editor) {
   const mac = navigator.platform.startsWith('Mac');
   let escape = false;
-  let handled, expiry;
+  let handled;
   // What one event tells the next one holds only for the rest of its task. No keyup can be relied on:
   // macOS withholds the one of a letter while Command is held, and a menu action has none.
   function remember(action) {
     handled = action;
-    clearTimeout(expiry);
-    expiry = setTimeout(() => { handled = undefined; });
+    // An older timer cannot run inside a later event's task, so it needs no cancelling.
+    setTimeout(() => { handled = undefined; });
   }
   // A native checkbox owns its Space key and input events. A modal
   // dialog owns all editing until it returns focus to the document.

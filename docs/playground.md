@@ -48,7 +48,7 @@ Use Left, Right, Home and End on the tab row to switch panels. The panels scroll
 
 Paste source into the **HTML** box or choose **Travel page**, **Packing tasks** or **Right-to-left paragraph** under **HTML** in Samples. These samples fill the box and leave the editor alone.
 
-- **Open as document** reads the [HTML](interchange.md#html) and starts a saved document as Replace does, even in a read-only session. It keeps the first paragraph’s direction and language. The JSON box keeps what you typed, and the JSON tab shows the new document. A refusal beside the box leaves the document in place.
+- **Open as document** reads the [HTML](interchange.md#html) and starts a saved document as Replace does, even in a read-only session. It keeps the first paragraph’s direction and language. The JSON box keeps what you typed, and the JSON tab shows the new document. A refusal beside the box leaves the document in place. Either box’s refusal goes once the document changes, since it says the document is unchanged.
 - **Paste at the selection** inserts the HTML at the editor’s last selection under the current policy. A pasted paragraph can continue the target block and take its direction and language.
 - **Export** shows the whole document as HTML source or plain text. The field updates while Load is open. Look above it for the writer’s losses, for example an unrecognized mark removed from HTML. **Copy** copies the source or text. Export leaves the document and revision unchanged.
 
@@ -136,5 +136,6 @@ Bring the page up to date after every work item, in the same change or the one a
 - Only the draft survives a reload. The server lives in page memory. No save sends a request. The browser can warn before closing with unsaved edits or only a draft. Leaving interrupts a pending save. Closing the tab ends its storage session.
 - Stored link labels are inert in the document. Only the dialog can offer a checked destination. The page derives [numbering](editing.md#numbering-with-listcounter) from the saved blocks.
 - Drag and drop and [extension registration](extensions.md) are unavailable. The policy controls only built-in features, so the page cannot show losses from disabling an extension. Unsupported input types are cancelled and named in the status line.
+- What one input event tells the next holds for the rest of its task. In Chrome a key’s own `paste`, `cut` and `beforeinput` arrive in that task, measured with keys sent through DevTools. A host that delivers them in a later task would apply a handled key twice. Headless Chrome cannot show that.
 - The view and JSON preview show only the beginning of a large document. Block and chip labels share the view limit. A clipped chip still occupies one U+FFFC and shows its kind if no label fits. The position line flags an endpoint outside the preview. Typing still uses the real selection. Visual movement needs a rendered position. Copy JSON always copies the full document.
 - After a WebAssembly trap the page replaces the instance and restores the last saved bytes and the last policy it read (ADR-022). The selection and undo history are lost. Click in the document to start again.
