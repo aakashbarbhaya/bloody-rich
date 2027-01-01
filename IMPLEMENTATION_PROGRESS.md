@@ -332,7 +332,7 @@ Work runs as a chain of threads (working rule 15). Each thread's mission is a fi
 | `P2-01-P2-02.md` | AR1-06, P2-01, P2-02 | Completed |
 | `P2-03-P2-04-P2-05-P2-10.md` | The fourth architectural review, P2-03, P2-04 (with AR1-07), P2-05, P2-10, CMP-01 | Completed |
 | `P2-06-P2-07-P2-08-P2-09.md` | The fifth architectural review, PG-02, P2-06, P2-07, P2-08, P2-09 | Completed |
-| `P2-11-P2-12-PG-03.md` | The sixth architectural review (it closed Phase 2), P2-11, P2-12, PG-03, and the owner's two requests of that day, PG-04 and FMT-01 | Completed |
+| `P2-11-P2-12-PG-03.md` | The sixth architectural review (it closed Phase 2), P2-11, P2-12, PG-03, and the owner's two requests of that day, PG-04 and FMT-01 | Completed (recorded in `c01e33b`) |
 | `P3-01-P3-02-P3-03-P3-04.md` | The seventh architectural review, P3-01, P3-02, P3-03, P3-04 | Next: started by the thread that completed the chunk before it |
 
 After it come P3-05 to P3-07 and then P3-08 to P3-11, in the tracker's order.
