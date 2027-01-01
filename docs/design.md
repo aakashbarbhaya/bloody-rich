@@ -4,6 +4,8 @@
 
 Keep the editor above the inspector at every width. Use 8, 16 and 32 px spacing, gutters of `clamp(16px, 4vw, 48px)`, one-pixel hairlines and square or 2 px corners. Use the system monospace stack for the interface and code, tabular numbers and spaced uppercase tabs. Document text uses the proportional system face. The active tab has a thicker underline, pressed buttons a red fill and underline, mixed marks a dashed border and refused calls the word **Refused**. No motion is required.
 
+Announce a refused call once and the save status when it changes. Do not announce successful calls or the autosave countdown. Text beside a field describes the field and is not a live region, except in the link dialog, which makes the rest of the page inert.
+
 Dark is the default. Follow `prefers-color-scheme: light` for light. The ground, document and toolbar are `#0a0a0a`, `#111111`, `#161616` in dark and `#f6f5f2`, `#ffffff`, `#efeeeb` in light. Hairlines (`#2a2a2a` or `#d8d6d2`) separate regions. Use the stronger control border below for fields.
 
 Contrast ratios are in ground, document, toolbar order. Text and glyphs need 4.5 to 1, borders and focus 3 to 1.

@@ -1332,10 +1332,100 @@ async function saving() {
   await clean(2);
 }
 
+// What a screen reader would say: each change of a shown live region that leaves it holding text.
+// Typing and moving must stay silent apart from the save status. Every refusal is said once.
+async function announcements() {
+  const pause = () => new Promise(resolve => setTimeout(resolve, 150));
+  const heard = async action => {
+    await evaluate(() => { window.spoken = []; });
+    await action();
+    await pause();
+    return evaluate(() => spoken);
+  };
+  const edit = async () => {
+    for (const letter of 'abcd') {
+      await chrome.send('Input.insertText', { text: letter });
+      await pause();
+    }
+    for (let i = 0; i < 2; i++) {
+      await key('ArrowLeft');
+      await pause();
+    }
+  };
+  await loadSource(empty);
+  await evaluate(() => {
+    window.deadlines = [];
+    const watch = (node, note) => new MutationObserver(note)
+      .observe(node, { childList: true, characterData: true, subtree: true });
+    for (const region of document.querySelectorAll('[role=status], [role=alert], [aria-live]')) {
+      const id = region.id || region.closest('[role=tabpanel]').id;
+      watch(region, () => {
+        if (region.textContent && region.checkVisibility()) spoken.push([id, region.textContent]);
+      });
+    }
+    const due = document.getElementById('due');
+    watch(due, () => deadlines.push(due.textContent));
+  });
+  await tap('#saved-title');
+  await focusView();
+  equal(await heard(edit), [], 'typing with the JSON tab open announces nothing');
+
+  await loadSource(empty);
+  await tap('#save-title');
+  await tap('#autosave');
+  await field('#quiet', '1000');
+  await field('#max', '2000');
+  await focusView();
+  equal(await text('#save-status'), 'CONFIRMED');
+  await evaluate(() => { deadlines.length = 0; });
+  equal(await heard(edit), [['save', 'EDITEDEdits are waiting to be saved.']],
+    'typing with the Save tab open announces the change of status once');
+  atLeast(await evaluate(() => deadlines.length), 3, 'changes of the autosave deadline');
+  equal(await evaluate(() => document.getElementById('due').closest('[role=status], [role=alert], [aria-live]') === null),
+    true, 'the autosave deadline is outside every live region');
+  await tap('#autosave');
+
+  await tap('#policy-title');
+  await changeFeature('Bold', 'Enabled');
+  await focusView();
+  const twice = async (action, region, line) => {
+    for (const time of ['first', 'second']) equal(await heard(action), [[region, line]], `${time} refusal`);
+  };
+  await twice(() => key('b', mod), 'refusal', 'state_run(toggle_mark, bold) → COMMAND_DISABLED');
+  equal(await heard(() => evaluate(() => {
+    document.getElementById('outdent').click();
+    window.gap = document.getElementById('refusal').textContent;
+  })), [['refusal', 'state_run(outdent) → COMMAND_NOT_TEXT']]);
+  equal(await evaluate(() => gap), '', 'the region is empty before the next refusal');
+  equal(await heard(() => key('ArrowLeft')), [], 'a successful call announces nothing');
+  equal(await text('#refusal'), '', 'a successful call empties the region');
+  equal(await heard(() => evaluate(() => {
+    document.getElementById('outdent').click();
+    document.getElementById('italic').click();
+  })), [], 'a refusal followed at once by a success is not announced late');
+  // These refusals are also shown beside a field. That text must not be said as well.
+  await twice(() => loadSource('?'), 'refusal', 'state_replace(1 bytes) → DECODE_MALFORMED_JSON');
+  await loadSource(empty);
+  await tap('#save-title');
+  await twice(() => tap('#save-now'), 'refusal', 'state_save_begin() → SAVE_NOTHING_TO_SAVE');
+  await twice(async () => {
+    await field('#document-id', 'x'.repeat(257));
+    await tap('#set-id');
+  }, 'refusal', 'state_set_document_id(1, 257 bytes) → INVALID_DOCUMENT_ID');
+  // The page outside a modal dialog is inert, so the dialog has a region of its own.
+  await focusView();
+  await key('k', mod);
+  await field('#destination', 'javascript:alert(1)');
+  await twice(() => tap('#save-link'), 'link-error', 'INVALID_LINK');
+  equal(await heard(() => tap('#cancel-link')), [], 'closing the dialog announces nothing');
+  await evaluate(() => { window.trap = true; });
+  equal(await heard(() => chrome.send('Input.insertText', { text: 'lost' })), [['refusal', 'WebAssembly trapped. ' +
+    'Restored the last saved document in a new instance. Selection and undo history lost.']], 'a trap');
+  await evaluate(() => { window.trap = false; });
+  await clean(2);
+}
+
 async function scenarios() {
-  const mac = await evaluate(() => navigator.platform.startsWith('Mac'));
-  mod = mac ? 4 : ctrl;
-  word = mac ? 1 : ctrl;
   await tabs();
   await menuAndLists();
   await links();
@@ -2378,6 +2468,9 @@ async function run() {
   await startup();
   await navigate();
   await started();
+  const mac = await evaluate(() => navigator.platform.startsWith('Mac'));
+  mod = mac ? 4 : ctrl;
+  word = mac ? 1 : ctrl;
   const fetched = requests.length;
   atLeast(fetched, 1, 'observed the playground requests');
   await saving();
@@ -2391,6 +2484,9 @@ async function run() {
     };
     return [leave(true), leave(false), leave(false)];
   }), [1, 0, 0], 'cached, unloaded, already disposed');
+  await navigate();
+  await started();
+  await announcements();
   await navigate();
   await started();
   const timing = await scenarios();

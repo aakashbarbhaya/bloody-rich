@@ -216,6 +216,7 @@ code, pre { font: 1rem/1.6 var(--mono); }
 .strip, pre, #log, dd, #problem { overflow-wrap: anywhere; }
 .strip { border-top: 1px solid var(--line); gap: 8px 24px; }
 #call { color: var(--ink); white-space: pre-wrap; max-height: 6.5rem; overflow: auto; }
+#refusal { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #call.error, .error, #problem, #link-error, #unsafe { color: var(--red); }
 details { margin-inline-start: auto; }
 details[open] { flex-basis: 100%; }

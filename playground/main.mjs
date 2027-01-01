@@ -40,7 +40,7 @@ const panel = inspector(({ disabled, hidden }) => run(() => {
   toolbar();
 }));
 let handle, saved, blocks, map, policy, block;
-let composition;
+let composition, announcement;
 const saves = savePanel(run, toolbar, report, data => {
   source.value = decoder.decode(data);
   return load(false, data);
@@ -50,12 +50,22 @@ function report(text, status) {
   const call = $('call');
   call.classList.toggle('error', status !== codes.OK);
   call.textContent = text;
-  if (status === undefined) return;
-  panel.record(text, status);
-  call.append(' → ');
-  const result = document.createElement(status === codes.OK ? 'strong' : 'span');
-  result.textContent = statusName(status);
-  call.append(result);
+  if (status !== undefined) {
+    panel.record(text, status);
+    call.append(' → ');
+    const result = document.createElement(status === codes.OK ? 'strong' : 'span');
+    result.textContent = statusName(status);
+    call.append(result);
+  }
+  announce(status === codes.OK ? '' : call.textContent);
+}
+
+// The one announcement of a refusal. A screen reader may repeat the same line only if it finds the
+// region empty in between. An open dialog makes the region inert and announces its own error.
+function announce(line) {
+  clearTimeout(announcement);
+  $('refusal').textContent = '';
+  if (line && !dialog.open) announcement = setTimeout(() => { $('refusal').textContent = line; }, 100);
 }
 
 function current() {

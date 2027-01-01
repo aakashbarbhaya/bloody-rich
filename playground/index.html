@@ -66,7 +66,8 @@
           <div class="strip">
             <span id="position"></span>
             <span id="revision"></span>
-            <code id="call" role="status" aria-atomic="true"></code>
+            <code id="call"></code>
+            <span id="refusal" role="status" aria-atomic="true"></span>
             <details>
               <summary id="keys">Keys</summary>
               <p id="hint">Ctrl/Cmd+K opens Link. Ctrl/Cmd+Enter checks tasks or adds a paragraph. Ctrl/Cmd+Alt+1–6 sets a heading. Enter splits a block. Shift+Enter adds a line break. Tab and Shift+Tab change list depth. Press Escape, then Tab to leave. Up, Down, Home and End follow the browser’s lines. Line deletion stops at a hard break or code newline.</p>
@@ -105,7 +106,7 @@
             <button id="load" title="Reset selection and history">Replace</button>
             <button id="host" title="Keep valid selection positions, clear history on change">Update as host</button>
           </div>
-          <p id="problem" role="alert"></p>
+          <p id="problem"></p>
           <textarea id="source" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off"
                     aria-describedby="problem" placeholder="Paste document JSON here"></textarea>
         </div>
@@ -117,8 +118,8 @@
           </table>
         </div>
         <div role="tabpanel" id="save" aria-labelledby="save-title" hidden>
-          <div class="save-summary" role="status" aria-live="polite" aria-atomic="true">
-            <div><h2 id="save-status"></h2><p id="save-meaning"></p></div>
+          <div class="save-summary">
+            <div role="status" aria-live="polite" aria-atomic="true"><h2 id="save-status"></h2><p id="save-meaning"></p></div>
             <dl>
               <dt>Failure</dt><dd id="failure"></dd>
               <dt>On close</dt><dd id="warning"></dd>
@@ -132,7 +133,7 @@
             <input id="document-id" autocomplete="off" spellcheck="false" placeholder="none" aria-describedby="id-error">
             <button id="set-id">Set</button>
             <button id="clear-id" aria-label="Clear document ID">Clear</button>
-            <span class="error" role="alert" id="id-error"></span>
+            <span class="error" id="id-error"></span>
           </div>
           <div class="host-controls">
             <div class="save-line">
@@ -151,7 +152,7 @@
               </label>
               <label>after <input id="delay" type="number" min="0" max="10000" value="800" required> ms</label>
               <button id="interrupt" disabled>Interrupt</button>
-              <span class="error" role="alert" id="save-error"></span>
+              <span class="error" id="save-error"></span>
             </div>
             <div class="save-line">
               <label><input type="checkbox" id="autosave"> Autosave</label>
