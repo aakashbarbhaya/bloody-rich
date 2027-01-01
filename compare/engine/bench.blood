@@ -1321,3 +1321,135 @@ pub fn bench_report_recovery_rebase(mut b: std.perf.Bencher) -> u64 { recovery_a
 pub fn bench_note_recovery_readonly(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 150, 3, .ReadOnly) }
 pub fn bench_article_recovery_readonly(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 2000, 30, .ReadOnly) }
 pub fn bench_report_recovery_readonly(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 25000, 400, .ReadOnly) }
+
+@derive(Copy)
+priv enum InterchangeAction { Import, Export, Encode, Decode, Plain, Conform, Copy, Word }
+
+priv fn interchange(mut b: std.perf.Bencher, words: u64, count: u64, action: InterchangeAction) -> u64 {
+    let input = story(words, count)
+    let state = EditorState.new(input.doc.clone())
+    if action is .Word {
+        choose(mut state, input.doc.blocks()[input.middle].id(), input.caret - 6, input.caret)
+    } else { assert state.select_all() }
+    let .Some(part) = state.selection_fragment() else { return 0 }
+    let text = part.fragment.to_plain_text()
+    let html = export_html(part.fragment).html
+    let bytes = encode_fragment(part.fragment)
+    let policy = Policy.new()
+    policy.disable(.Mark(.Bold))
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        match action {
+            .Import => {
+                let t = std.perf.now_ns()
+                let .Ok(read) = try import_html(html) else { return 0 }
+                times.push(std.perf.now_ns() - t)
+                assert read.report.is_empty() && read.fragment.to_plain_text() == text
+            }
+            .Export => {
+                let t = std.perf.now_ns()
+                let written = export_html(part.fragment)
+                times.push(std.perf.now_ns() - t)
+                assert written.html == html && written.report.is_empty()
+            }
+            .Encode => {
+                let t = std.perf.now_ns()
+                let written = encode_fragment(part.fragment)
+                times.push(std.perf.now_ns() - t)
+                assert written == bytes
+            }
+            .Decode => {
+                let t = std.perf.now_ns()
+                let .Ok(read) = try decode_fragment(bytes) else { return 0 }
+                times.push(std.perf.now_ns() - t)
+                assert read.fragment == part.fragment && read.report.is_empty()
+            }
+            .Plain => {
+                let t = std.perf.now_ns()
+                let .Ok(plain) = try Fragment.from_plain_text(text) else { return 0 }
+                times.push(std.perf.now_ns() - t)
+                assert plain.blocks().len() == count && plain.to_plain_text() == text
+            }
+            .Conform => {
+                let t = std.perf.now_ns()
+                let .Ok(clean) = try part.fragment.conform(policy) else { return 0 }
+                times.push(std.perf.now_ns() - t)
+                assert clean.report.count(.DisabledMark) == count - 1 && clean.fragment.to_plain_text() == text
+            }
+            .Copy | .Word => {
+                let t = std.perf.now_ns()
+                let .Some(clip) = state.copy_selection() else { return 0 }
+                times.push(std.perf.now_ns() - t)
+                assert clip.fragment == bytes && clip.html == html && clip.text == text
+            }
+        }
+    }
+    percentiles(times)
+}
+
+pub fn bench_hostile_html(mut b: std.perf.Bencher) -> u64 {
+    let unit = "<p onclick=x><b><i><a href='&#106;avascript:x'>&amp;&#65;</a></i></b><script>discard()</script></p>"
+    let count = 102400 / unit.len()
+    let page = unit.repeat(count)
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        let t = std.perf.now_ns()
+        let .Ok(result) = try import_html(page) else { return 0 }
+        times.push(std.perf.now_ns() - t)
+        assert result.fragment.blocks().len() == count
+        assert result.report.count(.Script) == count && result.report.count(.UnsafeUrl) == count
+    }
+    percentiles(times)
+}
+
+priv fn clipboard_paste(mut b: std.perf.Bencher, flavour: Flavour, whole: bool) -> u64 {
+    let article = story(2000, 30)
+    let source = EditorState.new(article.doc.clone())
+    let id = article.doc.blocks()[article.middle].id()
+    let at = article.caret
+    if whole { assert source.select_all() }
+    else { choose(mut source, id, at - 6, at) }
+    let .Some(clip) = source.copy_selection() else { return 0 }
+    let base = if whole { EditorState.blank() } else { EditorState.new(article.doc.clone()) }
+    if !whole { choose(mut base, id, at, at) }
+    let line = article.doc.blocks()[article.middle].to_text()
+    let expected = if whole { article.doc.to_plain_text() } else { "${line[..at]}garden${line[at..]}" }
+    let registry = Registry.new()
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        let state = base.clone()
+        let t = std.perf.now_ns()
+        let result = match flavour {
+            .Fragment => try state.paste(.Some(clip.fragment), .None, .None, registry)
+            .Html => try state.paste(.None, .Some(clip.html), .None, registry)
+            .Text => try state.paste(.None, .None, .Some(clip.text), registry)
+        }
+        times.push(std.perf.now_ns() - t)
+        assert result is .Ok(pasted) && pasted.flavour == flavour && pasted.report.is_empty()
+        assert state.undo_depth() == 1 && state.document().block_count() == 30
+        if whole { assert state.document().to_plain_text() == expected }
+        else { assert state.document().blocks()[article.middle].to_text() == expected }
+    }
+    percentiles(times)
+}
+
+pub fn bench_note_fragment_import(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 150, 3, .Import) }
+pub fn bench_note_fragment_export(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 150, 3, .Export) }
+pub fn bench_note_fragment_encode(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 150, 3, .Encode) }
+pub fn bench_note_fragment_decode(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 150, 3, .Decode) }
+pub fn bench_article_fragment_import(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 2000, 30, .Import) }
+pub fn bench_article_fragment_export(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 2000, 30, .Export) }
+pub fn bench_article_fragment_encode(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 2000, 30, .Encode) }
+pub fn bench_article_fragment_decode(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 2000, 30, .Decode) }
+pub fn bench_article_fragment_conform(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 2000, 30, .Conform) }
+pub fn bench_report_fragment_import(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 25000, 400, .Import) }
+pub fn bench_report_fragment_export(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 25000, 400, .Export) }
+pub fn bench_report_fragment_encode(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 25000, 400, .Encode) }
+pub fn bench_report_fragment_decode(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 25000, 400, .Decode) }
+pub fn bench_report_fragment_plain(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 25000, 400, .Plain) }
+pub fn bench_report_fragment_copy(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 25000, 400, .Copy) }
+pub fn bench_report_fragment_word(mut b: std.perf.Bencher) -> u64 { interchange(mut b, 25000, 400, .Word) }
+pub fn bench_paste_fragment(mut b: std.perf.Bencher) -> u64 { clipboard_paste(mut b, .Fragment, false) }
+pub fn bench_paste_html(mut b: std.perf.Bencher) -> u64 { clipboard_paste(mut b, .Html, false) }
+pub fn bench_paste_text(mut b: std.perf.Bencher) -> u64 { clipboard_paste(mut b, .Text, false) }
+pub fn bench_paste_article(mut b: std.perf.Bencher) -> u64 { clipboard_paste(mut b, .Fragment, true) }

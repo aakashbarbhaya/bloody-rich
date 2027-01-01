@@ -137,5 +137,19 @@ for (const [action, label, unit] of [
   ['rebase', 'Rebase to a different revision', 'ns'],
   ['readonly', 'Refuse one key in a read-only session', 'ns'],
 ]) row(label, ['note', 'article', 'report'].map(doc => doc + '_recovery_' + action), unit);
+group('Interchange', 'Note', 'Article', 'Report');
+for (const [action, label] of Object.entries({
+  import: 'Import exported HTML', export: 'Export HTML',
+  encode: 'Encode fragment envelope', decode: 'Decode fragment envelope',
+})) row(label, ['note', 'article', 'report'].map(doc => doc + '_fragment_' + action));
+row('Read plain text into a fragment', [null, null, 'report_fragment_plain']);
+row('Conform with bold disabled', [null, 'article_fragment_conform', null]);
+row('Copy all three flavours', [null, null, 'report_fragment_copy']);
+row('Copy one word in all three flavours', [null, null, 'report_fragment_word']);
+group('Paste one word into the article', 'Envelope', 'HTML', 'Text');
+row('Paste one flavour', ['paste_fragment', 'paste_html', 'paste_text']);
+group('Other inputs', 'Current', '—', '—');
+row('Paste article envelope into a blank editor', ['paste_article', null, null]);
+row('Import about 100 KiB of hostile HTML', ['hostile_html', null, null], 'ms');
 assert.equal(rows.size, 0);
 console.log(table.join('\n'));

@@ -14,7 +14,7 @@ It needs neither npm packages nor a playground build. The script copies the core
 It runs `blood --json bench` in native release mode, saves `engine.json` and prints
 one Markdown table of medians and p95s. The core in the checkout never includes the bench functions.
 
-Word and cluster reads, decoding and encoding use Blood’s batch statistics. For commands and toolbar reads, the benchmark
+Word and cluster reads and the near-limit document codec use Blood’s batch statistics. For commands, interchange and toolbar reads, the benchmark
 times only the action within each iteration, checks the result and resets outside that timer.
 Blood can call the benchmark separately to obtain a checksum. Each such invocation
 collects at least 24 observations, sorts the last 21 and returns median × 1,000,000,000 + p95 in nanoseconds
@@ -63,8 +63,16 @@ The save and rebase rows use short inline revisions. The allocation test in
 heap-backed revisions. Read-only refusal batches 128 insertions at the same
 caret as the writable key.
 
-The ABI 5 baseline is the saved run at `a265b99`. For shared rows whose
-medians moved by more than 20%, export `e9fcedf` with `git archive` and use
+The interchange trials prepare the selection, fragment, HTML and envelope
+outside the timer. Import reads the writer’s own output. The hostile page
+repeats a paragraph with nested marks, an unsafe link, references and a script.
+Copy selects either the report or “garden” in its middle paragraph. Paste takes
+one flavour of that word into the middle of the article or the whole article
+as an envelope into a blank editor. The article policy disables just bold.
+Each trial checks its output outside the timer.
+
+The ABI 6 baseline is the saved run at `cd969df`. For shared rows whose
+medians moved by more than 20%, export `c6afd89` with `git archive` and use
 each tree’s own harness. Run only those rows three times on each tree,
 alternating trees. Compare the middle median on each side. The native command is
 
@@ -72,7 +80,6 @@ alternating trees. Compare the middle median on each side. The native command is
 blood --json bench --samples 21 --min-ms 1 --warmup-ms 5
 ```
 
-If a shared median moves more than 20% in either direction, time that row
-three more times on each tree, alternating the trees. Use the middle median
-and the p95 from that run together. Keep the initial values and all six
-rerun medians so another reader can see the spread.
+Use the middle median and the p95 from that run together. For a row still
+more than 20% slower under load, take seven more alternating pairs for that
+row. Keep the initial values and all repeats so readers can see the spread.
