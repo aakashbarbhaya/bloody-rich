@@ -1,0 +1,61 @@
+seed web
+select p1 o 0 p1 o 0
+run insert_text 0 Good
+expect p1 o 4 p1 o 4
+select p2 o 10 p2 o 10
+run insert_text 0 é
+expect p2 o 12 p2 o 12
+move cluster forward 0
+expect p2 o 37 p2 o 37
+run delete_backward 0
+expect p2 o 12 p2 o 12
+select x1 b 0 x1 a 0
+expect x1 b 0 x1 a 0
+select p1 o 4 p3 o 3
+run insert_text 0  days
+expect p1 o 9 p1 o 9
+select p1 o 4 p1 o 4
+run split_block 0
+expect web-0 o 0 web-0 o 0
+run insert_text 0  new
+select web-0 o 0 web-0 o 0
+run delete_backward 0
+expect p1 o 4 p1 o 4
+select p1 o 0 p1 o 8
+run toggle_mark 1
+select p1 o 4 p1 o 8
+run toggle_mark 1
+select p1 o 8 p1 o 8
+run insert_break 0
+run insert_text 0 a\nb
+expect p1 o 16 p1 o 16
+begin
+update k
+update ka\\na
+cancel
+begin
+update 光
+refused delete_forward 0
+commit
+expect p1 o 19 p1 o 19
+close
+run insert_text 0 !
+run split_block 0
+undo
+undo
+undo
+expect p1 o 16 p1 o 16
+redo
+expect p1 o 19 p1 o 19
+move word forward 0
+expect p1 o 24 p1 o 24
+move word backward 1
+expect p1 o 24 p1 o 20
+move document backward 0
+expect p1 o 0 p1 o 0
+move document forward 1
+expect p1 o 0 p1 o 28
+deselect
+all
+refused insert_text 0
+expect p1 o 0 p1 o 28

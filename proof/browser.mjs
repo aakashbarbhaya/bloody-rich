@@ -4,19 +4,16 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { constants, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [, , browser, modulePath] = process.argv;
+const [, , browser, modulePath, ...fixtures] = process.argv;
 const source = path => readFileSync(new URL(path, import.meta.url));
 const files = new Map([
   ['', ['text/html', source('browser.html')]],
   ['wasm.mjs', ['text/javascript', source('wasm.mjs')]],
   ['bloodyrichtext.wasm', ['application/wasm', readFileSync(modulePath)]],
-  ['input.json', ['application/json', source('fixture/input.json')]],
-  ['expected.json', ['application/json', source('fixture/expected.json')]],
-  ['clusters.json', ['application/json', source('fixture/clusters.json')]],
-  ['clusters-expected.json', ['application/json', source('fixture/clusters-expected.json')]],
+  ...fixtures.map(path => [basename(path), [path.endsWith('.script') ? 'text/plain' : 'application/json', readFileSync(path)]]),
 ]);
 
 const mac = process.platform === 'darwin';
@@ -94,7 +91,7 @@ function onSignal(signal) {
 }
 for (const signal of signals) process.on(signal, onSignal);
 
-// A fresh URL ties the report to this run. Serve only the five proof files.
+// A fresh URL ties the report to this run. Serve only the proof files.
 const prefix = `/${randomUUID()}/`;
 const profile = mkdtempSync(join(tmpdir(), 'bloodyrichtext-'));
 const server = createServer();

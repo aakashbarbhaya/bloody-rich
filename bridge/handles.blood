@@ -1,6 +1,6 @@
 namespace bloodyrichtext_bridge
 
-priv fn publish(result: Result<u64, bloodyrichtext.Document>, mut handle: u64) -> i32 {
+priv fn publish<T>(result: Result<u64, T>, mut handle: u64) -> i32 {
     let .Ok(raw) = result else { return HANDLE_UNAVAILABLE }
     handle = raw
     OK
@@ -43,7 +43,9 @@ priv fn read_offset(handle: u64, block: u64, at: u64, op: OffsetRead, code: u32,
     let answer = std.hot.try_with_box<bloodyrichtext.Document, Result<u64, i32>>(handle) { doc =>
         query_offset(doc, block, at, op, code)
     }
-    let .Some(value) = answer else { return INVALID_HANDLE }
+    let value = answer ?? (std.hot.try_with_box<Session, Result<u64, i32>>(handle) { s =>
+        query_offset(s.state.document(), block, at, op, code)
+    } ?? .Err(INVALID_HANDLE))
     match value {
         .Err(status) => status
         .Ok(n) => {

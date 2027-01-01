@@ -1,0 +1,14 @@
+{
+  "format": "bloodyrich",
+  "version": 1,
+  "blocks": [
+    {"id":"p1","kind":"paragraph","content":[{"text":"Start here"}]},
+    {"id":"p2","kind":"paragraph","content":[
+      {"text":"Go","marks":["bold"]},
+      {"text":"🇮🇳👨‍👩‍👧‍👦é"},
+      {"kind":"app.tag","label":"Tag"}
+    ]},
+    {"id":"x1","kind":"app.card","label":"Card"},
+    {"id":"p3","kind":"paragraph","content":[{"text":"The end"}]}
+  ]
+}

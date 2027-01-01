@@ -1,0 +1,117 @@
+namespace bloodyrichtext_bridge
+
+// A Registry contains stored functions. It cannot live in a shared box.
+priv struct Session {
+    priv state: bloodyrichtext.EditorState
+}
+
+priv fn with_session(handle: u64, edit: (mut Session) -> i32) -> i32 {
+    std.hot.try_with_box_mut<Session, i32>(handle, edit) ?? INVALID_HANDLE
+}
+
+priv fn session_json(handle: u64) -> Option<str> {
+    std.hot.try_with_box<Session, str>(handle) { s => bloodyrichtext.encode(s.state.document()) }
+}
+
+priv fn flag(value: bool) -> u32 { if value { 1 } else { 0 } }
+
+// Only write host memory after the borrow ends and both checks succeed.
+priv fn change(handle: u64, mut changed: u32, edit: (mut Session) -> Result<bool, i32>) -> i32 {
+    let .Some(answer) = std.hot.try_with_box_mut<Session, Result<bool, i32>>(handle, edit) else { return INVALID_HANDLE }
+    match answer {
+        .Err(status) => status
+        .Ok(value) => {
+            changed = flag(value)
+            OK
+        }
+    }
+}
+
+priv fn block_id(bytes: [u8]) -> Result<bloodyrichtext.BlockId, i32> {
+    if bytes.len() > 64 { return .Err(INVALID_BLOCK_ID) }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .Err(INVALID_BLOCK_ID) }
+    let id = bloodyrichtext.BlockId.from_str(text) catch { bloodyrichtext.InvalidBlockId {} => return .Err(INVALID_BLOCK_ID) }
+    .Ok(move id)
+}
+
+priv fn position(bytes: [u8], place: u32, offset: u64) -> Result<bloodyrichtext.Position, i32> {
+    let block = block_id(bytes)?
+    let at: bloodyrichtext.Position.At = match place {
+        PLACE_OFFSET => .Offset(offset)
+        PLACE_BEFORE => .Before
+        PLACE_AFTER => .After
+        _ => return .Err(INVALID_PLACE)
+    }
+    .Ok(bloodyrichtext.Position { block, at })
+}
+
+priv fn select_positions(handle: u64, selection: Option<bloodyrichtext.Selection>) -> i32 {
+    with_session(handle) { mut s =>
+        s.state.select(selection.clone()) catch { e => return position_status(e) }
+        OK
+    }
+}
+
+priv fn endpoint(s: Session, end: u32) -> Option<(str, u32, u64)> {
+    let sel = s.state.selection()?
+    let pos = if end == END_ANCHOR { sel.anchor } else { sel.head }
+    let (place, offset) = match pos.at {
+        .Offset(n) => (PLACE_OFFSET, n)
+        .Before => (PLACE_BEFORE, 0u64)
+        .After => (PLACE_AFTER, 0u64)
+    }
+    .Some((pos.block.as_str().to_owned(), place, offset))
+}
+
+priv fn motion(unit: u32, way: u32, extend: u32) -> Option<bloodyrichtext.Motion> {
+    let step: bloodyrichtext.Motion.Unit = match unit {
+        MOTION_CLUSTER => .Cluster
+        MOTION_WORD => .Word
+        MOTION_LINE => .Line
+        MOTION_BLOCK => .Block
+        MOTION_DOCUMENT => .Document
+        _ => return .None
+    }
+    let direction: bloodyrichtext.Motion.Way = match way {
+        WAY_BACKWARD => .Backward
+        WAY_FORWARD => .Forward
+        _ => return .None
+    }
+    if extend > 1 { return .None }
+    .Some(bloodyrichtext.Motion { unit: step, way: direction, extend: extend == 1 })
+}
+
+priv fn core_mark(code: u32) -> Option<bloodyrichtext.Mark> {
+    match code {
+        MARK_BOLD => .Some(.Bold)
+        MARK_ITALIC => .Some(.Italic)
+        _ => .None
+    }
+}
+
+priv fn without_text(param: u32, text: [u8], move command: bloodyrichtext.Command) -> Result<bloodyrichtext.Command, i32> {
+    if param != 0 { return .Err(INVALID_ARGUMENT) }
+    if !text.is_valid_utf8() { return .Err(INVALID_UTF8) }
+    if !text.is_empty() { return .Err(INVALID_ARGUMENT) }
+    .Ok(move command)
+}
+
+priv fn decode_command(code: u32, param: u32, text: [u8]) -> Result<bloodyrichtext.Command, i32> {
+    match code {
+        COMMAND_INSERT_TEXT => {
+            if param != 0 { return .Err(INVALID_ARGUMENT) }
+            let value = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return .Err(INVALID_UTF8) }
+            .Ok(bloodyrichtext.Command.insert_text(value))
+        }
+        COMMAND_DELETE_SELECTION => without_text(param, text, bloodyrichtext.Command.delete_selection())
+        COMMAND_DELETE_BACKWARD => without_text(param, text, bloodyrichtext.Command.delete_backward())
+        COMMAND_DELETE_FORWARD => without_text(param, text, bloodyrichtext.Command.delete_forward())
+        COMMAND_TOGGLE_MARK => {
+            let .Some(mark) = core_mark(param) else { return .Err(INVALID_MARK) }
+            without_text(0, text, bloodyrichtext.Command.toggle_mark(mark))
+        }
+        COMMAND_SPLIT_BLOCK => without_text(param, text, bloodyrichtext.Command.split_block())
+        COMMAND_INSERT_BREAK => without_text(param, text, bloodyrichtext.Command.insert_break())
+        _ => .Err(INVALID_COMMAND)
+    }
+}

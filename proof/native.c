@@ -79,6 +79,9 @@ static void reject(const char *json, int32_t expected, uint64_t at) {
     uint64_t handle = 71, offset = 72;
     EXPECT(bloodyrichtext_load((const uint8_t *)json, strlen(json), &handle, &offset), expected);
     CHECK(handle == 71 && offset == at);
+    offset = 72;
+    EXPECT(bloodyrichtext_state_new((const uint8_t *)json, strlen(json), &handle, &offset), expected);
+    CHECK(handle == 71 && offset == at);
 }
 
 // Serial handoff. The creating thread waits until the worker has left Blood.
@@ -164,12 +167,416 @@ static void check_clusters(const char *path, const char *table) {
     EXPECT(bloodyrichtext_free(h), BLOODYRICHTEXT_OK);
 }
 
+// Keep every output under a sentinel, including the unused tail of an ID.
+typedef struct {
+    uint8_t id[64];
+    uint64_t len, offset;
+    uint32_t place, other;
+} Outputs;
+
+static void untouched(const Outputs *out) {
+    const unsigned char *bytes = (const unsigned char *)out;
+    for (size_t i = 0; i < sizeof *out; ++i) CHECK(bytes[i] == 0xa5);
+}
+
+#define REFUSE(call, expected) do { \
+    memset(&out, 0xa5, sizeof out); \
+    EXPECT(call, BLOODYRICHTEXT_##expected); \
+    untouched(&out); \
+} while (0)
+
+#define TEXT(s) (const uint8_t *)(s), (sizeof(s) - 1)
+#define READ_END(h, end, cap) bloodyrichtext_state_selection(h, end, out.id, cap, &out.len, &out.place, &out.offset)
+
+static uint64_t open_state(const uint8_t *json, size_t len) {
+    uint64_t h = 0, offset = 72;
+    EXPECT(bloodyrichtext_state_new(json, len, &h, &offset), BLOODYRICHTEXT_OK);
+    CHECK(h && offset == 72);
+    return h;
+}
+
+static void bad_state(uint64_t h) {
+    Outputs out;
+    REFUSE(bloodyrichtext_state_free(h), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_save_length(h, &out.len), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_save(h, out.id, sizeof out.id, &out.len), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_select(h, TEXT("title"), 1, 0, TEXT("title"), 1, 0), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_deselect(h), INVALID_HANDLE);
+    REFUSE(READ_END(h, 1, 64), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_move(h, 1, 1, 0, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_select_all(h, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_run(h, 2, 0, NULL, 0), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_available(h, 2, 0, NULL, 0, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_coverage(h, 1, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_begin_composition(h), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_update_composition(h, NULL, 0), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_commit_composition(h, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_cancel_composition(h, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_composing(h, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_undo(h, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_redo(h, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_history(h, &out.place, &out.other), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_close_history_group(h), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_seed_block_ids(h, TEXT("web")), INVALID_HANDLE);
+}
+
+static void bad_document(uint64_t h) {
+    Outputs out;
+    REFUSE(bloodyrichtext_free(h), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_save_length(h, &out.len), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_save(h, out.id, sizeof out.id, &out.len), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_insert_text(h, 0, 0, NULL, 0), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_add_mark(h, 0, 0, 1, 1), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_remove_mark(h, 0, 0, 1, 1), INVALID_HANDLE);
+}
+
+static Outputs endpoint(uint64_t h, uint32_t end) {
+    Outputs out;
+    memset(&out, 0xa5, sizeof out);
+    int32_t result = READ_END(h, end, sizeof out.id);
+    CHECK(blood_last_trap_code() == 0);
+    if (result == BLOODYRICHTEXT_NO_SELECTION) {
+        untouched(&out);
+        out.len = 0;
+    } else {
+        CHECK(result == BLOODYRICHTEXT_OK && out.len > 0 && out.len <= sizeof out.id);
+        for (size_t i = out.len; i < sizeof out.id; ++i) CHECK(out.id[i] == 0xa5);
+    }
+    return out;
+}
+
+static void expect_end(uint64_t h, uint32_t end, const uint8_t *id, size_t len, uint32_t place, uint64_t offset) {
+    Outputs actual = endpoint(h, end);
+    CHECK(actual.len == len && memcmp(actual.id, id, len) == 0);
+    CHECK(actual.place == place && actual.offset == offset);
+}
+
+typedef struct {
+    uint8_t *json;
+    uint64_t len;
+    Outputs anchor, head;
+} Snapshot;
+
+static Snapshot snapshot(uint64_t h) {
+    Snapshot s;
+    EXPECT(bloodyrichtext_state_save_length(h, &s.len), BLOODYRICHTEXT_OK);
+    CHECK(s.len > 0 && s.len < SIZE_MAX);
+    s.json = malloc(s.len + 1);
+    CHECK(s.json);
+    s.json[s.len] = 0xa5;
+    uint64_t written = 0;
+    EXPECT(bloodyrichtext_state_save(h, s.json, s.len + 1, &written), BLOODYRICHTEXT_OK);
+    CHECK(written == s.len && s.json[s.len] == 0xa5);
+    s.anchor = endpoint(h, BLOODYRICHTEXT_END_ANCHOR);
+    s.head = endpoint(h, BLOODYRICHTEXT_END_HEAD);
+    return s;
+}
+
+static void unchanged(uint64_t h, Snapshot before) {
+    Snapshot after = snapshot(h);
+    CHECK(before.len == after.len && memcmp(before.json, after.json, before.len) == 0);
+    CHECK(memcmp(&before.anchor, &after.anchor, sizeof before.anchor) == 0);
+    CHECK(memcmp(&before.head, &after.head, sizeof before.head) == 0);
+    free(before.json);
+    free(after.json);
+}
+
+static void bad_arguments(uint64_t h) {
+    Outputs out;
+    REFUSE(bloodyrichtext_state_select(h, TEXT("\xff"), 0, 0, TEXT(""), 0, 0), INVALID_BLOCK_ID);
+    REFUSE(bloodyrichtext_state_select(h, TEXT("title"), 0, 0, TEXT(""), 0, 0), INVALID_PLACE);
+    REFUSE(bloodyrichtext_state_select(h, TEXT("title"), 1, 0, TEXT(" "), 0, 0), INVALID_BLOCK_ID);
+    REFUSE(bloodyrichtext_state_select(h, TEXT("title"), 1, 0, TEXT("title"), 4, 0), INVALID_PLACE);
+    REFUSE(READ_END(h, 3, 64), INVALID_END);
+    REFUSE(bloodyrichtext_state_move(h, 6, 1, 0, &out.place), INVALID_MOTION);
+    REFUSE(bloodyrichtext_state_move(h, 1, 3, 0, &out.place), INVALID_MOTION);
+    REFUSE(bloodyrichtext_state_move(h, 1, 1, 2, &out.place), INVALID_MOTION);
+    REFUSE(bloodyrichtext_state_coverage(h, 99, &out.place), INVALID_MARK);
+    REFUSE(bloodyrichtext_state_seed_block_ids(h, TEXT("\xff")), INVALID_BLOCK_ID);
+    REFUSE(bloodyrichtext_state_seed_block_ids(h, TEXT(" ")), INVALID_BLOCK_ID);
+    REFUSE(bloodyrichtext_state_seed_block_ids(h, TEXT("12345678901234567890123456789012345678901234")), INVALID_BLOCK_ID);
+    REFUSE(bloodyrichtext_state_update_composition(h, TEXT("\xff")), INVALID_UTF8);
+    const struct { uint32_t command, param; const char *arg; int32_t error; } cases[] = {
+        {99, 1, "\xff", BLOODYRICHTEXT_INVALID_COMMAND},
+        {5, 0, "\xff", BLOODYRICHTEXT_INVALID_MARK},
+        {1, 1, "\xff", BLOODYRICHTEXT_INVALID_ARGUMENT},
+        {1, 0, "\xff", BLOODYRICHTEXT_INVALID_UTF8},
+        {2, 0, "\xff", BLOODYRICHTEXT_INVALID_UTF8},
+        {2, 0, "x", BLOODYRICHTEXT_INVALID_ARGUMENT},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const uint8_t *arg = (const uint8_t *)cases[i].arg;
+        EXPECT(bloodyrichtext_state_run(h, cases[i].command, cases[i].param, arg, 1), cases[i].error);
+        memset(&out, 0xa5, sizeof out);
+        EXPECT(bloodyrichtext_state_available(h, cases[i].command, cases[i].param, arg, 1, &out.place), cases[i].error);
+        untouched(&out);
+    }
+}
+
+static void bad_positions(uint64_t h) {
+    const struct { const char *id; uint32_t place; uint64_t at; int32_t error; } cases[] = {
+        {"missing", 1, 0, BLOODYRICHTEXT_POSITION_UNKNOWN_BLOCK},
+        {"answer", 1, 0, BLOODYRICHTEXT_POSITION_INERT_ANCESTOR},
+        {"poll", 1, 0, BLOODYRICHTEXT_POSITION_NOT_TEXT},
+        {"title", 2, 0, BLOODYRICHTEXT_POSITION_NOT_ATOMIC},
+        {"title", 1, 999, BLOODYRICHTEXT_POSITION_OFFSET_OUT_OF_RANGE},
+        {"title", 1, 4, BLOODYRICHTEXT_POSITION_NOT_SCALAR_BOUNDARY},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const uint8_t *id = (const uint8_t *)cases[i].id;
+        size_t n = strlen(cases[i].id);
+        EXPECT(bloodyrichtext_state_select(h, id, n, cases[i].place, cases[i].at, TEXT("missing"), 1, 0), cases[i].error);
+        EXPECT(bloodyrichtext_state_select(h, TEXT("title"), 1, 0, id, n, cases[i].place, cases[i].at), cases[i].error);
+    }
+}
+
+static void check_history(uint64_t h, uint32_t undo, uint32_t redo) {
+    uint32_t a = 99, b = 99;
+    EXPECT(bloodyrichtext_state_history(h, &a, &b), BLOODYRICHTEXT_OK);
+    CHECK(a == undo && b == redo);
+}
+
+#define FLAG(call, expected) do { \
+    value = 99; \
+    EXPECT(call, BLOODYRICHTEXT_OK); \
+    CHECK(value == (expected)); \
+} while (0)
+
+static void check_session(uint64_t h) {
+    Outputs out;
+    uint32_t value;
+    memset(&out, 0xa5, sizeof out);
+    EXPECT_TRAP(bloodyrichtext_state_history(h, NULL, &out.other));
+    EXPECT_TRAP(bloodyrichtext_state_history(h, &out.other, &out.other));
+    EXPECT_TRAP(bloodyrichtext_state_selection(h, 1, NULL, 1, &out.len, &out.place, &out.offset));
+    EXPECT_TRAP(bloodyrichtext_state_selection(h, 1, out.id, 64, &out.len, &out.place, &out.len));
+    untouched(&out);
+    check_history(h, 0, 0);
+    REFUSE(READ_END(h, 1, 64), NO_SELECTION);
+    REFUSE(bloodyrichtext_state_begin_composition(h), COMPOSITION_NO_SELECTION);
+    REFUSE(bloodyrichtext_state_update_composition(h, NULL, 0), COMPOSITION_NOT_COMPOSING);
+    REFUSE(bloodyrichtext_state_commit_composition(h, &out.place), COMPOSITION_NOT_COMPOSING);
+    REFUSE(bloodyrichtext_state_run(h, 3, 0, NULL, 0), COMMAND_NO_SELECTION);
+    FLAG(bloodyrichtext_state_cancel_composition(h, &value), 0);
+    FLAG(bloodyrichtext_state_composing(h, &value), 0);
+    FLAG(bloodyrichtext_state_undo(h, &value), 0);
+    FLAG(bloodyrichtext_state_redo(h, &value), 0);
+    FLAG(bloodyrichtext_state_move(h, 1, 1, 0, &value), 0);
+    EXPECT(bloodyrichtext_state_select(h, TEXT("title"), 1, 0, TEXT("title"), 1, 5), BLOODYRICHTEXT_OK);
+    FLAG(bloodyrichtext_state_coverage(h, 1, &value), BLOODYRICHTEXT_COVERAGE_ACTIVE);
+    FLAG(bloodyrichtext_state_coverage(h, 2, &value), BLOODYRICHTEXT_COVERAGE_INACTIVE);
+    FLAG(bloodyrichtext_state_available(h, 2, 0, NULL, 0, &value), 1);
+    Snapshot before = snapshot(h);
+    REFUSE(READ_END(h, 1, 4), BUFFER_TOO_SMALL);
+    REFUSE(bloodyrichtext_state_save(h, out.id, 64, &out.len), BUFFER_TOO_SMALL);
+    bad_arguments(0);
+    bad_arguments(h);
+    bad_positions(h);
+    unchanged(h, before);
+    EXPECT(bloodyrichtext_state_select(h, TEXT("poll"), 3, 8, TEXT("poll"), 2, 7), BLOODYRICHTEXT_OK);
+    expect_end(h, 1, TEXT("poll"), 3, 0);
+    expect_end(h, 2, TEXT("poll"), 2, 0);
+    EXPECT(bloodyrichtext_state_select(h, TEXT("title"), 1, 0, TEXT("title"), 1, 16), BLOODYRICHTEXT_OK);
+    FLAG(bloodyrichtext_state_coverage(h, 1, &value), BLOODYRICHTEXT_COVERAGE_MIXED);
+    EXPECT(bloodyrichtext_state_run(h, 2, 0, NULL, 0), BLOODYRICHTEXT_OK);
+    check_history(h, 1, 0);
+    before = snapshot(h);
+    EXPECT(bloodyrichtext_state_begin_composition(h), BLOODYRICHTEXT_OK);
+    FLAG(bloodyrichtext_state_composing(h, &value), 1);
+    EXPECT(bloodyrichtext_state_update_composition(h, TEXT("仮")), BLOODYRICHTEXT_OK);
+    REFUSE(bloodyrichtext_state_begin_composition(h), COMPOSITION_ALREADY_COMPOSING);
+    REFUSE(bloodyrichtext_state_run(h, 3, 0, NULL, 0), COMMAND_COMPOSING);
+    FLAG(bloodyrichtext_state_available(h, 3, 0, NULL, 0, &value), 0);
+    check_history(h, 0, 0);
+    REFUSE(bloodyrichtext_state_undo(h, &out.place), HISTORY_COMPOSING);
+    REFUSE(bloodyrichtext_state_redo(h, &out.place), HISTORY_COMPOSING);
+    unchanged(h, before);
+    FLAG(bloodyrichtext_state_cancel_composition(h, &value), 1);
+    EXPECT(bloodyrichtext_state_begin_composition(h), BLOODYRICHTEXT_OK);
+    FLAG(bloodyrichtext_state_commit_composition(h, &value), 0);
+    FLAG(bloodyrichtext_state_undo(h, &value), 1);
+    check_history(h, 0, 1);
+    FLAG(bloodyrichtext_state_move(h, 3, 1, 0, &value), 1);
+    FLAG(bloodyrichtext_state_move(h, 4, 2, 0, &value), 1);
+    FLAG(bloodyrichtext_state_select_all(h, &value), 1);
+    FLAG(bloodyrichtext_state_select_all(h, &value), 0);
+    EXPECT(bloodyrichtext_state_begin_composition(h), BLOODYRICHTEXT_OK);
+    FLAG(bloodyrichtext_state_commit_composition(h, &value), 1);
+    expect_end(h, 2, TEXT("title"), 1, 0);
+}
+
+typedef struct { uint8_t *p; size_t n; } Field;
+typedef struct { const char *name; uint32_t code; } Code;
+
+static int matches(Field f, const char *s) {
+    return f.n == strlen(s) && memcmp(f.p, s, f.n) == 0;
+}
+
+static Field take(Field *line, uint8_t separator) {
+    CHECK(line->p);
+    Field part = *line;
+    uint8_t *split = memchr(part.p, separator, part.n);
+    if (split) {
+        part.n = (size_t)(split - part.p);
+        line->p = split + 1;
+        line->n -= part.n + 1;
+    } else {
+        *line = (Field){NULL, 0};
+    }
+    return part;
+}
+
+static uint64_t decimal(Field f, uint64_t max) {
+    CHECK(f.n > 0);
+    uint64_t n = 0;
+    for (size_t i = 0; i < f.n; ++i) {
+        CHECK(f.p[i] >= '0' && f.p[i] <= '9');
+        unsigned digit = f.p[i] - '0';
+        CHECK(n <= (max - digit) / 10);
+        n = 10 * n + digit;
+    }
+    return n;
+}
+
+static uint32_t named(Field f, const Code *table) {
+    for (size_t i = 0; table[i].name; ++i) {
+        if (matches(f, table[i].name)) return table[i].code;
+    }
+    fputs("Unknown editing script name\n", stderr);
+    exit(EXIT_FAILURE);
+}
+
+static Field argument(Field rest) {
+    size_t n = 0;
+    for (size_t i = 0; i < rest.n; ++i) {
+        uint8_t c = rest.p[i];
+        if (c == '\\' && i + 1 < rest.n && (rest.p[i + 1] == '\\' || rest.p[i + 1] == 'n')) {
+            c = rest.p[++i] == 'n' ? '\n' : '\\';
+        }
+        rest.p[n++] = c;
+    }
+    return (Field){rest.p, n};
+}
+
+typedef struct { Field id; uint32_t place; uint64_t offset; } Position;
+
+static Position position(Field *line) {
+    static const Code places[] = {
+        {"o", BLOODYRICHTEXT_PLACE_OFFSET}, {"b", BLOODYRICHTEXT_PLACE_BEFORE},
+        {"a", BLOODYRICHTEXT_PLACE_AFTER}, {NULL, 0}
+    };
+    Position pos;
+    pos.id = take(line, ' ');
+    pos.place = named(take(line, ' '), places);
+    pos.offset = decimal(take(line, ' '), UINT64_MAX);
+    return pos;
+}
+
+static void command(uint64_t h, Field line, int refused) {
+    static const Code commands[] = {
+        {"insert_text", BLOODYRICHTEXT_COMMAND_INSERT_TEXT},
+        {"delete_selection", BLOODYRICHTEXT_COMMAND_DELETE_SELECTION},
+        {"delete_backward", BLOODYRICHTEXT_COMMAND_DELETE_BACKWARD},
+        {"delete_forward", BLOODYRICHTEXT_COMMAND_DELETE_FORWARD},
+        {"toggle_mark", BLOODYRICHTEXT_COMMAND_TOGGLE_MARK},
+        {"split_block", BLOODYRICHTEXT_COMMAND_SPLIT_BLOCK},
+        {"insert_break", BLOODYRICHTEXT_COMMAND_INSERT_BREAK},
+        {NULL, 0}
+    };
+    uint32_t code = named(take(&line, ' '), commands);
+    uint32_t param = (uint32_t)decimal(take(&line, ' '), UINT32_MAX);
+    Field text = argument(line);
+    if (refused) {
+        Snapshot before = snapshot(h);
+        int32_t result = bloodyrichtext_state_run(h, code, param, text.p, text.n);
+        CHECK(blood_last_trap_code() == 0 && result >= 400 && result < 500);
+        unchanged(h, before);
+    } else {
+        EXPECT(bloodyrichtext_state_run(h, code, param, text.p, text.n), BLOODYRICHTEXT_OK);
+    }
+}
+
+static void step(uint64_t h, Field line) {
+    static const Code units[] = {
+        {"cluster", BLOODYRICHTEXT_MOTION_CLUSTER}, {"word", BLOODYRICHTEXT_MOTION_WORD},
+        {"line", BLOODYRICHTEXT_MOTION_LINE}, {"block", BLOODYRICHTEXT_MOTION_BLOCK},
+        {"document", BLOODYRICHTEXT_MOTION_DOCUMENT}, {NULL, 0}
+    };
+    static const Code ways[] = {
+        {"backward", BLOODYRICHTEXT_WAY_BACKWARD}, {"forward", BLOODYRICHTEXT_WAY_FORWARD}, {NULL, 0}
+    };
+    uint32_t changed;
+    Field op = take(&line, ' ');
+    if (matches(op, "seed")) {
+        Field prefix = take(&line, ' ');
+        CHECK(!line.p);
+        EXPECT(bloodyrichtext_state_seed_block_ids(h, prefix.p, prefix.n), BLOODYRICHTEXT_OK);
+    } else if (matches(op, "select") || matches(op, "expect")) {
+        Position a = position(&line);
+        Position b = position(&line);
+        CHECK(!line.p);
+        if (matches(op, "select")) {
+            EXPECT(bloodyrichtext_state_select(h, a.id.p, a.id.n, a.place, a.offset,
+                                               b.id.p, b.id.n, b.place, b.offset), BLOODYRICHTEXT_OK);
+        } else {
+            expect_end(h, 1, a.id.p, a.id.n, a.place, a.offset);
+            expect_end(h, 2, b.id.p, b.id.n, b.place, b.offset);
+        }
+    } else if (matches(op, "move")) {
+        uint32_t unit = named(take(&line, ' '), units);
+        uint32_t way = named(take(&line, ' '), ways);
+        Field extend = take(&line, ' ');
+        CHECK(!line.p && (matches(extend, "0") || matches(extend, "1")));
+        EXPECT(bloodyrichtext_state_move(h, unit, way, matches(extend, "1"), &changed), BLOODYRICHTEXT_OK);
+    } else if (matches(op, "run") || matches(op, "refused")) {
+        command(h, line, matches(op, "refused"));
+    } else if (matches(op, "update")) {
+        Field text = argument(line);
+        EXPECT(bloodyrichtext_state_update_composition(h, text.p, text.n), BLOODYRICHTEXT_OK);
+    } else {
+        CHECK(!line.p);
+        if (matches(op, "deselect")) EXPECT(bloodyrichtext_state_deselect(h), BLOODYRICHTEXT_OK);
+        else if (matches(op, "all")) EXPECT(bloodyrichtext_state_select_all(h, &changed), BLOODYRICHTEXT_OK);
+        else if (matches(op, "begin")) EXPECT(bloodyrichtext_state_begin_composition(h), BLOODYRICHTEXT_OK);
+        else if (matches(op, "commit")) EXPECT(bloodyrichtext_state_commit_composition(h, &changed), BLOODYRICHTEXT_OK);
+        else if (matches(op, "cancel")) EXPECT(bloodyrichtext_state_cancel_composition(h, &changed), BLOODYRICHTEXT_OK);
+        else if (matches(op, "undo")) EXPECT(bloodyrichtext_state_undo(h, &changed), BLOODYRICHTEXT_OK);
+        else if (matches(op, "redo")) EXPECT(bloodyrichtext_state_redo(h, &changed), BLOODYRICHTEXT_OK);
+        else {
+            CHECK(matches(op, "close"));
+            EXPECT(bloodyrichtext_state_close_history_group(h), BLOODYRICHTEXT_OK);
+        }
+    }
+}
+
+static void check_editing(const char *path, const char *script, const char *expected, uint64_t stale) {
+    size_t n;
+    uint8_t *input = read_file(path, &n);
+    uint64_t h = open_state(input, n);
+    free(input);
+    bad_state(stale);
+    uint8_t *source = read_file(script, &n);
+    Field lines = {source, n};
+    while (lines.n) {
+        Field line = take(&lines, '\n');
+        if (line.n && line.p[line.n - 1] == '\r') --line.n;
+        if (line.n && line.p[0] != '#') step(h, line);
+    }
+    free(source);
+    uint8_t *want = read_file(expected, &n);
+    Snapshot final = snapshot(h);
+    CHECK(final.len == n && memcmp(final.json, want, n) == 0);
+    free(final.json);
+    free(want);
+    EXPECT(bloodyrichtext_state_free(h), BLOODYRICHTEXT_OK);
+}
+
 int main(int argc, char **argv) {
-    CHECK(argc == 5);
+    CHECK(argc == 8);
     EXPECT(blood_thread_enter(), 0);
     uint32_t version = 0;
     EXPECT(bloodyrichtext_abi_version(&version), BLOODYRICHTEXT_OK);
-    CHECK(version == 2);
+    CHECK(version == 3);
     reject("{\"é\":", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 6);
     reject("\xff", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 0);
     reject("{\"version\":2,\"format\":\"bloodyrich\"}", BLOODYRICHTEXT_DECODE_NEWER_VERSION, 11);
@@ -182,8 +589,22 @@ int main(int argc, char **argv) {
     uint8_t *input = read_file(argv[1], &len);
     uint64_t h = 0, offset = 72;
     EXPECT(bloodyrichtext_load(input, len, &h, &offset), BLOODYRICHTEXT_OK);
+    uint64_t session = open_state(input, len);
     free(input);
     CHECK(h != 0 && offset == 72);
+    bad_state(0);
+    bad_state(h);
+    bad_document(session);
+    const offset_call reads[] = {bloodyrichtext_host_offset, bloodyrichtext_byte_offset, bloodyrichtext_cluster_boundary};
+    for (size_t i = 0; i < 3; ++i) {
+        uint64_t answer, at = i == 1 ? 6 : 9;
+        uint32_t code = i == 2 ? BLOODYRICHTEXT_DIRECTION_NEXT : BLOODYRICHTEXT_UNIT_UTF16;
+        EXPECT(reads[i](h, 0, at, code, &answer), BLOODYRICHTEXT_OK);
+        check_offset(reads[i], session, 0, at, code, BLOODYRICHTEXT_OK, answer);
+        check_offset(reads[i], session, 0, i == 1 ? 5 : 4, code, BLOODYRICHTEXT_EDIT_NOT_SCALAR_BOUNDARY, 0);
+    }
+    check_session(session);
+    EXPECT(bloodyrichtext_state_free(session), BLOODYRICHTEXT_OK);
     EXPECT(bloodyrichtext_insert_text(h, 0, 5, NULL, 0), BLOODYRICHTEXT_OK);
     EXPECT(bloodyrichtext_insert_text(h, 0, 4, NULL, 0), BLOODYRICHTEXT_EDIT_NOT_SCALAR_BOUNDARY);
     EXPECT(bloodyrichtext_add_mark(h, 4, 0, 1, BLOODYRICHTEXT_MARK_BOLD), BLOODYRICHTEXT_EDIT_BLOCK_OUT_OF_RANGE);
@@ -221,6 +642,7 @@ int main(int argc, char **argv) {
     CHECK(n == 74);
     EXPECT(bloodyrichtext_free(h), BLOODYRICHTEXT_INVALID_HANDLE);
     check_clusters(argv[3], argv[4]);
+    check_editing(argv[5], argv[6], argv[7], session);
     leave_thread();
     return 0;
 }

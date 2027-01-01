@@ -30,3 +30,48 @@ After the edit script, load [clusters.json](clusters.json). Block 0 has a bold b
 The first 35 rows cover every scalar boundary. Check both conversions in both directions and all four cluster answers in bytes. Previous and next stay at the block ends. The final two rows pair invalid byte offsets (2 inside the accent and 76 inside the node) with independent invalid UTF-16 offsets (4 and 7 inside surrogate pairs). Check status 203 and untouched outputs. The remaining zero columns are unused.
 
 The table was calculated independently with JavaScript string lengths, scalar iteration, `TextEncoder` and `Intl.Segmenter` on the text on either side of the node, forcing both node boundaries. The Wasm host checks the UTF-16 column again against the paragraph with U+FFFC for the node. Also read the unrecognized second block, then save and compare with the original bytes including the absence of a final newline.
+
+## Editing script
+
+Start with [editing.json](editing.json) in a fresh state. Run [editing.script](editing.script) through the core on desktop or through [proof ABI 3](../../docs/bridge.md#editing-sessions) in JavaScript and C. Compare the saved bytes with [editing-expected.json](editing-expected.json), with no final newline.
+
+The script is UTF-8, one operation per line. Skip empty lines and lines beginning with `#`. Separate fields with one ASCII space. The optional text in `run`, `refused` and `update` takes the rest of the line, including spaces. A second space after the parameter therefore inserts a leading space. Decode `\n` as LF and `\\` as one backslash. Other characters stay literal. Omitting text gives empty bytes. Fail on an unknown operation, a malformed field, unexpected status or failed assertion.
+
+```text
+seed <prefix>
+select <id> <o|b|a> <offset> <id> <o|b|a> <offset>
+deselect
+move <cluster|word|line|block|document> <backward|forward> <0|1>
+all
+run <command> <param> [argument]
+refused <command> <param> [argument]
+begin
+update [text]
+commit
+cancel
+undo
+redo
+close
+expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
+```
+
+`select` sets the anchor then head. `expect` checks both ends in that order. Use `o` for a UTF-8 byte offset, `b` for before an atomic block and `a` for after it. Write 0 for either atomic offset. `move` takes an extend flag, with 1 keeping the anchor. `all` selects the document. `close` ends a history group. `begin`, `update`, `commit` and `cancel` drive composition.
+
+`run` requires success. `refused` requires a core `CommandError` (400–499 on the bridge), identical saved bytes and an identical selection, including absence. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `split_block` and `insert_break`. Only `insert_text` takes text. Only `toggle_mark` takes a nonzero parameter, 1 for bold or 2 for italic.
+
+1. Seed IDs with `web` and type a word in `p1`. In `p2` type `é` after the flag. A cluster move and Backspace cross the whole family emoji, from byte 12 to 37 and back.
+2. Check both sides of `x1`. Replace from inside `p1` to inside `p3`, removing `p2` and the entire unrecognized leaf and joining the ends.
+3. Split at byte 4, check the generated ID `web-0`, type in it and join with Backspace at its start.
+4. Toggle bold over a range and then a subrange. Insert one hard break explicitly and another through `a\nb`.
+5. Update a composition twice and cancel it. Commit the next candidate after a refused command. The first candidate stays out of the saved bytes.
+6. Close the group, type and split. Undo three times to the caret before commit. Redo once to restore only the commit.
+7. Move by word and document with and without extension, checking both ends after each move. Deselect, select all and require empty insertion to leave the range and bytes alone.
+
+From the workspace root, `blood test -k 'core derives'` checks both expected documents. After deliberately extending the script, regenerate its output through the desktop core and inspect the change before running the proofs.
+
+```sh
+mkdir -p dist/proof/desktop
+blood run bloodyrichtext_desktop.main -- proof/fixture/input.json dist/proof/desktop/saved.json \
+  proof/fixture/clusters.json proof/fixture/clusters-expected.json \
+  proof/fixture/editing.json proof/fixture/editing.script proof/fixture/editing-expected.json
+```

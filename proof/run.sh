@@ -68,6 +68,10 @@ input=proof/fixture/input.json
 expected=proof/fixture/expected.json
 clusters=proof/fixture/clusters.json
 table=proof/fixture/clusters-expected.json
+editing=proof/fixture/editing.json
+script=proof/fixture/editing.script
+edited=proof/fixture/editing-expected.json
+fixtures=("$input" "$expected" "$clusters" "$table" "$editing" "$script" "$edited")
 case "$target" in
     desktop|desktop-x64)
         flags=(--offline --release)
@@ -78,15 +82,16 @@ case "$target" in
         fi
         blood build bloodyrichtext_desktop.main "${flags[@]}" -o "$out/desktop"
         if [[ "$target" == desktop-x64 ]]; then require_x86_64 "$out/desktop"; fi
-        rm -f "$out/saved.json"
-        "${run[@]}" "$input" "$out/saved.json" "$clusters" "$table"
+        rm -f "$out/saved.json" "$out/edited.json"
+        "${run[@]}" "$input" "$out/saved.json" "$clusters" "$table" "$editing" "$script" "$out/edited.json"
+        cmp "$edited" "$out/edited.json"
         cmp "$expected" "$out/saved.json"
         # A refused input must exit 1 and create nothing.
         printf '{"format":' > "$out/bad.json"
-        rm -f "$out/refused.json"
+        rm -f "$out/refused.json" "$out/refused-edited.json"
         rc=0
-        "${run[@]}" "$out/bad.json" "$out/refused.json" "$clusters" "$table" 2> "$out/refused.txt" || rc=$?
-        if ((rc != 1)) || [[ -e "$out/refused.json" ]]; then
+        "${run[@]}" "$out/bad.json" "$out/refused.json" "$clusters" "$table" "$editing" "$script" "$out/refused-edited.json" 2> "$out/refused.txt" || rc=$?
+        if ((rc != 1)) || [[ -e "$out/refused.json" || -e "$out/refused-edited.json" ]]; then
             echo "Bad input exited $rc or left an output file" >&2
             exit 1
         fi
@@ -100,13 +105,13 @@ case "$target" in
         blood build bloodyrichtext_bridge --offline --release --target wasm32-unknown-unknown \
             --emit cdylib -o "$out/bloodyrichtext.wasm"
         if [[ "$target" == chrome || "$target" == firefox ]]; then
-            forward_signals node proof/browser.mjs "$target" "$out/bloodyrichtext.wasm"
+            forward_signals node proof/browser.mjs "$target" "$out/bloodyrichtext.wasm" "${fixtures[@]}"
         else
-            "$target" proof/cli.mjs "$out/bloodyrichtext.wasm"
+            "$target" proof/cli.mjs "$out/bloodyrichtext.wasm" "${fixtures[@]}"
         fi
         ;;
     native|native-asan|native-x64|ios-sim|android)
-        bash proof/native.sh "$target" "$out" "$input" "$expected" "$clusters" "$table"
+        bash proof/native.sh "$target" "$out" "${fixtures[@]}"
         ;;
     linux-arm64|linux-x64)
         bash proof/linux/run.sh "$target" "$out"

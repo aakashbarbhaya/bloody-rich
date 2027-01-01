@@ -1,0 +1,101 @@
+namespace bloodyrichtext_bridge
+
+test "session decoder checks the command, parameter, UTF-8 and argument in order" {
+    let cases: Vec<(u32, bloodyrichtext.Command.Id)> = [
+        (2, .DeleteSelection), (3, .DeleteBackward), (4, .DeleteForward), (10, .SplitBlock), (11, .InsertBreak)
+    ]
+    for (code, expected) in cases {
+        assert decode_command(code, 0, "") is .Ok(c) && c.id() == expected
+        assert decode_command(code, 1, b"\xff").err() == .Some(13)
+        assert decode_command(code, 0, b"\xff").err() == .Some(3)
+        assert decode_command(code, 0, "x").err() == .Some(13)
+    }
+    assert decode_command(99, 1, b"\xff").err() == .Some(14)
+    assert decode_command(1, 1, b"\xff").err() == .Some(13)
+    assert decode_command(1, 0, b"\xff").err() == .Some(3)
+    assert decode_command(1, 0, "") is .Ok(c) && c.id() == .InsertText
+    assert decode_command(5, 3, b"\xff").err() == .Some(4)
+    assert decode_command(5, 1, b"\xff").err() == .Some(3)
+    assert decode_command(5, 2, "x").err() == .Some(13)
+
+    let state = bloodyrichtext.EditorState.new(bloodyrichtext.decode(SAMPLE)?)
+    let registry = bloodyrichtext.Registry.new()
+    let id = bloodyrichtext.BlockId.from_str("b")?
+    state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(id, 0))))?
+    let .Ok(inserted) = decode_command(1, 0, "hé") else { fail NotFound {} }
+    let _ = state.run(inserted, registry)?
+    assert state.document().blocks()[1].to_text() == "hé"
+    state.select(.Some(bloodyrichtext.Selection {
+        anchor: bloodyrichtext.Position.text(id, 0), head: bloodyrichtext.Position.text(id, 3)
+    }))?
+    let .Ok(bold) = decode_command(5, 1, "") else { fail NotFound {} }
+    let .Ok(italic) = decode_command(5, 2, "") else { fail NotFound {} }
+    let _ = state.run(bold, registry)?
+    assert state.mark_coverage(.Bold) == .Active && state.mark_coverage(.Italic) == .Inactive
+    let _ = state.run(italic, registry)?
+    assert state.mark_coverage(.Bold) == .Active && state.mark_coverage(.Italic) == .Active
+}
+
+test "session positions validate block bytes before the place and ignore atomic offsets" {
+    let id = bloodyrichtext.BlockId.from_str("a")?
+    assert position("a", 1, 42) == .Ok(bloodyrichtext.Position.text(id, 42))
+    assert position("a", 2, std.u64.MAX) == .Ok(bloodyrichtext.Position.before(id))
+    assert position("a", 3, std.u64.MAX) == .Ok(bloodyrichtext.Position.after(id))
+    assert position("a", 4, 0) == .Err(10)
+    assert position("", 0, 0) == .Err(9)
+    assert position("a".repeat(65), 1, 0) == .Err(9)
+    assert position(" ", 1, 0) == .Err(9)
+    assert position(b"\xff", 1, 0) == .Err(9)
+}
+
+test "session exports preserve the selection and committed bytes through a provisional edit" {
+    let h: u64 = 0
+    let n: u64 = 91
+    let result: u32 = 92
+    let redo: u32 = 93
+    assert state_new(SAMPLE, mut h, mut n) == 1 && n == 91
+    assert state_seed_block_ids(h, "web") == 1
+    assert state_select(h, "a", 1, 0, "a", 1, 2) == 1
+    assert state_available(h, 5, 1, "", mut result) == 1 && result == 1
+    assert state_run(h, 5, 1, "") == 1
+    assert state_coverage(h, 1, mut result) == 1 && result == 3
+    assert state_close_history_group(h) == 1
+    assert state_history(h, mut result, mut redo) == 1 && result == 1 && redo == 0
+    assert state_undo(h, mut result) == 1 && result == 1
+    assert state_begin_composition(h) == 1
+    assert state_composing(h, mut result) == 1 && result == 1
+    assert state_update_composition(h, "abc") == 1
+    assert state_run(h, 1, 0, "x") == 400
+    assert state_save_length(h, mut n) == 1 && n == SAMPLE.len()
+    let out = Vec.filled<u8>(n, 0)
+    assert state_save(h, mut out.view_of_mut(), mut n) == 1 && out == std.bytes.of_str(SAMPLE)
+    let offset: u64 = 99
+    assert state_selection(h, 2, mut out.view_of_mut(), mut n, mut result, mut offset) == 1
+    assert out[0] == 'a' && n == 1 && result == 1 && offset == 2
+    assert state_cancel_composition(h, mut result) == 1 && result == 1
+    assert state_redo(h, mut result) == 1 && result == 1
+    assert state_move(h, 1, 2, 0, mut result) == 1 && result == 1
+    assert state_select_all(h, mut result) == 1 && result == 1
+    assert state_begin_composition(h) == 1
+    assert state_commit_composition(h, mut result) == 1 && result == 1
+    assert state_deselect(h) == 1
+    assert state_free(h) == 1
+}
+
+test "session group closing separates consecutive keys and text reads see the live document" {
+    let h: u64 = 0
+    let result: u64 = 99
+    let changed: u32 = 99
+    assert state_new(SAMPLE, mut h, mut result) == 1
+    assert state_select(h, "b", 1, 0, "b", 1, 0) == 1
+    assert state_run(h, 1, 0, "é") == 1
+    assert state_close_history_group(h) == 1
+    assert state_run(h, 1, 0, "🌍") == 1
+    assert host_offset(h, 1, 6, 1, mut result) == 1 && result == 3
+    assert byte_offset(h, 1, 3, 1, mut result) == 1 && result == 6
+    assert cluster_boundary(h, 1, 6, 3, mut result) == 1 && result == 2
+    assert state_undo(h, mut changed) == 1 && changed == 1
+    assert host_offset(h, 1, 2, 1, mut result) == 1 && result == 1
+    assert host_offset(h, 1, 6, 1, mut result) == 202 && result == 1
+    assert state_free(h) == 1
+}

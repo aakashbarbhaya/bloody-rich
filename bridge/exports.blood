@@ -2,7 +2,7 @@ namespace bloodyrichtext_bridge
 
 @export("bloodyrichtext_abi_version")
 pub fn abi_version(mut version: u32) -> i32 {
-    version = 2
+    version = 3
     OK
 }
 
@@ -54,4 +54,197 @@ pub fn byte_offset(handle: u64, block: u64, units: u64, unit: u32, mut result: u
 @export("bloodyrichtext_cluster_boundary")
 pub fn cluster_boundary(handle: u64, block: u64, offset: u64, direction: u32, mut result: u64) -> i32 {
     read_offset(handle, block, offset, .Cluster, direction, mut result)
+}
+
+@export("bloodyrichtext_state_new")
+pub fn state_new(json: [u8], mut handle: u64, mut offset: u64) -> i32 {
+    let doc = bloodyrichtext.decode(json) catch {
+        e => {
+            offset = e.offset
+            return decode_status(e.kind)
+        }
+    }
+    let session = Session { state: bloodyrichtext.EditorState.new(move doc) }
+    publish(std.hot.try_box_new_shared(move session), mut handle)
+}
+
+@export("bloodyrichtext_state_free")
+pub fn state_free(handle: u64) -> i32 {
+    if std.hot.try_box_drop<Session>(handle) { OK } else { INVALID_HANDLE }
+}
+
+@export("bloodyrichtext_state_save_length")
+pub fn state_save_length(handle: u64, mut length: u64) -> i32 {
+    let .Some(json) = session_json(handle) else { return INVALID_HANDLE }
+    length = json.len()
+    OK
+}
+
+@export("bloodyrichtext_state_save")
+pub fn state_save(handle: u64, mut out: [u8], mut written: u64) -> i32 {
+    let .Some(json) = session_json(handle) else { return INVALID_HANDLE }
+    save(json, mut out, mut written)
+}
+
+@export("bloodyrichtext_state_select")
+pub fn state_select(handle: u64, anchor: [u8], anchor_place: u32, anchor_offset: u64,
+    head: [u8], head_place: u32, head_offset: u64) -> i32 {
+    let start = match move position(anchor, anchor_place, anchor_offset) {
+        .Err(status) => return status
+        .Ok(pos) => move pos
+    }
+    let finish = match move position(head, head_place, head_offset) {
+        .Err(status) => return status
+        .Ok(pos) => move pos
+    }
+    select_positions(handle, .Some(bloodyrichtext.Selection { anchor: start, head: finish }))
+}
+
+@export("bloodyrichtext_state_deselect")
+pub fn state_deselect(handle: u64) -> i32 {
+    select_positions(handle, .None)
+}
+
+@export("bloodyrichtext_state_selection")
+pub fn state_selection(handle: u64, end: u32, mut id: [u8], mut id_len: u64, mut place: u32, mut offset: u64) -> i32 {
+    if end != END_ANCHOR && end != END_HEAD { return INVALID_END }
+    let answer = std.hot.try_with_box<Session, Option<(str, u32, u64)>>(handle) { s => endpoint(s, end) }
+    let .Some(selection) = move answer else { return INVALID_HANDLE }
+    let .Some((name, code, at)) = move selection else { return NO_SELECTION }
+    if id.len() < name.len() { return BUFFER_TOO_SMALL }
+    id_len = std.slice.copy_bytes(mut id, name)
+    place = code
+    offset = at
+    OK
+}
+
+@export("bloodyrichtext_state_move")
+pub fn state_move(handle: u64, unit: u32, way: u32, extend: u32, mut changed: u32) -> i32 {
+    let .Some(step) = motion(unit, way, extend) else { return INVALID_MOTION }
+    change(handle, mut changed) { mut s => .Ok(s.state.move_selection(step)) }
+}
+
+@export("bloodyrichtext_state_select_all")
+pub fn state_select_all(handle: u64, mut changed: u32) -> i32 {
+    change(handle, mut changed) { mut s => .Ok(s.state.select_all()) }
+}
+
+@export("bloodyrichtext_state_run")
+pub fn state_run(handle: u64, command: u32, param: u32, argument: [u8]) -> i32 {
+    match decode_command(command, param, argument) {
+        .Err(status) => status
+        .Ok(request) => with_session(handle) { mut s =>
+            let _ = s.state.run(request, bloodyrichtext.Registry.new()) catch { e => return command_status(e) }
+            OK
+        }
+    }
+}
+
+@export("bloodyrichtext_state_available")
+pub fn state_available(handle: u64, command: u32, param: u32, argument: [u8], mut available: u32) -> i32 {
+    match decode_command(command, param, argument) {
+        .Err(status) => status
+        .Ok(request) => {
+            let answer = std.hot.try_with_box<Session, bool>(handle) { s =>
+                request.is_available(s.state, bloodyrichtext.Registry.new())
+            }
+            let .Some(value) = answer else { return INVALID_HANDLE }
+            available = flag(value)
+            OK
+        }
+    }
+}
+
+@export("bloodyrichtext_state_coverage")
+pub fn state_coverage(handle: u64, mark: u32, mut coverage: u32) -> i32 {
+    let .Some(kind) = core_mark(mark) else { return INVALID_MARK }
+    let answer = std.hot.try_with_box<Session, bloodyrichtext.Coverage>(handle) { s => s.state.mark_coverage(kind) }
+    let .Some(value) = answer else { return INVALID_HANDLE }
+    coverage = match value {
+        .Inactive => COVERAGE_INACTIVE
+        .Mixed => COVERAGE_MIXED
+        .Active => COVERAGE_ACTIVE
+    }
+    OK
+}
+
+@export("bloodyrichtext_state_begin_composition")
+pub fn state_begin_composition(handle: u64) -> i32 {
+    with_session(handle) { mut s =>
+        s.state.begin_composition() catch { e => return composition_status(e) }
+        OK
+    }
+}
+
+@export("bloodyrichtext_state_update_composition")
+pub fn state_update_composition(handle: u64, text: [u8]) -> i32 {
+    let value = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return INVALID_UTF8 }
+    with_session(handle) { mut s =>
+        s.state.update_composition(value) catch { e => return composition_status(e) }
+        OK
+    }
+}
+
+@export("bloodyrichtext_state_commit_composition")
+pub fn state_commit_composition(handle: u64, mut changed: u32) -> i32 {
+    change(handle, mut changed) { mut s =>
+        let applied = s.state.commit_composition(bloodyrichtext.Registry.new()) catch { e => return .Err(composition_status(e)) }
+        .Ok(applied.is_some())
+    }
+}
+
+@export("bloodyrichtext_state_cancel_composition")
+pub fn state_cancel_composition(handle: u64, mut cancelled: u32) -> i32 {
+    change(handle, mut cancelled) { mut s => .Ok(s.state.cancel_composition()) }
+}
+
+@export("bloodyrichtext_state_composing")
+pub fn state_composing(handle: u64, mut composing: u32) -> i32 {
+    let answer = std.hot.try_with_box<Session, bool>(handle) { s => s.state.composition().is_some() }
+    let .Some(value) = answer else { return INVALID_HANDLE }
+    composing = flag(value)
+    OK
+}
+
+@export("bloodyrichtext_state_undo")
+pub fn state_undo(handle: u64, mut changed: u32) -> i32 {
+    change(handle, mut changed) { mut s =>
+        let mapping = s.state.undo(bloodyrichtext.Registry.new()) catch { e => return .Err(history_status(e)) }
+        .Ok(mapping.is_some())
+    }
+}
+
+@export("bloodyrichtext_state_redo")
+pub fn state_redo(handle: u64, mut changed: u32) -> i32 {
+    change(handle, mut changed) { mut s =>
+        let mapping = s.state.redo(bloodyrichtext.Registry.new()) catch { e => return .Err(history_status(e)) }
+        .Ok(mapping.is_some())
+    }
+}
+
+@export("bloodyrichtext_state_history")
+pub fn state_history(handle: u64, mut can_undo: u32, mut can_redo: u32) -> i32 {
+    let answer = std.hot.try_with_box<Session, (bool, bool)>(handle) { s => (s.state.can_undo(), s.state.can_redo()) }
+    let .Some((undo, redo)) = answer else { return INVALID_HANDLE }
+    can_undo = flag(undo)
+    can_redo = flag(redo)
+    OK
+}
+
+@export("bloodyrichtext_state_close_history_group")
+pub fn state_close_history_group(handle: u64) -> i32 {
+    with_session(handle) { mut s =>
+        s.state.close_history_group()
+        OK
+    }
+}
+
+@export("bloodyrichtext_state_seed_block_ids")
+pub fn state_seed_block_ids(handle: u64, prefix: [u8]) -> i32 {
+    if prefix.len() > 43 { return INVALID_BLOCK_ID }
+    let .Ok(id) = block_id(prefix) else { return INVALID_BLOCK_ID }
+    with_session(handle) { mut s =>
+        s.state.seed_block_ids(id.as_str()) catch { bloodyrichtext.InvalidBlockId {} => return INVALID_BLOCK_ID }
+        OK
+    }
 }

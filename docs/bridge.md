@@ -1,8 +1,8 @@
 # Bridge proof
 
-Proof ABI **2** is unstable until Phase 4 (ADR-017, ADR-018). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
+Proof ABI **3** is unstable until Phase 4 (ADR-017, ADR-018). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
 
-No [extension registry](extensions.md) call crosses proof ABI 2.
+A document handle supports the original index-based edits. A state handle supports selection, movement, commands, composition and history (ADR-080). Only the three text reads take either kind. The bridge passes an empty [registry](extensions.md). Registered-content commands, hooks, transactions, mappings and incremental change delivery stay outside this proof. Phase 4 owns the full channel (AR1-08).
 
 ## Run from the workspace root
 
@@ -44,7 +44,7 @@ Each call returns an `int32_t` status. All pointers belong to the caller and are
 
 | Function | Contract |
 | --- | --- |
-| `bloodyrichtext_abi_version(version)` | Write 2 to a `uint32_t` and return 1 (`OK`). |
+| `bloodyrichtext_abi_version(version)` | Write 3 to a `uint32_t` and return 1 (`OK`). |
 | `bloodyrichtext_load(json_ptr, json_len, handle, offset)` | On success write a new nonzero `uint64_t` handle. On a decode error write only the zero-based byte offset as `uint64_t`. On status 6 write neither. |
 | `bloodyrichtext_insert_text(handle, block, offset, text_ptr, text_len)` | Insert validated UTF-8. An empty insertion still checks the position. |
 | `bloodyrichtext_add_mark(handle, block, start, end, mark)` | Add a mark to [start, end), preserving other marks and skipping inline nodes. |
@@ -67,11 +67,69 @@ The three [text reads](editing.md#grapheme-clusters) work on unrecognized blocks
 
 Reads check the handle (2), unit (7) or direction (8), block index (200), then offset. Past the end gives 202. A byte inside a scalar or node, or a UTF-16 offset between surrogate halves, gives 203. A scalar boundary inside a cluster is valid. Marks leave clusters intact and inline nodes stand alone.
 
-For edits, check the handle first, then text encoding or mark ID, then [core edit rules](../core/model/edit.blood). Failed edits leave the document unchanged. Load follows [decoder precedence](format.md#error-precedence), including malformed JSON for invalid UTF-8 within a string and trailing content for junk after a complete value. The [decoder](../core/codec/decode.blood) specifies offsets. The proof bridge calls strict `decode`. A newer version returns 129 and an older one returns 130, each with the offset of the first digit. Neither publishes a handle. Keep the original bytes and offer an application update for a newer document.
+For document edits, check the handle first, then text encoding or mark ID, then [core edit rules](../core/model/edit.blood). Failed edits leave the document unchanged. Load follows [decoder precedence](format.md#error-precedence), including malformed JSON for invalid UTF-8 within a string and trailing content for junk after a complete value. The [decoder](../core/codec/decode.blood) specifies offsets. The proof bridge calls strict `decode`. A newer version returns 129 and an older one returns 130, each with the offset of the first digit. Neither publishes a handle. Keep the original bytes and offer an application update for a newer document.
 
 Query the length, allocate that many bytes and call save without editing between calls. Each call encodes the current document independently. After status 5, query again. There is no retained snapshot or buffer to release.
 
+## Editing sessions
+
+Every function in this table starts with `bloodyrichtext_`. Each byte argument (`json`, `anchor`, `head`, `id`, `out`, `argument`, `text`, `prefix`) expands to a pointer and a byte count, in that order. Only `id` and `out` are writable byte buffers. Handles, offsets and returned byte counts are `uint64_t`. Codes, parameters and flags are `uint32_t`. Each scalar output needs a writable pointer. Flags are 0 or 1.
+
+State calls validate host input before borrowing the session, then check the handle, then apply [core editing rules](editing.md). The first failure wins. A refusal preserves the saved bytes and selection and leaves all outputs untouched, except the decode offset from `state_new`.
+
+| Function | Contract and check order |
+| --- | --- |
+| `state_new(json, handle, offset)` | Strict decode and publication as for `load`, with identical statuses and output rules. The new state has no selection, composition or history. |
+| `state_free(handle)` | Release the state once, including its document and history. |
+| `state_save_length(handle, length)` | As for `save_length`, using the committed document. |
+| `state_save(handle, out, written)` | As for `save`, including the short buffer rule. Provisional composition text never enters the bytes. |
+| `state_select(handle, anchor, anchor_place, anchor_offset, head, head_place, head_offset)` | Check anchor ID, anchor place, head ID, head place, then handle. Validate the anchor position before the head (300–305). Only a text place uses its offset. |
+| `state_deselect(handle)` | Clear the selection. |
+| `state_selection(handle, end, id, id_len, place, offset)` | Check end (15), handle (2), presence (11), then capacity (5). Copy the ID without a terminator, write its length, place and byte offset (0 for either atomic place). A 64-byte buffer always fits. |
+| `state_move(handle, unit, way, extend, changed)` | Check unit, way, then extend (12). Move in logical order. With extend 1 keep the anchor. Write whether the selection changed, 0 without a selection. |
+| `state_select_all(handle, changed)` | Select from first to last position and write whether the selection changed. |
+| `state_run(handle, command, param, argument)` | Decode as below, check the handle and run the command. An engine refusal gives 400–406. |
+| `state_available(handle, command, param, argument, available)` | Same decoding and handle checks. Write 1 for a command the engine would accept and 0 for one it would refuse. |
+| `state_coverage(handle, mark, coverage)` | Check the mark (4) before the handle. Write the core mark coverage. |
+| `state_begin_composition(handle)` | Capture the current selection. Check for an open composition (500) before a missing selection (501). |
+| `state_update_composition(handle, text)` | Check UTF-8 (3), handle, then open composition (502). Replace the entire provisional text. |
+| `state_commit_composition(handle, changed)` | Require an open composition (502). Write whether commit applied a transaction. A refusal (503) keeps the composition open. |
+| `state_cancel_composition(handle, cancelled)` | Discard provisional text and write whether a composition was open. |
+| `state_composing(handle, composing)` | Write whether a composition is open. |
+| `state_undo(handle, changed)`, `state_redo(handle, changed)` | Refuse during composition (600), even on an empty stack. Write 1 for playback and 0 for an empty stack. A playback error (601) clears history. |
+| `state_history(handle, can_undo, can_redo)` | Write both availability flags. Both are 0 while composing. |
+| `state_close_history_group(handle)` | End the current group, for example on a pause or save. |
+| `state_seed_block_ids(handle, prefix)` | Validate the prefix before the handle (9). Set the prefix for generated IDs such as `web-0`. |
+
+IDs are 1–64 ASCII letters, digits, underscores or hyphens. A prefix uses the same alphabet and at most 43 bytes. Invalid UTF-8 in either gives `INVALID_BLOCK_ID`. A well-formed ID missing from the document gives `POSITION_UNKNOWN_BLOCK` when the core checks the position.
+
+| Selector | Values |
+| --- | --- |
+| Place | `PLACE_OFFSET` (1), `PLACE_BEFORE` (2), `PLACE_AFTER` (3) |
+| Selection end | `END_ANCHOR` (1), `END_HEAD` (2) |
+| Motion unit | `MOTION_CLUSTER` (1), `MOTION_WORD` (2), `MOTION_LINE` (3), `MOTION_BLOCK` (4), `MOTION_DOCUMENT` (5) |
+| Way | `WAY_BACKWARD` (1), `WAY_FORWARD` (2) |
+| Coverage | `COVERAGE_INACTIVE` (1), `COVERAGE_MIXED` (2), `COVERAGE_ACTIVE` (3) |
+
+### Commands
+
+Both calls check the command code (14), parameter (4 for a bad mark, otherwise 13), argument UTF-8 (3), argument shape (13), then handle (2). A malformed request to `state_available` returns a status and leaves its output untouched. Use coverage, history, composition and selection reads to refresh a toolbar. Polling availability for every button runs a dry run for each command, copying each touched block.
+
+| Code | Name | Parameter | Argument |
+| --- | --- | --- | --- |
+| 1 | `COMMAND_INSERT_TEXT` | 0 | UTF-8 text. Empty text reaches the engine and can give `COMMAND_NOTHING_TO_CHANGE`. |
+| 2 | `COMMAND_DELETE_SELECTION` | 0 | Empty |
+| 3 | `COMMAND_DELETE_BACKWARD` | 0 | Empty |
+| 4 | `COMMAND_DELETE_FORWARD` | 0 | Empty |
+| 5 | `COMMAND_TOGGLE_MARK` | `MARK_BOLD` (1) or `MARK_ITALIC` (2) | Empty |
+| 10 | `COMMAND_SPLIT_BLOCK` | 0 | Empty |
+| 11 | `COMMAND_INSERT_BREAK` | 0 | Empty |
+
+The [editing script](../proof/fixture/README.md#editing-script) exercises these calls through the C and JavaScript hosts and the corresponding engine operations directly on desktop. All compare with the same canonical bytes.
+
 ## Lifetime and host obligations
+
+Both handle kinds share one `std.hot` table, with room for 1,023 live handles in total on wasm32. A call that takes the other kind of handle returns `INVALID_HANDLE`, including a mismatched free. The same lifetime and trap rules apply to both kinds (ADR-022).
 
 Keep a handle within its library or Wasm instance and free it before unloading. A handle identifies one generation of a shared `std.hot` box. Copying the number gives no extra ownership. Serialize calls on each handle, including reads and disposal, and avoid re-entry. Native callers may hand off between threads after a call completes. Shared boxes allow this and grant exclusive access during a borrow. Thread-pinned boxes would refuse the second thread. An already borrowed handle also returns 2. Wasm runs on one thread.
 
@@ -98,13 +156,20 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | --- | --- | --- |
 | 0 | `CALL_NOT_COMPLETED` | Reserved. The bridge never returns it |
 | 1 | `OK` | Success |
-| 2 | `INVALID_HANDLE` | Unknown, freed or busy handle |
-| 3 | `INVALID_UTF8` | Invalid insertion bytes |
+| 2 | `INVALID_HANDLE` | Unknown, freed, busy or wrong kind of handle |
+| 3 | `INVALID_UTF8` | Invalid text or argument bytes |
 | 4 | `INVALID_MARK` | Unknown numeric mark |
-| 5 | `BUFFER_TOO_SMALL` | Insufficient save capacity |
-| 6 | `HANDLE_UNAVAILABLE` | Could not publish the document |
+| 5 | `BUFFER_TOO_SMALL` | Insufficient capacity for JSON or a block ID |
+| 6 | `HANDLE_UNAVAILABLE` | Could not publish the document or state |
 | 7 | `INVALID_UNIT` | Unknown numeric host unit |
 | 8 | `INVALID_DIRECTION` | Unknown numeric cluster direction |
+| 9 | `INVALID_BLOCK_ID` | Invalid ID or prefix bytes |
+| 10 | `INVALID_PLACE` | Unknown place code |
+| 11 | `NO_SELECTION` | No selection to read |
+| 12 | `INVALID_MOTION` | Unknown motion unit, way or extend flag |
+| 13 | `INVALID_ARGUMENT` | Unexpected parameter or argument |
+| 14 | `INVALID_COMMAND` | Unknown command code |
+| 15 | `INVALID_END` | Unknown selection end |
 | 100 | `DECODE_MALFORMED_JSON` | `MalformedJson` |
 | 101 | `DECODE_LONE_SURROGATE` | `LoneSurrogate` |
 | 102 | `DECODE_TRAILING_CONTENT` | `TrailingContent` |
@@ -139,7 +204,28 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 204 | `EDIT_INVERTED_RANGE` | `InvertedRange` |
 | 205 | `EDIT_DOCUMENT_TOO_LARGE` | `DocumentTooLarge` |
 | 206 | `EDIT_UNRECOGNIZED_BLOCK` | `UnrecognizedBlock` |
+| 300 | `POSITION_UNKNOWN_BLOCK` | `PositionError.UnknownBlock` |
+| 301 | `POSITION_INERT_ANCESTOR` | `PositionError.InertAncestor` |
+| 302 | `POSITION_NOT_TEXT` | `PositionError.NotText` |
+| 303 | `POSITION_NOT_ATOMIC` | `PositionError.NotAtomic` |
+| 304 | `POSITION_OFFSET_OUT_OF_RANGE` | `PositionError.OffsetOutOfRange` |
+| 305 | `POSITION_NOT_SCALAR_BOUNDARY` | `PositionError.NotScalarBoundary` |
+| 400 | `COMMAND_COMPOSING` | `CommandError.Composing` |
+| 401 | `COMMAND_NO_SELECTION` | `CommandError.NoSelection` |
+| 402 | `COMMAND_SELECTION_SPANS_BLOCKS` | `CommandError.SelectionSpansBlocks` |
+| 403 | `COMMAND_NOT_TEXT` | `CommandError.NotText` |
+| 404 | `COMMAND_NOTHING_TO_CHANGE` | `CommandError.NothingToChange` |
+| 405 | `COMMAND_VETOED` | `CommandError.Vetoed` |
+| 406 | `COMMAND_REFUSED` | `CommandError.Refused` |
+| 500 | `COMPOSITION_ALREADY_COMPOSING` | `CompositionError.AlreadyComposing` |
+| 501 | `COMPOSITION_NO_SELECTION` | `CompositionError.NoSelection` |
+| 502 | `COMPOSITION_NOT_COMPOSING` | `CompositionError.NotComposing` |
+| 503 | `COMPOSITION_REFUSED` | `CompositionError.Refused` |
+| 600 | `HISTORY_COMPOSING` | `HistoryError.Composing` |
+| 601 | `HISTORY_REFUSED` | `HistoryError.Refused` |
+
+The proof returns only the outer error kind, omitting hook names and nested refusal causes.
 
 Statuses 109 (`DECODE_UNSUPPORTED_VERSION`), 113 (`DECODE_UNKNOWN_ATTRIBUTE`), 119 (`DECODE_UNKNOWN_BLOCK`) and 120 (`DECODE_UNKNOWN_MARK`) are retired and will never be reused. The reader now keeps well-formed names it does not define.
 
-Edit status 201 reserves the core's duplicate paragraph ID error. ABI 2 has no paragraph insertion operation.
+Edit status 201 reserves the core's duplicate paragraph ID error. The document calls have no paragraph insertion operation.

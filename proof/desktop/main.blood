@@ -14,9 +14,9 @@ priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-// Write the output last so every failure leaves an existing file alone.
+// Validate all three fixtures before writing either output.
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    if args.len() != 4 { return error("Usage: desktop INPUT OUTPUT CLUSTERS TABLE") }
+    if args.len() != 7 { return error("Usage: desktop INPUT OUTPUT CLUSTERS TABLE EDITING SCRIPT EDITED") }
     let bytes = std.sys.Fs.read(args[0]) catch {
         e => return error("Cannot read input: $e")
     }
@@ -32,6 +32,14 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         std.sys.IoError { .. } | std.Malformed { .. } => return error("Cannot read cluster table")
     }
     if !(check_clusters(clusters, table) ?? false) { return error("Cluster fixture failed") }
+    let editing = std.sys.Fs.read(args[4]) catch { e => return error("Cannot read editing fixture: $e") }
+    let script = std.sys.Fs.read_text(args[5]) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return error("Cannot read editing script")
+    }
+    match play(editing, script) {
+        .Err(line) => return error("Editing fixture failed at line $line")
+        .Ok(saved) => std.sys.write_text(args[6], saved) catch { e => return error("Cannot write edited output: $e") }
+    }
     std.sys.write_text(args[1], bloodyrichtext.encode(doc)) catch {
         e => return error("Cannot write output: $e")
     }
@@ -72,4 +80,128 @@ priv fn check_clusters(input: str, table: str) -> bool
     let inert = doc.blocks()[1]
     inert.to_host_offset(8, .Utf16)? == 4 && inert.from_host_offset(2, .Scalars)? == 8 &&
         inert.cluster_ceil(4)? == 8 && bloodyrichtext.encode(doc) == input
+}
+
+@derive(Copy)
+priv struct BadScript {}
+
+priv fn decimal(field: str) -> u64 fails { BadScript } {
+    if field.starts_with("+") { fail BadScript {} }
+    std.num.parse_u64(field) catch { std.Malformed { .. } | std.Overflow { .. } => fail BadScript {} }
+}
+
+priv fn script_position(id: str, place: str, offset: str, expect: bool) -> bloodyrichtext.Position fails { BadScript } {
+    let block = bloodyrichtext.BlockId.from_str(id) catch { bloodyrichtext.InvalidBlockId {} => fail BadScript {} }
+    let n = decimal(offset)?
+    let at: bloodyrichtext.Position.At = match place {
+        "o" => .Offset(n)
+        "b" if !expect || n == 0 => .Before
+        "a" if !expect || n == 0 => .After
+        _ => fail BadScript {}
+    }
+    bloodyrichtext.Position { block, at }
+}
+
+priv fn script_motion(fields: [str]) -> bloodyrichtext.Motion fails { BadScript } {
+    if fields.len() != 4 { fail BadScript {} }
+    let unit: bloodyrichtext.Motion.Unit = match fields[1] {
+        "cluster" => .Cluster
+        "word" => .Word
+        "line" => .Line
+        "block" => .Block
+        "document" => .Document
+        _ => fail BadScript {}
+    }
+    let way: bloodyrichtext.Motion.Way = match fields[2] {
+        "backward" => .Backward
+        "forward" => .Forward
+        _ => fail BadScript {}
+    }
+    if fields[3] != "0" && fields[3] != "1" { fail BadScript {} }
+    bloodyrichtext.Motion { unit, way, extend: fields[3] == "1" }
+}
+
+// Keep spaces, including an initial space, in the rest of the line.
+// Decode doubled backslashes first so a literal backslash can precede n.
+priv fn argument(line: str, start: u64) -> str {
+    if line.len() <= start { return "" }
+    let rest = line[start..].clone()
+    let parts = rest.split("\\\\")
+    for part in mut parts { part = part.replace("\\n", "\n") }
+    std.text.join(parts, "\\")
+}
+
+priv fn script_command(name: str, param: u64, text: str) -> bloodyrichtext.Command fails { BadScript } {
+    match name {
+        "insert_text" if param == 0 => bloodyrichtext.Command.insert_text(text)
+        "toggle_mark" if text.is_empty() && param == 1 => bloodyrichtext.Command.toggle_mark(.Bold)
+        "toggle_mark" if text.is_empty() && param == 2 => bloodyrichtext.Command.toggle_mark(.Italic)
+        _ if param != 0 || !text.is_empty() => fail BadScript {}
+        "delete_selection" => bloodyrichtext.Command.delete_selection()
+        "delete_backward" => bloodyrichtext.Command.delete_backward()
+        "delete_forward" => bloodyrichtext.Command.delete_forward()
+        "split_block" => bloodyrichtext.Command.split_block()
+        "insert_break" => bloodyrichtext.Command.insert_break()
+        _ => fail BadScript {}
+    }
+}
+
+priv fn selection_copy(state: bloodyrichtext.EditorState) -> Option<bloodyrichtext.Selection> {
+    let selection = state.selection()?
+    .Some(selection.to_owned())
+}
+
+priv fn script_step(mut state: bloodyrichtext.EditorState, registry: bloodyrichtext.Registry, line: str)
+    fails { BadScript, bloodyrichtext.PositionError, bloodyrichtext.CommandError, bloodyrichtext.CompositionError,
+        bloodyrichtext.HistoryError, bloodyrichtext.InvalidBlockId } {
+    let f = line.split(" ")
+    let op = f[0]
+    match op {
+        "seed" if f.len() == 2 => state.seed_block_ids(f[1])?
+        "select" | "expect" if f.len() == 7 => {
+            let selection = bloodyrichtext.Selection {
+                anchor: script_position(f[1], f[2], f[3], op == "expect")?,
+                head: script_position(f[4], f[5], f[6], op == "expect")?
+            }
+            if op == "select" { state.select(.Some(move selection))? }
+            else if selection_copy(state) != .Some(move selection) { fail BadScript {} }
+        }
+        "move" => { let _ = state.move_selection(script_motion(f)?) }
+        "run" | "refused" if f.len() >= 3 => {
+            let start = op.len() + f[1].len() + f[2].len() + 3
+            let request = script_command(f[1], decimal(f[2])?, argument(line, start))?
+            if op == "run" {
+                let _ = state.run(request, registry)?
+            } else {
+                let before = bloodyrichtext.encode(state.document())
+                let selection = selection_copy(state)
+                if (try state.run(request, registry)).is_ok() { fail BadScript {} }
+                if bloodyrichtext.encode(state.document()) != before || selection_copy(state) != selection { fail BadScript {} }
+            }
+        }
+        "update" => state.update_composition(argument(line, op.len() + 1))?
+        _ if f.len() != 1 => fail BadScript {}
+        "deselect" => state.select(.None)?
+        "all" => { let _ = state.select_all() }
+        "begin" => state.begin_composition()?
+        "commit" => { let _ = state.commit_composition(registry)? }
+        "cancel" => { let _ = state.cancel_composition() }
+        "undo" => { let _ = state.undo(registry)? }
+        "redo" => { let _ = state.redo(registry)? }
+        "close" => state.close_history_group()
+        _ => fail BadScript {}
+    }
+}
+
+priv fn play(input: [u8], script: str) -> Result<str, u64> {
+    let doc = bloodyrichtext.decode(input) catch { bloodyrichtext.DecodeError { .. } => return .Err(0) }
+    let state = bloodyrichtext.EditorState.new(move doc)
+    let registry = bloodyrichtext.Registry.new()
+    let lines = script.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.is_empty() || line.starts_with("#") { continue }
+        script_step(mut state, registry, line) catch { _ => return .Err(i + 1) }
+    }
+    .Ok(bloodyrichtext.encode(state.document()))
 }

@@ -1,6 +1,6 @@
 namespace bloodyrichtext_bridge
 
-test "proof ABI 2 pins every status, mark, unit and direction number" {
+test "proof ABI 3 pins every status and selector number" {
     assert CALL_NOT_COMPLETED == 0
     assert OK == 1
     assert INVALID_HANDLE == 2
@@ -10,6 +10,58 @@ test "proof ABI 2 pins every status, mark, unit and direction number" {
     assert HANDLE_UNAVAILABLE == 6
     assert INVALID_UNIT == 7
     assert INVALID_DIRECTION == 8
+    assert INVALID_BLOCK_ID == 9
+    assert INVALID_PLACE == 10
+    assert NO_SELECTION == 11
+    assert INVALID_MOTION == 12
+    assert INVALID_ARGUMENT == 13
+    assert INVALID_COMMAND == 14
+    assert INVALID_END == 15
+
+    assert position_status(.UnknownBlock) == 300
+    assert position_status(.InertAncestor) == 301
+    assert position_status(.NotText) == 302
+    assert position_status(.NotAtomic) == 303
+    assert position_status(.OffsetOutOfRange) == 304
+    assert position_status(.NotScalarBoundary) == 305
+
+    assert command_status(.Composing) == 400
+    assert command_status(.NoSelection) == 401
+    assert command_status(.SelectionSpansBlocks) == 402
+    assert command_status(.NotText) == 403
+    assert command_status(.NothingToChange) == 404
+    assert command_status(.Vetoed(bloodyrichtext.ExtensionName.from_str("app.test")?)) == 405
+    assert command_status(.Refused(.Selection(.UnknownBlock))) == 406
+
+    assert composition_status(.AlreadyComposing) == 500
+    assert composition_status(.NoSelection) == 501
+    assert composition_status(.NotComposing) == 502
+    assert composition_status(.Refused(.NothingToChange)) == 503
+
+    assert history_status(.Composing) == 600
+    assert history_status(.Refused(.Selection(.UnknownBlock))) == 601
+    assert PLACE_OFFSET == 1
+    assert PLACE_BEFORE == 2
+    assert PLACE_AFTER == 3
+    assert END_ANCHOR == 1
+    assert END_HEAD == 2
+    assert MOTION_CLUSTER == 1
+    assert MOTION_WORD == 2
+    assert MOTION_LINE == 3
+    assert MOTION_BLOCK == 4
+    assert MOTION_DOCUMENT == 5
+    assert WAY_BACKWARD == 1
+    assert WAY_FORWARD == 2
+    assert COVERAGE_INACTIVE == 1
+    assert COVERAGE_MIXED == 2
+    assert COVERAGE_ACTIVE == 3
+    assert COMMAND_INSERT_TEXT == 1
+    assert COMMAND_DELETE_SELECTION == 2
+    assert COMMAND_DELETE_BACKWARD == 3
+    assert COMMAND_DELETE_FORWARD == 4
+    assert COMMAND_TOGGLE_MARK == 5
+    assert COMMAND_SPLIT_BLOCK == 10
+    assert COMMAND_INSERT_BREAK == 11
     assert UNIT_UTF16 == 1
     assert UNIT_SCALARS == 2
     assert DIRECTION_FLOOR == 1
@@ -62,6 +114,12 @@ test "proof ABI 2 pins every status, mark, unit and direction number" {
 test "no status shares the number reserved for a call that did not complete" {
     let statuses = [
         OK, INVALID_HANDLE, INVALID_UTF8, INVALID_MARK, BUFFER_TOO_SMALL, HANDLE_UNAVAILABLE, INVALID_UNIT, INVALID_DIRECTION,
+        INVALID_BLOCK_ID, INVALID_PLACE, NO_SELECTION, INVALID_MOTION, INVALID_ARGUMENT, INVALID_COMMAND,
+        INVALID_END, POSITION_UNKNOWN_BLOCK, POSITION_INERT_ANCESTOR, POSITION_NOT_TEXT, POSITION_NOT_ATOMIC,
+        POSITION_OFFSET_OUT_OF_RANGE, POSITION_NOT_SCALAR_BOUNDARY, COMMAND_COMPOSING, COMMAND_NO_SELECTION,
+        COMMAND_SELECTION_SPANS_BLOCKS, COMMAND_NOT_TEXT, COMMAND_NOTHING_TO_CHANGE, COMMAND_VETOED,
+        COMMAND_REFUSED, COMPOSITION_ALREADY_COMPOSING, COMPOSITION_NO_SELECTION, COMPOSITION_NOT_COMPOSING,
+        COMPOSITION_REFUSED, HISTORY_COMPOSING, HISTORY_REFUSED,
         DECODE_MALFORMED_JSON, DECODE_LONE_SURROGATE, DECODE_TRAILING_CONTENT, DECODE_WRONG_TYPE,
         DECODE_MISSING_MEMBER, DECODE_UNKNOWN_MEMBER, DECODE_DUPLICATE_KEY, DECODE_WRONG_FORMAT,
         DECODE_INVALID_VERSION, DECODE_INVALID_ID, DECODE_DUPLICATE_ID,

@@ -11,6 +11,13 @@ priv const BUFFER_TOO_SMALL: i32 = 5
 priv const HANDLE_UNAVAILABLE: i32 = 6
 priv const INVALID_UNIT: i32 = 7
 priv const INVALID_DIRECTION: i32 = 8
+priv const INVALID_BLOCK_ID: i32 = 9
+priv const INVALID_PLACE: i32 = 10
+priv const NO_SELECTION: i32 = 11
+priv const INVALID_MOTION: i32 = 12
+priv const INVALID_ARGUMENT: i32 = 13
+priv const INVALID_COMMAND: i32 = 14
+priv const INVALID_END: i32 = 15
 
 priv const DECODE_MALFORMED_JSON: i32 = 100
 priv const DECODE_LONE_SURROGATE: i32 = 101
@@ -48,6 +55,29 @@ priv const EDIT_INVERTED_RANGE: i32 = 204
 priv const EDIT_DOCUMENT_TOO_LARGE: i32 = 205
 priv const EDIT_UNRECOGNIZED_BLOCK: i32 = 206
 
+priv const POSITION_UNKNOWN_BLOCK: i32 = 300
+priv const POSITION_INERT_ANCESTOR: i32 = 301
+priv const POSITION_NOT_TEXT: i32 = 302
+priv const POSITION_NOT_ATOMIC: i32 = 303
+priv const POSITION_OFFSET_OUT_OF_RANGE: i32 = 304
+priv const POSITION_NOT_SCALAR_BOUNDARY: i32 = 305
+
+priv const COMMAND_COMPOSING: i32 = 400
+priv const COMMAND_NO_SELECTION: i32 = 401
+priv const COMMAND_SELECTION_SPANS_BLOCKS: i32 = 402
+priv const COMMAND_NOT_TEXT: i32 = 403
+priv const COMMAND_NOTHING_TO_CHANGE: i32 = 404
+priv const COMMAND_VETOED: i32 = 405
+priv const COMMAND_REFUSED: i32 = 406
+
+priv const COMPOSITION_ALREADY_COMPOSING: i32 = 500
+priv const COMPOSITION_NO_SELECTION: i32 = 501
+priv const COMPOSITION_NOT_COMPOSING: i32 = 502
+priv const COMPOSITION_REFUSED: i32 = 503
+
+priv const HISTORY_COMPOSING: i32 = 600
+priv const HISTORY_REFUSED: i32 = 601
+
 priv const MARK_BOLD: u32 = 1
 priv const MARK_ITALIC: u32 = 2
 
@@ -57,6 +87,35 @@ priv const DIRECTION_FLOOR: u32 = 1
 priv const DIRECTION_CEIL: u32 = 2
 priv const DIRECTION_PREVIOUS: u32 = 3
 priv const DIRECTION_NEXT: u32 = 4
+
+priv const PLACE_OFFSET: u32 = 1
+priv const PLACE_BEFORE: u32 = 2
+priv const PLACE_AFTER: u32 = 3
+
+priv const END_ANCHOR: u32 = 1
+priv const END_HEAD: u32 = 2
+
+priv const MOTION_CLUSTER: u32 = 1
+priv const MOTION_WORD: u32 = 2
+priv const MOTION_LINE: u32 = 3
+priv const MOTION_BLOCK: u32 = 4
+priv const MOTION_DOCUMENT: u32 = 5
+
+priv const WAY_BACKWARD: u32 = 1
+priv const WAY_FORWARD: u32 = 2
+
+priv const COVERAGE_INACTIVE: u32 = 1
+priv const COVERAGE_MIXED: u32 = 2
+priv const COVERAGE_ACTIVE: u32 = 3
+
+priv const COMMAND_INSERT_TEXT: u32 = 1
+priv const COMMAND_DELETE_SELECTION: u32 = 2
+priv const COMMAND_DELETE_BACKWARD: u32 = 3
+priv const COMMAND_DELETE_FORWARD: u32 = 4
+priv const COMMAND_TOGGLE_MARK: u32 = 5
+
+priv const COMMAND_SPLIT_BLOCK: u32 = 10
+priv const COMMAND_INSERT_BREAK: u32 = 11
 
 priv fn offset_status(error: bloodyrichtext.OffsetError) -> i32 {
     match error {
@@ -106,5 +165,44 @@ priv fn edit_status(error: bloodyrichtext.EditError) -> i32 {
         .InvertedRange => EDIT_INVERTED_RANGE
         .DocumentTooLarge => EDIT_DOCUMENT_TOO_LARGE
         .UnrecognizedBlock => EDIT_UNRECOGNIZED_BLOCK
+    }
+}
+
+priv fn position_status(error: bloodyrichtext.PositionError) -> i32 {
+    match error {
+        .UnknownBlock => POSITION_UNKNOWN_BLOCK
+        .InertAncestor => POSITION_INERT_ANCESTOR
+        .NotText => POSITION_NOT_TEXT
+        .NotAtomic => POSITION_NOT_ATOMIC
+        .OffsetOutOfRange => POSITION_OFFSET_OUT_OF_RANGE
+        .NotScalarBoundary => POSITION_NOT_SCALAR_BOUNDARY
+    }
+}
+
+priv fn command_status(error: bloodyrichtext.CommandError) -> i32 {
+    match error {
+        .Composing => COMMAND_COMPOSING
+        .NoSelection => COMMAND_NO_SELECTION
+        .SelectionSpansBlocks => COMMAND_SELECTION_SPANS_BLOCKS
+        .NotText => COMMAND_NOT_TEXT
+        .NothingToChange => COMMAND_NOTHING_TO_CHANGE
+        .Vetoed(_) => COMMAND_VETOED
+        .Refused(_) => COMMAND_REFUSED
+    }
+}
+
+priv fn composition_status(error: bloodyrichtext.CompositionError) -> i32 {
+    match error {
+        .AlreadyComposing => COMPOSITION_ALREADY_COMPOSING
+        .NoSelection => COMPOSITION_NO_SELECTION
+        .NotComposing => COMPOSITION_NOT_COMPOSING
+        .Refused(_) => COMPOSITION_REFUSED
+    }
+}
+
+priv fn history_status(error: bloodyrichtext.HistoryError) -> i32 {
+    match error {
+        .Composing => HISTORY_COMPOSING
+        .Refused(_) => HISTORY_REFUSED
     }
 }

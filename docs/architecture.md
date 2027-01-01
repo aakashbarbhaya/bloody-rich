@@ -6,6 +6,8 @@ The [workspace](../workspace.blood) pins Blood 0.0.26. It has three members (ADR
 
 Only the [proof bridge](bridge.md) declares FFI. It holds documents in shared boxes and exports the same byte and handle interface to C and Wasm (ADR-017). The Blood desktop proof calls the core without crossing that interface (ADR-007). All three hosts run the [edit and cluster fixtures](../proof/fixture/README.md) and compare the saved bytes (ADR-018, ADR-051).
 
+Proof ABI 3 adds a [session](../bridge/session.blood) that owns one `EditorState` (ADR-080). Document and state handles share the same typed `std.hot` table. Only the three text reads accept either kind. State calls validate host arguments before borrowing the session and return owned answers before writing caller buffers. A registry stores command hooks as functions, which Blood excludes from shared boxes, so each operation that needs a registry receives a fresh empty one. The [editing script](../proof/fixture/README.md#editing-script) compares the engine on desktop with the C and Wasm exports.
+
 The npm package will use Wasm on the web and in JavaScript desktop apps. React Native will use a native module that links the bridge statically on iOS and loads it as a shared library on Android (ADR-019). The [platform proofs](platforms.md) exercise the library boundary. They do not test a React Native app or require Wasm in Hermes.
 
 ## Document boundary

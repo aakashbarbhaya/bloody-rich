@@ -7,9 +7,7 @@ priv fn insert(mut doc: bloodyrichtext.Document, block: u64, offset: u64, bytes:
 }
 
 priv fn change_mark(mut doc: bloodyrichtext.Document, block: u64, start: u64, end: u64, code: u32, add: bool) -> i32 {
-    let mark: bloodyrichtext.Mark = if code == MARK_BOLD { .Bold }
-        else if code == MARK_ITALIC { .Italic }
-        else { return INVALID_MARK }
+    let .Some(mark) = core_mark(code) else { return INVALID_MARK }
     if add {
         doc.add_mark(block, start, end, mark) catch { e => return edit_status(e) }
     } else {
