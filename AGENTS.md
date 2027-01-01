@@ -15,7 +15,7 @@ The editor is being built for two targets first: Blood on macOS, and WebAssembly
 
 Do not run `desktop-x64`, `native-x64`, `bun`, `firefox`, `ios-sim`, `android`, `linux-arm64` or `linux-x64`, and do not start Docker, a simulator or an emulator. Those platforms are added one at a time after the editor is complete on the first two ([ADR-031](docs/decisions.md)). In a report, list them as not run, never as passed.
 
-Do not rerun a check whose inputs have not changed since it last passed. A fuzz campaign stands until a Blood source file changes.
+Do not rerun a check whose inputs have not changed since it last passed. A property's fuzz result stands until a Blood file that is not a test changes, or the property's own test file or a test helper it names changes; only those properties run again.
 
 ## Commits
 
