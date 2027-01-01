@@ -174,6 +174,7 @@ if [[ "$target" == desktop || "$target" == node || "$target" == native ]]; then
             END { if (!found) exit 1 }
         ' "$script" > "$out/bad-step.script"
         line=$(awk -v prefix="$match" 'index($0, prefix) == 1 { print NR; exit }' "$script")
+        line=$((line + ${3:-0}))
         if [[ "$target" == desktop ]]; then
             "${run[@]}" "$input" "$out/bad-saved.json" "$clusters" "$table" "$editing" "$out/bad-step.script" \
                 "$out/bad-edited.json" 2> "$out/bad-step.txt" || rc=$?
@@ -204,6 +205,36 @@ if [[ "$target" == desktop || "$target" == node || "$target" == native ]]; then
     reject_step 'finish 1 ' 'finish 1 confirmed 0'
     reject_step 'draft 0 124 ' 'draft 0 124 0'
     reject_step 'copy 0 128 ' 'copy 0 128 0'
+    # Keep every other field valid. A host must compare each one, even
+    # when dropping that comparison would leave identical final bytes.
+    for bad in 'docids ' 'other 0 0 1' 'timing unknown' 'timing off extra' 'timing 1 - extra' \
+        'change 0 0 0 extra' 'noevent 1 extra' 'drain 0 1 extra' \
+        'status confirmed none none 0 extra' 'due 1 00 -' 'due 1 0 0' 'due 1 0 - extra' \
+        'nosave nothing extra' 'finish 9 confirmed 0 extra' 'draft 0 0 1 extra' 'copy 0 0 1 extra'; do
+        reject_step '' "$bad"
+    done
+    reject_step 'create b' 'create a'
+    reject_step 'docid café' 'gone'
+    # Drain must use the supplied clock. Check its deadline before
+    # deliberately failing on the next line.
+    reject_step 'event 5102 ' $'drain 1 5102\ndue 5102 0 5152\ndue 5152 0 5152' 2
+    reject_step 'docids résumé' 'docids'
+    reject_step 'docids résumé' 'docids résumé 二'
+    for bad in 'change 1 115 64' 'change 0 116 64'; do
+        reject_step 'change 0 115 64' "$bad"
+    done
+    for bad in 'event 1 1 1 0 command 1' 'event 1 0 2 0 command 1' 'event 1 0 1 1 command 1' \
+        'event 1 0 1 0 redo 1' 'event 1 0 1 0 command 1 extra'; do
+        reject_step 'event 1 ' "$bad"
+    done
+    for bad in 'status confirmed none unsaved 0' 'status edited error unsaved 0' 'status edited none unsaved 1'; do
+        reject_step 'status edited ' "$bad"
+    done
+    reject_step 'due 1600 ' 'due 1600 0 1600'
+    for bad in 'save 1 1 120' 'save 1 0 121' 'save 1 0 120 extra'; do
+        reject_step 'save 1 ' "$bad"
+    done
+    reject_step 'finish 1 ' 'finish 1 confirmed 01'
 fi
 if [[ "$target" == node || "$target" == native ]]; then
     for bad in 'revision 1 none' 'revision 0 command' 'revision 0 transaction' 'revision 0 none extra' \
@@ -228,8 +259,8 @@ if [[ "$target" == node || "$target" == native ]]; then
     rc=0
     "${host[@]}" "$input" "$expected" "$clusters" "$table" "$editing" "$script" "$editing" \
         2> "$out/wrong-save.txt" || rc=$?
-    if ((rc != 1)); then
-        echo "Wrong final bytes exited $rc" >&2
+    if ((rc != 1)) || grep -Fq "Editing script failed at line" "$out/wrong-save.txt"; then
+        echo "Expected a final byte mismatch after the script (exit $rc)" >&2
         exit 1
     fi
 fi

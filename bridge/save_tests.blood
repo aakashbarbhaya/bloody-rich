@@ -277,3 +277,31 @@ test "session save uses the editor revision at report time for a waiting host ch
         assert state_free(h) == OK
     }
 }
+
+test "session drain treats an internal gap as unsaved and rearms timing at the supplied time" {
+    let h: u64 = 0
+    let flag: u32 = 99
+    let origin: u32 = 99
+    let warning: u32 = 99
+    let epoch: u64 = 99
+    let revision: u64 = 99
+    let base: u64 = 99
+    let count: u64 = 99
+    assert state_create(mut h) == OK
+    assert state_save_timing(h, 1, 10, 0, 0) == OK
+    assert state_run(h, 1, 0, "a") == OK
+    assert state_run(h, 1, 0, "b") == OK
+    // Only the test can consume an event without recording it.
+    let skipped = with_session(h) { mut s =>
+        if s.state.take_change().is_some() { OK } else { INVALID_ARGUMENT }
+    }
+    assert skipped == OK
+    assert state_take_change(h, 40, mut flag, mut epoch, mut revision, mut base, mut origin, mut count) == OK
+    assert flag == 1 && base == 1 && revision == 2
+    assert state_save_status(h, mut flag, mut origin, mut warning, mut count) == OK
+    assert flag == STATUS_EDITED && warning == WARNING_UNSAVED && count == 0
+    assert state_save_due(h, 49, mut flag, mut origin, mut count) == OK
+    assert flag == 0 && origin == 1 && count == 50
+    assert state_save_begin(h, mut count, mut epoch, mut revision) == OK && revision == 2
+    assert state_free(h) == OK
+}

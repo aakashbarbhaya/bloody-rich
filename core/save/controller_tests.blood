@@ -119,7 +119,7 @@ priv fn check_save_inputs(row: SaveRow) needs { std.r#test.Asserts } fails { Sav
     for invalid in [save_event(2, OTHER_DOC, .Command), save_event(3, S3, .Host), save_event(1, S2, .Undo)] {
         assert !c.record(invalid, 50) && c == base
     }
-    for bad in [S1, S3, OTHER_DOC] { assert !c.draft_stored(bad) && c == base }
+    for bad in [S1, S3, OTHER_DOC, ChangeId { epoch: 6, revision: 2 }] { assert !c.draft_stored(bad) && c == base }
     assert c.draft_stored(S2)
     assert_save_reads(c, row.draft, .Some(SAVE_TIMING))
     c = base.clone()
@@ -145,7 +145,7 @@ priv fn check_save_inputs(row: SaveRow) needs { std.r#test.Asserts } fails { Sav
     assert !c.saved_as_copy(OTHER_DOC, S2) && c == base
     assert !c.saved_as_copy(S2, OTHER_DOC) && c == base
     assert !c.saved_as_copy(S3, S2) && c == base
-    assert c.saved_as_copy(S2, S2)
+    assert c.saved_as_copy(S2, S2) && c.first_after_flight.is_none()
     assert_save_reads(c, SaveReads { status: .Confirmed, confirmed: .Some(S2) }, .Some(SAVE_TIMING))
     assert c.close_warning(S2) == .None
     c = base.clone()
@@ -419,4 +419,48 @@ test "save controller counts the maximum from the first uncovered edit and rearm
     assert_deadline(c, 240)
     assert c.record(save_event(5, ChangeId { epoch: 5, revision: 6 }, .Redo), 230)
     assert_deadline(c, 260)
+}
+
+test "save controller starts fresh on restart and remembers the greater report revision" {
+    // Equality includes the quiet and maximum clocks even while a confirmation masks them.
+    let saved = SaveController { current: S2, confirmed: .Some(S2), confirmed_at: 2 }
+    let unsaved = SaveController { current: S2, confirmed: .None, last_edit: 40, first_unsaved: 40 }
+    assert SaveController.new(S2) == saved
+    assert SaveController.unsaved(S2, 40) == unsaved
+    for starts_saved in [false, true] {
+        let c = SaveController.unsaved(S0, 10)
+        c.set_timing(.Some(SAVE_TIMING))
+        let first = c.begin(S0)?
+        assert c.record(save_event(0, S1, .Command), 20)
+        assert c.finish(first, .Confirmed, S1)
+        assert c.confirmed_at == 1 && c.first_after_flight.is_none()
+        let second = c.begin(S1)?
+        assert c.record(save_event(1, S2, .Undo), 25)
+        assert c.draft_stored(S2)
+        let expected = if starts_saved { saved.clone() } else { unsaved.clone() }
+        expected.set_timing(.Some(SAVE_TIMING))
+        expected.next_attempt = 3
+        if starts_saved { c.restart(S2) } else { c.restart_unsaved(S2, 40) }
+        assert c == expected
+        assert !c.finish(second, .Confirmed, S2) && c == expected
+    }
+    let c = SaveController.unsaved(S2, 10)
+    let attempt = c.begin(S2)?
+    assert c.finish(attempt, .Confirmed, S1) && c.confirmed_at == 2
+    assert c.record(save_event(2, S3, .Host), 20)
+    assert c.saved_as_copy(S1, S2) && c.confirmed_at == 3
+    assert c.status() == .Edited && c.close_warning(S3) == .Unsaved
+    assert c.record(save_event(3, ChangeId { epoch: 5, revision: 4 }, .Command), 30)
+    assert c.first_after_flight.is_none()
+}
+
+test "save controller skips zero when the attempt number wraps" {
+    let c = SaveController.unsaved(S1, 0)
+    c.next_attempt = std.u64.MAX
+    let last = c.begin(S1)?
+    assert last.id() == std.u64.MAX && c.finish(last, .Failed(.Timeout), S1)
+    let next = c.begin(S1)?
+    let pending = c.clone()
+    assert next.id() == 1 && !c.finish(last, .Confirmed, S1) && c == pending
+    assert c.finish(next, .Confirmed, S1) && c.status() == .Confirmed
 }
