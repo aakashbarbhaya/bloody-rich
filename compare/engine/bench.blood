@@ -1,7 +1,8 @@
 namespace bloodyrichtext
 
 // Inputs mirror documents.mjs, using the same unsigned 32-bit generator.
-// As in the Wasm adapter, only bold and italic have formatting here.
+// Preserve the native baseline of paragraphs with bold and italic.
+// Formatting and list benchmarks prepare their other kinds outside the timer.
 priv struct Story {
     doc: Document
     middle: u64
@@ -399,11 +400,20 @@ priv fn word_read(mut b: std.perf.Bencher, n: u64, count: u64, forward: bool) ->
 
 // Baselines below use only the API that was already present at 470192e.
 priv fn marked_word(n: u64, count: u64) -> Document {
+    alternating_runs(n, count, false)
+}
+
+priv fn alternating_runs(n: u64, count: u64, sentence: bool) -> Document {
     let text = "a".repeat(n / count)
     let json = r#"{"format":"bloodyrich","version":1,"blocks":[{"kind":"paragraph","id":"b","content":["#
     for i in 0..count {
         if i > 0 { json.push(",") }
-        json.push("{\"text\":\"$text\"")
+        if sentence && (i == 499 || i == 500) {
+            let padding = "a".repeat(69)
+            let piece = if i == 499 { "$padding The garden team will map the t" }
+                else { "rails before the next meeting. $padding" }
+            json.push("{\"text\":\"$piece\"")
+        } else { json.push("{\"text\":\"$text\"") }
         if i % 2 == 1 { json.push(r#","marks":["bold"]"#) }
         json.push("}")
     }
@@ -565,3 +575,373 @@ pub fn bench_emoji_backspace_4000(mut b: std.perf.Bencher) -> u64 { playback(mut
 pub fn bench_emoji_delete_1000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 1000, .Delete, false, true) }
 pub fn bench_emoji_delete_2000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 2000, .Delete, false, true) }
 pub fn bench_emoji_delete_4000(mut b: std.perf.Bencher) -> u64 { playback(mut b, 4000, .Delete, false, true) }
+
+pub fn bench_encode_near_limit(mut b: std.perf.Bencher) -> u64 {
+    let input = big_document()
+    let doc = decode(input) ?? Document.new()
+    assert encode(doc) == input
+    let total: u64 = 0
+    while b.step() { total += encode(doc).len() }
+    total
+}
+
+pub fn bench_report_key(mut b: std.perf.Bencher) -> u64 {
+    let input = story(25000, 400)
+    let id = input.doc.blocks()[input.middle].id()
+    let registry = Registry.new()
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        let state = EditorState.new(input.doc.clone())
+        choose(mut state, id, input.caret, input.caret)
+        let t = std.perf.now_ns()
+        assert (try state.run(Command.insert_text("x"), registry)).is_ok()
+        times.push(std.perf.now_ns() - t)
+        assert state.undo_depth() == 1
+    }
+    percentiles(times)
+}
+
+priv enum FormatAction {
+    Pending, Edge, Sentence, All, ClearSentence, ClearAll, Link, Unlink,
+    Heading, Code, List, EnterHeading, Indent, Outdent, Task, Number
+}
+
+priv fn run_edit(mut state: EditorState, registry: Registry, command: Command) {
+    assert (try state.run(command, registry)).is_ok()
+}
+
+priv fn heading_command() -> Command {
+    let .Ok(level) = try HeadingLevel.new(3) else { return Command.insert_break() }
+    Command.set_block_type(.Heading(level))
+}
+
+priv fn link_command() -> Command {
+    let .Ok(href) = try Href.from_str("https://example.org/garden") else { return Command.insert_break() }
+    Command.set_link(href)
+}
+
+priv fn select_items(mut state: EditorState, first: u64, last: u64) {
+    let start = state.document().blocks()[first].id()
+    let end = state.document().blocks()[last].id()
+    assert (try state.select(.Some(Selection { anchor: Position.text(start, 0), head: Position.text(end, 0) }))).is_ok()
+}
+
+priv fn number_items(doc: Document) -> u64 {
+    let counter = ListCounter.new()
+    let ordinal: u64 = 0
+    for block in doc.blocks() { ordinal = counter.next(block) ?? 0 }
+    ordinal
+}
+
+// Materialize the starting selection and any required formatting before timing.
+priv fn formatting(mut b: std.perf.Bencher, words: u64, count: u64, action: FormatAction) -> u64 {
+    let input = story(words, count)
+    let registry = Registry.new()
+    let id = input.doc.blocks()[input.middle].id()
+    let base = EditorState.new(input.doc.clone())
+    choose(mut base, id, input.caret, input.caret)
+    let command = match action {
+        .Pending => Command.toggle_mark(.Bold)
+        .Edge => {
+            choose(mut base, id, input.start, input.caret)
+            run_edit(mut base, registry, link_command())
+            choose(mut base, id, input.caret, input.caret)
+            Command.insert_text("x")
+        }
+        .Sentence | .ClearSentence | .Link | .Unlink => {
+            choose(mut base, id, input.start, input.end)
+            if action is .ClearSentence { run_edit(mut base, registry, Command.toggle_mark(.Bold)) }
+            if action is .Unlink { run_edit(mut base, registry, link_command()) }
+            match action {
+                .Link => link_command()
+                .Unlink => Command.remove_link()
+                .ClearSentence => Command.clear_formatting()
+                _ => Command.toggle_mark(.Bold)
+            }
+        }
+        .All | .ClearAll | .List => {
+            assert base.select_all()
+            if action is .ClearAll { run_edit(mut base, registry, Command.toggle_mark(.Underline)) }
+            match action {
+                .List => Command.set_block_type(.Numbered)
+                .ClearAll => Command.clear_formatting()
+                _ => Command.toggle_mark(.Underline)
+            }
+        }
+        .Heading => heading_command()
+        .Code => Command.set_block_type(.Code)
+        .EnterHeading => {
+            run_edit(mut base, registry, heading_command())
+            let end = input.doc.blocks()[input.middle].text_len()
+            choose(mut base, id, end, end)
+            Command.split_block()
+        }
+        .Indent | .Outdent | .Number => {
+            // The three-paragraph note needs eight more items for a parent and ten children.
+            if count < 11 && !(action is .Number) {
+                for _ in count..11 { run_edit(mut base, registry, Command.insert_paragraph()) }
+            }
+            assert base.select_all()
+            run_edit(mut base, registry, Command.set_block_type(.Numbered))
+            if !(action is .Number) { select_items(mut base, 1, 10) }
+            if action is .Outdent { run_edit(mut base, registry, Command.indent()) }
+            if action is .Outdent { Command.outdent() } else { Command.indent() }
+        }
+        .Task => {
+            run_edit(mut base, registry, Command.set_block_type(.Task))
+            Command.toggle_task()
+        }
+    }
+    let times: Vec<u64> = []
+    let back = Command.set_block_type(.Paragraph)
+    let key = Command.insert_text("x")
+    while b.step() || times.len() < 24 {
+        let state = base.clone()
+        if action is .Number {
+            let t = std.perf.now_ns()
+            let end = number_items(state.document())
+            times.push(std.perf.now_ns() - t)
+            assert end == count
+            continue
+        }
+        let t = std.perf.now_ns()
+        run_edit(mut state, registry, command)
+        if action is .Pending { run_edit(mut state, registry, key) }
+        if action is .Heading | .Code { run_edit(mut state, registry, back) }
+        times.push(std.perf.now_ns() - t)
+        assert state.undo_depth() == base.undo_depth() + (if action is .Heading | .Code { 2u64 } else { 1 })
+        if action is .Heading | .Code { assert state.document() == input.doc }
+        if action is .Pending { assert state.mark_coverage(.Bold) == .Active }
+        if action is .Edge { assert state.selected_link().is_none() }
+        if action is .Task { assert state.document().blocks()[input.middle].is_checked() }
+        if action is .Link { assert state.selected_link().is_some() }
+        if action is .Unlink { assert state.selected_link().is_none() }
+        if action is .EnterHeading { assert state.document().blocks()[input.middle + 1].kind() == PARAGRAPH }
+        if action is .Indent | .Outdent {
+            for i in 1..=10 { assert state.document().blocks()[i].indent().get() == (if action is .Indent { 1u8 } else { 0 }) }
+        }
+    }
+    percentiles(times)
+}
+
+priv enum BulkAction { Toggle, Coverage, Heading, Code, UndoCode, Indent, Number, Enter, Backspace }
+
+priv fn bulk(mut b: std.perf.Bencher, n: u64, action: BulkAction) -> u64 {
+    let registry = Registry.new()
+    let list = action is .Indent | .Number | .Enter | .Backspace
+    let count = if action is .Indent { n + 1 } else { n }
+    let kind = if list { "numbered" } else { "paragraph" }
+    let content = if list || action is .Toggle | .Coverage { r#"{"text":"ab"}"# }
+        else { r#"{"text":"a"},{"kind":"break"},{"text":"b"}"# }
+    let doc = story_document(["{\"id\":\"p$i\",\"kind\":\"$kind\",\"content\":[$content]}" for i in 0..count])
+    let base = EditorState.new(doc.clone())
+    if action is .Enter | .Backspace {
+        let id = doc.blocks()[n / 2].id()
+        choose(mut base, id, if action is .Enter { 1 } else { 0 }, if action is .Enter { 1 } else { 0 })
+    } else if action is .Indent { select_items(mut base, 1, n) }
+    else { assert base.select_all() }
+    let command = match action {
+        .Heading => heading_command()
+        .Code | .UndoCode => Command.set_block_type(.Code)
+        .Indent => Command.indent()
+        .Enter => Command.split_block()
+        .Backspace => Command.delete_backward()
+        _ => Command.toggle_mark(.Underline)
+    }
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        let state = base.clone()
+        if action is .Coverage {
+            let t = std.perf.now_ns()
+            let result = state.mark_coverage(.Underline)
+            times.push(std.perf.now_ns() - t)
+            assert result == .Inactive
+        } else if action is .Number {
+            let t = std.perf.now_ns()
+            let result = number_items(state.document())
+            times.push(std.perf.now_ns() - t)
+            assert result == n
+        } else {
+            let t = std.perf.now_ns()
+            run_edit(mut state, registry, command)
+            let elapsed = std.perf.now_ns() - t
+            assert state.undo_depth() == 1
+            if action is .UndoCode {
+                // Header, then one step, two text bytes and a saved break per block.
+                assert state.history.undo.weight == 64 + n * (64 + 2 + r#"{"kind":"break"}"#.len())
+                let undo = std.perf.now_ns()
+                assert (state.undo(registry) ?? .None).is_some()
+                times.push(std.perf.now_ns() - undo)
+                assert state.document() == doc
+            } else { times.push(elapsed) }
+        }
+    }
+    percentiles(times)
+}
+
+priv enum HotAction { Pending, Edge, Caret, Sentence, Report }
+
+priv fn hot_path(mut b: std.perf.Bencher, action: HotAction) -> u64 {
+    let registry = Registry.new()
+    let doc = if action is .Report { story(25000, 400).doc }
+        else if action is .Caret | .Sentence { alternating_runs(100000, 1000, true) }
+        else { paragraphs(1, "a".repeat(100000)) }
+    let id = doc.blocks()[0].id().clone()
+    let base = EditorState.new(doc.clone())
+    if action is .Report { assert base.select_all() }
+    else {
+        choose(mut base, id, 49970, 50030)
+        if action is .Edge { run_edit(mut base, registry, link_command()) }
+        if action is .Edge { choose(mut base, id, 50030, 50030) }
+        else if !(action is .Sentence) { choose(mut base, id, 50000, 50000) }
+        if action is .Pending { run_edit(mut base, registry, Command.toggle_mark(.Bold)) }
+    }
+    let key = Command.insert_text("x")
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        let state = base.clone()
+        if action is .Pending | .Edge {
+            let t = std.perf.now_ns()
+            run_edit(mut state, registry, key)
+            times.push(std.perf.now_ns() - t)
+            assert state.document().blocks()[0].text_len() == 100001
+        } else {
+            let t = std.perf.now_ns()
+            let values = [state.mark_coverage(mark) for mark in PLAIN_MARKS]
+            let link = state.selected_link()
+            times.push(std.perf.now_ns() - t)
+            assert link.is_none() && values.len() == 5
+            assert values[0] == (if action is .Caret { Coverage.Active } else { Coverage.Mixed })
+            assert values[1] == .Inactive && values[3] == .Inactive && values[4] == .Inactive
+        }
+    }
+    percentiles(times)
+}
+
+pub fn bench_note_fmt_pending(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Pending) }
+
+pub fn bench_article_fmt_pending(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Pending) }
+
+pub fn bench_report_fmt_pending(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Pending) }
+
+pub fn bench_note_fmt_edge(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Edge) }
+
+pub fn bench_article_fmt_edge(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Edge) }
+
+pub fn bench_report_fmt_edge(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Edge) }
+
+pub fn bench_note_fmt_sentence(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Sentence) }
+
+pub fn bench_article_fmt_sentence(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Sentence) }
+
+pub fn bench_report_fmt_sentence(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Sentence) }
+
+pub fn bench_note_fmt_all(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .All) }
+
+pub fn bench_article_fmt_all(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .All) }
+
+pub fn bench_report_fmt_all(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .All) }
+
+pub fn bench_note_fmt_clearsentence(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .ClearSentence) }
+
+pub fn bench_article_fmt_clearsentence(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .ClearSentence) }
+
+pub fn bench_report_fmt_clearsentence(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .ClearSentence) }
+
+pub fn bench_note_fmt_clearall(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .ClearAll) }
+
+pub fn bench_article_fmt_clearall(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .ClearAll) }
+
+pub fn bench_report_fmt_clearall(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .ClearAll) }
+
+pub fn bench_note_fmt_link(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Link) }
+
+pub fn bench_article_fmt_link(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Link) }
+
+pub fn bench_report_fmt_link(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Link) }
+
+pub fn bench_note_fmt_unlink(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Unlink) }
+
+pub fn bench_article_fmt_unlink(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Unlink) }
+
+pub fn bench_report_fmt_unlink(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Unlink) }
+
+pub fn bench_note_fmt_heading(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Heading) }
+
+pub fn bench_article_fmt_heading(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Heading) }
+
+pub fn bench_report_fmt_heading(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Heading) }
+
+pub fn bench_note_fmt_code(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Code) }
+
+pub fn bench_article_fmt_code(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Code) }
+
+pub fn bench_report_fmt_code(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Code) }
+
+pub fn bench_note_fmt_list(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .List) }
+
+pub fn bench_article_fmt_list(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .List) }
+
+pub fn bench_report_fmt_list(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .List) }
+
+pub fn bench_note_fmt_enterheading(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .EnterHeading) }
+
+pub fn bench_article_fmt_enterheading(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .EnterHeading) }
+
+pub fn bench_report_fmt_enterheading(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .EnterHeading) }
+
+pub fn bench_note_fmt_indent(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Indent) }
+
+pub fn bench_article_fmt_indent(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Indent) }
+
+pub fn bench_report_fmt_indent(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Indent) }
+
+pub fn bench_note_fmt_outdent(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Outdent) }
+
+pub fn bench_article_fmt_outdent(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Outdent) }
+
+pub fn bench_report_fmt_outdent(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Outdent) }
+
+pub fn bench_note_fmt_task(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Task) }
+
+pub fn bench_article_fmt_task(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Task) }
+
+pub fn bench_report_fmt_task(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Task) }
+
+pub fn bench_note_fmt_number(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 150, 3, .Number) }
+
+pub fn bench_article_fmt_number(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 2000, 30, .Number) }
+
+pub fn bench_report_fmt_number(mut b: std.perf.Bencher) -> u64 { formatting(mut b, 25000, 400, .Number) }
+pub fn bench_bulk_toggle_2500(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 2500, .Toggle) }
+pub fn bench_bulk_toggle_5000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 5000, .Toggle) }
+pub fn bench_bulk_toggle_10000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 10000, .Toggle) }
+pub fn bench_bulk_coverage_2500(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 2500, .Coverage) }
+pub fn bench_bulk_coverage_5000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 5000, .Coverage) }
+pub fn bench_bulk_coverage_10000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 10000, .Coverage) }
+pub fn bench_bulk_heading_2500(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 2500, .Heading) }
+pub fn bench_bulk_heading_5000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 5000, .Heading) }
+pub fn bench_bulk_heading_10000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 10000, .Heading) }
+pub fn bench_bulk_code_2500(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 2500, .Code) }
+pub fn bench_bulk_code_5000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 5000, .Code) }
+pub fn bench_bulk_code_10000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 10000, .Code) }
+pub fn bench_bulk_undocode_2500(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 2500, .UndoCode) }
+pub fn bench_bulk_undocode_5000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 5000, .UndoCode) }
+pub fn bench_bulk_undocode_10000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 10000, .UndoCode) }
+pub fn bench_bulk_indent_2500(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 2500, .Indent) }
+pub fn bench_bulk_indent_5000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 5000, .Indent) }
+pub fn bench_bulk_indent_10000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 10000, .Indent) }
+pub fn bench_bulk_number_2500(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 2500, .Number) }
+pub fn bench_bulk_number_5000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 5000, .Number) }
+pub fn bench_bulk_number_10000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 10000, .Number) }
+pub fn bench_bulk_enter_2500(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 2500, .Enter) }
+pub fn bench_bulk_enter_5000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 5000, .Enter) }
+pub fn bench_bulk_enter_10000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 10000, .Enter) }
+pub fn bench_bulk_backspace_2500(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 2500, .Backspace) }
+pub fn bench_bulk_backspace_5000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 5000, .Backspace) }
+pub fn bench_bulk_backspace_10000(mut b: std.perf.Bencher) -> u64 { bulk(mut b, 10000, .Backspace) }
+pub fn bench_hot_pending(mut b: std.perf.Bencher) -> u64 { hot_path(mut b, .Pending) }
+pub fn bench_hot_edge(mut b: std.perf.Bencher) -> u64 { hot_path(mut b, .Edge) }
+pub fn bench_hot_caret(mut b: std.perf.Bencher) -> u64 { hot_path(mut b, .Caret) }
+pub fn bench_hot_sentence(mut b: std.perf.Bencher) -> u64 { hot_path(mut b, .Sentence) }
+pub fn bench_hot_report(mut b: std.perf.Bencher) -> u64 { hot_path(mut b, .Report) }

@@ -41,7 +41,7 @@ export async function measure(versions) {
 
   const wasm = readFileSync(join(process.env.PLAYGROUND, 'bloodyrichtext.wasm'));
   assert.ok(WebAssembly.validate(wasm), 'Invalid playground WebAssembly');
-  add('Bloody Rich Text (Wasm)', 'Model, JSON codec, Unicode segmentation and proof bridge', wasm);
+  add('Bloody Rich Text (Wasm)', 'Model, codec, Unicode, commands, history and proof bridge', wasm);
   add('Bloody Rich Text (JS)', 'bridge.mjs and status.mjs',
     await bundle(join(process.env.PLAYGROUND, 'bridge.mjs')));
 
@@ -55,7 +55,7 @@ export async function measure(versions) {
     '| --- | --- | ---: | ---: | ---: |',
     ...rows.map(r => `| ${r.editor} | ${r.contents} | ${kb(r.bytes)} | ${kb(r.gzip)} | ${kb(r.brotli)} |`),
     '',
-    'A page using Bloody Rich Text needs both rows. Its release build leaves out the command and undo engine, and it has no view or controls yet.',
+    'A page using Bloody Rich Text needs both rows. The rows include commands and undo history and exclude the playground view and toolbar.',
     '',
     'The other browser entries include editing and history. Quill uses Snow, Lexical runs without React, and TipTap includes ProseMirror. Slate supplies the editing primitives and leaves formatting and list behavior to the app. Slate-core is an alternative without the view. CSS, fonts and app controls are excluded.',
   ].join('\n');

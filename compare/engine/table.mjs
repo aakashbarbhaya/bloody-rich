@@ -8,7 +8,7 @@ assert.equal(result.ok, true);
 const rows = new Map();
 for (const { name, stats, checksum } of result.benchmarks) {
   const key = name.split('.bench_').at(-1);
-  const [median, p95] = /^(word_|cluster_|decode_)/.test(key)
+  const [median, p95] = /^(word_|cluster_|decode_|encode_)/.test(key)
     ? [stats.median_ns_per_iter, stats.p95_ns_per_iter]
     : [Number(checksum / 1000000000n), Number(checksum % 1000000000n)];
   assert.ok(checksum > 0n && median > 0 && p95 >= median, name);
@@ -25,7 +25,7 @@ function row(label, keys, unit = 'µs') {
     assert.ok(rows.has(key), key);
     const pair = rows.get(key);
     rows.delete(key);
-    return pair.map(ns => (ns / (unit === 'ms' ? 1e6 : 1e3)).toFixed(2)).join(' / ');
+    return pair.map(ns => (ns / (unit === 'ms' ? 1e6 : 1e3)).toFixed(unit === 'ms' ? 3 : 2)).join(' / ');
   });
   table.push(`| ${label} | ${unit} | ${cells.join(' | ')} |`);
 }
@@ -68,5 +68,38 @@ row('One command', ['enter_10000', 'backspace_10000', null]);
 group('Read and load', 'Current', '—', '—');
 row('Previous cluster at 100,000 bytes in 1,000 runs', ['cluster_end', null, null]);
 row('Decode just under 16 MiB', ['decode_near_limit', null, null], 'ms');
+row('Encode just under 16 MiB', ['encode_near_limit', null, null], 'ms');
+group('Formatting and lists', 'Note', 'Article', 'Report');
+row('Type one key in the report', [null, null, 'report_key']);
+row('Toggle at a caret and type one key', ['note', 'article', 'report'].map(doc => doc + '_fmt_pending'));
+row('Type at the trailing edge of a link', ['note', 'article', 'report'].map(doc => doc + '_fmt_edge'));
+row('Toggle bold on a sentence', ['note', 'article', 'report'].map(doc => doc + '_fmt_sentence'));
+row('Toggle underline on all text', ['note', 'article', 'report'].map(doc => doc + '_fmt_all'));
+row('Clear formatting on a sentence', ['note', 'article', 'report'].map(doc => doc + '_fmt_clearsentence'));
+row('Clear formatting on all text', ['note', 'article', 'report'].map(doc => doc + '_fmt_clearall'));
+row('Set link on a sentence', ['note', 'article', 'report'].map(doc => doc + '_fmt_link'));
+row('Remove link on a sentence', ['note', 'article', 'report'].map(doc => doc + '_fmt_unlink'));
+row('One heading and back', ['note', 'article', 'report'].map(doc => doc + '_fmt_heading'));
+row('One code block and back', ['note', 'article', 'report'].map(doc => doc + '_fmt_code'));
+row('Convert all blocks to numbered items', ['note', 'article', 'report'].map(doc => doc + '_fmt_list'));
+row('Enter at end of heading', ['note', 'article', 'report'].map(doc => doc + '_fmt_enterheading'));
+row('Indent ten items', ['note', 'article', 'report'].map(doc => doc + '_fmt_indent'));
+row('Outdent ten items', ['note', 'article', 'report'].map(doc => doc + '_fmt_outdent'));
+row('Check a task', ['note', 'article', 'report'].map(doc => doc + '_fmt_task'));
+row('Number the whole list', ['note', 'article', 'report'].map(doc => doc + '_fmt_number'));
+group('Selected blocks', '2,500', '5,000', '10,000');
+row('Toggle underline', [2500, 5000, 10000].map(n => 'bulk_toggle_' + n), 'ms');
+row('Read underline coverage', [2500, 5000, 10000].map(n => 'bulk_coverage_' + n), 'ms');
+row('Convert to headings', [2500, 5000, 10000].map(n => 'bulk_heading_' + n), 'ms');
+row('Convert to code', [2500, 5000, 10000].map(n => 'bulk_code_' + n), 'ms');
+row('Undo conversion to code', [2500, 5000, 10000].map(n => 'bulk_undocode_' + n), 'ms');
+row('Indent selected items', [2500, 5000, 10000].map(n => 'bulk_indent_' + n), 'ms');
+row('Number all items', [2500, 5000, 10000].map(n => 'bulk_number_' + n), 'ms');
+row('Enter in middle item', [2500, 5000, 10000].map(n => 'bulk_enter_' + n));
+row('Backspace at start of middle item', [2500, 5000, 10000].map(n => 'bulk_backspace_' + n));
+group('One key in 100,000 characters', 'Pending bold', 'Link edge', '—');
+row('Type one character', ['hot_pending', 'hot_edge', null]);
+group('Toolbar reads', 'Caret', 'Selection', 'Whole report');
+row('Five coverages and selected link', ['hot_caret', 'hot_sentence', 'hot_report']);
 assert.equal(rows.size, 0);
 console.log(table.join('\n'));

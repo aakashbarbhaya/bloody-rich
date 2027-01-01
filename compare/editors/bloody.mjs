@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { paragraph, run, textOf } from '../documents.mjs';
+import { href, page, run, textOf } from '../documents.mjs';
 
 const file = name => pathToFileURL(join(process.env.PLAYGROUND, name));
 const { createBridge, statusName } = await import(file('bridge.mjs'));
@@ -14,57 +14,72 @@ function check(status) {
   if (status !== codes.OK) throw new Error('Proof bridge returned ' + statusName(status));
 }
 
+function value(result) {
+  check(result.status);
+  return result.value;
+}
+
 export const name = 'Bloody Rich Text';
 
 export function prepare({ blocks, index }) {
-  const expected = blocks.map(({ runs }) => {
-    const block = paragraph('');
-    for (const { text, mark } of runs) {
-      const prev = block.runs.at(-1);
-      const style = mark === 'link' ? undefined : mark;
-      if (prev && prev.mark === style) prev.text += text;
-      else block.runs.push(run(text, style));
-    }
-    return block;
-  });
   const json = encode.encode(JSON.stringify({
     format: 'bloodyrich', version: 1,
-    blocks: expected.map(({ runs }, i) => ({
-      id: 'b' + i, kind: 'paragraph',
-      content: runs.map(({ text, mark }) => mark ? { text, marks: [mark] } : { text }),
+    blocks: blocks.map(({ type, runs }, i) => ({
+      id: 'b' + i, kind: type === 'item' ? 'bullet' : type,
+      attrs: type === 'heading' ? { level: 1 } : undefined,
+      content: runs.map(({ text, mark }) => ({
+        text, marks: mark && [mark === 'link' ? { kind: 'link', attrs: { href } } : mark],
+      })),
     })),
   }));
-  const line = textOf(expected[index]);
-  const bytes = pos => Buffer.byteLength(line.slice(0, pos));
+  const line = textOf(blocks[index]);
+  const position = pos => ({
+    id: 'b' + index, place: codes.PLACE_OFFSET, offset: Buffer.byteLength(line.slice(0, pos)),
+  });
 
   function load() {
     const { status, handle } = bridge.load(json);
     check(status);
-    let from, to;
+    const command = (code, param, bytes) => check(bridge.run(handle, code, param, bytes));
+    const type = text => command(codes.COMMAND_INSERT_TEXT, 0, encode.encode(text));
+    const split = () => command(codes.COMMAND_SPLIT_BLOCK);
+    const backspace = () => command(codes.COMMAND_DELETE_BACKWARD);
     return {
       save() {
         const result = bridge.save(handle);
         check(result.status);
         return result.data;
       },
-      select(start, end = start) { from = bytes(start); to = bytes(end); },
-      type(char) {
-        const data = encode.encode(char);
-        check(bridge.insertText(handle, index, from, data));
-        from += data.length;
+      select(start, end = start) { check(bridge.select(handle, position(start), position(end))); },
+      type, backspace, split, join: backspace,
+      bold: () => command(codes.COMMAND_TOGGLE_MARK, codes.MARK_BOLD),
+      paste() {
+        // A newline within insert_text creates a hard break, not a paragraph.
+        for (const [i, text] of page.entries()) {
+          if (i) split();
+          type(text);
+        }
       },
-      bold(on) {
-        const change = on ? bridge.addMark : bridge.removeMark;
-        check(change(handle, index, from, to, codes.MARK_BOLD));
+      clear() {
+        value(bridge.selectAll(handle));
+        command(codes.COMMAND_DELETE_SELECTION);
+      },
+      undo() {
+        // Each undo trial starts from a fresh state. Typing can span many groups.
+        do {
+          if (!value(bridge.undo(handle))) throw new Error('Expected a retained edit');
+        } while (value(bridge.history(handle)).undo);
       },
       close() { check(bridge.free(handle)); },
     };
   }
-  return { expected, load };
+  return { expected: blocks, load };
 }
 
 export function read(json) {
   return JSON.parse(decode.decode(json)).blocks.map(b => ({
-    type: b.kind, runs: b.content.map(r => run(r.text, r.marks?.join(','))),
+    type: b.kind === 'bullet' ? 'item' : b.kind,
+    runs: (b.content ?? []).map(r => run(r.text, r.marks?.map(mark =>
+      mark.kind === 'link' && mark.attrs.href === href ? 'link' : mark).join(','))),
   }));
 }
