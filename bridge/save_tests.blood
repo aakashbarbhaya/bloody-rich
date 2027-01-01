@@ -1,0 +1,279 @@
+namespace bloodyrichtext_bridge
+
+test "save exports reject absent, stale and document handles without writing any output" {
+    let doc = open_sample()
+    let stale: u64 = 0
+    assert state_create(mut stale) == OK
+    assert state_free(stale) == OK
+    let live: u64 = 0
+    assert state_create(mut live) == OK
+    for h in [0u64, stale, doc, std.u64.MAX] {
+        let out: [u8; 2] = [7; 2]
+        let a: u32 = 90
+        let b: u32 = 91
+        let c: u32 = 92
+        let w: u64 = 93
+        let x: u64 = 94
+        let y: u64 = 95
+        let z: u64 = 96
+        assert state_set_document_id(h, 1, "x") == 2
+        assert state_document_id(h, mut out, mut w, mut a) == 2
+        assert state_change(h, mut w, mut x, mut y) == 2
+        assert state_take_change(h, 4, mut a, mut w, mut x, mut y, mut b, mut z) == 2
+        assert state_save_status(h, mut a, mut b, mut c, mut w) == 2
+        assert state_save_due(h, 4, mut a, mut b, mut w) == 2
+        assert state_save_timing(h, 1, 10, 1, 20) == 2
+        assert state_save_begin(h, mut w, mut x, mut y) == 2
+        assert state_save_finish(h, 0, 1, mut a) == 2
+        assert state_save_draft(h, 0, 0, mut a) == 2
+        assert state_save_copy(h, 0, 0, mut a) == 2
+        assert out == [7, 7] && a == 90 && b == 91 && c == 92 && w == 93 && x == 94 && y == 95 && z == 96
+    }
+    assert session_json(live) == .Some(BLANK)
+    assert state_free(live) == OK
+    assert_saved(doc, SAMPLE)
+    assert free_document(doc) == OK
+}
+
+test "session document ID validates the flag, UTF-8 and byte bound before borrowing and copies all or nothing" {
+    let h: u64 = 0
+    assert state_create(mut h) == OK
+    assert state_run(h, 1, 0, "Hi") == OK
+    let status: u32 = 99
+    let failure: u32 = 99
+    let warning: u32 = 99
+    let attempt: u64 = 99
+    let epoch: u64 = 99
+    let revision: u64 = 99
+    let queued: u64 = 99
+    let written: u64 = 91
+    let present: u32 = 92
+    let out: [u8; 2] = [7; 2]
+    assert state_document_id(h, mut out, mut written, mut present) == OK
+    assert written == 0 && present == 0 && out == [7, 7]
+    for id in ["x", "é", "a\u{0}b", "é".repeat(128)] {
+        assert state_set_document_id(h, 1, id) == OK
+        let small = Vec.filled<u8>(id.len() - 1, 7)
+        let exact = Vec.filled<u8>(id.len(), 7)
+        written = 91
+        present = 92
+        assert state_document_id(h, mut small.view_of_mut(), mut written, mut present) == 5
+        assert small == Vec.filled<u8>(id.len() - 1, 7) && written == 91 && present == 92
+        assert state_document_id(h, mut exact.view_of_mut(), mut written, mut present) == OK
+        assert written == id.len() && present == 1 && exact == std.bytes.of_str(id)
+    }
+    let cases: Vec<(u32, Vec<u8>, i32)> = [
+        (0, [255], 13), (0, ['a'], 13), (2, [], 13), (std.u32.MAX, [255], 13),
+        (1, [], 20), (1, [255], 3), (1, Vec.filled<u8>(257, 255), 3), (1, Vec.filled<u8>(257, 'x'), 20)
+    ]
+    for handle in [0u64, h] {
+        for (flag, bytes, expected) in cases {
+            assert state_set_document_id(handle, flag, bytes) == expected
+            let name = Vec.filled<u8>(257, 7)
+            assert state_document_id(h, mut name.view_of_mut(), mut written, mut present) == OK
+            assert written == 256 && present == 1 && name[256] == 7
+            assert name.view_of()[..256].eq(std.bytes.of_str("é".repeat(128)))
+            assert session_json(h) == .Some(TYPED)
+            expect_caret(h, 2)
+            assert state_change(h, mut epoch, mut revision, mut queued) == OK
+            assert epoch == 0 && revision == 1 && queued == 1
+            assert state_save_status(h, mut status, mut failure, mut warning, mut attempt) == OK
+            assert status == 1 && failure == 0 && warning == 2 && attempt == 0
+        }
+    }
+    assert state_set_document_id(h, 0, "") == OK
+    assert state_document_id(h, mut out, mut written, mut present) == OK
+    assert written == 0 && present == 0 && out == [7, 7]
+    assert state_free(h) == OK
+}
+
+test "session change takes the oldest event once and records folded changes at the supplied time" {
+    let h: u64 = 0
+    let offset: u64 = 99
+    let epoch: u64 = 91
+    let revision: u64 = 92
+    let base: u64 = 93
+    let count: u64 = 94
+    let origin: u32 = 95
+    let present: u32 = 96
+    let warning: u32 = 97
+    assert state_new(BLANK, mut h, mut offset) == OK
+    assert state_save_status(h, mut present, mut origin, mut warning, mut offset) == OK
+    assert present == 1 && origin == 0 && warning == 0 && offset == 0
+    assert state_select(h, "b-0", 1, 0, "b-0", 1, 0) == OK
+    assert state_save_timing(h, 1, 10, 1, 75) == OK
+    for _ in 0..65 { assert state_run(h, 1, 0, "x") == OK }
+    assert state_update(h, TYPED, mut offset, mut present) == OK && present == 1
+    assert state_change(h, mut epoch, mut revision, mut count) == OK
+    assert epoch == 0 && revision == 66 && count == 64
+    for i in 0..64 {
+        assert state_take_change(h, 100 + i, mut present, mut epoch, mut revision, mut base, mut origin, mut count) == OK
+        assert present == 1 && epoch == 0 && base == i && origin == 1
+        assert count == (if i == 63 { 3 } else { 1 }) && revision == i + count
+    }
+    assert state_take_change(h, 200, mut present, mut epoch, mut revision, mut base, mut origin, mut count) == OK
+    assert present == 0 && epoch == 0 && revision == 66 && base == 63 && origin == 1 && count == 3
+    assert state_save_due(h, 172, mut present, mut origin, mut offset) == OK
+    assert present == 0 && origin == 1 && offset == 173
+    assert state_save_timing(h, 1, 1000, 1, 75) == OK
+    assert state_save_due(h, 175, mut present, mut origin, mut offset) == OK
+    assert present == 1 && origin == 1 && offset == 175
+    assert state_save_timing(h, 0, 0, 0, 0) == OK
+    assert state_save_due(h, 200, mut present, mut origin, mut offset) == OK
+    assert present == 0 && origin == 0 && offset == 0
+    assert state_save_begin(h, mut offset, mut epoch, mut revision) == OK
+    assert offset == 1 && epoch == 0 && revision == 66
+    assert state_free(h) == OK
+}
+
+test "session save refuses invalid arguments without losing a pending attempt, edits, identity or timing" {
+    let h: u64 = 0
+    let status: u32 = 99
+    let failure: u32 = 99
+    let warning: u32 = 99
+    let applied: u32 = 99
+    let attempt: u64 = 99
+    let epoch: u64 = 99
+    let revision: u64 = 99
+    let base: u64 = 99
+    let count: u64 = 99
+    assert state_create(mut h) == OK
+    assert state_set_document_id(h, 1, "x") == OK
+    assert state_save_timing(h, 1, 45, 0, 0) == OK
+    assert state_run(h, 1, 0, "Hi") == OK
+    assert state_take_change(h, 10, mut status, mut epoch, mut revision, mut base, mut failure, mut count) == OK
+    assert state_save_begin(h, mut attempt, mut epoch, mut revision) == OK && attempt == 1
+    assert state_run(h, 1, 0, "!") == OK
+    let saved = session_json(h)
+    let cases: Vec<(u32, u64, u32, u64)> = [
+        (2, 0, 0, 0), (1, 0, 2, 0), (0, 0, 1, 0), (0, 1, 0, 0), (0, 0, 0, 1), (1, 0, 0, 1)
+    ]
+    for handle in [0u64, h] {
+        for (enabled, quiet, has, limit) in cases {
+            assert state_save_timing(handle, enabled, quiet, has, limit) == 13
+        }
+        for code in [0u32, 6, std.u32.MAX] {
+            assert state_save_finish(handle, 1, code, mut applied) == 21 && applied == 99
+        }
+    }
+    assert state_replace(h, "{", mut base) == 100
+    assert state_save_finish(h, 2, 1, mut applied) == OK && applied == 0
+    assert state_save_draft(h, 0, 2, mut applied) == OK && applied == 0
+    assert state_save_copy(h, 1, 0, mut applied) == OK && applied == 0
+    assert state_save_copy(h, 0, 2, mut applied) == OK && applied == 0
+    assert session_json(h) == saved
+    expect_caret(h, 3)
+    assert state_change(h, mut epoch, mut revision, mut count) == OK
+    assert epoch == 0 && revision == 2 && count == 1
+    assert state_save_status(h, mut status, mut failure, mut warning, mut attempt) == OK
+    assert status == 3 && failure == 0 && warning == 2 && attempt == 1
+    let name: [u8; 1] = [7]
+    assert state_document_id(h, mut name, mut base, mut applied) == OK && name[0] == 'x' && applied == 1
+    assert state_replace(h, BLANK, mut base) == OK
+    assert state_document_id(h, mut name, mut base, mut applied) == OK && applied == 0 && base == 0
+    assert state_change(h, mut epoch, mut revision, mut count) == OK
+    assert epoch == 1 && revision == 0 && count == 0
+    assert state_save_status(h, mut status, mut failure, mut warning, mut attempt) == OK
+    assert status == 1 && failure == 0 && warning == 0 && attempt == 0
+    assert state_select(h, "b-0", 1, 0, "b-0", 1, 0) == OK
+    assert state_run(h, 1, 0, "x") == OK
+    assert state_take_change(h, 100, mut status, mut epoch, mut revision, mut base, mut failure, mut count) == OK
+    assert epoch == 1 && base == 0 && revision == 1
+    assert state_save_due(h, 144, mut status, mut failure, mut base) == OK && status == 0 && failure == 1 && base == 145
+    assert state_save_begin(h, mut attempt, mut epoch, mut revision) == OK
+    assert attempt == 2 && epoch == 1 && revision == 1
+    assert state_save_finish(h, 1, 1, mut applied) == OK && applied == 0
+    assert state_save_finish(h, 2, 1, mut applied) == OK && applied == 1
+    assert state_free(h) == OK
+}
+
+test "session save begin preserves the entire read on each refusal and retry distinguishes all outcomes" {
+    let h: u64 = 0
+    let status: u32 = 99
+    let failure: u32 = 99
+    let warning: u32 = 99
+    let applied: u32 = 99
+    let origin: u32 = 99
+    let attempt: u64 = 99
+    let epoch: u64 = 99
+    let revision: u64 = 99
+    let base: u64 = 99
+    let count: u64 = 99
+    assert state_create(mut h) == OK
+    for reason in [703i32, 702, 700, 701] {
+        if reason == 702 { assert state_run(h, 1, 0, "Hi") == OK }
+        if reason == 700 {
+            assert state_take_change(h, 1, mut applied, mut epoch, mut revision, mut base, mut origin, mut count) == OK
+            assert state_save_draft(h, 0, 1, mut applied) == OK && applied == 1
+            assert state_save_status(h, mut status, mut failure, mut warning, mut attempt) == OK
+            assert status == 4 && failure == 0 && warning == 1 && attempt == 0
+            for outcome in [2u32, 3, 4, 5] {
+                assert state_save_begin(h, mut attempt, mut epoch, mut revision) == OK
+                assert attempt == outcome.to_u64() - 1 && epoch == 0 && revision == 1
+                assert state_save_status(h, mut status, mut failure, mut warning, mut base) == OK
+                assert status == 3 && failure == 0 && warning == 1 && base == attempt
+                if outcome == 5 { break }
+                assert state_save_finish(h, attempt, outcome, mut applied) == OK && applied == 1
+                assert state_save_status(h, mut status, mut failure, mut warning, mut base) == OK
+                assert status == 5 && failure == outcome - 1 && warning == 1 && base == 0
+                assert session_json(h) == .Some(TYPED)
+            }
+        }
+        if reason == 701 {
+            assert state_save_finish(h, 4, 5, mut applied) == OK && applied == 1
+        }
+        let before = session_json(h)
+        assert state_save_status(h, mut status, mut failure, mut warning, mut attempt) == OK
+        let read = (status, failure, warning, attempt)
+        assert state_change(h, mut epoch, mut revision, mut count) == OK
+        let change_id = (epoch, revision, count)
+        let a: u64 = 77
+        let e: u64 = 78
+        let r: u64 = 79
+        assert state_save_begin(h, mut a, mut e, mut r) == reason
+        assert a == 77 && e == 78 && r == 79
+        assert state_save_status(h, mut status, mut failure, mut warning, mut attempt) == OK
+        assert (status, failure, warning, attempt) == read
+        assert state_change(h, mut epoch, mut revision, mut count) == OK && (epoch, revision, count) == change_id
+        assert session_json(h) == before
+        expect_caret(h, if reason == 703 { 0 } else { 2 })
+    }
+    assert status == 6 && failure == 0 && warning == 1 && attempt == 0
+    assert state_save_copy(h, 0, 1, mut applied) == OK && applied == 1
+    assert state_save_status(h, mut status, mut failure, mut warning, mut attempt) == OK
+    assert status == 1 && failure == 0 && warning == 0 && attempt == 0
+    assert state_free(h) == OK
+}
+
+test "session save uses the editor revision at report time for a waiting host change" {
+    for copy in [false, true] {
+        let h: u64 = 0
+        let present: u32 = 99
+        let origin: u32 = 99
+        let warning: u32 = 99
+        let epoch: u64 = 99
+        let revision: u64 = 99
+        let base: u64 = 99
+        let count: u64 = 99
+        let attempt: u64 = 99
+        assert state_create(mut h) == OK
+        assert state_run(h, 1, 0, "Hi") == OK
+        assert state_take_change(h, 0, mut present, mut epoch, mut revision, mut base, mut origin, mut count) == OK
+        assert state_save_begin(h, mut attempt, mut epoch, mut revision) == OK && attempt == 1
+        assert state_update(h, BLANK, mut base, mut present) == OK && present == 1
+        assert state_save_status(h, mut present, mut origin, mut warning, mut attempt) == OK
+        assert present == 3 && attempt == 1
+        if copy {
+            assert state_save_copy(h, 0, 1, mut present) == OK && present == 1
+        } else {
+            assert state_save_finish(h, 1, 1, mut present) == OK && present == 1
+        }
+        assert state_save_status(h, mut present, mut origin, mut warning, mut attempt) == OK
+        assert present == 1 && origin == 0 && warning == 2 && attempt == 0
+        assert state_take_change(h, 2, mut present, mut epoch, mut revision, mut base, mut origin, mut count) == OK
+        assert present == 1 && epoch == 0 && revision == 2 && base == 1 && origin == 6 && count == 1
+        assert state_save_status(h, mut present, mut origin, mut warning, mut attempt) == OK
+        assert present == 2 && origin == 0 && warning == 2 && attempt == 0
+        assert state_free(h) == OK
+    }
+}

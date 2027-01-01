@@ -3,6 +3,12 @@ namespace bloodyrichtext_bridge
 // A Registry contains stored functions. It cannot live in a shared box.
 priv struct Session {
     priv state: bloodyrichtext.EditorState
+    priv saver: bloodyrichtext.SaveController
+}
+
+priv fn new_session(move state: bloodyrichtext.EditorState) -> Session {
+    let saver = bloodyrichtext.SaveController.new(state.change_id())
+    Session { state, saver }
 }
 
 priv fn with_session(handle: u64, edit: (mut Session) -> i32) -> i32 {
@@ -220,6 +226,7 @@ priv fn set_document(handle: u64, json: [u8], mut offset: u64, update: bool) -> 
                 session.state.update_document(move doc).is_some()
             } else {
                 let _ = session.state.replace_document(move doc)
+                session.saver.restart(session.state.change_id())
                 true
             }
             std.hot.box_restore(move lease, move session)

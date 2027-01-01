@@ -160,7 +160,9 @@ if [[ "$target" == node || "$target" == native ]]; then
             exit 1
         fi
     fi
+fi
 
+if [[ "$target" == desktop || "$target" == node || "$target" == native ]]; then
     # Change one line of the passing script. A host that silently accepts the
     # bad expectation would still produce the expected bytes.
     reject_step() {
@@ -171,20 +173,39 @@ if [[ "$target" == node || "$target" == native ]]; then
             { print }
             END { if (!found) exit 1 }
         ' "$script" > "$out/bad-step.script"
-        "${host[@]}" "$input" "$expected" "$clusters" "$table" "$editing" "$out/bad-step.script" "$edited" \
-            2> "$out/bad-step.txt" || rc=$?
-        if [[ "$target" == node ]]; then
-            line=$(awk -v prefix="$match" 'index($0, prefix) == 1 { print NR; exit }' "$script")
-            message="Editing script failed at line $line"
+        line=$(awk -v prefix="$match" 'index($0, prefix) == 1 { print NR; exit }' "$script")
+        if [[ "$target" == desktop ]]; then
+            "${run[@]}" "$input" "$out/bad-saved.json" "$clusters" "$table" "$editing" "$out/bad-step.script" \
+                "$out/bad-edited.json" 2> "$out/bad-step.txt" || rc=$?
+            message="Editing fixture failed at line $line"
         else
-            message="failed:"
+            "${host[@]}" "$input" "$expected" "$clusters" "$table" "$editing" "$out/bad-step.script" "$edited" \
+                2> "$out/bad-step.txt" || rc=$?
+            message="Editing script failed at line $line"
         fi
-        if ((rc != 1)) || ! grep -Fq "$message" "$out/bad-step.txt"; then
-            echo "Expected the host to reject '$bad' (exit $rc)" >&2
+        if ((rc != 1)) || ! grep -Eq "$message([^0-9]|$)" "$out/bad-step.txt"; then
+            echo "Expected the host to reject ${bad%% *} at line $line (exit $rc)" >&2
             cat "$out/bad-step.txt" >&2
             exit 1
         fi
     }
+    reject_step '' 'create b'
+    reject_step '' "docid $(printf '%0257d' 0)"
+    reject_step '' 'docids missing'
+    reject_step 'change 0 115 64' 'change 0 115 63'
+    reject_step 'event 3 ' 'event 3 0 115 63 composition 51'
+    reject_step '' 'drain 1 0'
+    reject_step 'event 1 ' 'noevent 1'
+    reject_step 'status edited ' 'status edited none none 0'
+    reject_step '' 'timing off -'
+    reject_step 'due 1600 ' 'due 1600 1 1601'
+    reject_step 'save 1 ' 'save 2 0 120'
+    reject_step 'nosave nothing' 'nosave pending'
+    reject_step 'finish 1 ' 'finish 1 confirmed 0'
+    reject_step 'draft 0 124 ' 'draft 0 124 0'
+    reject_step 'copy 0 128 ' 'copy 0 128 0'
+fi
+if [[ "$target" == node || "$target" == native ]]; then
     for bad in 'revision 1 none' 'revision 0 command' 'revision 0 transaction' 'revision 0 none extra' \
         'policies 1 0' 'policies 0 1' 'policy 0 0 0' 'policy 4294967296 0' \
         'session a extra' 'session c' 'gone' 'saved {}' 'nolink extra' 'link 0 0' \
@@ -200,7 +221,7 @@ if [[ "$target" == node || "$target" == native ]]; then
     for bad in 'nolink' 'link 1 8 /café' 'link 2 7 /café' 'link 2 8 /caffi' 'link 2 8 /x'; do
         reject_step 'link 2 8 /café' "$bad"
     done
-    update=$(grep '^host 0 ' "$script")
+    update=$(awk '/^host 0 / { print; exit }' "$script")
     reject_step 'host 0 ' "host 1 ${update#host 0 }"
     reject_step 'host 0 ' "host 00 ${update#host 0 }"
     # A correct script still fails if the expected final document is wrong.

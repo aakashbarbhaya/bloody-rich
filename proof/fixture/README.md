@@ -35,12 +35,13 @@ The table was calculated independently with JavaScript string lengths, scalar it
 
 ## Editing script
 
-Start with [editing.json](editing.json) in session `a`. Run [editing.script](editing.script) through `Editor` on desktop or through [proof ABI 4](../../docs/bridge.md#editing-sessions) in JavaScript and C. Compare the saved bytes of `a` with [editing-expected.json](editing-expected.json), with no final newline.
+Start with [editing.json](editing.json) in session `a`. Run [editing.script](editing.script) through `Editor` on desktop or through [proof ABI 5](../../docs/bridge.md#editing-sessions) in JavaScript and C. Compare the saved bytes of `a` with [editing-expected.json](editing-expected.json), with no final newline.
 
 The script is UTF-8, one operation per line. Skip empty lines and lines beginning with `#`. Separate fields with one ASCII space. The final text, destination, JSON or byte argument takes the rest of the line, including spaces. A second space after the parameter therefore inserts a leading space. Decode `\n` as LF and `\\` as one backslash. Other characters stay literal. Omitting optional command or composition text gives empty bytes. Double a JSON backslash in the script so the JSON decoder still sees it. Fail on an unknown operation, a malformed field, unexpected status or failed assertion.
 
 ```text
 session <a|b>
+create b
 free
 gone
 saved <json>
@@ -48,6 +49,21 @@ replace <json>
 host <0|1> <json>
 rejected <replace|host> <bytes>
 revision <n> <none|command|transaction|composition|undo|redo|host>
+docid [text]
+docids [text]
+change <epoch> <revision> <queued>
+event <now> <epoch> <revision> <base> <origin> <count>
+drain <n> <now>
+noevent <now>
+status <confirmed|edited|pending|draft|failed|conflicted> <none|error|timeout|interrupted> <none|draft|unsaved> <attempt|0>
+timing off
+timing <quiet> <max|->
+due <now> <0|1> <due_at|->
+save <attempt> <epoch> <revision>
+nosave <pending|conflicted|notcurrent|nothing>
+finish <attempt> <confirmed|error|timeout|interrupted|conflicted> <0|1>
+draft <epoch> <revision> <0|1>
+copy <epoch> <revision> <0|1>
 policy <disabled mask> <hidden mask>
 policies <disabled mask> <hidden mask>
 link <start> <end> [destination]
@@ -69,15 +85,21 @@ close
 expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 ```
 
-`session` switches the current editor. The first switch to `b` creates a blank editor. Every other operation uses the current editor. `free` releases it and switches to the other one. `gone` requires the freed slot to be empty on desktop and both save length and a command to return `INVALID_HANDLE` on the bridge. Naming a freed editor or ending with `a` freed fails.
+`session` switches the current editor. The first switch to `b` creates a blank editor. Every other operation uses the current editor. `free` releases it and switches to the other one. `gone` requires the freed slot to be empty on desktop and both save length and a command to return `INVALID_HANDLE` on the bridge. Switching to a freed editor or ending with `a` freed fails. After freeing `b`, only `create b` creates and selects a fresh blank editor in that slot.
 
-`saved` compares the exact committed bytes. `replace` opens another document, using `Editor.load` on desktop and strict decode on the bridge. `host` updates the current document and checks whether it changed (1) or stayed equal (0). `rejected` requires the named operation to fail and preserve saved bytes, both selection ends or their absence, revision, origin and policy. `revision` checks the last change. `policy` sets both [feature masks](../../docs/bridge.md#revision-and-policy) as unsigned decimal numbers. `policies` checks both.
+`saved` compares the exact committed bytes. `replace` opens another document, using `Editor.load` on desktop and strict decode on the bridge. `host` updates the current document and checks whether it changed (1) or stayed equal (0). `rejected` requires the named operation to fail and preserve saved bytes, both selection ends or their absence, revision, origin, queue length and policy. `revision` checks the last change. `policy` sets both [feature masks](../../docs/bridge.md#revision-and-policy) as unsigned decimal numbers. `policies` checks both.
+
+`docid` sets the opaque name to the remaining text. Omit the text to clear it. `docids` requires that name or its absence. `change` checks the current change ID and waiting entry count. `event` takes the oldest entry, records it with the [save controller](../../docs/bridge.md#change-events-and-saving) and checks every field using the origin names of `revision`. `drain` takes exactly the requested number, checking that each continues the previous entry. `noevent` tries to take one and requires none.
+
+`status` checks status, failure, close warning and the attempt in flight (0 if absent). Times use monotonic milliseconds supplied by the script. `timing` disables debounce or sets the quiet period and optional maximum. `due` checks both the due flag and the deadline, using `-` for none.
+
+`save` begins a write and checks its number and change ID. `nosave` requires the named refusal and unchanged status. `finish` reports an attempt's outcome. `draft` reports a stored local draft and `copy` a switch to a saved copy. The last field on each report checks whether the controller accepted it.
 
 `link` checks a whole extent in UTF-8 bytes. Supply the exact checked destination or omit it to require an extent without one. Both bridge hosts check that a buffer one byte short leaves the destination bytes and count untouched, then read with exactly enough space. `nolink` requires no extent. For `run insert_link <n> <destination><label>` (command 18), count the destination's UTF-8 bytes in `n`. The label starts at that byte with no separator.
 
 `select` sets the anchor then head. `expect` checks both ends in that order. Use `o` for a UTF-8 byte offset, `b` for before an atomic block and `a` for after it. Write 0 for either atomic offset. `move` takes an extend flag, with 1 keeping the anchor. `all` selects the document. `close` ends a history group. `begin`, `update`, `commit` and `cancel` drive composition.
 
-`run` requires success. `refused` requires a refusal for any reason (any status other than `OK` on the bridge, including `INVALID_LINK` 16, or any error including `InvalidHref` on desktop), identical saved bytes and an identical selection, including absence. The hosts also compare revision, origin and policy. An unknown command on a `refused` line fails the script. Desktop, Node and native C check that separately. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `set_link`, `insert_link`, `remove_link`, `clear_formatting`, `split_block`, `insert_break`, `set_block_type`, `insert_divider`, `insert_paragraph`, `indent`, `outdent` and `toggle_task`. `insert_text` takes text. `set_link` (6) takes a destination. `remove_link` (7) takes no argument. For `toggle_mark` use 1 for bold, 2 for italic, 3 for underline, 4 for strikethrough or 5 for code. Clear formatting is command 8 with parameter 0 and no argument. For `set_block_type` (12), use 1 for paragraph, 2 for quote, 3 for code, 4 for divider, 5 for bullet, 6 for numbered, 7 for task or 11 through 16 for headings 1 through 6. Use parameter 0 for `insert_divider` (13), `insert_paragraph` (14), `indent` (15), `outdent` (16) and `toggle_task` (17). All six block commands take no argument.
+`run` requires success. `refused` requires a refusal for any reason (any status other than `OK` on the bridge, including `INVALID_LINK` 16, or any error including `InvalidHref` on desktop), identical saved bytes and an identical selection, including absence. The hosts also compare revision, origin, queue length and policy. An unknown command on a `refused` line fails the script. Desktop, Node and native C check that separately. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `set_link`, `insert_link`, `remove_link`, `clear_formatting`, `split_block`, `insert_break`, `set_block_type`, `insert_divider`, `insert_paragraph`, `indent`, `outdent` and `toggle_task`. `insert_text` takes text. `set_link` (6) takes a destination. `remove_link` (7) takes no argument. For `toggle_mark` use 1 for bold, 2 for italic, 3 for underline, 4 for strikethrough or 5 for code. Clear formatting is command 8 with parameter 0 and no argument. For `set_block_type` (12), use 1 for paragraph, 2 for quote, 3 for code, 4 for divider, 5 for bullet, 6 for numbered, 7 for task or 11 through 16 for headings 1 through 6. Use parameter 0 for `insert_divider` (13), `insert_paragraph` (14), `indent` (15), `outdent` (16) and `toggle_task` (17). All six block commands take no argument.
 
 1. Seed IDs with `web` and type a word in `p1`. In `p2` type `é` after the flag. A cluster move and Backspace cross the whole family emoji, from byte 12 to 37 and back.
 2. Check both sides of `x1`. Replace from inside `p1` to inside `p3`, removing `p2` and the entire unrecognized leaf and joining the ends.
@@ -107,6 +129,18 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 26. Disable tasks, refuse a toggle and split `Review` into checked and open tasks. Disable headings, convert `web-3` to a paragraph and refuse conversion back.
 27. Create `b`, check its blank save and caret, seed with `local`, type `Two`, split, set a separate policy and undo. Between changes move the caret in `a`. Check the other editor's selection, revision, origin and policy at each switch.
 28. Replace the document in `b` and check the reset revision and retained policy. Begin composing `月` in `a`, check and free `b` and verify disposal. Commit the pending text in `a` at revision 115.
+29. Session `a` has 115 changes in 64 entries. Check the first, drain 62 and require the folded 52 changes from revision 63 through 115 to have composition origin.
+30. Type a key, undo, redo and apply a host update. Check one event for each and none for an equal update, movement, selection, refusal or policy change.
+31. Check for no event during two compositions or after cancelling the first. Commit the second and require exactly one composition event.
+32. Name `a` and a fresh `b` with non-ASCII IDs. A host update keeps the ID in `b`, replacement clears it and advances the epoch, and the first save confirms `a`.
+33. Refuse a redundant save, then type and check the close warning before taking the event. Refuse a premature save, begin after draining, refuse a concurrent save and confirm.
+34. Edit during a pending write. Its confirmation leaves the newer edit unsaved.
+35. Check identical bytes after a write error, retry, time out and ignore late answers. Type to clear the failure, then report an interruption.
+36. Reject a stale draft and store the current draft. The failure still shows with a draft-only warning until a successful retry.
+37. A host update after confirmation carries that confirmation. Queue another host update before reporting success and require a warning immediately and an edited status after draining.
+38. A conflict blocks saving and survives another key. Continue as a copy of the older revision, name the copy and save the newer edit.
+39. With timing off require no deadline. Enable a quiet period and maximum, check both deadlines just before and at expiry, then disable timing.
+40. Interleave two sessions with separate events, names, deadlines and attempts. Store a draft in `a`, free `b` during the two saves and confirm `a` at revision 133.
 
 From the workspace root, `blood test -k 'core derives'` checks both expected documents. After deliberately extending the script, regenerate its output through the desktop core and inspect the change before running the proofs.
 

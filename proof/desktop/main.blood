@@ -202,6 +202,7 @@ priv struct Snapshot {
     json: str
     selection: Option<bloodyrichtext.Selection>
     revision: u64
+    queued: u64
     origin: Option<bloodyrichtext.Origin>
     policy: bloodyrichtext.Policy
 }
@@ -209,7 +210,8 @@ priv struct Snapshot {
 priv fn snapshot(state: bloodyrichtext.EditorState) -> Snapshot {
     Snapshot {
         json: bloodyrichtext.encode(state.document()), selection: selection_copy(state),
-        revision: state.revision(), origin: state.last_origin(), policy: state.policy().to_owned()
+        revision: state.revision(), queued: state.queued_changes(),
+        origin: state.last_origin(), policy: state.policy().to_owned()
     }
 }
 
@@ -242,7 +244,139 @@ priv fn script_policy(disabled: u64, hidden: u64) -> bloodyrichtext.Policy fails
     policy
 }
 
-priv fn script_step(mut editor: bloodyrichtext.Editor, line: str)
+priv struct Session {
+    editor: bloodyrichtext.Editor
+    saver: bloodyrichtext.SaveController
+}
+
+priv fn Session.new(move editor: bloodyrichtext.Editor) -> Session {
+    let saver = bloodyrichtext.SaveController.new(editor.state().change_id())
+    Session { editor, saver }
+}
+
+priv fn script_flag(field: str) -> bool fails { BadScript } {
+    if field != "0" && field != "1" { fail BadScript {} }
+    field == "1"
+}
+
+priv fn optional_time(field: str) -> Option<u64> fails { BadScript } {
+    if field == "-" { return .None }
+    .Some(decimal(field)?)
+}
+
+priv fn take_event(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController, now: u64)
+    -> Option<bloodyrichtext.ChangeEvent> fails { BadScript } {
+    let event = editor.take_change()
+    if event is .Some(next) && !saver.record(next, now) { fail BadScript {} }
+    event
+}
+
+priv fn save_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController, line: str, f: [str])
+    fails { BadScript } {
+    let op = f[0]
+    let at = editor.state().change_id()
+    match op {
+        "docid" | "docids" => {
+            let name: Option<bloodyrichtext.DocumentId> = .None
+            if f.len() > 1 {
+                let .Ok(id) = try bloodyrichtext.DocumentId.from_str(argument(line, op.len() + 1)) else { fail BadScript {} }
+                name = .Some(move id)
+            }
+            if op == "docid" { editor.set_document_id(move name) }
+            else if editor.state().document_id() is .Some(actual) {
+                let .Some(expected) = name else { fail BadScript {} }
+                if actual != expected { fail BadScript {} }
+            } else if name.is_some() { fail BadScript {} }
+        }
+        "change" if f.len() == 4 => {
+            if at.epoch != decimal(f[1])? || at.revision != decimal(f[2])? ||
+                editor.state().queued_changes() != decimal(f[3])? { fail BadScript {} }
+        }
+        "event" if f.len() == 7 => {
+            let .Some(event) = take_event(mut editor, mut saver, decimal(f[1])?)? else { fail BadScript {} }
+            if event.id.epoch != decimal(f[2])? || event.id.revision != decimal(f[3])? ||
+                event.base_revision != decimal(f[4])? || script_origin(f[5])? != .Some(event.origin) ||
+                event.count != decimal(f[6])? { fail BadScript {} }
+        }
+        "drain" if f.len() == 3 => {
+            let now = decimal(f[2])?
+            // record checks the epoch and base against the preceding event.
+            for _ in 0..decimal(f[1])? {
+                if take_event(mut editor, mut saver, now)?.is_none() { fail BadScript {} }
+            }
+        }
+        "noevent" if f.len() == 2 => {
+            if take_event(mut editor, mut saver, decimal(f[1])?)?.is_some() { fail BadScript {} }
+        }
+        "status" if f.len() == 5 => {
+            let status = match saver.status() {
+                .Confirmed => "confirmed"
+                .Edited => "edited"
+                .Pending => "pending"
+                .LocalDraft => "draft"
+                .Failed => "failed"
+                .Conflicted => "conflicted"
+            }
+            let failure = match saver.failure() {
+                .None => "none"
+                .Some(.Error) => "error"
+                .Some(.Timeout) => "timeout"
+                .Some(.Interrupted) => "interrupted"
+            }
+            let warning = match saver.close_warning(at) {
+                .None => "none"
+                .DraftOnly => "draft"
+                .Unsaved => "unsaved"
+            }
+            let number = if saver.in_flight() is .Some(active) { active.id() } else { 0 }
+            if f[1] != status || f[2] != failure || f[3] != warning || decimal(f[4])? != number { fail BadScript {} }
+        }
+        "timing" if f.len() == 2 && f[1] == "off" => saver.set_timing(.None)
+        "timing" if f.len() == 3 => {
+            saver.set_timing(.Some(bloodyrichtext.SaveTiming { quiet_ms: decimal(f[1])?, max_ms: optional_time(f[2])? }))
+        }
+        "due" if f.len() == 4 => {
+            if saver.due(decimal(f[1])?) != script_flag(f[2])? || saver.due_at() != optional_time(f[3])? { fail BadScript {} }
+        }
+        "save" if f.len() == 4 => {
+            let .Ok(active) = try saver.begin(at) else { fail BadScript {} }
+            if active.id() != decimal(f[1])? || active.change().epoch != decimal(f[2])? ||
+                active.change().revision != decimal(f[3])? { fail BadScript {} }
+        }
+        "nosave" if f.len() == 2 => {
+            let before = saver.clone()
+            let .Err(reason) = try saver.begin(at) else { fail BadScript {} }
+            let refusal = match reason {
+                .Pending => "pending"
+                .Conflicted => "conflicted"
+                .NotCurrent => "notcurrent"
+                .NothingToSave => "nothing"
+            }
+            if refusal != f[1] || saver != before { fail BadScript {} }
+        }
+        "finish" if f.len() == 4 => {
+            let number = decimal(f[1])?
+            let outcome: bloodyrichtext.SaveOutcome = match f[2] {
+                "confirmed" => .Confirmed
+                "error" => .Failed(.Error)
+                "timeout" => .Failed(.Timeout)
+                "interrupted" => .Failed(.Interrupted)
+                "conflicted" => .Conflicted
+                _ => fail BadScript {}
+            }
+            let applied = saver.in_flight() is .Some(active) && active.id() == number && saver.finish(active, outcome, at)
+            if applied != script_flag(f[3])? { fail BadScript {} }
+        }
+        "draft" | "copy" if f.len() == 4 => {
+            let id = bloodyrichtext.ChangeId { epoch: decimal(f[1])?, revision: decimal(f[2])? }
+            let applied = if op == "draft" { saver.draft_stored(id) } else { saver.saved_as_copy(id, at) }
+            if applied != script_flag(f[3])? { fail BadScript {} }
+        }
+        _ => fail BadScript {}
+    }
+}
+
+priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController, line: str)
     fails { BadScript, bloodyrichtext.PositionError, bloodyrichtext.CommandError, bloodyrichtext.CompositionError,
         bloodyrichtext.HistoryError, bloodyrichtext.InvalidBlockId } {
     let f = line.split(" ")
@@ -278,6 +412,7 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, line: str)
         }
         "replace" if f.len() >= 2 => {
             if (try editor.load(argument(line, op.len() + 1))).is_err() { fail BadScript {} }
+            saver.restart(editor.state().change_id())
         }
         "host" if f.len() >= 3 => {
             if f[1] != "0" && f[1] != "1" { fail BadScript {} }
@@ -316,6 +451,8 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, line: str)
                 if href.as_str() != argument(line, op.len() + f[1].len() + f[2].len() + 3) { fail BadScript {} }
             } else if f.len() != 3 { fail BadScript {} }
         }
+        "docid" | "docids" | "change" | "event" | "drain" | "noevent" | "status" | "timing" |
+        "due" | "save" | "nosave" | "finish" | "draft" | "copy" => save_step(mut editor, mut saver, line, f)?
         _ if f.len() != 1 => fail BadScript {}
         "nolink" => {
             if editor.state().selected_link().is_some() { fail BadScript {} }
@@ -334,8 +471,8 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, line: str)
 
 priv fn play(input: [u8], script: str) -> Result<str, u64> {
     let doc = bloodyrichtext.decode(input) catch { bloodyrichtext.DecodeError { .. } => return .Err(0) }
-    let a: Option<bloodyrichtext.Editor> = .Some(bloodyrichtext.Editor.with_document(move doc, bloodyrichtext.Registry.new()))
-    let b: Option<bloodyrichtext.Editor> = .None
+    let a: Option<Session> = .Some(Session.new(bloodyrichtext.Editor.with_document(move doc, bloodyrichtext.Registry.new())))
+    let b: Option<Session> = .None
     let second = false
     let freed: Option<bool> = .None
     let lines = script.lines()
@@ -345,6 +482,11 @@ priv fn play(input: [u8], script: str) -> Result<str, u64> {
         if line == "gone" {
             let .Some(was_second) = freed else { return .Err(i + 1) }
             if (was_second && b.is_some()) || (!was_second && a.is_some()) { return .Err(i + 1) }
+        } else if line == "create b" {
+            if freed != .Some(true) { return .Err(i + 1) }
+            freed = .None
+            b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())))
+            second = true
         } else if line == "session a" || line == "session b" || line == "free" {
             if line == "free" {
                 if freed.is_some() { return .Err(i + 1) }
@@ -357,18 +499,18 @@ priv fn play(input: [u8], script: str) -> Result<str, u64> {
             if !second && a.is_none() { return .Err(i + 1) }
             if second && b.is_none() {
                 if freed == .Some(true) { return .Err(i + 1) }
-                b = .Some(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new()))
+                b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())))
             }
         } else if second {
-            let .Some(editor) = move b else { return .Err(i + 1) }
-            script_step(mut editor, line) catch { _ => return .Err(i + 1) }
-            b = .Some(move editor)
+            let .Some(session) = move b else { return .Err(i + 1) }
+            script_step(mut session.editor, mut session.saver, line) catch { _ => return .Err(i + 1) }
+            b = .Some(move session)
         } else {
-            let .Some(editor) = move a else { return .Err(i + 1) }
-            script_step(mut editor, line) catch { _ => return .Err(i + 1) }
-            a = .Some(move editor)
+            let .Some(session) = move a else { return .Err(i + 1) }
+            script_step(mut session.editor, mut session.saver, line) catch { _ => return .Err(i + 1) }
+            a = .Some(move session)
         }
     }
     let .Some(first) = move a else { return .Err(lines.len()) }
-    .Ok(bloodyrichtext.encode(first.state().document()))
+    .Ok(bloodyrichtext.encode(first.editor.state().document()))
 }

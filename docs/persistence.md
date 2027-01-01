@@ -38,6 +38,12 @@ state.set_document_id(.Some(move id))
 controller.restart(state.change_id())
 ```
 
+## Across the bridge
+
+[Proof ABI 5](bridge.md#change-events-and-saving) reads a snapshot with `state_save_length` and `state_save` for the versioned bytes, `state_change` for the change ID and `state_document_id` for the host name. Serialize these reads with editing. Use `state_set_document_id` to name a document after opening or replacing it.
+
+Each session owns its controller. `state_take_change` removes and records one event. Drain before `state_save_begin`, then take the snapshot before editing again. Report the attempt with `state_save_finish`, a stored draft with `state_save_draft` or a switch to a copy with `state_save_copy`. Read status, failure, close warning and the active attempt with `state_save_status`. Set timing with `state_save_timing` and read both timer answers with `state_save_due`.
+
 ## Change IDs
 
 The epoch and revision together identify a committed state within one instance until either counter wraps. Different devices or instances can produce the same pair. For a globally unique key, combine the change ID with the document ID and a unique session value supplied by the host.

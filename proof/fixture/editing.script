@@ -456,3 +456,214 @@ commit
 expect web-3 o 10 web-3 o 10
 revision 115 composition
 policies 4161 2
+
+# 29. The last entry folds changes 64 through 115.
+change 0 115 64
+event 1 0 1 0 command 1
+drain 62 2
+event 3 0 115 63 composition 52
+noevent 4
+change 0 115 0
+status edited none unsaved 0
+
+# 30. A key, playback and a changed host value each advance once.
+select web-13 o 6 web-13 o 6
+run insert_text 0 !
+event 5 0 116 115 command 1
+undo
+event 6 0 117 116 undo 1
+redo
+event 7 0 118 117 redo 1
+host 1 {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"GoXood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+"},{"text":" new","marks":["italic"]},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"paragraph","content":[{"text":"Head"},{"kind":"break"},{"text":"月line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Rev"}]},{"id":"web-0","kind":"task","attrs":{"indent":1},"content":[{"text":"iew"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
+event 8 0 119 118 host 1
+host 0 {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"GoXood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+"},{"text":" new","marks":["italic"]},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"paragraph","content":[{"text":"Head"},{"kind":"break"},{"text":"月line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Rev"}]},{"id":"web-0","kind":"task","attrs":{"indent":1},"content":[{"text":"iew"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish"}]}]}
+noevent 9
+select web-13 o 5 web-13 o 5
+move cluster forward 0
+all
+deselect
+refused insert_text 0 x
+policy 0 0
+noevent 10
+
+# 31. Provisional text and cancellation stay out of the queue.
+select web-13 o 6 web-13 o 6
+begin
+update 仮
+noevent 11
+cancel
+noevent 12
+begin
+update  t
+noevent 13
+commit
+event 14 0 120 119 composition 1
+noevent 15
+
+# 32. Name both documents. Create a fresh second editor after step 28.
+docids
+docid résumé 一
+docids résumé 一
+create b
+docids
+docid café 二
+docids café 二
+host 1 {"format":"bloodyrichtext","version":1,"blocks":[{"id":"other","kind":"paragraph"}]}
+docids café 二
+change 0 1 1
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"b","kind":"paragraph"}]}
+docids
+change 1 0 0
+status confirmed none none 0
+session a
+docids résumé 一
+save 1 0 120
+finish 1 confirmed 1
+
+# 33. A close warning covers even a waiting event.
+status confirmed none none 0
+nosave nothing
+run insert_text 0 h
+status confirmed none unsaved 0
+nosave notcurrent
+event 16 0 121 120 command 1
+status edited none unsaved 0
+save 2 0 121
+status pending none unsaved 2
+nosave pending
+finish 2 confirmed 1
+status confirmed none none 0
+
+# 34. A confirmation covers only the bytes that started the save.
+run insert_text 0 e
+event 17 0 122 121 command 1
+save 3 0 122
+run insert_text 0  d
+event 18 0 123 122 command 1
+status pending none unsaved 3
+finish 3 confirmed 1
+status edited none unsaved 0
+
+# 35. Retry after failure, reject a late answer and edit after a timeout.
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"GoXood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+"},{"text":" new","marks":["italic"]},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"paragraph","content":[{"text":"Head"},{"kind":"break"},{"text":"月line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Rev"}]},{"id":"web-0","kind":"task","attrs":{"indent":1},"content":[{"text":"iew"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish the d"}]}]}
+save 4 0 123
+finish 4 error 1
+status failed error unsaved 0
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"GoXood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+"},{"text":" new","marks":["italic"]},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"paragraph","content":[{"text":"Head"},{"kind":"break"},{"text":"月line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Rev"}]},{"id":"web-0","kind":"task","attrs":{"indent":1},"content":[{"text":"iew"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish the d"}]}]}
+save 5 0 123
+finish 4 confirmed 0
+status pending none unsaved 5
+finish 5 timeout 1
+status failed timeout unsaved 0
+finish 4 confirmed 0
+run insert_text 0 r
+event 19 0 124 123 command 1
+status edited none unsaved 0
+save 6 0 124
+finish 6 interrupted 1
+status failed interrupted unsaved 0
+
+# 36. A draft protects the bytes but leaves the failure visible.
+draft 0 123 0
+draft 0 124 1
+status failed interrupted draft 0
+save 7 0 124
+finish 7 confirmed 1
+status confirmed none none 0
+
+# 37. Only a host change made after confirmation carries it.
+host 1 {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"GoXood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+"},{"text":" new","marks":["italic"]},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"paragraph","content":[{"text":"Head"},{"kind":"break"},{"text":"月line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Rev"}]},{"id":"web-0","kind":"task","attrs":{"indent":1},"content":[{"text":"iew"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish the dra"}]}]}
+event 20 0 125 124 host 1
+status confirmed none none 0
+docids résumé 一
+select web-13 o 14 web-13 o 14
+run insert_text 0 f
+event 21 0 126 125 command 1
+save 8 0 126
+host 1 {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"GoXood","marks":["bold",{"kind":"link","attrs":{"href":"https://example.org/café"}}]},{"text":"!+"},{"text":" new","marks":["italic"]},{"kind":"break"},{"text":"a"},{"kind":"break"},{"text":"b光 "},{"text":"dAY","marks":["code","strikethrough","underline"]},{"text":"s"}]},{"id":"web-2","kind":"paragraph","content":[{"text":" "},{"text":"e","marks":["code",{"kind":"link","attrs":{"href":"javascript:x"}},"strikethrough","underline"]},{"text":"!","marks":["strikethrough","underline"]},{"text":"nd"}]},{"id":"web-3","kind":"paragraph","content":[{"text":"Head"},{"kind":"break"},{"text":"月line"}]},{"id":"web-4","kind":"paragraph","content":[{"text":"Bo"},{"text":"Goo now","marks":[{"kind":"link","attrs":{"href":"/café"}}]},{"text":"dy"}]},{"id":"web-5","kind":"paragraph","content":[{"text":"Go Outside"}]},{"id":"web-6","kind":"code","content":[{"text":"x\\n  zy"}]},{"id":"web-8","kind":"divider"},{"id":"web-10","kind":"bullet","content":[{"text":"Plan"}]},{"id":"web-11","kind":"numbered","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"web-12","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"Rev"}]},{"id":"web-0","kind":"task","attrs":{"indent":1},"content":[{"text":"iew"}]},{"id":"web-14","kind":"task","attrs":{"indent":1},"content":[{"text":"Publish"}]},{"id":"web-13","kind":"paragraph","content":[{"text":"Finish the draft"}]}]}
+finish 8 confirmed 1
+status confirmed none unsaved 0
+event 22 0 127 126 host 1
+status edited none unsaved 0
+save 9 0 127
+finish 9 confirmed 1
+status confirmed none none 0
+
+# 38. Continue as a copy while keeping a newer edit.
+select web-13 o 16 web-13 o 16
+run insert_text 0 s
+event 23 0 128 127 command 1
+save 10 0 128
+finish 10 conflicted 1
+status conflicted none unsaved 0
+nosave conflicted
+run insert_text 0  t
+event 24 0 129 128 command 1
+status conflicted none unsaved 0
+copy 1 128 0
+copy 0 128 1
+docid
+docids
+docid édition 一
+status edited none unsaved 0
+save 11 0 129
+finish 11 confirmed 1
+
+# 39. The quiet period moves with the last edit. The maximum stays fixed.
+timing off
+due 30 0 -
+timing 1000 5000
+run insert_text 0 o
+event 100 0 130 129 command 1
+due 100 0 1100
+run insert_text 0 d
+event 600 0 131 130 command 1
+due 1599 0 1600
+due 1600 1 1600
+run insert_text 0 a
+event 4500 0 132 131 command 1
+due 5099 0 5100
+due 5100 1 5100
+timing off
+due 5100 0 -
+
+# 40. Independent queues, names, timers and attempts across disposal.
+timing 1000 -
+run insert_text 0 y.
+session b
+noevent 5101
+status confirmed none none 0
+docids
+docid deuxième
+timing 50 -
+select b o 0 b o 0
+run insert_text 0 B
+event 5102 1 1 0 command 1
+due 5102 0 5152
+session a
+change 0 133 1
+event 5103 0 133 132 command 1
+due 5103 0 6103
+docids édition 一
+status edited none unsaved 0
+session b
+docids deuxième
+due 5152 1 5152
+save 1 1 1
+status pending none unsaved 1
+session a
+status edited none unsaved 0
+due 5152 0 6103
+draft 0 133 1
+status draft none draft 0
+save 12 0 133
+session b
+status pending none unsaved 1
+free
+gone
+status pending none draft 12
+finish 12 confirmed 1
+status confirmed none none 0
+change 0 133 0
+noevent 6103
+docids édition 一

@@ -22,6 +22,8 @@ priv const INVALID_LINK: i32 = 16
 priv const INVALID_BLOCK_TYPE: i32 = 17
 priv const NO_LINK: i32 = 18
 priv const INVALID_FEATURE: i32 = 19
+priv const INVALID_DOCUMENT_ID: i32 = 20
+priv const INVALID_OUTCOME: i32 = 21
 
 priv const DECODE_MALFORMED_JSON: i32 = 100
 priv const DECODE_LONE_SURROGATE: i32 = 101
@@ -86,6 +88,33 @@ priv const COMPOSITION_REFUSED: i32 = 503
 
 priv const HISTORY_COMPOSING: i32 = 600
 priv const HISTORY_REFUSED: i32 = 601
+
+priv const SAVE_PENDING: i32 = 700
+priv const SAVE_CONFLICTED: i32 = 701
+priv const SAVE_NOT_CURRENT: i32 = 702
+priv const SAVE_NOTHING_TO_SAVE: i32 = 703
+
+priv const STATUS_CONFIRMED: u32 = 1
+priv const STATUS_EDITED: u32 = 2
+priv const STATUS_PENDING: u32 = 3
+priv const STATUS_LOCAL_DRAFT: u32 = 4
+priv const STATUS_FAILED: u32 = 5
+priv const STATUS_CONFLICTED: u32 = 6
+
+priv const FAILURE_NONE: u32 = 0
+priv const FAILURE_ERROR: u32 = 1
+priv const FAILURE_TIMEOUT: u32 = 2
+priv const FAILURE_INTERRUPTED: u32 = 3
+
+priv const WARNING_NONE: u32 = 0
+priv const WARNING_DRAFT_ONLY: u32 = 1
+priv const WARNING_UNSAVED: u32 = 2
+
+priv const OUTCOME_CONFIRMED: u32 = 1
+priv const OUTCOME_ERROR: u32 = 2
+priv const OUTCOME_TIMEOUT: u32 = 3
+priv const OUTCOME_INTERRUPTED: u32 = 4
+priv const OUTCOME_CONFLICTED: u32 = 5
 
 priv const MARK_BOLD: u32 = 1
 priv const MARK_ITALIC: u32 = 2
@@ -279,5 +308,53 @@ priv fn origin_code(origin: Option<bloodyrichtext.Origin>) -> u32 {
         .Some(.Undo) => ORIGIN_UNDO
         .Some(.Redo) => ORIGIN_REDO
         .Some(.Host) => ORIGIN_HOST
+    }
+}
+
+priv fn save_refusal(error: bloodyrichtext.SaveError) -> i32 {
+    match error {
+        .Pending => SAVE_PENDING
+        .Conflicted => SAVE_CONFLICTED
+        .NotCurrent => SAVE_NOT_CURRENT
+        .NothingToSave => SAVE_NOTHING_TO_SAVE
+    }
+}
+
+priv fn status_code(status: bloodyrichtext.SaveStatus) -> u32 {
+    match status {
+        .Confirmed => STATUS_CONFIRMED
+        .Edited => STATUS_EDITED
+        .Pending => STATUS_PENDING
+        .LocalDraft => STATUS_LOCAL_DRAFT
+        .Failed => STATUS_FAILED
+        .Conflicted => STATUS_CONFLICTED
+    }
+}
+
+priv fn failure_code(failure: Option<bloodyrichtext.SaveFailure>) -> u32 {
+    match failure {
+        .None => FAILURE_NONE
+        .Some(.Error) => FAILURE_ERROR
+        .Some(.Timeout) => FAILURE_TIMEOUT
+        .Some(.Interrupted) => FAILURE_INTERRUPTED
+    }
+}
+
+priv fn warning_code(warning: bloodyrichtext.CloseWarning) -> u32 {
+    match warning {
+        .None => WARNING_NONE
+        .DraftOnly => WARNING_DRAFT_ONLY
+        .Unsaved => WARNING_UNSAVED
+    }
+}
+
+priv fn save_outcome(code: u32) -> Option<bloodyrichtext.SaveOutcome> {
+    match code {
+        OUTCOME_CONFIRMED => .Some(.Confirmed)
+        OUTCOME_ERROR => .Some(.Failed(.Error))
+        OUTCOME_TIMEOUT => .Some(.Failed(.Timeout))
+        OUTCOME_INTERRUPTED => .Some(.Failed(.Interrupted))
+        OUTCOME_CONFLICTED => .Some(.Conflicted)
+        _ => .None
     }
 }

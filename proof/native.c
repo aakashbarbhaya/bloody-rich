@@ -6,8 +6,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Identify the failed expectation without printing the script's contents.
+static size_t script_line;
+
+static void report_line(void) {
+    if (script_line) fprintf(stderr, "Editing script failed at line %zu\n", script_line);
+}
+
 #define CHECK(condition) do { \
     if (!(condition)) { \
+        report_line(); \
         fprintf(stderr, "%s:%d failed: %s\n", __FILE__, __LINE__, #condition); \
         exit(EXIT_FAILURE); \
     } \
@@ -18,6 +26,7 @@
     int32_t status = (call); \
     int32_t trap = blood_last_trap_code(); \
     if (trap != 0 || status != (expected)) { \
+        report_line(); \
         fprintf(stderr, "%s:%d %s returned %" PRId32 " (expected %d), trap %" PRId32 "\n", \
                 __FILE__, __LINE__, #call, status, (expected), trap); \
         exit(EXIT_FAILURE); \
@@ -178,6 +187,7 @@ static void check_clusters(const char *path, const char *table) {
 typedef struct {
     uint8_t id[64];
     uint64_t len, offset, end;
+    union { uint64_t count; uint32_t warning; };
     uint32_t place, other;
 } Outputs;
 
@@ -212,6 +222,18 @@ static void bad_state(uint64_t h) {
     REFUSE(bloodyrichtext_state_policy(h, &out.place, &out.other), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_link(h, &out.place, &out.offset, &out.end, &out.other, &out.len), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_link_destination(h, out.id, sizeof out.id, &out.len), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_set_document_id(h, 0, NULL, 0), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_document_id(h, out.id, sizeof out.id, &out.len, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_change(h, &out.len, &out.offset, &out.end), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_take_change(h, 1, &out.place, &out.len, &out.offset, &out.end,
+                                            &out.other, &out.count), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_save_status(h, &out.place, &out.other, &out.warning, &out.len), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_save_due(h, 1, &out.place, &out.other, &out.len), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_save_timing(h, 1, 1, 0, 0), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_save_begin(h, &out.len, &out.offset, &out.end), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_save_finish(h, 1, 1, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_save_draft(h, 0, 0, &out.place), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_save_copy(h, 0, 0, &out.place), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_free(h), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_save_length(h, &out.len), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_save(h, out.id, sizeof out.id, &out.len), INVALID_HANDLE);
@@ -270,8 +292,8 @@ typedef struct {
     uint8_t *json;
     uint64_t len;
     Outputs anchor, head;
-    uint64_t revision;
-    uint32_t origin, disabled, hidden;
+    uint64_t epoch, revision, queued, attempt;
+    uint32_t origin, disabled, hidden, saving, failure, warning;
 } Snapshot;
 
 static Snapshot snapshot(uint64_t h) {
@@ -285,6 +307,10 @@ static Snapshot snapshot(uint64_t h) {
     EXPECT(bloodyrichtext_state_save(h, s.json, s.len + 1, &written), BLOODYRICHTEXT_OK);
     CHECK(written == s.len && s.json[s.len] == 0xa5);
     EXPECT(bloodyrichtext_state_revision(h, &s.revision, &s.origin), BLOODYRICHTEXT_OK);
+    uint64_t revision;
+    EXPECT(bloodyrichtext_state_change(h, &s.epoch, &revision, &s.queued), BLOODYRICHTEXT_OK);
+    CHECK(s.revision == revision);
+    EXPECT(bloodyrichtext_state_save_status(h, &s.saving, &s.failure, &s.warning, &s.attempt), BLOODYRICHTEXT_OK);
     EXPECT(bloodyrichtext_state_policy(h, &s.disabled, &s.hidden), BLOODYRICHTEXT_OK);
     s.anchor = endpoint(h, BLOODYRICHTEXT_END_ANCHOR);
     s.head = endpoint(h, BLOODYRICHTEXT_END_HEAD);
@@ -298,12 +324,45 @@ static void unchanged(uint64_t h, Snapshot before) {
     CHECK(memcmp(&before.head, &after.head, sizeof before.head) == 0);
     CHECK(before.revision == after.revision && before.origin == after.origin);
     CHECK(before.disabled == after.disabled && before.hidden == after.hidden);
+    CHECK(before.epoch == after.epoch && before.queued == after.queued);
+    CHECK(before.saving == after.saving && before.failure == after.failure);
+    CHECK(before.warning == after.warning && before.attempt == after.attempt);
     free(before.json);
     free(after.json);
 }
 
+static void expect_document_id(uint64_t h, const uint8_t *name, size_t n) {
+    Outputs out;
+    uint8_t bytes[256];
+    CHECK(n <= sizeof bytes);
+    memset(bytes, 0xa5, sizeof bytes);
+    if (n) {
+        REFUSE(bloodyrichtext_state_document_id(h, bytes, n - 1, &out.len, &out.place), BUFFER_TOO_SMALL);
+        for (size_t i = 0; i < sizeof bytes; ++i) CHECK(bytes[i] == 0xa5);
+    }
+    memset(&out, 0xa5, sizeof out);
+    EXPECT(bloodyrichtext_state_document_id(h, bytes, n ? n : sizeof bytes, &out.len, &out.place), BLOODYRICHTEXT_OK);
+    CHECK(out.place == (n != 0) && out.len == n);
+    CHECK(!n || memcmp(bytes, name, n) == 0);
+    for (size_t i = n; i < sizeof bytes; ++i) CHECK(bytes[i] == 0xa5);
+}
+
 static void bad_arguments(uint64_t h) {
     Outputs out;
+    uint8_t long_id[257] = {0};
+    REFUSE(bloodyrichtext_state_set_document_id(h, 1, long_id, sizeof long_id), INVALID_DOCUMENT_ID);
+    REFUSE(bloodyrichtext_state_set_document_id(h, 1, NULL, 0), INVALID_DOCUMENT_ID);
+    REFUSE(bloodyrichtext_state_set_document_id(h, 0, TEXT("x")), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_set_document_id(h, 2, NULL, 0), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_set_document_id(h, 1, TEXT("\xff")), INVALID_UTF8);
+    REFUSE(bloodyrichtext_state_save_finish(h, 1, 0, &out.place), INVALID_OUTCOME);
+    REFUSE(bloodyrichtext_state_save_finish(h, 1, 6, &out.place), INVALID_OUTCOME);
+    REFUSE(bloodyrichtext_state_save_timing(h, 2, 0, 0, 0), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_save_timing(h, 1, 0, 2, 0), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_save_timing(h, 0, 1, 0, 0), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_save_timing(h, 0, 0, 1, 0), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_save_timing(h, 0, 0, 0, 1), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_save_timing(h, 1, 1, 0, 1), INVALID_ARGUMENT);
     REFUSE(bloodyrichtext_state_select(h, TEXT("\xff"), 0, 0, TEXT(""), 0, 0), INVALID_BLOCK_ID);
     REFUSE(bloodyrichtext_state_select(h, TEXT("title"), 0, 0, TEXT(""), 0, 0), INVALID_PLACE);
     REFUSE(bloodyrichtext_state_select(h, TEXT("title"), 1, 0, TEXT(" "), 0, 0), INVALID_BLOCK_ID);
@@ -379,6 +438,23 @@ static void check_session(uint64_t h) {
     uint32_t value;
     memset(&out, 0xa5, sizeof out);
     EXPECT_TRAP(bloodyrichtext_state_create(NULL));
+    EXPECT_TRAP(bloodyrichtext_state_set_document_id(h, 1, NULL, 1));
+    EXPECT_TRAP(bloodyrichtext_state_document_id(h, NULL, 1, &out.len, &out.place));
+    EXPECT_TRAP(bloodyrichtext_state_document_id(h, NULL, 0, &out.len, NULL));
+    EXPECT_TRAP(bloodyrichtext_state_document_id(h, (uint8_t *)&out.len, 1, &out.len, &out.place));
+    EXPECT_TRAP(bloodyrichtext_state_change(h, NULL, &out.offset, &out.end));
+    EXPECT_TRAP(bloodyrichtext_state_change(h, &out.len, &out.offset, &out.len));
+    EXPECT_TRAP(bloodyrichtext_state_take_change(h, 1, &out.place, &out.len, &out.offset, &out.end, &out.other, NULL));
+    EXPECT_TRAP(bloodyrichtext_state_take_change(h, 1, &out.place, &out.len, &out.offset, &out.end, &out.place, &out.count));
+    EXPECT_TRAP(bloodyrichtext_state_save_status(h, &out.place, NULL, &out.warning, &out.len));
+    EXPECT_TRAP(bloodyrichtext_state_save_status(h, &out.place, &out.other, &out.place, &out.len));
+    EXPECT_TRAP(bloodyrichtext_state_save_due(h, 0, NULL, &out.other, &out.len));
+    EXPECT_TRAP(bloodyrichtext_state_save_due(h, 0, &out.place, &out.place, &out.len));
+    EXPECT_TRAP(bloodyrichtext_state_save_begin(h, NULL, &out.offset, &out.end));
+    EXPECT_TRAP(bloodyrichtext_state_save_begin(h, &out.len, &out.offset, &out.len));
+    EXPECT_TRAP(bloodyrichtext_state_save_finish(h, 1, 1, NULL));
+    EXPECT_TRAP(bloodyrichtext_state_save_draft(h, 0, 0, NULL));
+    EXPECT_TRAP(bloodyrichtext_state_save_copy(h, 0, 0, NULL));
     EXPECT_TRAP(bloodyrichtext_state_replace(h, NULL, 1, &out.offset));
     EXPECT_TRAP(bloodyrichtext_state_replace(h, NULL, 0, NULL));
     EXPECT_TRAP(bloodyrichtext_state_replace(h, (uint8_t *)&out.offset, 1, &out.offset));
@@ -429,8 +505,18 @@ static void check_session(uint64_t h) {
     Snapshot before = snapshot(h);
     REFUSE(READ_END(h, 1, 4), BUFFER_TOO_SMALL);
     REFUSE(bloodyrichtext_state_save(h, out.id, 64, &out.len), BUFFER_TOO_SMALL);
+    expect_document_id(h, NULL, 0);
+    uint8_t name[256] = {0};
+    name[255] = 'x';
+    EXPECT(bloodyrichtext_state_set_document_id(h, 1, name, 1), BLOODYRICHTEXT_OK);
+    expect_document_id(h, name, 1);
+    EXPECT(bloodyrichtext_state_set_document_id(h, 1, name, sizeof name), BLOODYRICHTEXT_OK);
+    expect_document_id(h, name, sizeof name);
     bad_arguments(0);
     bad_arguments(h);
+    expect_document_id(h, name, sizeof name);
+    EXPECT(bloodyrichtext_state_set_document_id(h, 0, NULL, 0), BLOODYRICHTEXT_OK);
+    expect_document_id(h, NULL, 0);
     bad_positions(h);
     unchanged(h, before);
     EXPECT(bloodyrichtext_state_select(h, TEXT("poll"), 3, 8, TEXT("poll"), 2, 7), BLOODYRICHTEXT_OK);
@@ -641,14 +727,138 @@ static void switch_to(Sessions *sessions, unsigned index) {
     sessions->current = index;
 }
 
+static const Code origins[] = {
+    {"none", BLOODYRICHTEXT_ORIGIN_NONE}, {"command", BLOODYRICHTEXT_ORIGIN_COMMAND},
+    {"transaction", BLOODYRICHTEXT_ORIGIN_TRANSACTION}, {"composition", BLOODYRICHTEXT_ORIGIN_COMPOSITION},
+    {"undo", BLOODYRICHTEXT_ORIGIN_UNDO}, {"redo", BLOODYRICHTEXT_ORIGIN_REDO},
+    {"host", BLOODYRICHTEXT_ORIGIN_HOST}, {NULL, 0}
+};
+
+static uint64_t number(Field *line) {
+    return decimal(take(line, ' '), UINT64_MAX);
+}
+
+static uint32_t bit(Field *line) {
+    Field flag = take(line, ' ');
+    CHECK(matches(flag, "0") || matches(flag, "1"));
+    return matches(flag, "1");
+}
+
+typedef struct {
+    uint64_t epoch, revision, base, count;
+    uint32_t origin;
+} Event;
+
+static Event take_event(uint64_t h, uint64_t now, uint32_t expected) {
+    Event e = {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT32_MAX};
+    uint32_t present = 99;
+    EXPECT(bloodyrichtext_state_take_change(h, now, &present, &e.epoch, &e.revision, &e.base, &e.origin, &e.count),
+           BLOODYRICHTEXT_OK);
+    CHECK(present == expected);
+    if (!present) {
+        CHECK(e.epoch == UINT64_MAX && e.revision == UINT64_MAX && e.base == UINT64_MAX);
+        CHECK(e.origin == UINT32_MAX && e.count == UINT64_MAX);
+    }
+    return e;
+}
+
+static void save_step(uint64_t h, Field op, Field line) {
+    static const Code statuses[] = {
+        {"confirmed", BLOODYRICHTEXT_STATUS_CONFIRMED}, {"edited", BLOODYRICHTEXT_STATUS_EDITED},
+        {"pending", BLOODYRICHTEXT_STATUS_PENDING}, {"draft", BLOODYRICHTEXT_STATUS_LOCAL_DRAFT},
+        {"failed", BLOODYRICHTEXT_STATUS_FAILED}, {"conflicted", BLOODYRICHTEXT_STATUS_CONFLICTED}, {NULL, 0}
+    };
+    static const Code failures[] = {
+        {"none", BLOODYRICHTEXT_FAILURE_NONE}, {"error", BLOODYRICHTEXT_FAILURE_ERROR},
+        {"timeout", BLOODYRICHTEXT_FAILURE_TIMEOUT}, {"interrupted", BLOODYRICHTEXT_FAILURE_INTERRUPTED}, {NULL, 0}
+    };
+    static const Code warnings[] = {
+        {"none", BLOODYRICHTEXT_WARNING_NONE}, {"draft", BLOODYRICHTEXT_WARNING_DRAFT_ONLY},
+        {"unsaved", BLOODYRICHTEXT_WARNING_UNSAVED}, {NULL, 0}
+    };
+    static const Code outcomes[] = {
+        {"confirmed", BLOODYRICHTEXT_OUTCOME_CONFIRMED}, {"error", BLOODYRICHTEXT_OUTCOME_ERROR},
+        {"timeout", BLOODYRICHTEXT_OUTCOME_TIMEOUT}, {"interrupted", BLOODYRICHTEXT_OUTCOME_INTERRUPTED},
+        {"conflicted", BLOODYRICHTEXT_OUTCOME_CONFLICTED}, {NULL, 0}
+    };
+    static const Code refusals[] = {
+        {"pending", BLOODYRICHTEXT_SAVE_PENDING}, {"conflicted", BLOODYRICHTEXT_SAVE_CONFLICTED},
+        {"notcurrent", BLOODYRICHTEXT_SAVE_NOT_CURRENT}, {"nothing", BLOODYRICHTEXT_SAVE_NOTHING_TO_SAVE}, {NULL, 0}
+    };
+    uint64_t epoch, revision, attempt;
+    uint32_t value;
+    if (matches(op, "change")) {
+        uint64_t queued;
+        EXPECT(bloodyrichtext_state_change(h, &epoch, &revision, &queued), BLOODYRICHTEXT_OK);
+        CHECK(epoch == number(&line) && revision == number(&line) && queued == number(&line));
+    } else if (matches(op, "event")) {
+        Event e = take_event(h, number(&line), 1);
+        CHECK(e.epoch == number(&line) && e.revision == number(&line) && e.base == number(&line));
+        CHECK(e.origin == named(take(&line, ' '), origins) && e.count == number(&line));
+    } else if (matches(op, "noevent")) {
+        take_event(h, number(&line), 0);
+    } else if (matches(op, "drain")) {
+        uint64_t n = number(&line);
+        uint64_t now = number(&line);
+        Event previous = {0};
+        for (uint64_t i = 0; i < n; ++i) {
+            Event e = take_event(h, now, 1);
+            CHECK(!i || (e.epoch == previous.epoch && e.base == previous.revision));
+            previous = e;
+        }
+    } else if (matches(op, "status")) {
+        uint32_t saving, failure, warning;
+        EXPECT(bloodyrichtext_state_save_status(h, &saving, &failure, &warning, &attempt), BLOODYRICHTEXT_OK);
+        CHECK(saving == named(take(&line, ' '), statuses));
+        CHECK(failure == named(take(&line, ' '), failures));
+        CHECK(warning == named(take(&line, ' '), warnings) && attempt == number(&line));
+    } else if (matches(op, "timing")) {
+        Field quiet = take(&line, ' ');
+        if (matches(quiet, "off")) {
+            EXPECT(bloodyrichtext_state_save_timing(h, 0, 0, 0, 0), BLOODYRICHTEXT_OK);
+        } else {
+            Field max = take(&line, ' ');
+            uint32_t has = !matches(max, "-");
+            uint64_t limit = has ? decimal(max, UINT64_MAX) : 0;
+            EXPECT(bloodyrichtext_state_save_timing(h, 1, decimal(quiet, UINT64_MAX), has, limit), BLOODYRICHTEXT_OK);
+        }
+    } else if (matches(op, "due")) {
+        uint32_t due, has;
+        uint64_t deadline;
+        EXPECT(bloodyrichtext_state_save_due(h, number(&line), &due, &has, &deadline), BLOODYRICHTEXT_OK);
+        CHECK(due == bit(&line));
+        Field at = take(&line, ' ');
+        CHECK(has == (uint32_t)!matches(at, "-") && deadline == (has ? decimal(at, UINT64_MAX) : 0));
+    } else if (matches(op, "save")) {
+        EXPECT(bloodyrichtext_state_save_begin(h, &attempt, &epoch, &revision), BLOODYRICHTEXT_OK);
+        CHECK(attempt == number(&line) && epoch == number(&line) && revision == number(&line));
+    } else if (matches(op, "nosave")) {
+        int32_t reason = (int32_t)named(take(&line, ' '), refusals);
+        Snapshot before = snapshot(h);
+        Outputs out;
+        memset(&out, 0xa5, sizeof out);
+        EXPECT(bloodyrichtext_state_save_begin(h, &out.len, &out.offset, &out.end), reason);
+        untouched(&out);
+        unchanged(h, before);
+    } else if (matches(op, "finish")) {
+        attempt = number(&line);
+        uint32_t outcome = named(take(&line, ' '), outcomes);
+        FLAG(bloodyrichtext_state_save_finish(h, attempt, outcome, &value), bit(&line));
+    } else {
+        CHECK(matches(op, "draft") || matches(op, "copy"));
+        epoch = number(&line);
+        revision = number(&line);
+        if (matches(op, "draft")) {
+            FLAG(bloodyrichtext_state_save_draft(h, epoch, revision, &value), bit(&line));
+        } else {
+            FLAG(bloodyrichtext_state_save_copy(h, epoch, revision, &value), bit(&line));
+        }
+    }
+    CHECK(!line.p);
+}
+
 static void step(Sessions *sessions, Field line) {
     uint64_t h = sessions->handles[sessions->current];
-    static const Code origins[] = {
-        {"none", BLOODYRICHTEXT_ORIGIN_NONE}, {"command", BLOODYRICHTEXT_ORIGIN_COMMAND},
-        {"transaction", BLOODYRICHTEXT_ORIGIN_TRANSACTION}, {"composition", BLOODYRICHTEXT_ORIGIN_COMPOSITION},
-        {"undo", BLOODYRICHTEXT_ORIGIN_UNDO}, {"redo", BLOODYRICHTEXT_ORIGIN_REDO},
-        {"host", BLOODYRICHTEXT_ORIGIN_HOST}, {NULL, 0}
-    };
     static const Code units[] = {
         {"cluster", BLOODYRICHTEXT_MOTION_CLUSTER}, {"word", BLOODYRICHTEXT_MOTION_WORD},
         {"line", BLOODYRICHTEXT_MOTION_LINE}, {"block", BLOODYRICHTEXT_MOTION_BLOCK},
@@ -662,6 +872,10 @@ static void step(Sessions *sessions, Field line) {
     if (matches(op, "session")) {
         CHECK(line.p && (matches(line, "a") || matches(line, "b")));
         switch_to(sessions, matches(line, "b"));
+    } else if (matches(op, "create")) {
+        CHECK(line.p && matches(line, "b") && sessions->freed && !sessions->handles[1]);
+        sessions->freed = 0;
+        switch_to(sessions, 1);
     } else if (matches(op, "free")) {
         CHECK(!line.p && !sessions->freed);
         EXPECT(bloodyrichtext_state_free(h), BLOODYRICHTEXT_OK);
@@ -680,6 +894,14 @@ static void step(Sessions *sessions, Field line) {
         free(s.json);
     } else if (matches(op, "host") || matches(op, "replace") || matches(op, "rejected")) {
         document_step(h, op, line);
+    } else if (matches(op, "docid") || matches(op, "docids")) {
+        Field name = argument(line);
+        CHECK(!name.p || (name.n && name.n <= 256));
+        if (matches(op, "docid")) {
+            EXPECT(bloodyrichtext_state_set_document_id(h, name.p != NULL, name.p, name.n), BLOODYRICHTEXT_OK);
+        } else {
+            expect_document_id(h, name.p, name.n);
+        }
     } else if (matches(op, "revision")) {
         uint64_t expected = decimal(take(&line, ' '), UINT64_MAX), revision;
         uint32_t origin = named(take(&line, ' '), origins), actual;
@@ -725,8 +947,9 @@ static void step(Sessions *sessions, Field line) {
     } else if (matches(op, "update")) {
         Field text = argument(line);
         EXPECT(bloodyrichtext_state_update_composition(h, text.p, text.n), BLOODYRICHTEXT_OK);
+    } else if (line.p) {
+        save_step(h, op, line);
     } else {
-        CHECK(!line.p);
         if (matches(op, "deselect")) EXPECT(bloodyrichtext_state_deselect(h), BLOODYRICHTEXT_OK);
         else if (matches(op, "all")) EXPECT(bloodyrichtext_state_select_all(h, &changed), BLOODYRICHTEXT_OK);
         else if (matches(op, "begin")) EXPECT(bloodyrichtext_state_begin_composition(h), BLOODYRICHTEXT_OK);
@@ -750,10 +973,12 @@ static void check_editing(const char *path, const char *script, const char *expe
     uint8_t *source = read_file(script, &n);
     Field lines = {source, n};
     while (lines.n) {
+        ++script_line;
         Field line = take(&lines, '\n');
         if (line.n && line.p[line.n - 1] == '\r') --line.n;
         if (line.n && line.p[0] != '#') step(&sessions, line);
     }
+    script_line = 0;
     free(source);
     uint8_t *want = read_file(expected, &n);
     CHECK(sessions.handles[0]);
@@ -771,7 +996,7 @@ int main(int argc, char **argv) {
     EXPECT(blood_thread_enter(), 0);
     uint32_t version = 0;
     EXPECT(bloodyrichtext_abi_version(&version), BLOODYRICHTEXT_OK);
-    CHECK(version == 4);
+    CHECK(version == 5);
     reject("{\"é\":", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 6);
     reject("\xff", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 0);
     reject("{\"version\":2,\"format\":\"bloodyrichtext\"}", BLOODYRICHTEXT_DECODE_NEWER_VERSION, 11);
