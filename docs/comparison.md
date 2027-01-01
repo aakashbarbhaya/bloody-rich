@@ -2,7 +2,7 @@
 
 The [playground](playground.md) edits through WebAssembly ABI 6. The size table separates the reusable engine from the playground download. The speed tables exclude rendering. The [feature table](#features) describes the capabilities tested.
 
-Measured 2027-01-01 with Node v26.13.0 on macOS arm64. Blood 0.0.26 built this Mac’s native benchmarks and playground. The native baseline is the saved ABI 5 run of `a265b99`. Only flagged rows were remeasured against an export of `e9fcedf`. The current tree adds revision checks, draft recovery and read-only sessions.
+Measured 2027-01-01 with Node v26.13.0 on macOS arm64. Blood 0.0.26 built the native benchmarks and playground. The saved ABI 6 run of `cd969df` is the native baseline. The current tree adds fragments, HTML and clipboard operations to the core. The public bridge remains at ABI 6.
 
 ## Size
 
@@ -18,25 +18,29 @@ esbuild 0.28.2, minified browser modules, production conditions and NODE_ENV, gz
 | TipTap | @tiptap/core 3.35.4, @tiptap/starter-kit 3.35.4 | 399.1 KB | 126.7 KB | 108.6 KB |
 | Slate | slate 0.148.6, slate-history 0.148.5, slate-react 0.148.2, react 19.3.1, react-dom 19.3.1 | 494.7 KB | 145.6 KB | 121.4 KB |
 | Slate-core | slate 0.148.6, slate-history 0.148.5 | 147.3 KB | 39.1 KB | 30.7 KB |
-| Bloody Rich Text (Wasm) | Model, codec, Unicode, commands, history and proof bridge | 715.9 KB | 238.2 KB | 179.4 KB |
+| Bloody Rich Text (Wasm) | Model, codec, Unicode, commands, history and proof bridge | 736.0 KB | 245.9 KB | 185.3 KB |
 | Bloody Rich Text (JS) | bridge.mjs and status.mjs | 13.1 KB | 4.4 KB | 3.8 KB |
 
 A page using Bloody Rich Text needs both rows. The rows include commands and undo history and exclude the playground view and toolbar.
 
 The other browser entries include editing and history. Quill uses Snow, Lexical runs without React, and TipTap includes ProseMirror. Slate supplies the editing primitives and leaves formatting and list behavior to the app. Slate-core is an alternative without the view. CSS, fonts and app controls are excluded.
 
-### Playground download before and after ABI 6
+### Playground and experimental WebAssembly exports
 
-| Files | Mac build | Raw bytes | gzip bytes | Brotli bytes |
-| --- | --- | ---: | ---: | ---: |
-| Wasm | ABI 5 | 673,175 | 224,758 | 169,623 |
-| Wasm | ABI 6 | 715,879 | 238,191 | 179,381 |
-| Whole playground | ABI 5 | 787,947 | 261,985 | 201,239 |
-| Whole playground | ABI 6 | 833,322 | 276,355 | 211,904 |
+| macOS arm64 build | Raw bytes | gzip bytes | Brotli bytes |
+| --- | ---: | ---: | ---: |
+| Saved ABI 6 module | 715,879 | 238,191 | 179,381 |
+| Current ABI 6 module | 735,954 | 245,896 | 185,329 |
+| Probe with HTML exports | 831,754 | 280,792 | 211,690 |
+| Probe with HTML, paste and copy exports | 851,011 | 287,291 | 215,932 |
+| Saved playground | 842,353 | 278,583 | 213,738 |
+| Current playground | 863,987 | 286,867 | 220,192 |
 
-These macOS arm64 totals include the module, HTML, icon, CSS, unbundled JavaScript and samples. Each file was compressed separately. The totals exclude HTTP headers, caching and network latency.
+The module grew by 20,075 raw bytes, 7,705 with gzip and 5,948 with Brotli. Exposing the reader and writer added 95,800 raw bytes, 34,896 with gzip and 26,361 with Brotli. Paste and copy added another 19,257 raw bytes, 6,499 with gzip and 4,242 with Brotli. These are incremental costs for reachable code and small experimental exports. The probe omits cut and the production ABI 7 contract.
 
-The workflow builds on Linux. The live page at `a265b99` served a 689,794-byte module (231,281 with gzip). At `430cb90`, with proof ABI 6, it serves 734,653 bytes (245,086 with gzip), 6.5% more, measured from the live page after the push.
+Playground totals include the module, HTML, icon, CSS, JavaScript and samples compressed file by file. They exclude network overhead and caching. Both totals include the generated `status.mjs` missing from the saved total (9,031 raw bytes, 2,228 gzip, 1,834 Brotli). Four scripts changed after the saved measurement and before this chunk.
+
+The Linux workflow’s build at `430cb90` served 734,653 module bytes, 245,086 with gzip. Its build at `6eb84b3`, which the live page serves now, is 756,262 bytes and 253,874 as GitHub Pages sends it with gzip: 21,609 and 8,788 more. That module still exports proof ABI 6 only, so the reader, the writer and the clipboard calls are not reachable in it; the two probes above show what they add once they are.
 
 ## Speed
 
@@ -56,17 +60,17 @@ Word counts use spaces, including in mixed scripts. Each text block, heading or 
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| Load JSON | 8.00 µs | 52.6 µs | 8.54 µs | 52.0 µs |
-| Save JSON | 5.71 µs | 5.17 µs | 1.92 µs | 1.79 µs |
-| Type 60 characters, per key | 3.55 µs | 3.33 µs | 1.81 µs | 21.5 µs |
-| Type one key, take event and read save status | 7.54 µs | — | — | — |
-| Delete a word backwards | 23.5 µs | 100.8 µs | 18.0 µs | 537.7 µs |
-| Bold a sentence and clear | 12.6 µs | 47.6 µs | 12.5 µs | 270.3 µs |
-| Split and rejoin | 16.2 µs | 73.3 µs | 10.9 µs | 247.8 µs |
-| Paste 500 words | 99.5 µs | 77.5 µs | 18.0 µs | 270.6 µs |
-| Select all and delete | 14.7 µs | 59.0 µs | 6.04 µs | 279.9 µs |
-| Undo deletion | 10.6 µs | 8.08 µs | 2.46 µs | 106.2 µs |
-| Undo 200 typed characters | 139.1 µs | 7.79 µs | 4.25 µs | 1.20 ms |
+| Load JSON | 9.75 µs | 85.0 µs | 10.4 µs | 63.2 µs |
+| Save JSON | 6.37 µs | 6.42 µs | 2.42 µs | 2.08 µs |
+| Type 60 characters, per key | 3.78 µs | 4.33 µs | 2.00 µs | 21.9 µs |
+| Type one key, take event and read save status | 8.92 µs | — | — | — |
+| Delete a word backwards | 25.7 µs | 110.0 µs | 22.7 µs | 554.5 µs |
+| Bold a sentence and clear | 14.2 µs | 66.6 µs | 16.4 µs | 269.8 µs |
+| Split and rejoin | 18.5 µs | 89.1 µs | 12.0 µs | 246.1 µs |
+| Paste 500 words | 104.5 µs | 81.4 µs | 21.9 µs | 269.7 µs |
+| Select all and delete | 16.4 µs | 65.5 µs | 6.88 µs | 291.8 µs |
+| Undo deletion | 11.5 µs | 10.5 µs | 3.46 µs | 107.8 µs |
+| Undo 200 typed characters | 141.2 µs | 15.3 µs | 5.54 µs | 1.24 ms |
 
 This short note uses paragraphs, bold and italic in all four engines. These medians exclude rendering and input events.
 
@@ -74,17 +78,17 @@ This short note uses paragraphs, bold and italic in all four engines. These medi
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| Load JSON | 54.7 µs | 533.8 µs | 79.6 µs | 365.2 µs |
-| Save JSON | 26.7 µs | 70.7 µs | 37.4 µs | 9.33 µs |
-| Type 60 characters, per key | 3.26 µs | 12.8 µs | 1.54 µs | 21.7 µs |
-| Type one key, take event and read save status | 8.83 µs | — | — | — |
-| Delete a word backwards | 22.1 µs | 169.8 µs | 15.5 µs | 489.0 µs |
-| Bold a sentence and clear | 13.0 µs | 80.0 µs | 18.0 µs | 257.4 µs |
-| Split and rejoin | 19.9 µs | 109.1 µs | 21.0 µs | 240.7 µs |
-| Paste 500 words | 98.8 µs | 103.6 µs | 27.7 µs | 258.1 µs |
-| Select all and delete | 58.3 µs | 463.8 µs | 8.79 µs | 792.5 µs |
-| Undo deletion | 49.4 µs | 19.0 µs | 4.46 µs | 670.0 µs |
-| Undo 200 typed characters | 120.3 µs | 37.4 µs | 6.17 µs | 1.23 ms |
+| Load JSON | 60.6 µs | 578.3 µs | 83.8 µs | 375.0 µs |
+| Save JSON | 28.2 µs | 75.9 µs | 39.4 µs | 10.0 µs |
+| Type 60 characters, per key | 3.49 µs | 13.2 µs | 1.67 µs | 22.8 µs |
+| Type one key, take event and read save status | 11.7 µs | — | — | — |
+| Delete a word backwards | 24.6 µs | 197.5 µs | 17.7 µs | 517.4 µs |
+| Bold a sentence and clear | 15.2 µs | 168.9 µs | 22.5 µs | 283.3 µs |
+| Split and rejoin | 26.0 µs | 208.0 µs | 18.0 µs | 248.8 µs |
+| Paste 500 words | 104.7 µs | 298.9 µs | 26.3 µs | 269.0 µs |
+| Select all and delete | 60.3 µs | 543.3 µs | 9.08 µs | 835.7 µs |
+| Undo deletion | 52.4 µs | 54.7 µs | 4.04 µs | 691.7 µs |
+| Undo 200 typed characters | 126.0 µs | 49.1 µs | 7.67 µs | 1.23 ms |
 
 All four engines retain headings, list items and links. The paste row includes fifteen bridge commands for Bloody Rich Text. It measures insertion from memory and excludes clipboard access.
 
@@ -92,17 +96,17 @@ All four engines retain headings, list items and links. The paste row includes f
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| Load JSON | 696.0 µs | 5.91 ms | 915.2 µs | 4.55 ms |
-| Save JSON | 285.1 µs | 898.3 µs | 423.3 µs | 115.5 µs |
-| Type 60 characters, per key | 3.68 µs | 41.1 µs | 2.97 µs | 30.8 µs |
-| Type one key, take event and read save status | 13.7 µs | — | — | — |
-| Delete a word backwards | 26.0 µs | 340.2 µs | 36.7 µs | 578.2 µs |
-| Bold a sentence and clear | 18.3 µs | 194.3 µs | 50.4 µs | 342.0 µs |
-| Split and rejoin | 50.4 µs | 254.7 µs | 56.2 µs | 355.8 µs |
-| Paste 500 words | 161.9 µs | 167.0 µs | 65.7 µs | 360.0 µs |
-| Select all and delete | 515.6 µs | 4.92 ms | 14.9 µs | 7.31 ms |
-| Undo deletion | 443.9 µs | 56.0 µs | 14.4 µs | 7.84 ms |
-| Undo 200 typed characters | 127.0 µs | 105.0 µs | 24.1 µs | 1.25 ms |
+| Load JSON | 694.5 µs | 6.21 ms | 968.7 µs | 12.08 ms |
+| Save JSON | 304.2 µs | 908.2 µs | 453.9 µs | 128.1 µs |
+| Type 60 characters, per key | 4.12 µs | 43.3 µs | 2.83 µs | 60.0 µs |
+| Type one key, take event and read save status | 22.2 µs | — | — | — |
+| Delete a word backwards | 34.8 µs | 391.7 µs | 39.4 µs | 685.2 µs |
+| Bold a sentence and clear | 29.4 µs | 324.2 µs | 76.4 µs | 517.6 µs |
+| Split and rejoin | 59.5 µs | 346.1 µs | 88.7 µs | 554.6 µs |
+| Paste 500 words | 173.4 µs | 205.9 µs | 83.5 µs | 821.3 µs |
+| Select all and delete | 532.9 µs | 5.29 ms | 31.8 µs | 16.02 ms |
+| Undo deletion | 470.1 µs | 86.4 µs | 15.1 µs | 19.30 ms |
+| Undo 200 typed characters | 138.0 µs | 152.7 µs | 31.6 µs | 2.45 ms |
 
 All four engines retain headings, list items and links. The paste row includes fifteen bridge commands for Bloody Rich Text. It measures insertion from memory and excludes clipboard access.
 
@@ -110,17 +114,17 @@ All four engines retain headings, list items and links. The paste row includes f
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| Load JSON | 72.3 µs | 531.9 µs | 87.7 µs | 390.3 µs |
-| Save JSON | 31.2 µs | 92.2 µs | 57.0 µs | 31.0 µs |
-| Type 60 characters, per key | 3.17 µs | 12.4 µs | 1.92 µs | 22.5 µs |
-| Type one key, take event and read save status | 7.38 µs | — | — | — |
-| Delete a word backwards | 21.1 µs | 153.5 µs | 14.9 µs | 490.1 µs |
-| Bold a sentence and clear | 11.1 µs | 82.3 µs | 17.4 µs | 259.0 µs |
-| Split and rejoin | 15.9 µs | 110.6 µs | 13.9 µs | 232.8 µs |
-| Paste 500 words | 92.2 µs | 91.2 µs | 20.8 µs | 257.2 µs |
-| Select all and delete | 48.7 µs | 402.2 µs | 6.92 µs | 729.4 µs |
-| Undo deletion | 41.1 µs | 21.6 µs | 3.79 µs | 659.9 µs |
-| Undo 200 typed characters | 113.0 µs | 38.8 µs | 5.42 µs | 1.21 ms |
+| Load JSON | 79.2 µs | 599.9 µs | 96.1 µs | 414.9 µs |
+| Save JSON | 34.2 µs | 100.3 µs | 61.5 µs | 34.5 µs |
+| Type 60 characters, per key | 3.46 µs | 13.5 µs | 1.54 µs | 25.1 µs |
+| Type one key, take event and read save status | 13.3 µs | — | — | — |
+| Delete a word backwards | 24.5 µs | 177.3 µs | 16.6 µs | 536.5 µs |
+| Bold a sentence and clear | 15.9 µs | 106.9 µs | 26.6 µs | 306.7 µs |
+| Split and rejoin | 26.4 µs | 155.3 µs | 20.8 µs | 293.7 µs |
+| Paste 500 words | 97.5 µs | 112.8 µs | 30.9 µs | 285.3 µs |
+| Select all and delete | 56.5 µs | 437.7 µs | 10.8 µs | 854.1 µs |
+| Undo deletion | 47.0 µs | 25.1 µs | 5.54 µs | 694.5 µs |
+| Undo 200 typed characters | 119.4 µs | 51.2 µs | 8.50 µs | 1.68 ms |
 
 All four engines retain headings, list items and links. The paste row includes fifteen bridge commands for Bloody Rich Text. It measures insertion from memory and excludes clipboard access. Latin, Devanagari, Arabic, Chinese, Thai and emoji share these paragraphs.
 
@@ -128,13 +132,13 @@ All four engines retain headings, list items and links. The paste row includes f
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| 10,000 × 100 characters · Load JSON | 6.91 ms | 52.36 ms | 5.30 ms | 32.89 ms |
-| 10,000 × 100 characters · Save JSON | 2.52 ms | 8.54 ms | 1.17 ms | 736.6 µs |
-| 10,000 × 100 characters · Insert one character | 40.0 µs | 960.3 µs | 59.1 µs | 250.5 µs |
-| 10,000 × 100 characters · Type one key, take event and read save status | 37.0 µs | — | — | — |
-| 1 × 100,000 characters · Insert one character | 8.71 µs | 98.4 µs | 7.54 µs | 24.6 µs |
-| 1 × 100,000 characters · Type one key, take event and read save status | 11.1 µs | — | — | — |
-| 1 × 100,000 characters · Bold 1,000 characters and clear | 20.0 µs | 70.6 µs | 14.1 µs | 186.8 µs |
+| 10,000 × 100 characters · Load JSON | 7.27 ms | 87.68 ms | 7.83 ms | 79.94 ms |
+| 10,000 × 100 characters · Save JSON | 3.56 ms | 16.43 ms | 1.27 ms | 850.4 µs |
+| 10,000 × 100 characters · Insert one character | 42.2 µs | 1.11 ms | 78.2 µs | 268.3 µs |
+| 10,000 × 100 characters · Type one key, take event and read save status | 39.2 µs | — | — | — |
+| 1 × 100,000 characters · Insert one character | 28.3 µs | 97.0 µs | 18.1 µs | 26.3 µs |
+| 1 × 100,000 characters · Type one key, take event and read save status | 38.5 µs | — | — | — |
+| 1 × 100,000 characters · Bold 1,000 characters and clear | 68.5 µs | 59.2 µs | 33.5 µs | 190.5 µs |
 
 These extremes use identical short paragraphs or one very long paragraph. They show what happens at unusual sizes. They exclude layout and painting.
 
@@ -148,190 +152,187 @@ Setup applies extra formatting or block kinds outside the timer. The three-parag
 
 The full-queue key follows 32 insert/delete pairs and a history clear, with the original text and caret restored. The drain and host-loop trials start with an empty queue. A take sample averages eight independent full queues. Controller-only samples average 128 prepared controllers. The host loop includes checking the deadline. Snapshot and encode use the same document, with no host ID. Their timers exclude disposal.
 
-The first benchmark attempt stopped at the save-status timing assertion. The status and warning timers now retain the entire 128-call batch until rendering to avoid rounding short reads down to zero. Both sides of a paired rerun use this timing method.
-
 The draft trials add account `owner`, document ID `notes` and revision `r1`. Wrapping reads an existing snapshot. The combined trial takes it inside the timer. The bare load and draft decode use the same document. Verdict, rebase and refused-key samples each average 128 calls.
+
+The interchange rows use each story’s own exported HTML and encoded selection. Copy includes all three formats. The single-word trials use “garden”. Paste puts that word in the middle of the article or the whole article in a blank editor. The 102,366-byte hostile page repeats nested inline tags, attributes, entities and scripts. These timers include the public core call and exclude setup, output checks and system clipboard access.
 
 | Action | Unit | A | B | C |
 | --- | --- | ---: | ---: | ---: |
 | **Median / p95** | | Note | Article | Report |
-| Type a sentence, per key | µs | 0.92 / 1.36 | 1.14 / 1.15 | 1.43 / 1.91 |
-| Delete “garden” with six Backspaces | µs | 6.63 / 20.29 | 7.96 / 8.08 | 9.25 / 20.29 |
-| Bold a sentence and clear | µs | 2.83 / 3.04 | 3.38 / 3.46 | 4.13 / 4.29 |
-| Enter then Backspace | µs | 3.17 / 3.25 | 4.33 / 5.92 | 10.67 / 10.88 |
-| Insert 500 words in eight paragraphs | µs | 6.83 / 7.04 | 7.96 / 8.04 | 11.17 / 11.42 |
-| Select all and delete | µs | 3.13 / 3.21 | 22.96 / 23.38 | 323.75 / 352.46 |
-| Undo deletion | µs | 1.83 / 1.88 | 18.04 / 18.58 | 274.13 / 289.79 |
-| Undo 200 typed characters | µs | 30.00 / 32.75 | 34.00 / 35.00 | 34.25 / 41.38 |
-| Move by word through one paragraph | µs | 7.00 / 7.08 | 13.38 / 13.88 | 16.29 / 16.38 |
-| Move by cluster into the next block | µs | 0.13 / 0.17 | 0.21 / 0.21 | 0.33 / 0.33 |
+| Type a sentence, per key | µs | 0.98 / 1.84 | 1.22 / 1.24 | 1.54 / 1.78 |
+| Delete “garden” with six Backspaces | µs | 6.79 / 11.46 | 8.29 / 8.50 | 9.88 / 10.00 |
+| Bold a sentence and clear | µs | 2.79 / 2.92 | 3.50 / 4.13 | 4.33 / 6.96 |
+| Enter then Backspace | µs | 3.25 / 3.38 | 4.33 / 4.42 | 11.33 / 11.46 |
+| Insert 500 words in eight paragraphs | µs | 7.00 / 7.13 | 8.50 / 8.63 | 11.71 / 14.63 |
+| Select all and delete | µs | 3.13 / 3.21 | 22.88 / 80.17 | 356.83 / 436.58 |
+| Undo deletion | µs | 1.92 / 1.96 | 18.13 / 18.46 | 292.88 / 409.71 |
+| Undo 200 typed characters | µs | 31.71 / 87.13 | 36.17 / 111.83 | 36.67 / 42.46 |
+| Move by word through one paragraph | µs | 7.50 / 7.63 | 13.63 / 13.71 | 17.29 / 18.00 |
+| Move by cluster into the next block | µs | 0.13 / 0.13 | 0.21 / 0.25 | 0.33 / 0.33 |
 | **Paragraphs** | | 2,500 | 5,000 | 10,000 |
-| Create state with consecutive IDs | ms | 0.026 / 0.028 | 0.058 / 0.099 | 0.112 / 0.172 |
-| Select all and delete | ms | 1.626 / 2.091 | 3.369 / 3.775 | 7.062 / 7.685 |
-| Undo | ms | 1.745 / 1.858 | 3.585 / 3.642 | 7.373 / 7.891 |
-| Redo | ms | 1.374 / 1.480 | 2.723 / 2.941 | 6.010 / 9.127 |
-| Split 1,000 blocks | ms | 1.363 / 1.487 | 1.340 / 1.454 | 1.490 / 1.673 |
-| Join 1,000 pairs | ms | 1.152 / 1.410 | 1.086 / 1.449 | 1.115 / 1.241 |
+| Create state with consecutive IDs | ms | 0.027 / 0.091 | 0.054 / 0.137 | 0.108 / 0.283 |
+| Select all and delete | ms | 1.642 / 1.777 | 3.557 / 4.120 | 8.323 / 9.739 |
+| Undo | ms | 1.790 / 19.719 | 3.719 / 55.530 | 7.719 / 56.912 |
+| Redo | ms | 1.343 / 1.680 | 2.790 / 3.045 | 6.612 / 8.744 |
+| Split 1,000 blocks | ms | 1.377 / 1.454 | 1.418 / 1.906 | 1.538 / 1.965 |
+| Join 1,000 pairs | ms | 1.302 / 3.894 | 1.047 / 1.055 | 1.150 / 1.266 |
 | **Keys in a 20,000-character paragraph** | | 1,000 | 4,000 | 16,000 |
-| Undo typing | ms | 0.015 / 0.017 | 0.041 / 0.056 | 0.143 / 0.174 |
-| Redo typing | ms | 0.007 / 0.008 | 0.008 / 0.010 | 0.011 / 0.013 |
-| Undo backspace | ms | 0.018 / 0.024 | 0.067 / 0.074 | 0.244 / 0.267 |
-| Redo backspace | ms | 0.007 / 0.008 | 0.004 / 0.004 | 0.006 / 0.010 |
-| Undo delete | ms | 0.023 / 0.034 | 0.065 / 0.071 | 0.233 / 0.250 |
-| Redo delete | ms | 0.007 / 0.011 | 0.003 / 0.004 | 0.004 / 0.005 |
+| Undo typing | ms | 0.014 / 0.016 | 0.045 / 0.055 | 0.169 / 0.206 |
+| Redo typing | ms | 0.007 / 0.008 | 0.009 / 0.010 | 0.011 / 0.013 |
+| Undo backspace | ms | 0.021 / 0.098 | 0.070 / 0.077 | 0.266 / 1.875 |
+| Redo backspace | ms | 0.007 / 0.010 | 0.003 / 0.004 | 0.007 / 0.011 |
+| Undo delete | ms | 0.023 / 0.024 | 0.071 / 0.212 | 0.251 / 0.267 |
+| Redo delete | ms | 0.007 / 0.016 | 0.004 / 0.005 | 0.004 / 0.006 |
 | **Family emoji deleted** | | 1,000 | 2,000 | 4,000 |
-| Undo backspace | ms | 0.033 / 0.038 | 0.066 / 0.082 | 0.147 / 0.576 |
-| Undo delete | ms | 0.038 / 0.110 | 0.069 / 0.194 | 0.137 / 0.171 |
+| Undo backspace | ms | 0.035 / 0.041 | 0.076 / 0.100 | 0.150 / 0.604 |
+| Undo delete | ms | 0.037 / 0.042 | 0.075 / 0.091 | 0.147 / 0.170 |
 | **Characters** | | 25,000 | 50,000 | 100,000 |
-| Next word end, one run | µs | 110.58 / 112.71 | 225.17 / 254.08 | 451.38 / 495.96 |
-| Previous word start, one run | µs | 115.67 / 120.79 | 231.21 / 254.63 | 463.29 / 482.71 |
-| Next word end, 1,000 runs | µs | 116.92 / 120.00 | 235.25 / 254.88 | 470.50 / 508.96 |
-| Previous word start, 1,000 runs | µs | 122.13 / 185.92 | 238.17 / 281.83 | 460.33 / 487.00 |
-| Split one paragraph | µs | 4.17 / 4.58 | 8.79 / 8.88 | 14.75 / 14.88 |
-| Rejoin it | µs | 2.83 / 3.13 | 7.17 / 7.29 | 6.71 / 35.67 |
-| Type one word, whole group | ms | 24.868 / 24.957 | 62.463 / 63.758 | 365.377 / 368.630 |
-| Undo that group | ms | 0.225 / 0.415 | 0.556 / 0.600 | 1.883 / 2.388 |
+| Next word end, one run | µs | 117.79 / 141.54 | 230.79 / 234.58 | 469.96 / 475.21 |
+| Previous word start, one run | µs | 118.38 / 126.50 | 240.54 / 243.29 | 469.88 / 571.17 |
+| Next word end, 1,000 runs | µs | 123.04 / 125.54 | 240.33 / 252.25 | 475.79 / 481.33 |
+| Previous word start, 1,000 runs | µs | 122.92 / 123.67 | 240.79 / 245.17 | 473.21 / 475.04 |
+| Split one paragraph | µs | 4.71 / 4.88 | 9.67 / 9.83 | 15.13 / 15.21 |
+| Rejoin it | µs | 3.04 / 6.63 | 6.50 / 16.00 | 7.25 / 22.92 |
+| Type one word, whole group | ms | 25.441 / 25.815 | 64.500 / 65.129 | 430.871 / 545.134 |
+| Undo that group | ms | 0.258 / 2.189 | 0.852 / 1.474 | 1.563 / 1.886 |
 | **Isolated edits** | | 5,000 | 10,000 | 20,000 |
-| Record at depth 10,000 | ms | 2.706 / 2.879 | 5.593 / 6.072 | 12.350 / 16.012 |
+| Record at depth 10,000 | ms | 2.793 / 4.363 | 5.732 / 7.231 | 12.279 / 13.718 |
 | **One key in 100,000 characters** | | History on | Limits zero | — |
-| Type one character | µs | 6.00 / 6.38 | 5.29 / 5.46 | — |
+| Type one character | µs | 6.04 / 6.17 | 6.25 / 7.38 | — |
 | **Middle of 10,000 paragraphs** | | Enter | Backspace | — |
-| One command | µs | 113.00 / 139.25 | 74.63 / 111.29 | — |
+| One command | µs | 125.38 / 281.50 | 77.63 / 129.58 | — |
 | **Read and load** | | Current | — | — |
-| Previous cluster at 100,000 bytes in 1,000 runs | µs | 6.51 / 6.53 | — | — |
-| Decode just under 16 MiB | ms | 82.420 / 133.810 | — | — |
-| Encode just under 16 MiB | ms | 16.661 / 17.500 | — | — |
+| Previous cluster at 100,000 bytes in 1,000 runs | µs | 6.94 / 6.97 | — | — |
+| Decode just under 16 MiB | ms | 86.935 / 93.233 | — | — |
+| Encode just under 16 MiB | ms | 19.804 / 22.316 | — | — |
 | **Formatting and lists** | | Note | Article | Report |
-| Toggle at a caret and type one key | µs | 1.50 / 1.54 | 2.00 / 2.04 | 2.75 / 2.88 |
-| Type at the trailing edge of a link | µs | 1.71 / 1.75 | 1.96 / 2.13 | 2.42 / 2.54 |
-| Toggle bold on a sentence | µs | 1.25 / 1.29 | 1.63 / 2.08 | 2.04 / 2.13 |
-| Toggle underline on all text | µs | 2.75 / 2.79 | 32.08 / 33.29 | 465.13 / 530.67 |
-| Clear formatting on a sentence | µs | 1.67 / 1.75 | 2.08 / 2.17 | 2.54 / 2.63 |
-| Clear formatting on all text | µs | 3.54 / 3.63 | 41.92 / 59.00 | 575.50 / 689.42 |
-| Set link on a sentence | µs | 1.88 / 1.96 | 2.21 / 2.29 | 2.79 / 2.83 |
-| Remove link on a sentence | µs | 2.38 / 2.46 | 2.75 / 2.83 | 3.38 / 3.46 |
-| One heading and back | µs | 1.75 / 1.88 | 2.17 / 2.25 | 2.79 / 3.21 |
-| One code block and back | µs | 6.08 / 7.25 | 8.29 / 11.29 | 8.71 / 8.96 |
-| Convert all blocks to numbered items | µs | 1.75 / 1.83 | 18.08 / 18.21 | 263.54 / 326.08 |
-| Enter at end of heading | µs | 1.83 / 1.92 | 2.54 / 2.67 | 6.42 / 6.54 |
-| Indent ten items | µs | 4.50 / 4.63 | 6.42 / 6.63 | 8.21 / 12.42 |
-| Outdent ten items | µs | 5.04 / 5.17 | 7.17 / 7.50 | 8.29 / 8.46 |
-| Check a task | µs | 0.92 / 0.96 | 1.13 / 1.17 | 1.50 / 1.67 |
-| Number the whole list | µs | 0.33 / 0.38 | 2.50 / 2.50 | 42.08 / 54.75 |
+| Toggle at a caret and type one key | µs | 1.58 / 1.63 | 2.13 / 2.25 | 3.00 / 3.25 |
+| Type at the trailing edge of a link | µs | 1.75 / 1.75 | 2.04 / 2.17 | 2.50 / 2.58 |
+| Toggle bold on a sentence | µs | 1.29 / 1.33 | 1.67 / 1.75 | 2.21 / 5.54 |
+| Toggle underline on all text | µs | 2.79 / 2.88 | 31.58 / 31.96 | 496.17 / 611.58 |
+| Clear formatting on a sentence | µs | 1.75 / 1.79 | 2.17 / 2.46 | 2.71 / 2.79 |
+| Clear formatting on all text | µs | 3.67 / 3.75 | 42.33 / 42.88 | 657.79 / 1071.21 |
+| Set link on a sentence | µs | 1.83 / 2.04 | 2.33 / 2.38 | 2.92 / 2.96 |
+| Remove link on a sentence | µs | 2.38 / 2.46 | 2.92 / 21.83 | 3.67 / 3.92 |
+| One heading and back | µs | 1.79 / 1.92 | 2.29 / 2.38 | 2.96 / 3.04 |
+| One code block and back | µs | 6.38 / 6.58 | 8.75 / 8.88 | 9.29 / 9.46 |
+| Convert all blocks to numbered items | µs | 1.75 / 1.79 | 18.08 / 18.29 | 272.42 / 275.75 |
+| Enter at end of heading | µs | 2.00 / 2.04 | 2.67 / 2.79 | 6.83 / 7.38 |
+| Indent ten items | µs | 4.46 / 4.79 | 6.54 / 6.83 | 8.21 / 8.38 |
+| Outdent ten items | µs | 4.92 / 5.00 | 7.13 / 7.42 | 8.96 / 9.17 |
+| Check a task | µs | 0.96 / 1.00 | 1.17 / 1.21 | 1.58 / 1.79 |
+| Number the whole list | µs | 0.29 / 0.33 | 2.58 / 2.58 | 44.54 / 46.29 |
 | **Selected blocks** | | 2,500 | 5,000 | 10,000 |
-| Toggle underline | ms | 1.961 / 2.066 | 4.068 / 4.557 | 8.836 / 9.524 |
-| Read underline coverage | ms | 0.144 / 0.181 | 0.292 / 0.352 | 0.599 / 0.672 |
-| Convert to headings | ms | 1.579 / 1.684 | 3.435 / 4.042 | 7.231 / 8.232 |
-| Convert to code | ms | 2.378 / 2.862 | 4.952 / 5.437 | 10.205 / 11.111 |
-| Undo conversion to code | ms | 1.872 / 2.061 | 4.197 / 8.079 | 8.781 / 13.422 |
-| Indent selected items | ms | 1.536 / 1.911 | 3.163 / 3.307 | 6.751 / 7.251 |
-| Number all items | ms | 0.144 / 0.161 | 0.288 / 0.339 | 0.589 / 0.643 |
-| Enter in middle item | µs | 31.79 / 33.50 | 47.50 / 95.75 | 126.67 / 167.04 |
-| Backspace at start of middle item | µs | 1.75 / 18.50 | 1.79 / 3.58 | 2.25 / 16.38 |
+| Toggle underline | ms | 2.005 / 5.581 | 4.320 / 4.748 | 9.893 / 12.554 |
+| Read underline coverage | ms | 0.153 / 0.155 | 0.310 / 0.378 | 0.628 / 0.836 |
+| Convert to headings | ms | 1.667 / 2.322 | 3.734 / 4.266 | 7.617 / 8.545 |
+| Convert to code | ms | 2.386 / 2.580 | 5.623 / 7.421 | 11.162 / 21.896 |
+| Undo conversion to code | ms | 2.125 / 2.518 | 4.512 / 5.627 | 9.398 / 10.480 |
+| Indent selected items | ms | 1.617 / 2.012 | 3.358 / 3.768 | 6.845 / 7.620 |
+| Number all items | ms | 0.147 / 0.376 | 0.297 / 0.303 | 0.599 / 0.616 |
+| Enter in middle item | µs | 33.96 / 56.71 | 49.92 / 60.88 | 136.38 / 403.33 |
+| Backspace at start of middle item | µs | 1.92 / 2.92 | 2.04 / 2.75 | 2.63 / 2.92 |
 | **One key in 100,000 characters** | | Pending bold | Link edge | — |
-| Type one character | µs | 15.29 / 15.67 | 21.08 / 22.29 | — |
+| Type one character | µs | 16.08 / 16.38 | 20.92 / 21.42 | — |
 | **Toolbar reads** | | Caret | Selection | Whole report |
-| Five coverages, selected link and 13 permissions | µs | 67.50 / 72.21 | 114.04 / 165.46 | 79.04 / 80.13 |
+| Five coverages, selected link and 13 permissions | µs | 72.33 / 72.88 | 118.54 / 119.42 | 86.33 / 698.92 |
 | **Instances and policies** | | Note | Article | Report |
-| Type one key via EditorState.run | µs | 0.96 / 1.04 | 1.29 / 1.67 | 1.63 / 1.75 |
-| Type one key via Editor.run | µs | 1.00 / 1.04 | 1.25 / 1.33 | 1.54 / 4.17 |
-| Type with all core features disabled | µs | 0.96 / 1.00 | 1.21 / 1.25 | 1.63 / 1.71 |
-| Refuse a disabled bold toggle | µs | 0.01 / 0.01 | 0.01 / 0.01 | 0.01 / 0.01 |
+| Type one key via EditorState.run | µs | 1.00 / 1.08 | 1.29 / 1.38 | 1.75 / 1.88 |
+| Type one key via Editor.run | µs | 1.00 / 1.13 | 1.29 / 1.33 | 1.63 / 7.75 |
+| Type with all core features disabled | µs | 1.00 / 1.08 | 1.33 / 1.42 | 1.75 / 1.96 |
+| Refuse a disabled bold toggle | µs | 0.02 / 0.02 | 0.02 / 0.02 | 0.02 / 0.02 |
 | **Host insertion in report** | | Empty history | 100 entries | — |
-| Insert one character via apply_host | µs | 1.08 / 1.17 | 4.04 / 4.33 | — |
+| Insert one character via apply_host | µs | 1.13 / 1.29 | 4.33 / 12.83 | — |
 | **Whole value** | | Report | 10,000 paragraphs | — |
-| Update with an equal value | µs | 53.71 / 54.17 | 841.13 / 982.83 | — |
-| Update with a change in the last paragraph | µs | 21.79 / 22.13 | 330.46 / 372.17 | — |
+| Update with an equal value | µs | 56.25 / 57.33 | 940.75 / 2073.92 | — |
+| Update with a change in the last paragraph | µs | 24.08 / 26.17 | 326.46 / 354.79 | — |
 | **Lifecycle** | | Blank | Load report | — |
-| Create or load an EditorState | µs | 0.25 / 0.29 | 417.04 / 462.29 | — |
+| Create or load an EditorState | µs | 0.25 / 0.25 | 429.67 / 635.29 | — |
 | **Change events and saving** | | Note | Article | Report |
-| Type a key, full queue left undrained | µs | 0.92 / 0.96 | 1.21 / 1.33 | 1.54 / 1.58 |
-| Type a key and take its event | µs | 1.00 / 1.04 | 1.21 / 1.25 | 1.63 / 1.88 |
-| Run, take, record and check due | µs | 0.96 / 1.00 | 1.21 / 1.29 | 1.63 / 1.71 |
-| Take one event from a full queue | ns | 52 / 52 | 72 / 78 | 78 / 140 |
-| Record a local event | ns | 2 / 2 | 2 / 2 | 2 / 2 |
-| Record a host event | ns | 2 / 2 | 2 / 2 | 2 / 2 |
-| Begin and confirm a save | ns | 4 / 5 | 5 / 5 | 4 / 5 |
-| Read status | ns | 1.63 / 1.63 | 1.63 / 1.63 | 1.63 / 1.63 |
-| Read close warning | ns | 1.30 / 1.30 | 1.30 / 1.30 | 1.30 / 1.30 |
-| Snapshot without a document ID | µs | 0.83 / 0.83 | 9.17 / 51.33 | 98.96 / 109.29 |
-| Encode the same document | µs | 0.79 / 0.92 | 9.00 / 9.25 | 99.00 / 137.46 |
+| Type a key, full queue left undrained | µs | 0.96 / 1.00 | 1.21 / 1.25 | 1.63 / 1.79 |
+| Type a key and take its event | µs | 1.00 / 1.00 | 1.29 / 1.33 | 1.71 / 1.88 |
+| Run, take, record and check due | µs | 1.00 / 1.04 | 1.33 / 1.33 | 1.71 / 1.88 |
+| Take one event from a full queue | ns | 52 / 57 | 83 / 203 | 83 / 161 |
+| Record a local event | ns | 1 / 1 | 1 / 2 | 1 / 1 |
+| Record a host event | ns | 2 / 5 | 2 / 2 | 2 / 2 |
+| Begin and confirm a save | ns | 7 / 7 | 5 / 5 | 7 / 7 |
+| Read status | ns | 0.98 / 1.30 | 0.98 / 1.30 | 0.98 / 1.30 |
+| Read close warning | ns | 0.66 / 0.98 | 0.98 / 0.98 | 0.66 / 0.98 |
+| Snapshot without a document ID | µs | 0.88 / 0.88 | 9.42 / 9.63 | 109.92 / 113.67 |
+| Encode the same document | µs | 0.83 / 0.88 | 9.46 / 9.71 | 109.58 / 152.08 |
 | **Drafts, revisions and read-only** | | Note | Article | Report |
-| Encode draft from an existing snapshot | µs | 0.13 / 0.13 | 0.50 / 0.50 | 6.58 / 6.63 |
-| Take snapshot and encode draft | µs | 0.96 / 1.00 | 9.75 / 9.88 | 104.33 / 131.96 |
-| Load the snapshot bytes | µs | 2.79 / 3.38 | 54.75 / 185.38 | 418.00 / 446.29 |
-| Decode draft including document load | µs | 4.08 / 4.25 | 40.67 / 40.96 | 555.58 / 602.46 |
-| Check matching draft scope | ns | 7 / 8 | 7 / 7 | 7 / 7 |
-| Rebase to a different revision | ns | 5 / 5 | 5 / 6 | 5 / 5 |
-| Refuse one key in a read-only session | ns | 12 / 12 | 12 / 13 | 12 / 13 |
+| Encode draft from an existing snapshot | µs | 0.13 / 0.13 | 0.58 / 0.58 | 6.96 / 7.17 |
+| Take snapshot and encode draft | µs | 1.00 / 1.13 | 10.08 / 10.25 | 115.25 / 327.29 |
+| Load the snapshot bytes | µs | 2.67 / 2.92 | 31.33 / 32.71 | 426.63 / 428.63 |
+| Decode draft including document load | µs | 4.04 / 4.13 | 42.08 / 42.33 | 567.33 / 575.08 |
+| Check matching draft scope | ns | 7 / 7 | 7 / 7 | 7 / 7 |
+| Rebase to a different revision | ns | 5 / 5 | 5 / 5 | 5 / 5 |
+| Refuse one key in a read-only session | ns | 14 / 14 | 14 / 14 | 14 / 15 |
+| **Interchange** | | Note | Article | Report |
+| Import exported HTML | µs | 7.58 / 7.67 | 100.88 / 101.71 | 1304.46 / 1311.08 |
+| Export HTML | µs | 2.04 / 2.04 | 34.38 / 41.25 | 517.38 / 530.42 |
+| Encode fragment envelope | µs | 0.71 / 0.75 | 7.42 / 7.46 | 98.92 / 99.08 |
+| Decode fragment envelope | µs | 4.00 / 4.08 | 43.63 / 43.96 | 588.08 / 592.54 |
+| Read plain text into a fragment | µs | — | — | 412.75 / 417.71 |
+| Conform with bold disabled | µs | — | 13.50 / 20.08 | — |
+| Copy all three flavours | µs | — | — | 790.63 / 796.96 |
+| Copy one word in all three flavours | µs | — | — | 1.13 / 1.17 |
+| **Paste one word into the article** | | Envelope | HTML | Text |
+| Paste one flavour | µs | 3.08 / 3.13 | 2.25 / 2.33 | 2.00 / 2.04 |
+| **Other inputs** | | Current | — | — |
+| Paste article envelope into a blank editor | µs | 86.08 / 86.71 | — | — |
+| Import about 100 KiB of hostile HTML | ms | 1.121 / 1.129 | — | — |
 
-In note, article and report order, snapshots took 0.833 µs, 9.167 µs, 98.959 µs. Wrapping existing snapshots took 0.125 µs, 0.500 µs, 6.583 µs. Taking and wrapping together took 0.958 µs, 9.750 µs, 104.333 µs. Bare loads took 2.791 µs, 54.750 µs, 418.000 µs and decoding the records took 4.083 µs, 40.667 µs, 555.583 µs. These rows measure the envelope and validation work in memory. They exclude host storage and I/O. The article’s bare load was slower than decoding the draft in these separate samples. Its wide p95 makes subtraction a poor estimate of header cost.
+The interchange rows above were measured again on the final tree (`6eb84b3`, load average 1.5), after the HTML reader’s later fixes; the first run at `831b3f5`, beside a fuzz campaign, had 1,390.54 µs for the report’s import and 1.141 ms for the hostile page. Between the note and report, word count rose 166.7× and the number of runs rose from 9 to 1,597. HTML import grew 172.09× for 166.7× the input bytes (1,026 to 171,072). Export grew 253.62× while the canonical document grew 159.6×. From article to report, export grew 15.05× for 12.5× as many words. The writer visits the runs and escapes their text. The three stories differ in structure. These ratios warrant attention, but do not establish an asymptotic rate. The separate scale tests passed, including repeated scripts with unfinished comments.
 
-Begin and confirmation took 4 ns, 5 ns, 4 ns with short revisions. The controller test measures zero heap allocations while moving already-owned revisions of 250 to 256 bytes through the controller. Creating the tokens is outside that test. Writable keys took 0.959 µs, 1.292 µs, 1.625 µs and refusals took 12 ns, 12 ns, 12 ns. The writable row includes editing and history. A refused key exits before either.
+Holding structure constant, the release writer exported one, four and sixteen copies of the report’s 400 blocks in 1.287, 5.145 and 23.423 ms respectively (best of five, load 9.92). This is 4.00× then 4.55× for each fourfold increase, consistent with roughly linear work. Time per byte was 14% higher at the largest size. The regular writer scale test uses escaped text without the report’s marks.
 
-Typing 25,000 characters as one word took 24.868 ms. Typing 100,000 took 365.377 ms, or 14.69 times as long. Each key copies its growing paragraph. Undoing that group took 0.225 and 1.883 ms respectively.
+Typing a single growing word took 25.441 ms at 25,000 characters and 430.871 ms at 100,000 (16.94×). Each key copies the paragraph it touches. The largest point came from the initial busy run and the two smaller points from the paired runs. Undo of that one group grew 6.07×. Splitting and rejoining a single paragraph grew 3.21× and 2.38×.
 
-Several other times grew a little faster than the input. With four times as many paragraphs, creating state, deleting all text, undoing and redoing grew 4.23–4.37×. Bulk formatting, coverage and list operations grew 4.10–4.69×. Undoing emoji backspaces grew 4.41×, and recording edits at the history depth limit grew 4.56×. Word reads that exceeded the input ratio grew 4.01–4.08×. Among the stories, toggling underline on all text grew 169.1× between the note and report, with 166.7× the word count. These are observed ratios across three sizes. They cannot establish an asymptotic rate.
+With four times as many paragraphs, creating state grew 4.04×, deleting all grew 5.07×, undo grew 4.31× and redo grew 4.92×. Bulk operations that exceeded the input ratio ranged from 4.02× to 4.94×. Recording isolated edits at the history limit grew 4.40×, undoing emoji Backspace and Delete groups grew 4.30× and 4.00×. Underlining and clearing all text grew 177.71× and 179.38× from note to report.
 
-A single key in 100,000 characters took 6.000 µs plain, 15.292 µs with pending bold and 21.084 µs at a link edge. Chrome measured **1.40 ms** for one Release checklist key including the view. A separate Chrome run typed into the same paragraph for 60 warm-up keys and 200 measured keys. The median was 1.90 ms, the p95 was 3.10 ms, and 170 of the 200 keys exceeded 1 ms. The clock ran from capture to bubbling of `beforeinput`. It excludes the time until the frame appears. Another program's tests were running on the Mac, and a run's median depends on what ran beside it: twelve alternating runs of the same probe (`.agent/tools/lead/key-probe.mjs`: 60 warm-up keys, 200 measured) on the page of the last chunk and on this one gave medians of 1.0, 1.0, 1.0, 1.2, 2.3, 2.1, 1.2, 3.1, 2.2, 2.0, 2.2 and 2.1 ms for the old page and 1.8, 1.9, 1.8, 3.1, 3.0, 2.1, 3.1, 1.3, 3.1, 1.3, 2.2 and 1.3 ms for the new one. The quietest runs were 1.0 ms and 1.3 ms. A sampling profile of the two pages gave the same time in every function of the page, within 2% (`toolbar` 0.62 and 0.63 ms, the Save tab's update 0.26 and 0.27 ms under the profiler).
+Individual Bloody Rich Text keys stayed below 1 ms. Note, article and report keys via `EditorState.run` took 1.000, 1.292 and 1.750 µs against 0.959, 1.292 and 1.625 µs in the saved run. A single key in 100,000 characters took 6.041 µs plain, 16.084 µs with pending bold and 20.917 µs at a link edge. The Chrome playground check measured 0.90 ms for one Release checklist key including the view. One sample does not describe sustained input latency.
 
 #### Shared native measurements
 
-The saved run had a load of 11 to 14 and four unrelated shells using a core each. This Mac’s one-minute load was 3.76 at the start of the native run. The fuzz run and injection sweep had finished. WindowServer, the T3 renderer and an existing virtual machine were active. Another project’s Node and headless Chromium processes had been running when the first attempt stopped at the timing assertion. The three alternating runs started at loads of 9.19 / 8.13, 10.25 / 8.54, 7.62 / 6.92 (old / new). Size and web runs started at 7.84 and 8.09.
+The full run started at one-minute load 6.50, with five Blood jobs, WindowServer and Chrome active. Load reached 22.89 during that run. The size and web runs started at 19.50 and 19.93. Of 260 shared medians, 32 moved more than 20% in either direction. A preliminary pair ran at loads 26.58 and 16.89, while five fuzz jobs and an injected-bug sweep ran beside it. That pair is recorded separately. The comparisons below use three fresh alternating pairs on an export of `c6afd89` and this tree after the fuzz run and measure the 100,000-character undo row separately. The native table uses the middle median and the p95 from that same run. No shared median remained more than 20% slower.
 
-| Action | ABI 5 (µs) | ABI 6 (µs) | Change |
-| --- | ---: | ---: | ---: |
-| Key in 100,000 characters | 5.500 | 6.000 | +9.1% |
-| Key with pending bold | 16.000 | 15.292 | -4.4% |
-| Key at a link edge | 20.375 | 21.084 | +3.5% |
-| Toolbar at a caret | 70.583 | 67.500 | -4.4% |
-| Toolbar over a sentence | 112.208 | 114.042 | +1.6% |
-| Toolbar over the report | 84.334 | 79.042 | -6.3% |
-| Note · Single key | 1.041 | 0.959 | -7.9% |
-| Note · 60 keys, per key | 0.952 | 0.923 | -3.0% |
-| Note · Toggle at caret and type | 1.584 | 1.500 | -5.3% |
-| Note · Enter then Backspace | 3.167 | 3.167 | +0.0% |
-| Note · Key, record and check due | 1.042 | 0.958 | -8.1% |
-| Note · Begin and confirm | 0.005 | 0.004 | -20.0% |
-| Note · Take a snapshot | 0.833 | 0.833 | +0.0% |
-| Article · Single key | 1.291 | 1.292 | +0.1% |
-| Article · 60 keys, per key | 1.212 | 1.136 | -6.3% |
-| Article · Toggle at caret and type | 2.083 | 2.000 | -4.0% |
-| Article · Enter then Backspace | 4.375 | 4.334 | -0.9% |
-| Article · Key, record and check due | 1.333 | 1.208 | -9.4% |
-| Article · Begin and confirm | 0.005 | 0.005 | +0.0% |
-| Article · Take a snapshot | 9.417 | 9.167 | -2.7% |
-| Report · Single key | 1.667 | 1.625 | -2.5% |
-| Report · 60 keys, per key | 1.462 | 1.434 | -1.9% |
-| Report · Toggle at caret and type | 2.833 | 2.750 | -2.9% |
-| Report · Enter then Backspace | 11.083 | 10.667 | -3.8% |
-| Report · Key, record and check due | 1.750 | 1.625 | -7.1% |
-| Report · Begin and confirm | 0.005 | 0.004 | -20.0% |
-| Report · Take a snapshot | 107.792 | 98.959 | -8.2% |
+| Native row (ns) | Saved | First run | Base repeats | Current repeats | Base used | Current used | Change |
+| --- | ---: | ---: | --- | --- | ---: | ---: | ---: |
+| `article_fmt_enterheading` | 2542 | 6875 | 7792 @ 9.32, 2667 @ 6.33, 2541 @ 5.15 | 2667 @ 7.79, 2666 @ 6.09, 2583 @ 4.61 | 2667 | 2666 | 0.0% |
+| `article_page` | 22750 | 8417 | 24167 @ 9.32, 8000 @ 6.33, 8333 @ 5.15 | 8125 @ 7.79, 8541 @ 6.09, 8500 @ 4.61 | 8333 | 8500 | +2.0% |
+| `article_recovery_load` | 54750 | 30916 | 88666 @ 9.32, 30375 @ 6.33, 30625 @ 5.15 | 31458 @ 7.79, 31166 @ 6.09, 31333 @ 4.61 | 30625 | 31333 | +2.3% |
+| `article_recovery_readonly` | 12 | 15 | 37 @ 9.32, 12 @ 6.33, 13 @ 5.15 | 14 @ 7.79, 14 @ 6.09, 14 @ 4.61 | 13 | 14 | +7.7% |
+| `article_save_warning` | 0.648 | 1.953 | 1.953 @ 9.32, 0.656 @ 6.33, 0.977 @ 5.15 | 0.977 @ 7.79, 0.977 @ 6.09, 0.656 @ 4.61 | 0.977 | 0.977 | +0.0% |
+| `bulk_backspace_10000` | 2250 | 9125 | 34209 @ 9.32, 2209 @ 6.33, 2375 @ 5.15 | 2667 @ 7.79, 2625 @ 6.09, 2417 @ 4.61 | 2375 | 2625 | +10.5% |
+| `cut_100000` | 14750 | 20000 | 45375 @ 9.32, 16250 @ 6.33, 15125 @ 5.15 | 14750 @ 7.79, 16375 @ 6.09, 15125 @ 4.61 | 16250 | 15125 | -6.9% |
+| `hot_pending` | 15292 | 33500 | 45625 @ 9.32, 16084 @ 6.33, 15250 @ 5.15 | 16291 @ 7.79, 16084 @ 6.09, 16000 @ 4.61 | 16084 | 16084 | +0.0% |
+| `join_10000` | 1584459 | 1240250 | 4798334 @ 9.32, 1163917 @ 6.33, 1162584 @ 5.15 | 1128041 @ 7.79, 1149583 @ 6.09, 1169458 @ 4.61 | 1163917 | 1149583 | -1.2% |
+| `join_5000` | 1086292 | 1314458 | 4416417 @ 9.32, 1091458 @ 6.33, 1097584 @ 5.15 | 1016500 @ 7.79, 1087000 @ 6.09, 1047000 @ 4.61 | 1097584 | 1047000 | -4.6% |
+| `many_changed` | 330458 | 410917 | 1333542 @ 9.32, 336833 @ 6.33, 321750 @ 5.15 | 331584 @ 7.79, 324125 @ 6.09, 326458 @ 4.61 | 336833 | 326458 | -3.1% |
+| `merge_100000` | 6708 | 19833 | 20458 @ 9.32, 7125 @ 6.33, 6917 @ 5.15 | 7292 @ 7.79, 7250 @ 6.09, 6667 @ 4.61 | 7125 | 7250 | +1.8% |
+| `note_fmt_edge` | 1709 | 4125 | 4042 @ 9.32, 1792 @ 6.33, 1750 @ 5.15 | 1750 @ 7.79, 1709 @ 6.09, 1750 @ 4.61 | 1792 | 1750 | -2.3% |
+| `note_fmt_indent` | 4500 | 10500 | 12583 @ 9.32, 4375 @ 6.33, 4208 @ 5.15 | 4459 @ 7.79, 4375 @ 6.09, 4541 @ 4.61 | 4375 | 4459 | +1.9% |
+| `note_fmt_number` | 333 | 625 | 875 @ 9.32, 292 @ 6.33, 292 @ 5.15 | 333 @ 7.79, 292 @ 6.09, 292 @ 4.61 | 292 | 292 | +0.0% |
+| `note_fmt_unlink` | 2375 | 5750 | 7125 @ 9.32, 2459 @ 6.33, 2459 @ 5.15 | 2458 @ 7.79, 2375 @ 6.09, 2333 @ 4.61 | 2459 | 2375 | -3.4% |
+| `note_recovery_readonly` | 12 | 15 | 29 @ 9.32, 13 @ 6.33, 13 @ 5.15 | 14 @ 7.79, 14 @ 6.09, 14 @ 4.61 | 13 | 14 | +7.7% |
+| `note_recovery_wrap` | 125 | 333 | 333 @ 9.32, 125 @ 6.33, 84 @ 5.15 | 84 @ 7.79, 125 @ 6.09, 125 @ 4.61 | 125 | 125 | +0.0% |
+| `note_save_drain` | 1000 | 2458 | 2917 @ 9.32, 1000 @ 6.33, 1041 @ 5.15 | 1000 @ 7.79, 959 @ 6.09, 1000 @ 4.61 | 1041 | 1000 | -3.9% |
+| `note_save_local` | 1 | 4 | 4 @ 9.32, 1 @ 6.33, 1 @ 5.15 | 1 @ 7.79, 1 @ 6.09, 1 @ 4.61 | 1 | 1 | +0.0% |
+| `note_save_write` | 4 | 5 | 21 @ 9.32, 7 @ 6.33, 7 @ 5.15 | 6 @ 7.79, 7 @ 6.09, 7 @ 4.61 | 7 | 7 | +0.0% |
+| `redo_delete_16000` | 4166 | 6917 | 8958 @ 9.32, 3250 @ 6.33, 7042 @ 5.15 | 3250 @ 7.79, 5000 @ 6.09, 4500 @ 4.61 | 7042 | 4500 | -36.1% |
+| `report_recovery_readonly` | 12 | 15 | 12 @ 9.32, 13 @ 6.33, 13 @ 5.15 | 14 @ 7.79, 14 @ 6.09, 14 @ 4.61 | 13 | 14 | +7.7% |
+| `report_refused` | 14 | 17 | 15 @ 9.32, 16 @ 6.33, 15 @ 5.15 | 16 @ 7.79, 16 @ 6.09, 16 @ 4.61 | 15 | 16 | +6.7% |
+| `report_save_drain` | 1625 | 2042 | 1625 @ 9.32, 1750 @ 6.33, 1667 @ 5.15 | 1708 @ 7.79, 1708 @ 6.09, 1709 @ 4.61 | 1667 | 1708 | +2.5% |
+| `report_save_local` | 1 | 2 | 1 @ 9.32, 1 @ 6.33, 1 @ 5.15 | 1 @ 7.79, 1 @ 6.09, 1 @ 4.61 | 1 | 1 | +0.0% |
+| `report_save_take` | 78 | 145 | 93 @ 9.32, 109 @ 6.33, 88 @ 5.15 | 93 @ 7.79, 83 @ 6.09, 83 @ 4.61 | 93 | 83 | -10.8% |
+| `report_save_write` | 4 | 5 | 7 @ 9.32, 7 @ 6.33, 6 @ 5.15 | 6 @ 7.79, 7 @ 6.09, 7 @ 4.61 | 7 | 7 | +0.0% |
+| `type_long_25000` | 24868250 | 55714500 | 26876208 @ 9.32, 26505083 @ 6.33, 26427041 @ 5.15 | 25263208 @ 7.79, 25440708 @ 6.09, 25568375 @ 4.61 | 26505083 | 25440708 | -4.0% |
+| `type_long_50000` | 62462917 | 220455750 | 64978916 @ 9.32, 65725625 @ 6.33, 65442916 @ 5.15 | 64212000 @ 7.79, 64500334 @ 6.09, 64571500 @ 4.61 | 65442916 | 64500334 | -1.4% |
+| `undo_long_100000` | 1883042 | 2379458 | 1800958 @ 5.47, 1685625 @ 4.04, 1676625 @ 3.82 | 1790583 @ 5.63, 1563209 @ 3.96, 1529875 @ 4.03 | 1685625 | 1563209 | -7.3% |
+| `undo_typing_1000` | 15125 | 19250 | 12417 @ 9.32, 13125 @ 6.33, 13458 @ 5.15 | 17167 @ 7.79, 13125 @ 6.09, 13959 @ 4.61 | 13125 | 13959 | +6.4% |
 
-These medians compare public calls, excluding rendering. The begin and confirm row now includes moving an owned revision. The tests use separate calls to create revisions.
-
-Of 239 shared rows, 15 initially moved more than 20% in either direction. Each was rerun three times on each tree in alternating order. The native tables above use the middle median and its corresponding p95 for those rows. One row was still more than 20% slower after those three: redoing the group of 16,000 Backspaces, 4.208 against 6.208 µs (+47.5%), with ranges that overlap. It was then run seven more times on each tree, alternating. The old tree gave 3.708, 6.583, 6.625, 6.459, 5.750, 5.834 and 6.292 µs (median 6.292), the new one 5.209, 5.875, 4.292, 3.667, 3.584, 5.500 and 6.875 µs (median 5.209). The row moves between about 3.6 and 6.9 µs on both trees, so no shared row is slower. The 16,000 figure counts the recorded edits replayed in one group.
-
-| Shared row | First before / after (µs) | Three before (µs) | Three after (µs) | Change between middle runs |
-| --- | ---: | ---: | ---: | ---: |
-| `article_page` | 8.500 / 22.750 | 9.375 / 8.417 / 8.041 | 8.541 / 7.875 / 7.958 | -5.5% |
-| `article_save_local` | 0.002 / 0.001 | 0.002 / 0.002 / 0.003 | 0.002 / 0.002 / 0.003 | +0.0% |
-| `article_save_status` | 0.003 / 0.001 | 0.003 / 0.003 / 0.004 | 0.002 / 0.002 / 0.002 | -50.0% |
-| `article_save_warning` | 0.002 / 0.001 | 0.003 / 0.003 / 0.004 | 0.001 / 0.001 / 0.001 | -55.5% |
-| `bulk_enter_5000` | 44.500 / 59.375 | 42.792 / 44.792 / 45.292 | 43.333 / 47.500 / 58.250 | +6.0% |
-| `join_10000` | 1117.709 / 1584.459 | 1114.209 / 1287.375 / 1103.375 | 1179.625 / 1102.875 / 1115.042 | +0.1% |
-| `note_save_local` | 0.002 / 0.001 | 0.002 / 0.002 / 0.002 | 0.002 / 0.002 / 0.002 | +0.0% |
-| `note_save_status` | 0.003 / 0.001 | 0.003 / 0.003 / 0.003 | 0.002 / 0.002 / 0.002 | -44.5% |
-| `note_save_warning` | 0.002 / 0.001 | 0.003 / 0.003 / 0.003 | 0.001 / 0.001 / 0.001 | -55.5% |
-| `redo_backspace_16000` | 3.917 / 6.792 | 6.500 / 4.208 / 3.250 | 6.875 / 6.208 / 4.083 | +47.5% |
-| `redo_typing_4000` | 7.208 / 8.917 | 8.292 / 7.333 / 5.792 | 8.750 / 7.833 / 6.875 | +6.8% |
-| `report_save_local` | 0.002 / 0.001 | 0.002 / 0.002 / 0.002 | 0.002 / 0.002 / 0.002 | +0.0% |
-| `report_save_status` | 0.003 / 0.001 | 0.003 / 0.003 / 0.003 | 0.002 / 0.002 / 0.002 | -44.5% |
-| `report_save_warning` | 0.002 / 0.001 | 0.003 / 0.003 / 0.003 | 0.001 / 0.001 / 0.001 | -55.5% |
-| `undo_long_50000` | 588.250 / 721.333 | 563.250 / 639.208 / 513.708 | 740.958 / 556.458 / 539.208 | -1.2% |
-
-The repeated samples show the run-to-run spread. The original status and warning rows were rounded down to whole nanoseconds. Both sides of the paired runs retain the fractional values. They cannot isolate the cost of the read-only branch or distinguish scheduling noise from small changes.
+These are medians in nanoseconds. The saved and first runs started at loads 3.76 and 6.50 respectively. Each repeat gives time @ one-minute load. Alternating trees helps expose scheduling noise. The timings exclude the view and do not isolate one branch of the implementation.
 
 ## Features
 
@@ -367,9 +368,10 @@ For peers, **yes** means the named capability is documented, **partly** means on
 | P3-05 Local draft recovery | scoped record, current, stale or foreign verdict, restore, copy and discard. The host stores the bytes[^brsave] | host stores and scopes a Delta[^qsave] | host stores and scopes Node JSON[^psave] | host stores and scopes editor JSON[^tsave] | host stores and scopes EditorState JSON[^lsave] | host stores and scopes children, as in the storage example[^ssave][^sn] |
 | P3-06 Conflict detection and safe retries | base revision, retry key, conflict state and explicit resolution. The store enforces conditional writes[^brsave] | host checks revisions and retries[^qsave] | host checks stored revisions and retries[^psave] | host checks stored revisions and retries[^tsave] | host checks revisions and retries[^lsave] | host checks revisions and retries[^ssave] |
 | P3-07 Read-only enforcement | refuses commands, composition, transactions, history and host updates. Explicit replacement and saving work[^brsave] | readOnly blocks user edits by default. API writes work[^qsave] | editable can block DOM edits. Transactions can still dispatch[^psave] | setEditable(false) disables view edits. Commands can still dispatch[^tsave] | setEditable(false) blocks user edits. update and setEditorState work[^lsave] | Editable readOnly blocks view edits. Core transforms work[^ssave] |
-| P3-08 Sanitize imported and exported content | no | not checked | not checked | not checked | not checked | not checked |
-| P3-09 HTML and plain text | no | partly[^qc] | partly[^pm] | partly[^t] | plugin[^lj] | partly[^sn] |
-| P3-10 Clipboard | no | partly[^qc] | partly[^pv] | partly[^t] | plugin[^lj] | partly[^sv] |
+| P3-08 Sanitization | Core allowlists elements, styles and destinations. Drops scripts, images and unsafe links, keeping link text. Rendering awaits P4-03[^bclip] | Matchers and registered formats. Link creation replaces `javascript:` with `about:blank`. Body script text can survive. Image checks its source scheme[^qclip] | Schema rules ignore scripts. Basic schema takes images and string destinations, including `javascript:`[^pclip] | ProseMirror rules ignore scripts. StarterKit drops `javascript:` links and has no image node[^tclip] | Registered node conversions skip scripts. LinkNode can store `javascript:` but renders `about:blank`. No image node in this set[^lclip] | No general HTML import. No link, script or image policy for the app’s own formats[^sclip] |
+| P3-09 HTML import and export | Core subset reader and writer with loss counts by kind[^bclip] | Browser DOMParser to Delta, getSemanticHTML out[^qclip] | Browser parses detached HTML, schema reads and serializes DOM[^pclip] | ProseMirror paste, browser DOMParser for HTML strings, getHTML out[^tclip] | Browser DOMParser and @lexical/html convert between DOM and nodes, generate HTML[^lclip] | Copies selected DOM as HTML. General HTML conversion belongs to the app[^sclip] |
+| P3-09 Plain-text extraction | LF between blocks, fallback labels and `---` for a divider[^bclip] | getText joins text inserts including line breaks, omits embeds[^qclip] | textBetween takes a block separator and leaf text or callback[^pclip] | getText takes a separator and per-node serializers[^tclip] | getTextContent joins child text with double breaks after non-inline elements[^lclip] | Node.string concatenates text. The DOM clipboard adds line breaks[^sclip] |
+| P3-10 Clipboard | Core copies three flavours. Cut and paste are atomic. Validated envelope, then HTML, then text. Host owns clipboard access[^bclip] | HTML and text. No separate Delta flavour by default[^qclip] | HTML with `data-pm-slice` context and plain text[^pclip] | ProseMirror slice metadata and a configurable text serializer[^tclip] | Matching namespace JSON in `application/x-lexical-editor`, then HTML, text and URI list[^lclip] | `application/x-slate-fragment` or encoded fragment in HTML, then plain text[^sclip] |
 | P4-02 Headless JavaScript and TypeScript host controls | no | not checked | partly[^pm] | partly[^tc] | plugin[^lh] | partly[^s] |
 | P4-03 Editable views on desktop, web and mobile | no | partly[^qu] | partly[^pv] | partly[^tu] | partly[^lv] | partly[^sv] |
 | P4-04 IME and mobile input | no | partly[^qu] | partly[^pv] | not checked | partly[^lv] | partly[^sv] |
@@ -385,13 +387,24 @@ For peers, **yes** means the named capability is documented, **partly** means on
 
 The table records individual capabilities. On macOS, Blood tests cover independent editors, registries, transaction mapping and whole-document host updates. WebAssembly verifies creation, strict replacement, controlled whole-document updates, revision and origin, interleaved sessions and freeing a handle. The proof ABI omits the registry, direct host transactions and the version-aware load API.
 
+The four interchange rows describe the Blood core on macOS. The proof bridge and playground follow in [ADR-114](decisions.md). The peer columns describe defaults in the pinned packages. None of these five paste paths returns counts of skipped and flattened content by kind. A schema alone does not establish a URL policy.
+
+Browser editors have a substantial advantage on real-world paste. They can use the browser’s HTML parser and draw on years of handling Word and Google Docs markup. Quill ships normalizers for both. Our reader does not reconstruct misnested formatting with HTML’s adoption agency algorithm or clean up office markup. Both are scheduled for P5-08.
+
 The save rows cover the [pinned packages](../compare/package.json) and their public interfaces. Each peer exposes content and change notifications. None of the compared packages supplies a saved baseline, a persistence dirty flag, autosave, scoped draft recovery, conditional storage writes with retry keys or a save failure and suspension policy. Lexical’s dirty nodes describe reconciliation. These findings do not cover third-party plugins or hosted services.
 
 Bloody Rich Text keeps the host ID separately and reads it when draining. At 64 queued events further changes fold into the newest entry. On WebAssembly the host assembles the snapshot with serialized reads. The playground simulates writes in memory. A tab can restore a draft after reload. Durable storage, atomic revision checks and application lifecycle handling remain host responsibilities.
 
-Permission and visibility checks are independent. The playground exercises disabled and hidden shortcuts while keeping existing formatting. Paste filtering waits for P3-10. The playground can create, edit, remove and open checked links. A default product interface for links waits for P4-06.
+Permission and visibility checks are independent. The playground exercises disabled and hidden shortcuts while keeping existing formatting. The core downgrades a paste under the active policy. The page still needs the clipboard calls. The playground can create, edit, remove and open checked links. A default product interface for links waits for P4-06.
 
 The sources below describe web capabilities. For instance, a read-only view can stop typing without blocking programmatic edits. Composition events show that an editor can detect input in progress. They do not establish how it saves that input. Slate’s custom formats and draft example require application code. Device parity and host storage guarantees need separate evidence.
+
+[^bclip]: [Interchange rules, loss reports and clipboard order](interchange.md), [policy](editing.md#feature-policies) and [clipboard tests](../core/clipboard/clipboard_tests.blood).
+[^qclip]: `quill@2.0.3`, `modules/clipboard.js` (17, 44–74, 100–157, 260–278, 447–476), `modules/normalizeExternalHTML/index.js`, `formats/link.js`, `formats/image.js`, `core/quill.js` (322–340) and `core/editor.js` (177–178). The ignore matcher targets style. Text under a script in the body can reach the text matcher.
+[^pclip]: `prosemirror-view@1.46.0`, `src/clipboard.ts` (6–91, 227–245), `src/input.ts` (854–915), `prosemirror-model@1.26.0`, `src/from_dom.ts` (325–327, 490), `src/fragment.ts` (54–70), and `prosemirror-schema-basic@1.2.5`, `src/schema-basic.ts` (74–93, 110–122).
+[^tclip]: The ProseMirror sources above plus `@tiptap/core@3.35.4`, `src/Editor.ts` (819–839), `src/utilities/elementFromString.ts`, `src/helpers/getHTMLFromFragment.ts`, `src/helpers/getTextBetween.ts`, `src/extensions/clipboardTextSerializer.ts`, `@tiptap/starter-kit@3.35.4/src/starter-kit.ts` and `@tiptap/extension-link@3.35.4/src/link.ts` (176–212, 322–358).
+[^lclip]: Version 0.54.0 of `@lexical/clipboard`, `src/ClipboardImportExtension.ts` (149–274) and `src/clipboard.ts` (683–715, 961–983), `@lexical/html/src/index.ts` (141–160, 254–268, 492), `@lexical/link/src/LexicalLinkNode.ts` (165–247, 498–514, 1082–1107) and `lexical/src/nodes/LexicalElementNode.ts` (601–619). The [Lexical entry](../compare/entries/lexical.js) includes rich text, list, link and history.
+[^sclip]: `slate@0.148.6/dist/index.js` (1178–1184) and `slate-dom@0.148.5/dist/index.js` (347–370, 378–414, 2372–2438) via `slate-react@0.148.2`. The HTML fallback looks for Slate’s fragment attribute.
 
 [^brsave]: [Snapshot contract and transitions](persistence.md), [change events](editing.md#change-events) and [ABI 6](bridge.md#change-events-and-saving), [drafts](persistence.md#drafts) and [read-only sessions](editing.md#read-only-sessions).
 [^qsave]: `quill@2.0.3`, `core/quill.js` (getContents, setContents and modify at lines 279, 401 and 527–555) and `core/emitter.js`. Silent sources skip text-change but still emit editor-change. See also core/quill.js (172–206, 401–414, 529–535) for enable, readOnly and the user-source guard.
@@ -433,4 +446,4 @@ compare/run.sh all
 compare/run.sh engine
 ```
 
-Each command prints Markdown. Use `all` for both web measurements and `engine` for the native table. The latter needs Blood 0.0.26 and Node 26 alone. It saves `engine.json` and uses 21 samples for word and cluster reads, decoding and encoding. For commands and toolbar reads it takes the last 21 individual action times after at least three warm-ups, excluding resets and checks. Packages for the web measurements install with scripts disabled beside `size.json` and `model.json` in `${BLOODYRICHTEXT_COMPARE_HOME:-${TMPDIR:-/tmp}/bloodyrichtext-compare}`. Choose a dedicated folder outside the checkout. The [harness](../compare/README.md) stays out of the editor and playground and gates nothing. For the native baseline, use the archived tree and shared entry points described in the harness guide.
+Each command prints Markdown. Use `all` for both web measurements and `engine` for the native table. The latter needs Blood 0.0.26 and Node 26 alone. It saves `engine.json` and uses 21 samples for word and cluster reads and the near-limit document codec. For commands, interchange and toolbar reads it takes the last 21 individual action times after at least three warm-ups, excluding resets and checks. Packages for the web measurements install with scripts disabled beside `size.json` and `model.json` in `${BLOODYRICHTEXT_COMPARE_HOME:-${TMPDIR:-/tmp}/bloodyrichtext-compare}`. Choose a dedicated folder outside the checkout. The [harness](../compare/README.md) stays out of the editor and playground and gates nothing. For the native baseline, use the archived tree and shared entry points described in the harness guide.
