@@ -1,0 +1,136 @@
+namespace bloodyrichtext
+
+priv fn save_key(mut state: EditorState, mut c: SaveController, text: str)
+    needs { std.r#test.Asserts } fails { CommandError, NotFound } {
+    history_key(mut state, Command.insert_text(text))?
+    let .Some(event) = state.take_change() else { fail NotFound {} }
+    assert c.record(event, state.revision())
+    assert state.queued_changes() == 0 && c.current() == state.change_id()
+}
+
+test "save failures and conflicts preserve the full editor and never cover later edits" {
+    for outcome in [SaveOutcome.Failed(.Error), .Failed(.Timeout), .Failed(.Interrupted), .Conflicted] {
+        let state = EditorState.blank()
+        let c = SaveController.new(state.change_id())
+        save_key(mut state, mut c, "sent")?
+        let attempt = c.begin(state.change_id())?
+        save_key(mut state, mut c, " and still typing")?
+        let before = state.clone()
+        let snapshot = state.snapshot()
+        assert c.finish(attempt, outcome, state.change_id())
+        assert same_state(state, before) && state.snapshot() == snapshot
+        assert state.document().to_plain_text() == "sent and still typing"
+        assert c.close_warning(state.change_id()) == .Unsaved
+        if outcome is .Failed(reason) {
+            assert c.status() == .Failed && c.failure() == .Some(reason)
+            let retry = c.begin(state.change_id())?
+            assert retry.id() > attempt.id() && retry.change() == snapshot.change
+            assert c.finish(retry, .Confirmed, state.change_id()) && c.status() == .Confirmed
+            assert c.close_warning(state.change_id()) == .None
+        } else {
+            assert c.status() == .Conflicted && (try c.begin(state.change_id())) == .Err(.Conflicted)
+        }
+        assert same_state(state, before) && state.snapshot() == snapshot
+    }
+}
+
+test "save retry captures changes made after the failure" {
+    let state = EditorState.blank()
+    let c = SaveController.unsaved(state.change_id(), 10)
+    let first = c.begin(state.change_id())?
+    assert c.finish(first, .Failed(.Timeout), state.change_id())
+    save_key(mut state, mut c, "after timeout")?
+    let retry = c.begin(state.change_id())?
+    assert retry.id() == 2 && retry.change() != first.change() && retry.change() == state.snapshot().change
+    let pending = c.clone()
+    assert !c.finish(first, .Confirmed, state.change_id()) && c == pending
+    assert c.finish(retry, .Confirmed, state.change_id()) && c.status() == .Confirmed
+    assert c.confirmed() == .Some(state.change_id()) && state.document().to_plain_text() == "after timeout"
+}
+
+test "save as copy changes identity clears trouble and retires the original write" {
+    for status in [SaveStatus.Pending, .Failed, .Conflicted] {
+        let state = EditorState.blank()
+        let other = state.change_id()
+        let _ = state.replace_document(paragraph("a")?)
+        state.select(.Some(Selection.caret(Position.text(BlockId.from_str("b1")?, 1))))?
+        let c = SaveController.new(state.change_id())
+        save_key(mut state, mut c, "b")?
+        let older = state.snapshot()
+        let a = c.begin(older.change)?
+        save_key(mut state, mut c, "c")?
+        let current = state.snapshot()
+        assert c.draft_stored(current.change)
+        if status == .Failed { assert c.finish(a, .Failed(.Error), state.change_id()) }
+        if status == .Conflicted { assert c.finish(a, .Conflicted, state.change_id()) }
+        assert c.status() == status
+        let before = c.clone()
+        assert !c.saved_as_copy(other, state.change_id()) && c == before
+        history_key(mut state, Command.insert_text("d"))?
+        let newer = state.snapshot()
+        assert !c.saved_as_copy(newer.change, state.change_id()) && c == before
+        for change in [older.change, current.change] {
+            let copy = before.clone()
+            assert copy.saved_as_copy(change, state.change_id())
+            assert copy.confirmed() == .Some(change) && copy.draft().is_none()
+            assert copy.in_flight().is_none() && copy.failure().is_none()
+            if change == older.change { assert copy.status() == .Edited && copy.close_warning(current.change) == .Unsaved }
+            else { assert copy.status() == .Confirmed && copy.close_warning(current.change) == .None }
+            let switched = copy.clone()
+            assert !copy.finish(a, .Confirmed, state.change_id()) && copy == switched
+            assert copy.close_warning(state.change_id()) == .Unsaved && state.snapshot() == newer
+        }
+    }
+}
+
+test "save warnings follow the supplied ID and snapshots stay committed in every status during composition" {
+    for status in [SaveStatus.Confirmed, .Edited, .LocalDraft, .Pending, .Failed, .Conflicted] {
+        let state = EditorState.blank()
+        let initial = state.change_id()
+        let c = SaveController.new(initial)
+        save_key(mut state, mut c, "draft")?
+        let draft = state.change_id()
+        assert c.draft_stored(draft)
+        if status != .LocalDraft { save_key(mut state, mut c, " plus edits")? }
+        let committed = state.snapshot()
+        state.begin_composition()?
+        state.update_composition("仮")?
+        let before = state.clone()
+        if status != .Edited && status != .LocalDraft {
+            let a = c.begin(committed.change)?
+            if status == .Confirmed { assert c.finish(a, .Confirmed, state.change_id()) }
+            if status == .Failed { assert c.finish(a, .Failed(.Timeout), state.change_id()) }
+            if status == .Conflicted { assert c.finish(a, .Conflicted, state.change_id()) }
+        }
+        assert c.status() == status && state.snapshot() == committed
+        let saved = if status == .Confirmed { committed.change } else { initial }
+        assert c.close_warning(saved) == .None && c.close_warning(draft) == .DraftOnly
+        assert same_state(state, before) && state.snapshot() == committed
+        assert state.commit_composition(Registry.new())?.is_some()
+        assert state.queued_changes() == 1 && state.snapshot().bytes != committed.bytes
+        assert c.status() == status && c.close_warning(state.change_id()) == .Unsaved
+    }
+}
+
+test "save interrupted on suspension recovers from the host draft in a second editor" {
+    let state = EditorState.blank()
+    let c = SaveController.new(state.change_id())
+    save_key(mut state, mut c, "keep")?
+    save_key(mut state, mut c, " this")?
+    let a = c.begin(state.change_id())?
+    let snapshot = state.snapshot()
+    assert a.change() == snapshot.change && c.finish(a, .Failed(.Interrupted), state.change_id())
+    assert c.close_warning(state.change_id()) == .Unsaved
+    let draft = state.snapshot()
+    assert draft == snapshot && c.draft_stored(draft.change)
+    assert c.status() == .Failed && c.failure() == .Some(.Interrupted)
+    assert c.close_warning(state.change_id()) == .DraftOnly
+    let restored = EditorState.blank()
+    assert restored.load(draft.bytes)? == draft.format_version
+    assert restored.document() == state.document() && restored.document().to_plain_text() == "keep this"
+    let resumed = SaveController.unsaved(restored.change_id(), 20)
+    assert resumed.status() == .Edited && resumed.close_warning(restored.change_id()) == .Unsaved
+    let retry = resumed.begin(restored.change_id())?
+    assert restored.snapshot().bytes == draft.bytes && resumed.finish(retry, .Confirmed, restored.change_id())
+    assert resumed.status() == .Confirmed && resumed.close_warning(restored.change_id()) == .None
+}

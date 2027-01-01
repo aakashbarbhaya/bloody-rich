@@ -549,3 +549,31 @@ test "change reads preserve a named state and its waiting events" {
     }
     assert same_state(state, saved) && encode(state.document()) == encode(saved.document())
 }
+
+test "save reads preserve the controller and its outstanding attempt" {
+    let at = ChangeId { epoch: 2, revision: 7 }
+    let saved = SaveController.new(at)
+    assert SaveController.confirmed(saved) == .Some(at)
+    let c = SaveController.unsaved(at, 10)
+    let timing = SaveTiming { quiet_ms: 12, max_ms: .Some(30) }
+    c.set_timing(.Some(timing))
+    assert c.draft_stored(at)
+    let attempt = c.begin(at)?
+    let before = c.clone()
+    assert SaveAttempt.id(attempt) == 1 && SaveAttempt.change(attempt) == at
+    assert SaveController.current(c) == at && SaveController.confirmed(c).is_none()
+    assert SaveController.draft(c) == .Some(at) && SaveController.in_flight(c) == .Some(attempt)
+    assert SaveController.status(c) == .Pending && SaveController.failure(c).is_none()
+    assert SaveController.close_warning(c, at) == .DraftOnly && SaveController.timing(c) == .Some(timing)
+    assert SaveController.due_at(c).is_none() && !SaveController.due(c, 22)
+    assert c == before && at == ChangeId { epoch: 2, revision: 7 }
+    let queued = ChangeId { epoch: 2, revision: 8 }
+    for copy in [false, true] {
+        let reported = before.clone()
+        if copy { assert reported.saved_as_copy(at, queued) }
+        else { assert reported.finish(attempt, .Confirmed, queued) }
+        let after = reported.clone()
+        assert reported.confirmed() == .Some(at) && reported.status() == .Confirmed
+        assert reported.close_warning(queued) == .Unsaved && reported == after
+    }
+}

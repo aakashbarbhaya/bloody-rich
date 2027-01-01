@@ -1,0 +1,170 @@
+namespace bloodyrichtext
+
+// Keep the bytes the host actually saw, independently of the controller's IDs.
+// A delayed response can refer to any previous write, even across a reload.
+priv struct SaveHost {
+    editor: EditorState
+    controller: SaveController
+    server: Option<str>
+    snapshots: Vec<Snapshot> = []
+    writes: Vec<SaveAttempt> = []
+    sending: Option<str> = .None
+    now: u64 = 0
+}
+
+priv fn check_save_host(h: SaveHost) needs { std.r#test.Asserts } {
+    let c = h.controller
+    let at = h.editor.change_id()
+    let caught_up = h.editor.queued_changes() == 0
+    if caught_up { assert c.current() == at }
+    if (caught_up && c.status() == .Confirmed) || c.close_warning(at) == .None {
+        assert h.server is .Some(bytes) && bytes == h.editor.snapshot().bytes
+    }
+    assert c.in_flight().is_some() == h.sending.is_some()
+    if c.in_flight() is .Some(a) {
+        assert !h.writes.is_empty() && h.writes[h.writes.len() - 1] == a
+        assert a.id() == h.writes.len()
+    }
+    assert c.due(h.now) == (c.due_at() is .Some(deadline) && h.now >= deadline)
+    if c.due(h.now) { assert c.status() is .Edited | .LocalDraft }
+}
+
+priv fn drain_save_events(mut h: SaveHost, limit: u64) needs { std.r#test.Asserts } {
+    for _ in 0..limit {
+        let .Some(event) = h.editor.take_change() else { break }
+        let before = h.controller.clone()
+        let accepted = h.controller.record(event, h.now)
+        if !accepted { assert h.controller == before }
+        assert accepted && h.controller.current() == event.id
+        let recorded = h.controller.clone()
+        assert !h.controller.record(event, h.now) && h.controller == recorded
+    }
+}
+
+priv fn start_host_write(mut h: SaveHost) needs { std.r#test.Asserts } {
+    let before = h.controller.clone()
+    match try h.controller.begin(h.editor.change_id()) {
+        .Err(reason) => {
+            assert h.controller == before
+            match reason {
+                .Pending => assert h.sending.is_some()
+                .Conflicted => assert before.status() == .Conflicted
+                .NotCurrent => assert h.editor.queued_changes() > 0
+                .NothingToSave => assert before.confirmed() == .Some(h.editor.change_id())
+            }
+        }
+        .Ok(a) => {
+            assert h.sending.is_none() && h.editor.queued_changes() == 0
+            assert a.id() == h.writes.len() + 1
+            let snapshot = h.editor.snapshot()
+            assert a.change() == snapshot.change
+            h.sending = .Some(move snapshot.bytes)
+            h.writes.push(a)
+        }
+    }
+}
+
+priv fn draw_save_outcome(mut t: std.Tape) -> SaveOutcome {
+    let choices = [SaveOutcome.Confirmed, .Confirmed, .Failed(.Error), .Failed(.Timeout), .Failed(.Interrupted), .Conflicted]
+    choices[t.pick(choices.len())]
+}
+
+priv fn finish_host_write(mut h: SaveHost, outcome: SaveOutcome, timeout_wrote: bool)
+    needs { std.r#test.Asserts } {
+    let .Some(a) = h.controller.in_flight() else { return }
+    if outcome == .Confirmed || (outcome == .Failed(.Timeout) && timeout_wrote) {
+        h.server = std.mem.take(mut h.sending)
+    } else { h.sending = .None }
+    let before = h.controller.clone()
+    let accepted = h.controller.finish(a, outcome, h.editor.change_id())
+    if !accepted { assert h.controller == before }
+    assert accepted && h.controller.in_flight().is_none()
+    if outcome == .Confirmed {
+        assert h.controller.confirmed() == .Some(a.change())
+        if a.change() != h.controller.current() { assert h.controller.status() != .Confirmed }
+    }
+}
+
+priv fn late_host_report(mut h: SaveHost, mut t: std.Tape) needs { std.r#test.Asserts } {
+    let count = h.writes.len()
+    if h.sending.is_some() { count -= 1 }
+    if count == 0 { return }
+    let old = h.writes[t.pick(count)]
+    let before = h.controller.clone()
+    assert !h.controller.finish(old, draw_save_outcome(mut t), h.editor.change_id()) && h.controller == before
+}
+
+priv fn store_host_snapshot(mut h: SaveHost, mut t: std.Tape, copy: bool) needs { std.r#test.Asserts } {
+    let index = if t.bool() { h.snapshots.len() - 1 } else { t.pick(h.snapshots.len()) }
+    let point = h.snapshots[index]
+    let before = h.controller.clone()
+    if copy {
+        let current = before.current()
+        let accepted = h.controller.saved_as_copy(point.change, h.editor.change_id())
+        assert accepted == (point.change.epoch == current.epoch && point.change.revision <= current.revision)
+        if accepted {
+            h.server = .Some(point.bytes.clone())
+            h.sending = .None
+        } else { assert h.controller == before }
+    } else {
+        let accepted = h.controller.draft_stored(point.change)
+        if !accepted { assert h.controller == before }
+        assert accepted == (point.change == before.current())
+    }
+}
+
+priv fn save_host_change(mut h: SaveHost, turn: u64, local: bool) fails { InvalidBlockId, TransactionError, LoadError, EditError } {
+    let id = BlockId.from_str(if local { "local-$turn" } else { "remote-$turn" })?
+    let tx = single_step(Step.insert_paragraph(id, .None))
+    if local {
+        let _ = h.editor.apply(tx, Registry.new())?
+    } else {
+        let _ = h.editor.apply_host(tx, Registry.new())?
+        if h.server is .Some(bytes) {
+            let loaded = load(bytes)?
+            let end = loaded.document.block_count()
+            loaded.document.insert_paragraph(end, id)?
+            h.server = .Some(encode(loaded.document))
+        }
+    }
+    h.snapshots.push(h.editor.snapshot())
+}
+
+priv fn restart_save_host(mut h: SaveHost, saved: bool) fails { LoadError } {
+    if saved && h.server is .Some(bytes) {
+        let loaded = load(bytes)?
+        let _ = h.editor.replace_document(move loaded.document)
+        h.controller.restart(h.editor.change_id())
+    } else {
+        let _ = h.editor.replace_document(Document.new())
+        h.controller.restart_unsaved(h.editor.change_id(), h.now)
+        h.server = .None
+    }
+    h.sending = .None
+    h.snapshots.push(h.editor.snapshot())
+}
+
+test "random saves never report a confirmed document that differs from what the host stored" (seed: u64, mut t: std.Tape) {
+    let editor = EditorState.blank()
+    let controller = SaveController.new(editor.change_id())
+    let server = Option.Some(editor.snapshot().bytes)
+    let h = SaveHost { editor, controller, server }
+    h.snapshots.push(h.editor.snapshot())
+    for turn in 0..(40 + t.pick(41)) {
+        h.now += t.pick(15)
+        let action = t.pick(24)
+        if action < 6 { save_host_change(mut h, turn, action < 4)? }
+        else if action < 10 { drain_save_events(mut h, [0u64, 1, MAX_QUEUED_CHANGES, MAX_QUEUED_CHANGES][action - 6]) }
+        else if action < 14 { start_host_write(mut h) }
+        else if action < 17 { finish_host_write(mut h, draw_save_outcome(mut t), t.bool()) }
+        else if action == 17 { late_host_report(mut h, mut t) }
+        else if action < 21 { store_host_snapshot(mut h, mut t, action == 20) }
+        else if action == 21 { restart_save_host(mut h, t.bool())? }
+        else {
+            let limit: Option<u64> = if t.bool() { .Some(t.pick(70)) } else { .None }
+            let timing = SaveTiming { quiet_ms: t.pick(40), max_ms: limit }
+            h.controller.set_timing(if t.bool() { .Some(timing) } else { .None })
+        }
+        check_save_host(h)
+    }
+}
