@@ -1059,3 +1059,150 @@ pub fn bench_hot_edge(mut b: std.perf.Bencher) -> u64 { hot_path(mut b, .Edge) }
 pub fn bench_hot_caret(mut b: std.perf.Bencher) -> u64 { hot_path(mut b, .Caret) }
 pub fn bench_hot_sentence(mut b: std.perf.Bencher) -> u64 { hot_path(mut b, .Sentence) }
 pub fn bench_hot_report(mut b: std.perf.Bencher) -> u64 { hot_path(mut b, .Report) }
+
+priv enum SaveAction { Fold, Drain, Loop, Take, Local, Host, Write, Status, Warning, Snapshot, Encode }
+
+priv fn save_action(mut b: std.perf.Bencher, words: u64, count: u64, action: SaveAction) -> u64 {
+    let input = story(words, count)
+    let id = input.doc.blocks()[input.middle].id()
+    let registry = Registry.new()
+    let base = EditorState.new(input.doc.clone())
+    choose(mut base, id, input.caret, input.caret)
+    let key = Command.insert_text("x")
+    // Return to the original bytes and caret, with every event slot occupied.
+    if action is .Fold | .Take {
+        for _ in 0..(MAX_QUEUED_CHANGES / 2) {
+            run_edit(mut base, registry, key)
+            run_edit(mut base, registry, Command.delete_backward())
+        }
+        base.clear_history()
+        assert base.queued_changes() == MAX_QUEUED_CHANGES && base.document() == input.doc
+    }
+    let at = base.change_id()
+    let changed = base.clone()
+    if action is .Host {
+        let tx = Transaction.new()
+        tx.push(Step.insert_text(id, input.caret, "x"))
+        assert (try changed.apply_host(tx, registry)).is_ok()
+    } else { run_edit(mut changed, registry, key) }
+    let .Some(event) = changed.take_change() else { return 0 }
+    let controller = SaveController.new(at)
+    controller.set_timing(.Some(SaveTiming { quiet_ms: 500, max_ms: .Some(5000) }))
+    if action is .Write | .Status | .Warning { assert controller.record(event, 1) }
+    let bytes = encode(base.document())
+    let times: Vec<u64> = []
+    while b.step() || times.len() < 24 {
+        match action {
+            .Snapshot => {
+                let t = std.perf.now_ns()
+                let point = base.snapshot()
+                times.push(std.perf.now_ns() - t)
+                assert point.bytes == bytes && point.change == at
+            }
+            .Encode => {
+                let t = std.perf.now_ns()
+                let encoded = encode(base.document())
+                times.push(std.perf.now_ns() - t)
+                assert encoded == bytes
+            }
+            .Fold | .Drain | .Loop => {
+                let state = base.clone()
+                let c = controller.clone()
+                let t = std.perf.now_ns()
+                run_edit(mut state, registry, key)
+                if action is .Drain { assert state.take_change().is_some() }
+                if action is .Loop {
+                    let .Some(next) = state.take_change() else { return 0 }
+                    assert c.record(next, 1) && !c.due(1)
+                }
+                times.push(std.perf.now_ns() - t)
+                assert state.revision() == at.revision + 1
+                assert state.queued_changes() == (if action is .Fold { MAX_QUEUED_CHANGES } else { 0 })
+                if action is .Loop { assert c.current() == state.change_id() }
+            }
+            .Take => {
+                // Time one pop per independent full queue, without its refill.
+                let states = Vec.filled<EditorState>(8, base.clone())
+                let taken: u64 = 0
+                let t = std.perf.now_ns()
+                for state in mut states {
+                    if state.take_change() is .Some(next) { taken += next.count }
+                }
+                times.push((std.perf.now_ns() - t) / states.len())
+                assert taken == states.len()
+            }
+            .Local | .Host | .Write | .Status | .Warning => {
+                let controllers = Vec.filled<SaveController>(128, controller.clone())
+                let checked: u64 = 0
+                let t = std.perf.now_ns()
+                match action {
+                    .Local | .Host => for c in mut controllers {
+                        if c.record(event, 1) { checked += 1 }
+                    }
+                    .Write => for c in mut controllers {
+                        let .Ok(a) = try c.begin(event.id) else { return 0 }
+                        if c.finish(a, .Confirmed, event.id) { checked += 1 }
+                    }
+                    .Status => for c in controllers {
+                        if c.status() == .Edited { checked += 1 }
+                    }
+                    .Warning => for c in controllers {
+                        if c.close_warning(event.id) == .Unsaved { checked += 1 }
+                    }
+                    _ => return 0
+                }
+                times.push((std.perf.now_ns() - t) / controllers.len())
+                assert checked == controllers.len()
+                for c in controllers {
+                    assert c.current() == event.id
+                    assert (c.status() == .Confirmed) == (action is .Host | .Write)
+                }
+            }
+        }
+    }
+    percentiles(times)
+}
+
+pub fn bench_note_save_fold(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Fold) }
+pub fn bench_article_save_fold(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Fold) }
+pub fn bench_report_save_fold(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Fold) }
+
+pub fn bench_note_save_drain(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Drain) }
+pub fn bench_article_save_drain(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Drain) }
+pub fn bench_report_save_drain(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Drain) }
+
+pub fn bench_note_save_loop(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Loop) }
+pub fn bench_article_save_loop(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Loop) }
+pub fn bench_report_save_loop(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Loop) }
+
+pub fn bench_note_save_take(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Take) }
+pub fn bench_article_save_take(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Take) }
+pub fn bench_report_save_take(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Take) }
+
+pub fn bench_note_save_local(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Local) }
+pub fn bench_article_save_local(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Local) }
+pub fn bench_report_save_local(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Local) }
+
+pub fn bench_note_save_host(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Host) }
+pub fn bench_article_save_host(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Host) }
+pub fn bench_report_save_host(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Host) }
+
+pub fn bench_note_save_write(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Write) }
+pub fn bench_article_save_write(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Write) }
+pub fn bench_report_save_write(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Write) }
+
+pub fn bench_note_save_status(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Status) }
+pub fn bench_article_save_status(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Status) }
+pub fn bench_report_save_status(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Status) }
+
+pub fn bench_note_save_warning(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Warning) }
+pub fn bench_article_save_warning(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Warning) }
+pub fn bench_report_save_warning(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Warning) }
+
+pub fn bench_note_save_snapshot(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Snapshot) }
+pub fn bench_article_save_snapshot(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Snapshot) }
+pub fn bench_report_save_snapshot(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Snapshot) }
+
+pub fn bench_note_save_encode(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 150, 3, .Encode) }
+pub fn bench_article_save_encode(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 2000, 30, .Encode) }
+pub fn bench_report_save_encode(mut b: std.perf.Bencher) -> u64 { save_action(mut b, 25000, 400, .Encode) }

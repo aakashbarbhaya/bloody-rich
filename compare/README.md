@@ -20,10 +20,10 @@ Blood can call the benchmark separately to obtain a checksum. Each such invocati
 collects at least 24 observations, sorts the last 21 and returns median × 1,000,000,000 + p95 in nanoseconds
 as the checksum. The default Bencher timing for those rows includes the reset.
 
-The web adapter loads an ABI 4 session for each trial. It sets the selection with UTF-8
+The web adapter loads an ABI 5 session for each trial. It sets the selection with UTF-8
 offsets and exercises commands and history. For paste it sends eight insertions and
 seven splits. For undo it checks the history after each group until the trial reaches
-its starting document. The four adapters must report the same actions. The harness
+its starting document. Only the Bloody Rich Text adapter also times a key followed by taking its change and reading save status. All four adapters must report the same remaining actions. The harness
 compares saved text, marks, link destinations and block kinds outside each timer.
 
 The native stories keep the paragraph, bold and italic inputs of earlier runs.
@@ -43,7 +43,16 @@ replaces one byte in the final paragraph, preserving the length and block count.
 The equal update includes dropping its argument. The changed update returns the
 previous document, which the caller drops after timing.
 
-For the ABI 3 baseline, export `769e7a8` into a temporary directory with
+The original single-key and sentence trials start with empty queues. The full-queue
+trial inserts and deletes 32 times and clears history before timing the next key.
+Draining and running the host loop use the same starting text, caret and empty
+history with an empty queue. The host loop includes checking the debounce timer.
+One take is averaged over eight independent full queues. The controller-only
+timers average 128 prepared controllers per sample. The recording inputs come
+from a real key and a real host insertion. Snapshot and encode use the same
+document with no host name and compare the resulting bytes outside the timer.
+
+For the ABI 4 baseline, export `b9132bd` into a temporary directory with
 `git archive`. Run `compare/run.sh engine` and `playground/build.sh` there using
 that revision’s harness. Choose a separate comparison folder to keep both results.
 The native command in both runs is
@@ -51,3 +60,8 @@ The native command in both runs is
 ```sh
 blood --json bench --samples 21 --min-ms 1 --warmup-ms 5
 ```
+
+If a shared median moves more than 20% in either direction, time that row
+three more times on each tree, alternating the trees. Use the middle median
+and the p95 from that run together. Keep the initial values and all six
+rerun medians so another reader can see the spread.

@@ -7,6 +7,7 @@ const file = name => pathToFileURL(join(process.env.PLAYGROUND, name));
 const { createBridge, statusName } = await import(file('bridge.mjs'));
 const { default: codes } = await import(file('status.mjs'));
 const bridge = createBridge(await WebAssembly.compile(readFileSync(file('bloodyrichtext.wasm'))));
+if (bridge.version !== 5) throw new Error('Expected proof ABI 5');
 const encode = new TextEncoder();
 const decode = new TextDecoder('utf-8', { fatal: true });
 
@@ -52,6 +53,14 @@ export function prepare({ blocks, index }) {
       },
       select(start, end = start) { check(bridge.select(handle, position(start), position(end))); },
       type, backspace, split, join: backspace,
+      typeAndRead(key) {
+        type(key);
+        const event = value(bridge.takeChange(handle, 1));
+        const state = value(bridge.saveStatus(handle));
+        if (event?.origin !== codes.ORIGIN_COMMAND || event.count !== '1' || state.status !== codes.STATUS_EDITED) {
+          throw new Error('Expected a committed key awaiting save');
+        }
+      },
       bold: () => command(codes.COMMAND_TOGGLE_MARK, codes.MARK_BOLD),
       paste() {
         // A newline within insert_text creates a hard break, not a paragraph.
