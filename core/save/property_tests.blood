@@ -1,32 +1,90 @@
 namespace bloodyrichtext
 
+@derive(Copy)
+priv struct LocalEdit { revision: u64, time: u64 }
+
 // Keep the bytes the host actually saw, independently of the controller's IDs.
 // A delayed response can refer to any previous write, even across a reload.
+// Every expected read below comes from this record, never from the controller.
 priv struct SaveHost {
     editor: EditorState
     controller: SaveController
     server: Option<str>
+    draft: Option<str> = .None
+    // The last revision drained into the controller.
+    recorded: u64 = 0
+    // The revision a report confirmed and the host changes made on top of it since.
+    stored: Vec<u64> = [0]
+    trouble: Option<SaveOutcome> = .None
+    timing: Option<SaveTiming> = .None
+    // Drained local edits since the last save, the first one starting the maximum delay.
+    edits: Vec<LocalEdit> = [LocalEdit { revision: 0, time: 0 }]
     snapshots: Vec<Snapshot> = []
     writes: Vec<SaveAttempt> = []
     sending: Option<str> = .None
     now: u64 = 0
 }
 
+priv fn recorded_bytes(h: SaveHost) -> Option<view str> from { h } {
+    let id = ChangeId { epoch: h.editor.change_id().epoch, revision: h.recorded }
+    for i in 0..h.snapshots.len() {
+        if h.snapshots[i].change == id { return .Some(h.snapshots[i].bytes) }
+    }
+    .None
+}
+
+priv fn host_status(h: SaveHost) -> SaveStatus {
+    if h.sending.is_some() { return .Pending }
+    match h.trouble {
+        .Some(.Conflicted) => return .Conflicted
+        .Some(.Failed(_)) => return .Failed
+        _ => ()
+    }
+    if h.stored.contains(h.recorded) { return .Confirmed }
+    if h.draft is .Some(held) && recorded_bytes(h) is .Some(bytes) && held == bytes { return .LocalDraft }
+    .Edited
+}
+
+priv fn host_deadline(h: SaveHost) -> Option<u64> {
+    let timing = h.timing?
+    if !(host_status(h) is .Edited | .LocalDraft) { return .None }
+    let quiet = h.edits[h.edits.len() - 1].time + timing.quiet_ms
+    if timing.max_ms is .Some(limit) { return .Some(std.num.min(quiet, h.edits[0].time + limit)) }
+    .Some(quiet)
+}
+
 priv fn check_save_host(h: SaveHost) needs { std.r#test.Asserts } {
     let c = h.controller
     let at = h.editor.change_id()
+    let bytes = h.editor.snapshot().bytes
     let caught_up = h.editor.queued_changes() == 0
+    assert c.current() == ChangeId { epoch: at.epoch, revision: h.recorded }
     if caught_up { assert c.current() == at }
     if (caught_up && c.status() == .Confirmed) || c.close_warning(at) == .None {
-        assert h.server is .Some(bytes) && bytes == h.editor.snapshot().bytes
+        assert h.server is .Some(held) && held == bytes
     }
+    // A draft shown, or relied on when closing, holds the editor's bytes (the status with the editor's queue empty).
+    if (caught_up && c.status() == .LocalDraft) || c.close_warning(at) == .DraftOnly {
+        assert h.draft is .Some(held) && held == bytes
+    }
+    assert c.draft().is_some() == h.draft.is_some()
+    assert c.status() == host_status(h)
+    let stored: Option<ChangeId> = .None
+    for revision in h.stored {
+        if revision <= h.recorded { stored = .Some(ChangeId { epoch: at.epoch, revision }) }
+    }
+    assert c.confirmed() == stored
+    let failure: Option<SaveFailure> = .None
+    if h.sending.is_none() && h.trouble is .Some(.Failed(reason)) { failure = .Some(reason) }
+    assert c.failure() == failure
     assert c.in_flight().is_some() == h.sending.is_some()
     if c.in_flight() is .Some(a) {
         assert !h.writes.is_empty() && h.writes[h.writes.len() - 1] == a
         assert a.id() == h.writes.len()
     }
-    assert c.due(h.now) == (c.due_at() is .Some(deadline) && h.now >= deadline)
-    if c.due(h.now) { assert c.status() is .Edited | .LocalDraft }
+    assert c.timing() == h.timing
+    assert c.due_at() == host_deadline(h)
+    assert c.due(h.now) == (host_deadline(h) is .Some(deadline) && h.now >= deadline)
 }
 
 priv fn drain_save_events(mut h: SaveHost, limit: u64) needs { std.r#test.Asserts } {
@@ -36,8 +94,21 @@ priv fn drain_save_events(mut h: SaveHost, limit: u64) needs { std.r#test.Assert
         let accepted = h.controller.record(event, h.now)
         if !accepted { assert h.controller == before }
         assert accepted && h.controller.current() == event.id
+        if event.is_local() {
+            // An edit of a saved state, or the first after a failure, starts the delays again.
+            if h.stored.contains(h.recorded) || h.trouble is .Some(.Failed(_)) { h.edits.clear() }
+            if h.trouble is .Some(.Failed(_)) { h.trouble = .None }
+            h.edits.push(LocalEdit { revision: event.id.revision, time: h.now })
+        }
+        h.recorded = event.id.revision
         let recorded = h.controller.clone()
         assert !h.controller.record(event, h.now) && h.controller == recorded
+        // An event that skips a revision is a gap, whoever made the change.
+        let next = ChangeId { epoch: event.id.epoch, revision: event.id.revision + 2 }
+        for origin in [Origin.Command, .Host] {
+            let gap = ChangeEvent { id: next, base_revision: next.revision - 1, origin, count: 1 }
+            assert !h.controller.record(gap, h.now) && h.controller == recorded
+        }
     }
 }
 
@@ -60,6 +131,7 @@ priv fn start_host_write(mut h: SaveHost) needs { std.r#test.Asserts } {
             assert a.change() == snapshot.change
             h.sending = .Some(move snapshot.bytes)
             h.writes.push(a)
+            h.trouble = .None
         }
     }
 }
@@ -79,7 +151,18 @@ priv fn finish_host_write(mut h: SaveHost, outcome: SaveOutcome, timeout_wrote: 
     let accepted = h.controller.finish(a, outcome, h.editor.change_id())
     if !accepted { assert h.controller == before }
     assert accepted && h.controller.in_flight().is_none()
+    h.trouble = if outcome == .Confirmed { .None } else { .Some(outcome) }
     if outcome == .Confirmed {
+        let saved = a.change().revision
+        h.stored = [saved]
+        // The maximum delay now counts from the first local edit the write missed. With none missed it
+        // keeps its start: if a host change leaves the document unsaved, it was not current since.
+        for i in 0..h.edits.len() {
+            if h.edits[i].revision > saved {
+                h.edits = h.edits.slice(i, h.edits.len())
+                break
+            }
+        }
         assert h.controller.confirmed() == .Some(a.change())
         if a.change() != h.controller.current() { assert h.controller.status() != .Confirmed }
     }
@@ -105,10 +188,13 @@ priv fn store_host_snapshot(mut h: SaveHost, mut t: std.Tape, copy: bool) needs 
         if accepted {
             h.server = .Some(point.bytes.clone())
             h.sending = .None
+            h.draft = .None
+            h.trouble = .None
+            h.stored = [point.change.revision]
         } else { assert h.controller == before }
     } else {
         let accepted = h.controller.draft_stored(point.change)
-        if !accepted { assert h.controller == before }
+        if accepted { h.draft = .Some(point.bytes.clone()) } else { assert h.controller == before }
         assert accepted == (point.change == before.current())
     }
 }
@@ -119,7 +205,9 @@ priv fn save_host_change(mut h: SaveHost, turn: u64, local: bool) fails { Invali
     if local {
         let _ = h.editor.apply(tx, Registry.new())?
     } else {
+        let base = h.editor.change_id().revision
         let _ = h.editor.apply_host(tx, Registry.new())?
+        if h.stored.contains(base) { h.stored.push(base + 1) }
         if h.server is .Some(bytes) {
             let loaded = load(bytes)?
             let end = loaded.document.block_count()
@@ -135,12 +223,19 @@ priv fn restart_save_host(mut h: SaveHost, saved: bool) fails { LoadError } {
         let loaded = load(bytes)?
         let _ = h.editor.replace_document(move loaded.document)
         h.controller.restart(h.editor.change_id())
+        h.stored = [0]
+        h.edits = [LocalEdit { revision: 0, time: 0 }]
     } else {
         let _ = h.editor.replace_document(Document.new())
         h.controller.restart_unsaved(h.editor.change_id(), h.now)
         h.server = .None
+        h.stored = []
+        h.edits = [LocalEdit { revision: 0, time: h.now }]
     }
     h.sending = .None
+    h.draft = .None
+    h.trouble = .None
+    h.recorded = 0
     h.snapshots.push(h.editor.snapshot())
 }
 
@@ -163,7 +258,8 @@ test "random saves never report a confirmed document that differs from what the 
         else {
             let limit: Option<u64> = if t.bool() { .Some(t.pick(70)) } else { .None }
             let timing = SaveTiming { quiet_ms: t.pick(40), max_ms: limit }
-            h.controller.set_timing(if t.bool() { .Some(timing) } else { .None })
+            h.timing = if t.bool() { .Some(timing) } else { .None }
+            h.controller.set_timing(h.timing)
         }
         check_save_host(h)
     }

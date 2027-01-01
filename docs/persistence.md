@@ -94,7 +94,7 @@ Five rules keep the host and controller in step.
 
 ### Explicit and debounced saves
 
-Supply milliseconds from one monotonic host clock. With `set_timing(.None)` only an explicit request starts a write. With timing enabled, `due_at()` is the earlier of the last local edit plus `quiet_ms` and, if supplied, the first unsaved edit plus `max_ms`. Both sums saturate at the largest `u64`. Zero means immediately. A confirmation moves the start of the maximum interval to the first local edit the write missed. Only **Edited** and **LocalDraft** have a deadline. `due(now)` is true at and after that time.
+Supply milliseconds from one monotonic host clock. With `set_timing(.None)` only an explicit request starts a write. With timing enabled, `due_at()` is the earlier of the last local edit plus `quiet_ms` and, if supplied, the first unsaved edit plus `max_ms`. Both sums saturate at the largest `u64`. Zero means immediately. A confirmation moves the start of the maximum interval to the first local edit the write missed. If it missed none and a host change leaves the document unsaved, the interval keeps its start, because the document has not been current on the server since then. The save that covers the host change can be due at once, and a local edit that follows moves only the quiet deadline. Only **Edited** and **LocalDraft** have a deadline. `due(now)` is true at and after that time.
 
 Here the host wakes the loop after an editor call, an explicit Save or Retry, a timer firing or a write result. It serializes the drain, start and snapshot with editing. Its asynchronous writer returns the attempt with the outcome, including on failure. The host replaces its timer after each turn and cancels it for `None`.
 

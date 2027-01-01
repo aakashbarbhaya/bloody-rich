@@ -432,6 +432,11 @@ test "editing script checks change events, document identity and each save answe
     assert play(blank, "$pending\nreplace $blank\nfinish 1 confirmed 0\nstatus confirmed none none 0").is_ok()
     assert play(blank, "session b\nfree\ngone\ncreate b\nchange 0 0 0\nnoevent 0").is_ok()
     assert play(blank, "docid  a b\ndocids  a b\ndocid\ndocids").is_ok()
+    // A host change still waiting when the save or the copy is reported is not part of what was stored.
+    let host = "host 1 $blank"
+    let uncovered = "event 9 0 2 1 host 1\nstatus edited none unsaved 0"
+    assert play(blank, "$pending\n$host\nfinish 1 confirmed 1\n$uncovered").is_ok()
+    assert play(blank, "$edited\n$host\ncopy 0 1 1\n$uncovered").is_ok()
     let long = "é".repeat(129)
     for bad in ["create b", "docid $long", "docid ", "docids x", "docids ", "timing 1", "timing off -",
         "timing - 2", "timing 2 +1", "due 0 1 -", "due 0 0 0", "due 0 00 -", "drain 1 0", "nosave pending",

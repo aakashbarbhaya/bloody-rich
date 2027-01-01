@@ -204,6 +204,7 @@ test "session save begin preserves the entire read on each refusal and retry dis
         if reason == 702 { assert state_run(h, 1, 0, "Hi") == OK }
         if reason == 700 {
             assert state_take_change(h, 1, mut applied, mut epoch, mut revision, mut base, mut origin, mut count) == OK
+            assert state_save_draft(h, 0, 0, mut applied) == OK && applied == 0
             assert state_save_draft(h, 0, 1, mut applied) == OK && applied == 1
             assert state_save_status(h, mut status, mut failure, mut warning, mut attempt) == OK
             assert status == 4 && failure == 0 && warning == 1 && attempt == 0
