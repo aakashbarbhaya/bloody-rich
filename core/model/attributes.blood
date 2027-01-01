@@ -114,6 +114,19 @@ priv fn opaque_index(attrs: Attributes, name: Name) -> u64 {
     attrs.opaque.view_of().partition_point { entry => entry.0 < name }
 }
 
+// A single binary search gives either the registered spec or its insertion point.
+priv fn find_spec<T>(specs: Vec<T>, compare: T -> Ordering) -> (u64, Option<view T>) from { specs } {
+    let i = specs.view_of().partition_point { spec => compare(spec) is .Less }
+    if i < specs.len() && compare(specs[i]) is .Equal { return (i, .Some(specs[i])) }
+    (i, .None)
+}
+
+// find_spec returns an index in 0..=len and no registration writes before this call.
+priv fn insert_spec<T>(mut specs: Vec<T>, i: u64, move spec: T) {
+    let inserted = try specs.insert(i, move spec)
+    assert inserted.is_ok()
+}
+
 priv fn lookup_opaque(attrs: Attributes, name: Name) -> Option<view Value> from { attrs } {
     let i = opaque_index(attrs, name)
     if i < attrs.opaque.len() && attrs.opaque[i].0 == name { return .Some(attrs.opaque[i].1) }

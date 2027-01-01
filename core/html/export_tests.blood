@@ -35,7 +35,7 @@ test "HTML writer protects only white space that would collapse" {
         (r#"{"text":" x"}"#, " x"), (r#"{"text":"x "}"#, "x "), (r#"{"text":"a  b"}"#, "a  b"),
         (r#"{"text":"a\tb"}"#, "a\tb"), (r#"{"text":"a\nb"}"#, "a\nb"), (r#"{"text":"a\rb"}"#, "a&#13;b"),
         (r#"{"text":"a\fb"}"#, "a\u{c}b"), (r#"{"text":"a "},{"text":" b","marks":["italic"]}"#, "a <em> b</em>"),
-        (r#"{"text":"a "},{"kind":"break"}"#, "a <br><br>"), (r#"{"kind":"break"},{"text":" b"}"#, "<br> b")] {
+        (r#"{"text":"a "},{"kind":"break"}"#, "a <br><br>"), (r#"{"text":"a "},{"kind":"break"},{"text":"b"}"#, "a <br>b"), (r#"{"kind":"break"},{"text":" b"}"#, "<br> b")] {
         let block = r#"{"id":"f1","kind":"paragraph","content":[ITEMS]}"#
         html_writes(block.replace("ITEMS", content), "<p style=\"white-space:pre-wrap\">$html</p>")?
     }
@@ -65,7 +65,7 @@ test "HTML writer flattens unknown data, omits extras and never changes the docu
 
 test "HTML writer checks destinations independently even when seal is bypassed" {
     // Forge a fragment to pin the writer's own check, independent of seal.
-    for (href, expected) in [(" / ", "<p><a href=\"/\">x</a></p>"), ("javascript:x", "<p>x</p>")] {
+    for (href, expected) in [(" / ", "<p>x</p>"), ("/", "<p><a href=\"/\">x</a></p>"), ("javascript:x", "<p>x</p>")] {
         let raw = r#"{"text":"x","marks":[{"kind":"link","attrs":{"href":"URL"}}]}"#
         let document = checked_decode(with_runs(raw.replace("URL", href)))?
         let forged = Fragment { document, open_start: false, open_end: false }

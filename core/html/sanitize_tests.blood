@@ -26,3 +26,91 @@ test "HTML refuses hostile destinations after decoding references" {
     }
     html_case("<a href='javascript:HOSTILE'>a<br>b</a>", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a"},{"kind":"break"},{"text":"b"}]}"#, true, true, .UnsafeUrl, 1)?
 }
+
+test "HTML foreign content closes only on a slash directly before the end of the tag" {
+    for name in ["svg", "math"] {
+        html_plain("a<$name / x=\"1\">HOSTILE</$name>b", "ab", .Embed, 1)?
+        html_plain("a<$name/ >HOSTILE</$name>b", "ab", .Embed, 1)?
+        html_plain("a<$name x=/>HOSTILE</$name>b", "ab", .Embed, 1)?
+    }
+}
+
+test "HTML self-closed raw text in a skipped foreign subtree ends with its tag" {
+    for name in ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"] {
+        html_plain("<svg><$name /></svg><p>AFTER</p>", "AFTER", .Embed, 1)?
+        html_plain("<math><mrow></mrow><$name/>HOSTILE<a href='/'>HOSTILE</a></math><p>AFTER</p>", "AFTER", .Embed, 1)?
+    }
+    html_plain("<svg><style>HOSTILE</style><title>HOSTILE</title><g></g><svg></svg><script/></svg>AFTER", "AFTER", .Embed, 1)?
+    // Everywhere else the slash means nothing and the raw text runs on.
+    html_plain("<template><script/></template>HOSTILE</script></template>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<script/>HOSTILE</script>AFTER", "AFTER", .Script, 1)?
+}
+
+test "HTML raw text takes the whole end tag with its attributes" {
+    for name in ["script", "iframe"] {
+        html_plain("<$name>HOSTILE<x$name>HOSTILE</$name>AFTER", "AFTER", if name == "script" { .Script } else { .Embed }, 1)?
+        html_plain("<svg><$name>HOSTILE</$name x='></svg>HOSTILE'></svg>AFTER", "AFTER", .Embed, 1)?
+    }
+    html_plain("<style>HOSTILE</style x=\">HOSTILE\" />AFTER", "AFTER", .Script, 1)?
+    html_plain("<style>HOSTILE</style x='>HOSTILE", "", .Script, 1)?
+}
+
+test "HTML plaintext cannot be closed, even inside a skipped subtree" {
+    html_plain("<template><plaintext></template><p>AFTER</p>", "", .Embed, 1)?
+}
+
+test "HTML script source stays raw where foreign content holds HTML again" {
+    // These elements end foreign parsing, so the slash on the script means nothing.
+    for name in ["foreignObject", "desc", "annotation-xml", "mi", "p", "span", "b", "small", "img", "br"] {
+        for root in ["svg", "math"] {
+            html_plain("<$root><$name><script/></$root>HOSTILE</script></$name></$root>AFTER", "AFTER", .Embed, 1)?
+        }
+    }
+    for end in ["</p>", "</br>", "<style><p></style>"] {
+        html_plain("<svg>$end<script/></svg>HOSTILE</script></svg>AFTER", "AFTER", .Embed, 1)?
+    }
+}
+
+test "HTML end tag of an element around the foreign subtree ends foreign content" {
+    html_plain("<a><svg></a><script/></svg>HOSTILE</script></svg>AFTER", "AFTER", .Embed, 1)?
+}
+
+test "HTML CDATA in a skipped foreign subtree holds its end tag" {
+    html_plain("<svg><![CDATA[ > </svg>HOSTILE ]]></svg>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<svg><![CDATA[ > </svg>HOSTILE", "", .Embed, 1)?
+    // In HTML it is a comment up to the first '>', as in any other declaration.
+    html_plain("<template><![CDATA[ > </template>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<svg><desc><![CDATA[ > </desc></svg>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<svg></svg><![CDATA[ > AFTER", "AFTER", .Embed, 1)?
+}
+
+test "HTML nested script inside an escaped script does not end the outer one" {
+    html_plain("<script><!--<script></script>HOSTILE--></script>AFTER", "AFTER", .Script, 1)?
+    html_plain("<script><!--<SCRIPT x></script >HOSTILE</script>AFTER", "AFTER", .Script, 1)?
+    html_plain("<script><!--<script></script><script/></script>HOSTILE</script>AFTER", "AFTER", .Script, 1)?
+    html_plain("<template><script><!--<script></script></template>HOSTILE</script></template>AFTER", "AFTER", .Embed, 1)?
+    // Nothing is escaped before the opening, after the closing or in another element.
+    for body in ["<script>", "<!--", "<!--<scripts>", "<!--><script>", "<!---><script>", "<!-- --><script>", "<!--<script>--><script>"] {
+        html_plain("<script>$body</script>AFTER", "AFTER", .Script, 1)?
+    }
+    html_plain("<style><!--<style></style>AFTER", "AFTER", .Script, 1)?
+    html_plain("<style><!--<script></style>AFTER", "AFTER", .Script, 1)?
+}
+
+test "HTML body start tag ends a head that was never closed" {
+    for source in ["<head><title>t</title><body><p>AFTER</p>", "<head><style>x</style><BODY class=a>AFTER",
+        "<html><head><xml>HOSTILE</xml><head><body>AFTER</body></html>", "<head><script><body>HOSTILE</script><body>AFTER",
+        "<head><template><body>HOSTILE<template></template>HOSTILE</template></template><body>AFTER",
+        "<head><template></head><head><body>AFTER"] {
+        html_plain(source, "AFTER", .Embed, 0)?
+    }
+    html_case("<head><body dir=rtl>AFTER", r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl"},"content":[{"text":"AFTER"}]}"#, true, true, .Embed, 0)?
+    // Word puts other elements in the head, so nothing else ends it.
+    for source in ["<head><title>t</title><p>x", "<head></body>x", "<head><template><body>x"] { html_plain(source, "", .Embed, 0)? }
+    html_plain("<svg><body>HOSTILE</svg>AFTER", "AFTER", .Embed, 1)?
+}
+
+test "HTML source text can follow raw text in skipped foreign content but never as markup" {
+    // Known limit: the reader does not follow a browser's integration points.
+    html_plain("<svg><title><script></title></svg>&lt;b>SRC</script>", "<b>SRC", .Embed, 1)?
+}

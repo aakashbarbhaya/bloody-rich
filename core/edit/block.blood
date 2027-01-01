@@ -12,12 +12,6 @@ priv struct SavedType {
     content: Option<Vec<Inline>> = .None
 }
 
-priv fn level_value(kind: BlockType) -> Option<Value> {
-    let .Heading(level) = kind else { return .None }
-    // HeadingLevel guarantees a single decimal digit.
-    .Some(Value { data: .Integer(level.get().to_i64()), encoded_len: 1 })
-}
-
 priv fn replace_own(mut attrs: Attributes, name: Name, move value: Option<Value>) -> Option<Value> {
     let i = opaque_index(attrs, name)
     let old: Option<Value> = .None

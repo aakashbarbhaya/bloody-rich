@@ -36,3 +36,64 @@ test "HTML implied ends remove the old item and inline descendants" {
     html_case("<ul><li><input type=checkbox><b>a<li>b", pair, false, false, .Element, 0)?
     html_case("<li><span><input type=checkbox></span>x", r#"{"id":"f1","kind":"task","content":[{"text":"x"}]}"#, false, false, .Element, 0)?
 }
+
+test "HTML checkbox inside another block of the item is an embed" {
+    let bullet = r#"{"id":"f2","kind":"bullet","content":[{"text":"b"}]}"#
+    for (tag, kind) in [("h1", r#""heading","attrs":{"level":1}"#), ("pre", r#""code""#), ("blockquote", r#""quote""#)] {
+        let block = "{\"id\":\"f1\",\"kind\":$kind,\"content\":[{\"text\":\"a\"}]}"
+        html_case("<ul><li><$tag><input type=\"checkbox\">a</$tag></li></ul>", block, false, false, .Embed, 1)?
+        html_case("<ul><li><$tag><input type=\"checkbox\">a</$tag>b</li></ul>", "$block,$bullet", false, false, .Embed, 1)?
+        html_case("<ul><li><$tag><p><input type=\"checkbox\">a</$tag></li></ul>", block, false, false, .Embed, 1)?
+    }
+    html_case("<ul><li><ul><input type=\"checkbox\"><li>a</li></ul></li></ul>", r#"{"id":"f1","kind":"bullet","attrs":{"indent":1},"content":[{"text":"a"}]}"#, false, false, .Embed, 1)?
+}
+
+test "HTML divider starts every open item, so a later checkbox is an embed" {
+    let divider = r#"{"id":"f1","kind":"divider"}"#
+    let bullet = r#"{"id":"f2","kind":"bullet","content":[{"text":"a"}]}"#
+    for source in ["<ul><li><hr><input type=\"checkbox\">a</li></ul>", "<ul><li><ul><li><hr></li></ul><input type=\"checkbox\">a</li></ul>"] {
+        html_case(source, "$divider,$bullet", false, false, .Embed, 1)?
+    }
+    html_case("<ul><li><hr><li><input type=\"checkbox\">a</li></ul>", "$divider,${bullet.replace("bullet", "task")}", false, false, .Embed, 0)?
+}
+
+test "HTML checkbox counts as an embed when the first block of its item does not carry it" {
+    let box = "<input type=checkbox checked>"
+    let bullet = r#"{"id":"f2","kind":"bullet","content":[{"text":"b"}]}"#
+    for (tag, kind) in [("h1", r#""heading","attrs":{"level":1}"#), ("pre", r#""code""#), ("blockquote", r#""quote""#)] {
+        let block = "{\"id\":\"f1\",\"kind\":$kind,\"content\":[{\"text\":\"a\"}]}"
+        html_case("<li>$box<$tag>a</$tag></li>", block, false, false, .Embed, 1)?
+        html_case("<li>$box<$tag>a</$tag>b</li>", "$block,$bullet", false, false, .Embed, 1)?
+    }
+    html_case("<li>$box<hr>b</li>", "{\"id\":\"f1\",\"kind\":\"divider\"},$bullet", false, false, .Embed, 1)?
+    html_case("<ul><li>$box<ul><li>a</li></ul>b</li></ul>", "{\"id\":\"f1\",\"kind\":\"bullet\",\"attrs\":{\"indent\":1},\"content\":[{\"text\":\"a\"}]},$bullet", false, false, .Embed, 1)?
+    html_case("<ul><li>$box<ul><li>${box}a</li></ul>b</li></ul>", "{\"id\":\"f1\",\"kind\":\"task\",\"attrs\":{\"checked\":true,\"indent\":1},\"content\":[{\"text\":\"a\"}]},$bullet", false, false, .Embed, 1)?
+    for source in ["<li>$box", "<li>$box</li>", "<ul><li>$box</ul>"] { html_case(source, "", false, false, .Embed, 1)? }
+    html_case("<li>$box<li>a", r#"{"id":"f1","kind":"bullet","content":[{"text":"a"}]}"#, false, false, .Embed, 1)?
+}
+
+test "HTML checkbox carried by the first block types every later text of the item" {
+    let source = "<li><input type=checkbox><p>a</p><h1>b</h1><blockquote>c</blockquote><hr>d</li>"
+    html_case(source, r#"{"id":"f1","kind":"task","content":[{"text":"a"}]},{"id":"f2","kind":"heading","attrs":{"level":1},"content":[{"text":"b"}]},{"id":"f3","kind":"quote","content":[{"text":"c"}]},{"id":"f4","kind":"divider"},{"id":"f5","kind":"task","content":[{"text":"d"}]}"#, false, false, .Embed, 0)?
+}
+
+test "HTML checkbox inside a table is an embed" {
+    let bullet = r#"{"id":"f1","kind":"bullet","content":[{"text":"a"}]}"#
+    for cell in ["<tr><td>", "<tbody><tr><th>", "<caption>"] {
+        let source = "<li><table>$cell<input type=checkbox>a</table></li>"
+        html_prefixes(source)
+        let read = import_html(source)?
+        assert encode_fragment(read.fragment) == fragment_record(with_blocks(bullet), false, false)
+        assert read.report.count(.Embed) == 1 && read.report.count(.Table) == 1 && read.report.total() == 2
+    }
+}
+
+test "HTML list item inside another block leaves the outer item open" {
+    let rows = r#"{"id":"f1","kind":"bullet","content":[{"text":"a"}]},{"id":"f2","kind":"bullet","content":[{"text":"b"}]},{"id":"f3","kind":"bullet","attrs":{"dir":"rtl"},"content":[{"text":"c"}]}"#
+    for tag in ["h1", "pre", "blockquote"] {
+        html_case("<ul><li dir=rtl><p>a</p><$tag><li>b</$tag>c</ul>", rows, false, false, .Element, 0)?
+    }
+    html_case("<ul><li dir=rtl><p>a</p><table><tr><td><li>b</table>c</ul>", rows, false, false, .Table, 1)?
+    // A neutral container is no barrier.
+    html_case("<ul><li dir=rtl><p>a</p><div><li>b</div><li dir=rtl>c</ul>", rows, false, false, .Element, 0)?
+}

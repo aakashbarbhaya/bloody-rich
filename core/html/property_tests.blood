@@ -53,8 +53,9 @@ priv fn html_draw_fragment(mut t: std.Tape) -> Fragment
 priv fn html_draw_soup(mut t: std.Tape) -> str {
     let tokens = ["<", "&", "\0", "😀", "é", "x", " ", "\r\n", "&amp;", "&#13;", "&#xD800;", "&bad;",
         "&#x", "&nbsp", "<!--", "-->", "<!--x-->", "<b>", "<br>", "<p>", "<a href='/'>", "<a href='data:x'>",
-        "<template>x</template>", "<svg/>", "<ul><ul><ol><li>x", "<li><input type=checkbox>x", "<pre> x\n", "</pre>"]
-    let attrs = ["", " onclick='HOSTILE'", " href='javascript:x'", " href='&#47;'", " dir=rtl lang=AR",
+        "<template>x</template>", "<svg/>", "<ul><ul><ol><li>x", "<li><input type=checkbox>x", "<pre> x\n", "</pre>",
+        "<!doctype html>", "<![CDATA[", "]]>", "<?", "<!-->", "--!>", "<a href='&#106;avascript:x'>", "<a href='java&Tab;script:x'>"]
+    let attrs = ["", " onclick='/HOSTILE'", " href='javascript:HOSTILE'", " href='&#47;'", " dir=rtl lang=AR",
         " style='font-weight:bold'", " type=checkbox checked", " style='white-space:pre'", "/", " href='"]
     let s = ""
     for _ in 0..1 + t.pick(70) {
@@ -104,10 +105,12 @@ test "HTML random core fragments round trip and arbitrary tag soup stays in the 
             }
         }
     }
-    let copy = decode_fragment(encode_fragment(f))?
+    let saved = encode_fragment(f)
+    let copy = decode_fragment(saved)?
     assert copy.report.is_empty() && copy.fragment == f
     let written = export_html(f)
     assert written.report.is_empty() && written.html.len() <= MAX_HTML_BYTES
+    assert !saved.contains("HOSTILE") && !written.html.contains("HOSTILE")
     let read = import_html(written.html)?
     assert read.report.is_empty() && read.fragment.document == f.document
     let n = f.blocks().len()

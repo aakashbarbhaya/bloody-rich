@@ -75,25 +75,57 @@ priv fn html_after_gt(s: str, from_byte: u64) -> u64 {
 }
 
 // The closing '>' of <!--> and <!---> needs no second pair of dashes.
-priv fn html_comment(s: str, at: u64) -> u64 {
+// Only foreign content has real CDATA sections, which can hold '>'.
+priv fn html_comment(s: str, at: u64, foreign: bool) -> u64 {
+    if foreign && s[at..].starts_with("<![CDATA[") {
+        if std.text.find_sub_in(s, at + 9, s.len(), "]]>") is .Some(end) { return end + 3 }
+        return s.len()
+    }
     if !s[at..].starts_with("<!--") { return html_after_gt(s, at + 2) }
     let start = at + 4
     if s[start..].starts_with(">") { return start + 1 }
     if s[start..].starts_with("->") { return start + 2 }
-    if std.text.find_sub_in(s, start, s.len(), "-->") is .Some(end) { return end + 3 }
+    let i = start
+    while std.text.find_sub_in(s, i, s.len(), "--") is .Some(dashes) {
+        i = dashes + 1
+        if s[i..].starts_with("->") { return i + 2 }
+        if s[i..].starts_with("-!>") { return i + 3 }
+    }
     s.len()
 }
 
-// Raw text has one terminator. It is never scanned as tags or references.
+priv fn html_named(s: str, start: u64, name: str) -> bool {
+    let end = start + name.len()
+    end < s.len() && html_delimiter(s.byte(end)) && s[start..end].eq_ignore_ascii_case(name)
+}
+
+priv fn html_closes(s: str, at: u64, name: str) -> bool {
+    at + 1 < s.len() && s.byte(at + 1) == '/' && html_named(s, at + 2, name)
+}
+
+// Raw text is never scanned as tags or references and ends at its own end tag.
+// In a script, "<!--" up to "-->" can hold a nested script with its end tag.
 priv fn html_raw(s: str, start: u64, name: str) -> u64 {
+    let escape = start
+    let nested = false
     let i = start
     while i < s.len() {
         let at = std.text.find_byte_in(s, i, s.len(), '<')
-        let end = at + 2 + name.len()
-        if end >= s.len() { break }
-        if s.byte(at + 1) == '/' && html_delimiter(s.byte(end))
-            && s[at + 2..end].eq_ignore_ascii_case(name) { return html_after_gt(s, end) }
         i = at + 1
+        if at >= escape {
+            nested = false
+            if name == "script" && s[at..].starts_with("<!--") {
+                escape = std.text.find_sub_in(s, at + 2, s.len(), "-->") ?? s.len()
+            }
+        }
+        if html_closes(s, at, name) {
+            if !nested {
+                i = at + 2
+                let _ = html_tag(s, mut i, true)
+                return i
+            }
+            nested = false
+        } else if html_named(s, at + 1, name) { nested = true }
     }
     s.len()
 }

@@ -119,7 +119,7 @@ The reader first rejects more than `MAX_HTML_BYTES` (16,777,216) with `HtmlError
 
 A leading byte order mark goes. CR LF and lone CR become LF. Every raw NUL becomes U+FFFD, including in a name or an attribute. A tag starts at `<` or `</` followed by an ASCII letter. Names end at ASCII white space, slash or `>`. Names of tags and attributes ignore ASCII case. A value can have single quotes, double quotes or no quotes. An unquoted value ends at white space or `>`, so the slash in `href=/x/>` belongs to the value. The first spelling of each attribute wins. Only `href`, `style`, `type`, `checked`, `dir` and `lang` matter. There is no attribute count limit. A tag cut short by the end of the input goes.
 
-Comments run from `<!--` to `-->` or the end of input. Both `<!-->` and `<!--->` are complete. Other declarations, processing instructions and malformed closing tags run from `<!`, `<?` or `</` through the next `>`. None counts as a loss. Other less-than signs are literal.
+Comments run from `<!--` to `-->`, `--!>` or the end of input. Both `<!-->` and `<!--->` are complete. Other declarations, processing instructions and malformed closing tags run from `<!`, `<?` or `</` through the next `>`. The one exception is `<![CDATA[` directly in skipped SVG or MathML, which runs to `]]>`. None counts as a loss. Other less-than signs are literal.
 
 Text and attribute values decode decimal `&#38;`, hexadecimal `&#x26;` or `&#X26;` and 253 case-sensitive named references. All require a semicolon. A missing semicolon, missing digits or unknown name leaves the spelling intact. Zero, surrogates and numbers above U+10FFFF become U+FFFD. Numbers 128 through 159 use the HTML Windows-1252 replacements. Other scalar values stand, including a referenced CR.
 
@@ -140,14 +140,20 @@ Text and attribute values decode decimal `&#38;`, hexadecimal `&#x26;` or `&#X26
 | `span font meta link base wbr col basefont bgsound keygen` | No boundary or loss. |
 | `address center dd details dl dt fieldset figcaption figure form summary` | Boundaries. Keep content and count one `Element` each. |
 | `script style` | Skip raw text. One `Script` each. |
-| `head` | Skip the entire subtree without counting anything. |
+| `head` | Skip the entire subtree without counting anything. A `body` start tag ends it too. |
 | `iframe noembed noframes textarea title xmp plaintext` | Skip raw text. One `Embed` each. |
 | `img embed frame input` | Drop and count one `Embed`, except a task checkbox. |
 | `applet audio canvas datalist frameset map math noscript object picture select svg template video` | Skip the subtree and count one `Embed`. |
 | `area param source track` | Drop without counting. |
 | Other tags | Keep content without a boundary and count one `Element` per start. |
 
-The void elements `area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr` never enter the stack. A slash before `>` closes only `svg` and `math` among other elements. A skipped subtree counts nested starts and ends of its own name, except self-closing ones. It uses no stack slots and nothing inside adds a loss. Raw text ends at the matching closing name followed by white space, slash or `>`, through the next `>`. Missing ends and `plaintext` consume the rest of the input.
+The void elements `area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr` never enter the stack. A slash before `>` closes only `svg` and `math` among other elements. A skipped subtree counts nested starts and ends of its own name, except self-closing ones. It uses no stack slots and nothing inside adds a loss. Raw text ends at the matching closing name followed by white space, slash or `>`, through the end of that tag. In a script, `<!--` up to `-->` can hold a nested `<script>` whose end tag does not count. Missing ends and `plaintext` consume the rest of the input. Nothing closes `plaintext`, so `<template><plaintext></template><p>x</p>` gives no block, as in a browser.
+
+Directly in skipped SVG or MathML, a slash before `>` closes a raw text element too, so `<svg><script /></svg><p>x</p>` gives the paragraph. The slash counts only while the content is certainly foreign. After a tag that can hold HTML there or end it, such as `foreignObject`, `desc` or `p`, the reader ignores the slash for the rest of the subtree. Ignoring it can only skip more than a browser would.
+
+Inside skipped SVG or MathML the reader does not follow the browser's integration points, so source text after such a subtree can come through as plain text. For example, `<svg><title><script></title></svg>x</script>` gives the text `x`. It is never markup.
+
+The end tag of a `head` is optional before `<body>`, which ends the skip unless an open `template` in the head holds it. No other start tag does, because Word puts XML elements there. A head with neither `</head>` nor `<body>` hides everything that follows, without a count.
 
 ### Styles and blocks
 
@@ -160,17 +166,17 @@ Apply an element's meaning first, then its style. For example, `<b style="font-w
 | `text-decoration`, `text-decoration-line` | Read words in order. `underline` and `line-through` add their marks. `none` clears both. |
 | `white-space` | `pre pre-wrap break-spaces` preserve white space. `normal nowrap pre-line` collapse it. |
 
-Each open element carries the formatting of its parent with its own changes. A boundary start closes a `p` with only inline elements above it. An `li` start closes the previous `li` unless a list intervenes. An end tag closes the nearest match and everything above it. Unmatched ends do nothing. Formatting elements stay closed once popped. At the end of input all elements close.
+Each open element carries the formatting of its parent with its own changes. A boundary start closes a `p` with only inline elements above it. An `li` start closes the previous `li` unless a list, heading, `pre`, `blockquote` or `table` intervenes. An end tag closes the nearest match and everything above it. Unmatched ends do nothing. Formatting elements stay closed once popped. At the end of input all elements close.
 
 Content between boundaries becomes a block when it has text or a break. The innermost open `pre`, heading, `li` or `blockquote` gives its type. Otherwise it is a paragraph. Only the innermost boundary supplies `dir` and `lang`, including `hr` for its own divider. Lowercase the values and keep only `ltr`, `rtl` and valid language tags. IDs run from `f1` in order. Each end of the fragment is open exactly when its block is a paragraph.
 
-A list item takes the number of open lists less one as its indent, clamped to 0–8. Outside a list it is a bullet. The first `input type="checkbox"` before any text or break of the item's first block makes the item a task. The presence of `checked` marks it done. Multiple paragraphs become separate items with that state.
+A list item takes the number of open lists less one as its indent, clamped to 0–8. Outside a list it is a bullet. The first `input type="checkbox"` before any text, break or divider in the item makes the item a task. It can stand directly in the item or inside paragraphs, neutral containers and inline elements. Inside a heading, `pre`, `blockquote`, a `table` or a list directly in the item it counts as an `Embed` and makes nothing a task. The same goes for a checkbox whose item has no block, or whose first block is a divider, a heading, code, a quote or part of a nested item. The presence of `checked` marks it done. Multiple paragraphs become separate items with that state.
 
 In normal flow, spaces, tabs, LF, form feed and CR collapse to one space with the marks at the start of the run, even across tags. Omit that space at block edges and beside breaks. A nonbreaking space survives. A break takes the surrounding marks. Drop one final `br` per block, including in code, so `<p><br></p>` gives an empty paragraph and `<p></p>` gives nothing. A literal final LF in code stays.
 
 ### Writing and reading back
 
-`export_html(fragment)` and `Document.to_html()` return `Exported` with `html` and `report`. Both only read the source. A document passes through the same fragment link check first. The writer checks destinations again and writes the checked spelling. It puts blocks side by side without a surrounding element. Paragraphs use `p`, headings their level, code `pre`, dividers `hr`. Consecutive quotes share a `blockquote` with one `p` each. Each block carries its own direction and language, including the inner paragraph of a quote.
+`export_html(fragment)` and `Document.to_html()` return `Exported` with `html` and `report`. Both only read the source. A document passes through the same fragment link check first. The writer repeats that check on the stored `href`, without trimming, and writes the link only if it passes. Otherwise it writes the text without a link and adds no count. It puts blocks side by side without a surrounding element. Paragraphs use `p`, headings their level, code `pre`, dividers `hr`. Consecutive quotes share a `blockquote` with one `p` each. Each block carries its own direction and language, including the inner paragraph of a quote.
 
 Lists use `ol` for numbered items and `ul` for bullets and tasks. A deeper list opens inside the parent's still-open `li`. A missing level has a list directly inside a list. Changing list kind closes the old list at that depth. A task starts with a disabled checkbox, checked when done.
 

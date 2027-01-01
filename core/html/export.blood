@@ -51,17 +51,11 @@ priv fn html_wrap(block: Block) -> bool {
     space
 }
 
-priv fn html_href(mark: OpaqueMark) -> Option<Href> {
-    let value = mark.attribute(HREF_NAME)?
-    let .String(text) = value.view() else { return .None }
-    (try Href.from_str(text)).ok()
-}
-
 priv fn html_inline(mut output: Exported, marks: Marks, text: str, line: bool, code: bool) {
     let anchor = false
     for mark in marks.opaque {
         if mark.name != LINK_NAME { note_loss(mut output.report, .UnknownMark, 1) }
-        else if !code && html_href(mark) is .Some(href) {
+        else if !code && destination(mark) is .Some(href) {
             output.html.push("<a href=\"")
             html_escape(mut output.html, href.as_str(), true)
             output.html.push("\">")
@@ -217,10 +211,7 @@ pub fn export_html(fragment: Fragment) -> Exported {
 /// The whole document through the same writer. The document is only read.
 pub fn Document.to_html(doc: Document) -> Exported {
     let report = LossReport.new()
-    // Removing document attributes and unsafe links can only shrink a valid document.
-    let fragment = fragment_of(doc.blocks.clone(), false, false, mut report)
-        ?? seal(doc.clone(), false, false, mut report)
-    let output = export_html(fragment)
+    let output = export_html(seal(doc.clone(), false, false, mut report))
     output.report.merge(report)
     output
 }

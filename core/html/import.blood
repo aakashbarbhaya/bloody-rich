@@ -15,7 +15,7 @@ priv fn html_end(mut b: HtmlBuilder, name: str) {
         if html_boundary(b.stack[i].role) { boundary = true }
         if b.stack[i].name == name {
             if boundary { html_finish(mut b) }
-            b.stack.truncate(i)
+            html_close(mut b, i)
             return
         }
     }
@@ -27,16 +27,16 @@ priv fn html_implied(mut b: HtmlBuilder, role: HtmlRole) {
     while i > 0 {
         i -= 1
         if !html_boundary(b.stack[i].role) { continue }
-        if b.stack[i].role == .Paragraph { b.stack.truncate(i) }
+        if b.stack[i].role == .Paragraph { html_close(mut b, i) }
         break
     }
     if role != .Item { return }
     i = b.stack.len()
     while i > 0 {
         i -= 1
-        if b.stack[i].role == .List { return }
+        if html_item_barrier(b.stack[i].role) { return }
         if b.stack[i].role == .Item {
-            b.stack.truncate(i)
+            html_close(mut b, i)
             return
         }
     }
@@ -47,7 +47,9 @@ priv fn html_checkbox(mut b: HtmlBuilder, tag: HtmlTag) -> bool {
     let i = b.stack.len()
     while i > 0 {
         i -= 1
-        if b.stack[i].role != .Item { continue }
+        let role = b.stack[i].role
+        if html_item_barrier(role) { return false }
+        if role != .Item { continue }
         if b.stack[i].started || b.stack[i].task.is_some() { return false }
         b.stack[i].task = .Some(tag.checked)
         return true
@@ -73,6 +75,7 @@ priv fn html_start(mut b: HtmlBuilder, tag: HtmlTag) fails { HtmlError } {
             let block = empty_core_block(html_id(b.doc), .Divider)
             block.dir = html_direction(tag)
             block.lang = html_language(tag)
+            for frame in mut b.stack { html_settle(mut frame, mut b.report, false) }
             return html_push(mut b.doc, move block)?
         }
         .Break => {
@@ -113,6 +116,8 @@ priv fn html_start(mut b: HtmlBuilder, tag: HtmlTag) fails { HtmlError } {
 priv fn html_read(s: str, mut b: HtmlBuilder) fails { HtmlError } {
     let skip = ""
     let depth: u64 = 0
+    let foreign = false
+    let templates: u64 = 0
     let i: u64 = 0
     while i < s.len() {
         if s.byte(i) != '<' {
@@ -125,7 +130,7 @@ priv fn html_read(s: str, mut b: HtmlBuilder) fails { HtmlError } {
         let start = if closing { i + 2 } else { i + 1 }
         if start >= s.len() || !std.text.is_ascii_alpha(s.byte(start)) {
             if closing || s[i..].starts_with("<!") || s[i..].starts_with("<?") {
-                i = html_comment(s, i)
+                i = html_comment(s, i, foreign)
             } else {
                 if depth == 0 { html_text(mut b, "<")? }
                 i += 1
@@ -134,26 +139,38 @@ priv fn html_read(s: str, mut b: HtmlBuilder) fails { HtmlError } {
         }
         i = start
         let .Some(tag) = html_tag(s, mut i, closing) else { break }
+        foreign = foreign && html_stays_foreign(b.stack, tag)
         if tag.closing {
             if depth == 0 { html_end(mut b, tag.name) }
-            else if tag.name == skip { depth -= 1 }
+            else if tag.name == skip {
+                depth -= 1
+                if depth == 0 { foreign = false }
+            } else if tag.name == "template" && templates > 0 { templates -= 1 }
             continue
         }
         let role = tag.role
         if role is .Raw | .Script | .Plain {
+            if foreign && tag.slash { continue }
             if depth == 0 { note_loss(mut b.report, if role == .Script { .Script } else { .Embed }, 1) }
             if role == .Plain { break }
+            // Foreign content reads this text as markup, so a tag in it could end that content.
+            foreign = foreign && html_closes(s, std.text.find_byte_in(s, i, s.len(), '<'), tag.name)
             i = html_raw(s, i, tag.name)
             continue
         }
         let closed = role == .Foreign && tag.slash
+        // The end tag of a head is optional before a body. A template can hold a body of its own.
+        if skip == "head" && tag.name == "body" && templates == 0 { depth = 0 }
         if depth > 0 {
+            if skip == "head" && tag.name == "template" { templates += 1 }
             if !closed && tag.name == skip { depth += 1 }
         } else if role is .Head | .Skip | .Foreign {
             if role != .Head { note_loss(mut b.report, .Embed, 1) }
             if !closed {
                 skip = move tag.name
                 depth = 1
+                templates = 0
+                foreign = role == .Foreign
             }
         } else {
             html_start(mut b, tag)?
@@ -161,6 +178,7 @@ priv fn html_read(s: str, mut b: HtmlBuilder) fails { HtmlError } {
         }
     }
     html_finish(mut b)
+    html_close(mut b, 0)
 }
 
 /// Read HTML into a fragment of core blocks and marks. Count skipped or flattened content.

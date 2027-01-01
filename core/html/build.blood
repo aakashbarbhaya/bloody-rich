@@ -58,6 +58,21 @@ priv fn html_push(mut doc: Document, move block: Block) fails { HtmlError } {
 
 priv fn html_id(doc: Document) -> BlockId { BlockId { value: "f${doc.blocks.len() + 1}" } }
 
+// An item's first block, or its end without one, decides its checkbox. A box
+// which that block does not carry is an embed and types nothing later.
+priv fn html_settle(mut frame: HtmlFrame, mut report: LossReport, carried: bool) {
+    if !frame.started && !carried && frame.task.is_some() {
+        note_loss(mut report, .Embed, 1)
+        frame.task = .None
+    }
+    frame.started = true
+}
+
+priv fn html_close(mut b: HtmlBuilder, depth: u64) {
+    for i in depth..b.stack.len() { html_settle(mut b.stack[i], mut b.report, false) }
+    b.stack.truncate(depth)
+}
+
 // The stack cannot cross a boundary without finishing the active block.
 // Its type and attributes are therefore fixed at the first text or break.
 priv fn html_begin(mut b: HtmlBuilder) fails { HtmlError } {
@@ -67,6 +82,7 @@ priv fn html_begin(mut b: HtmlBuilder) fails { HtmlError } {
     let depth: u64 = 0
     let checked = false
     let boundary: Option<u64> = .None
+    let owner: Option<u64> = .None
     for i in 0..b.stack.len() {
         let role = b.stack[i].role
         if html_boundary(role) { boundary = .Some(i) }
@@ -76,7 +92,7 @@ priv fn html_begin(mut b: HtmlBuilder) fails { HtmlError } {
                 depth += 1
             }
             .Item => {
-                b.stack[i].started = true
+                owner = .Some(i)
                 if b.stack[i].task is .Some(done) {
                     checked = done
                     kind = .Task
@@ -88,6 +104,9 @@ priv fn html_begin(mut b: HtmlBuilder) fails { HtmlError } {
             .Quote => kind = .Quote
             _ => {}
         }
+    }
+    for i in 0..b.stack.len() {
+        html_settle(mut b.stack[i], mut b.report, kind == .Task && owner == .Some(i))
     }
     let block = empty_core_block(html_id(b.doc), kind)
     if boundary is .Some(i) { html_global(mut block, b.stack[i].dir, b.stack[i].lang) }

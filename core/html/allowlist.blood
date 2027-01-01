@@ -118,8 +118,29 @@ priv fn html_role(name: str) -> HtmlRole {
     .Unknown
 }
 
+// Whether content is still certainly foreign after this tag. When in doubt it
+// is not: a script's slash is then ignored, which can only skip more.
+priv fn html_stays_foreign(stack: [HtmlFrame], tag: HtmlTag) -> bool {
+    if tag.closing && stack.any({ frame => frame.name == tag.name }) { return false }
+    match tag.role {
+        .Foreign | .Link | .Script | .Raw | .Plain => true
+        // These hold HTML inside SVG or MathML, or end it.
+        .Unknown => match tag.name {
+            "annotation-xml" | "big" | "desc" | "foreignobject" | "listing" | "menu" | "mi" | "mn" | "mo"
+                | "ms" | "mtext" | "nobr" | "ruby" | "small" | "sub" | "sup" | "var" => false
+            _ => true
+        }
+        _ => false
+    }
+}
+
 priv fn html_boundary(role: HtmlRole) -> bool {
     role is .Paragraph | .Boundary | .Quote | .Pre | .List | .Item | .Divider | .Table | .Flatten | .Heading(_)
+}
+
+// What neither a checkbox nor a new list item looks past to find an open one.
+priv fn html_item_barrier(role: HtmlRole) -> bool {
+    role is .Heading(_) | .Pre | .Quote | .List | .Table
 }
 
 @derive(Copy)

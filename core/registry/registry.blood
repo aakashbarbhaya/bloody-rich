@@ -66,13 +66,6 @@ pub struct Registry {
 /// Start with no registered names.
 pub fn Registry.new() -> Registry { Registry {} }
 
-// A single binary search gives either the registered spec or its insertion point.
-priv fn find_spec<T>(specs: Vec<T>, compare: T -> Ordering) -> (u64, Option<view T>) from { specs } {
-    let i = specs.view_of().partition_point { spec => compare(spec) is .Less }
-    if i < specs.len() && compare(specs[i]) is .Equal { return (i, .Some(specs[i])) }
-    (i, .None)
-}
-
 priv fn find_attribute(specs: Vec<AttributeSpec>, name: Name) -> (u64, Option<view AttributeSpec>) from { specs } {
     find_spec(specs) { spec => spec.name.as_name().cmp(name) }
 }
@@ -87,12 +80,6 @@ priv fn prepare_attributes(mut specs: Vec<AttributeSpec>) fails { RegistryError 
     for i in 1..specs.len() {
         if specs[i - 1].name == specs[i].name { fail .DuplicateAttribute }
     }
-}
-
-// find_spec returns an index in 0..=len and no registration writes before this call.
-priv fn insert_spec<T>(mut specs: Vec<T>, i: u64, move spec: T) {
-    let inserted = try specs.insert(i, move spec)
-    assert inserted.is_ok()
 }
 
 /// Register one block kind. Its attributes must be distinct from those of every block.

@@ -91,6 +91,12 @@ priv fn allowed_in_code(content: [Inline]) -> bool {
     true
 }
 
+priv fn level_value(kind: BlockType) -> Option<Value> {
+    let .Heading(level) = kind else { return .None }
+    // HeadingLevel guarantees a single decimal digit.
+    .Some(Value { data: .Integer(level.get().to_i64()), encoded_len: 1 })
+}
+
 priv fn empty_core_block(id: BlockId, kind: BlockType) -> Block {
     let block = Block { id: id.clone(), kind: type_kind(kind), content: [], encoded_len: 0 }
     if level_value(kind) is .Some(value) { block.attrs.opaque.push((LEVEL_NAME, move value)) }

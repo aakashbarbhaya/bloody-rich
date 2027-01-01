@@ -76,3 +76,16 @@ test "HTML unfinished tags cannot emit blocks or count losses" {
         html_plain(source, "x", .Element, 0)?
     }
 }
+
+test "HTML attribute directly after a closing quote keeps its name" {
+    html_case("<p dir=\"rtl\"lang=\"ar\">x</p>", r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"x"}]}"#, true, true, .Element, 0)?
+}
+
+test "HTML comments end at either closing form" {
+    for (source, expected) in [("<!--a--!>b-->c", "b-->c"), ("<!--a-->b--!>c", "b--!>c"), ("<!----!>b", "b"), ("<!--a---!>b", "b"),
+        ("<!--a--!-->b", "b"), ("<!--a--!x-->b", "b"), ("<!--a--x--!>b", "b"), ("<!--!>a-->b", "b"), ("<!---!>a-->b", "b"),
+        ("<!--a--!", ""), ("<!--a--", "")] {
+        html_plain(source, expected, .Element, 0)?
+    }
+    html_plain("<svg><!-- </svg>HOSTILE --!></svg>b", "b", .Embed, 1)?
+}

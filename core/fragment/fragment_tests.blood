@@ -230,18 +230,19 @@ test "fragment seal keeps block attributes and discards document metadata" {
 }
 
 // Time only conversion or sealing. Compare best samples to reduce the
-// effect of competing jobs. Ten times the work would cost 100x if quadratic.
-test "fragment scale builds 100000 short lines and seals 10000 adjacent failing links" {
+// effect of competing jobs. Both sizes are past the processor's caches, so
+// four times the work costs about 4x, and 16x if quadratic.
+test "fragment scale builds 200000 short lines and seals 20000 adjacent failing links" {
     let lines: Vec<u64> = []
     let links: Vec<u64> = []
-    for n in [1000u64, 10_000] {
+    for n in [5000u64, 20_000] {
         let text = "a\n".repeat(n * 10 - 1)
         text.push("a")
         let runs = ["{\"text\":\"x\",\"marks\":[{\"kind\":\"link\",\"attrs\":{\"href\":\"data:$i\"}}]}" for i in 0..n]
         let doc = checked_decode(with_runs(std.text.join(runs, ",")))?
         let best_lines = std.u64.MAX
         let best_links = std.u64.MAX
-        for _ in 0..3 {
+        for _ in 0..5 {
             let start = std.perf.now_ns()
             let f = Fragment.from_plain_text(text)?
             best_lines = std.num.min(best_lines, std.perf.now_ns() - start)
@@ -257,6 +258,6 @@ test "fragment scale builds 100000 short lines and seals 10000 adjacent failing 
         lines.push(best_lines)
         links.push(best_links)
     }
-    assert lines[0] > 0 && lines[1] < 35 * lines[0]
-    assert links[0] > 0 && links[1] < 35 * links[0]
+    assert lines[0] > 0 && lines[1] < 10 * lines[0]
+    assert links[0] > 0 && links[1] < 10 * links[0]
 }
