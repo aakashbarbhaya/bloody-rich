@@ -34,7 +34,7 @@ priv fn html_plain(source: str, expected: str, loss: Loss, count: u64)
 
 test "HTML token delimiters, comments, unfinished input and literal less-than" {
     let cases = [
-        ("\u{feff}a", "a"), ("a\u{feff}b", "a\u{feff}b"), ("a<!---->b", "ab"),
+        ("\u{feff}a", "a"), ("\u{feff}a\rb", "a b"), ("a\u{feff}b", "a\u{feff}b"), ("a<!---->b", "ab"),
         ("a<!-->b", "ab"), ("a<!--->b", "ab"), ("a<!-- a -- b -->b", "ab"),
         ("a<!-- b", "a"), ("a<!doctype html>b", "ab"), ("a<?xml x ?>b", "ab"),
         ("a<![CDATA[ x ]]>b", "ab"), ("a</>b</ x>c", "abc"), ("a</", "a"),

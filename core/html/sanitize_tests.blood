@@ -61,7 +61,8 @@ test "HTML plaintext cannot be closed, even inside a skipped subtree" {
 
 test "HTML script source stays raw where foreign content holds HTML again" {
     // These elements end foreign parsing, so the slash on the script means nothing.
-    for name in ["foreignObject", "desc", "annotation-xml", "mi", "p", "span", "b", "small", "img", "br"] {
+    for name in ["foreignObject", "desc", "annotation-xml", "mi", "mn", "mo", "ms", "mtext",
+        "big", "listing", "menu", "nobr", "ruby", "small", "sub", "sup", "var", "p", "span", "b", "img", "br"] {
         for root in ["svg", "math"] {
             html_plain("<$root><$name><script/></$root>HOSTILE</script></$name></$root>AFTER", "AFTER", .Embed, 1)?
         }
@@ -73,6 +74,15 @@ test "HTML script source stays raw where foreign content holds HTML again" {
 
 test "HTML end tag of an element around the foreign subtree ends foreign content" {
     html_plain("<a><svg></a><script/></svg>HOSTILE</script></svg>AFTER", "AFTER", .Embed, 1)?
+}
+
+test "HTML an opening anchor inside foreign content keeps the slash meaningful" {
+    html_plain("<a><svg><a><script/></a></svg>AFTER</a>", "AFTER", .Embed, 1)?
+    html_plain("<svg><a><script/></a></svg>AFTER", "AFTER", .Embed, 1)?
+}
+
+test "HTML a raw end tag cannot switch ordinary text to foreign content" {
+    html_plain("<style></style><script/>HOSTILE</script>AFTER", "AFTER", .Script, 2)?
 }
 
 test "HTML CDATA in a skipped foreign subtree holds its end tag" {
@@ -90,7 +100,7 @@ test "HTML nested script inside an escaped script does not end the outer one" {
     html_plain("<script><!--<script></script><script/></script>HOSTILE</script>AFTER", "AFTER", .Script, 1)?
     html_plain("<template><script><!--<script></script></template>HOSTILE</script></template>AFTER", "AFTER", .Embed, 1)?
     // Nothing is escaped before the opening, after the closing or in another element.
-    for body in ["<script>", "<!--", "<!--<scripts>", "<!--><script>", "<!---><script>", "<!-- --><script>", "<!--<script>--><script>"] {
+    for body in ["<", "<script>", "<!--", "<!--<scripts>", "<!--><script>", "<!---><script>", "<!-- --><script>", "<!--<script>--><script>"] {
         html_plain("<script>$body</script>AFTER", "AFTER", .Script, 1)?
     }
     html_plain("<style><!--<style></style>AFTER", "AFTER", .Script, 1)?
@@ -101,7 +111,8 @@ test "HTML body start tag ends a head that was never closed" {
     for source in ["<head><title>t</title><body><p>AFTER</p>", "<head><style>x</style><BODY class=a>AFTER",
         "<html><head><xml>HOSTILE</xml><head><body>AFTER</body></html>", "<head><script><body>HOSTILE</script><body>AFTER",
         "<head><template><body>HOSTILE<template></template>HOSTILE</template></template><body>AFTER",
-        "<head><template></head><head><body>AFTER"] {
+        "<head><template></head><head><body>AFTER",
+        "<head><template><template></template><body>HOSTILE</template><body>AFTER"] {
         html_plain(source, "AFTER", .Embed, 0)?
     }
     html_case("<head><body dir=rtl>AFTER", r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl"},"content":[{"text":"AFTER"}]}"#, true, true, .Embed, 0)?

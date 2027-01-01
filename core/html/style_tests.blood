@@ -6,6 +6,7 @@ priv fn html_marked(source: str, marks: str) needs { std.r#test.Asserts } fails 
 }
 
 test "HTML style declarations override element meaning with the five allowed properties" {
+    html_marked("<span style='font-weight:bold;font-style:italic'>x", r#""bold","italic""#)?
     for weight in ["bold", "bolder", "600", "700", "800", "900"] {
         html_marked("<span style='font-weight:$weight'>x", r#""bold""#)?
     }

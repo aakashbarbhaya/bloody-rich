@@ -100,3 +100,12 @@ test "HTML writer spells each plain mark separately" {
         html_writes(block.replace("MARK", mark), "<p><$tag>x</$tag></p>")?
     }
 }
+
+test "HTML writer preserves white space across labels and later code runs" {
+    let code = r#"{"id":"c","kind":"code","content":[{"kind":"app.tag","label":"a"},{"text":"\nb"}]}"#
+    let rich = r#"{"id":"p","kind":"paragraph","content":[{"kind":"app.tag","label":"\nx"}]}"#
+    let other = r#"{"id":"u","kind":"app.leaf","label":"end "}"#
+    let written = checked_decode(with_blocks("$code,$rich,$other"))?.to_html()
+    assert written.html == "<pre>a\nb</pre><p style=\"white-space:pre-wrap\">\nx</p><p style=\"white-space:pre-wrap\">end </p>"
+    assert written.report.count(.UnknownNode) == 2 && written.report.count(.UnknownBlock) == 1
+}

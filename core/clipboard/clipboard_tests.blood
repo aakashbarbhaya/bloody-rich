@@ -256,6 +256,9 @@ test "clipboard paste names the size when an oversized flavour leaves nothing us
     }
     let binary = Vec.filled(MAX_DOCUMENT_BYTES + 1, 255u8)
     refuse_clip(mut state, .None, .None, .Some(binary), registry, TOO_LARGE_PASTE)
+    // At the exact limit the invalid UTF-8 makes this flavour unusable.
+    let invalid: [u8] = binary
+    assert (try state.paste(.None, .None, .Some(invalid[..MAX_DOCUMENT_BYTES]), registry)).err() == .Some(.NothingToChange)
     assert_session_unchanged(state, before)
     refuse_clip(mut state, .None, .Some(bad), .Some(""), registry, .NothingToChange)
     // At the limits these bytes are only invalid, or make a document that is too large.

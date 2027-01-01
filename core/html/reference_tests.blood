@@ -11,7 +11,8 @@ test "HTML named references have 253 sorted entries with known scalars" {
         html_plain("&${row.name};", text, .Element, 0)?
     }
     html_plain("&amp;&lt;&gt;&quot;&apos;&nbsp;&copy;&mdash;&hellip;&euro;&Alpha;&alpha;", "&<>\"' ©—…€Αα", .Element, 0)?
-    for literal in ["&", "&bogus;", "&amp", "&#;", "&#x;", "&#123", "&AMP;", "&#12z;", "&#XG;", "&#1a;", "&&",
+    html_plain("&AElig;&aelig;&igrave;&plusmn;&zwnj;", "Ææì±\u{200c}", .Element, 0)?
+    for literal in ["&", "&bogus;", "&zzzz;", "&amp", "&#;", "&#x;", "&#123", "&AMP;", "&#12z;", "&#XG;", "&#1a;", "&&",
         "a &lt b", "&ampx", "&amp=1"] {
         html_plain(literal, literal, .Element, 0)?
     }

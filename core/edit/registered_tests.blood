@@ -410,3 +410,12 @@ test "registered required attributes refuse removal and can be restored under co
     assert_valid(doc)
     assert doc == before && encode(doc) == encode(before)
 }
+
+test "a registered mark sorted before a link keeps both marks" {
+    let registry = Registry.new()
+    let name = ExtensionName.from_str("app.note")?
+    registry.register_mark(MarkSpec { name: name.clone() })?
+    let input = with_runs(r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"/"}}]}"#)
+    let expected = with_runs(r#"{"text":"a","marks":["app.note",{"kind":"link","attrs":{"href":"/"}}]}"#)
+    assert_registered_bytes(registry, input, Step.set_mark(BlockId.from_str("b1")?, 0, 1, name, []), expected)?
+}

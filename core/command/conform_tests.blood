@@ -157,3 +157,18 @@ test "conform on retained code applies extension policy to text and nodes" {
     conform_row(.Extension(ExtensionName.from_str("x.m")?), source, no_marks, .DisabledMark, 2)?
     conform_row(.Extension(ExtensionName.from_str("x.n")?), source, no_node, .DisabledExtension, 1)?
 }
+
+test "conform merges runs before charging a code conversion at the exact document limit" {
+    // Removing the mark joins the runs. Charging a second run would refuse this result.
+    let shape = with_blocks(r#"{"id":"f","kind":"paragraph","content":[{"text":"a"},{"kind":"break"},{"kind":"break"},{"kind":"break"}]}"#)
+    let text = "b".repeat(MAX_DOCUMENT_BYTES - shape.len())
+    let code = r#"{"id":"f","kind":"code","content":[{"text":"a","marks":["x.m"]},{"text":"B\n\n\n"}]}"#
+    let source = paste_part(code.replace("B", text), true, true)?
+    let policy = Policy.new()
+    policy.disable(.Extension(ExtensionName.from_str("x.m")?))
+    policy.disable(.CodeBlock)
+    let clean = source.conform(policy)?
+    assert clean.fragment.document.encoded_len == MAX_DOCUMENT_BYTES
+    assert clean.fragment.blocks()[0].content().len() == 4
+    assert clean.report.count(.DisabledBlock) == 1 && clean.report.count(.DisabledMark) == 1
+}

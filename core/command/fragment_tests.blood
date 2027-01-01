@@ -572,3 +572,19 @@ test "fragment cut and reinsert replaces an empty neighbour and loses marked lin
         assert encode(state.document()) == with_blocks(expected)
     }
 }
+
+test "fragment cut joins a base and combining mark so paste follows the new cluster" {
+    let source = with_runs(r#"{"text":"a"},{"kind":"break"},{"text":"\u0301b"}"#)
+    let state = EditorState.new(checked_decode(source)?)
+    let selection = span(BlockId.from_str("b1")?, 1, 4)
+    state.select(.Some(selection.clone()))?
+    let before = encode(state.document())
+    let registry = Registry.new()
+    let cut = state.cut(registry)?
+    assert cut.clip.text == "\n" && state.document().to_plain_text() == "a\u{301}b"
+    let _ = state.paste(.Some(cut.clip.fragment), .None, .None, registry)?
+    assert state.document().to_plain_text() == "a\u{301}\nb"
+    assert_state_valid(state)
+    assert state.undo(registry)?.is_some() && state.undo(registry)?.is_some()
+    assert encode(state.document()) == before && state.selection == .Some(selection)
+}

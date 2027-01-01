@@ -21,6 +21,7 @@ test "HTML checkbox before content types the whole item" {
     let task = r#"{"id":"f1","kind":"task","content":[{"text":"x"}]}"#
     let bullet = r#"{"id":"f1","kind":"bullet","content":[{"text":"x"}]}"#
     html_case("<ol><li> \t<input type=CHECKBOX>x", task, false, false, .Embed, 0)?
+    html_case("<li><input type=check&#98;ox type=radio>x", task, false, false, .Embed, 0)?
     html_case("<li><input type=checkbox><input type=checkbox checked>x", task, false, false, .Embed, 1)?
     html_case("<li><input checked=false type='checkbox'><p>x</p><p>y</p>", r#"{"id":"f1","kind":"task","attrs":{"checked":true},"content":[{"text":"x"}]},{"id":"f2","kind":"task","attrs":{"checked":true},"content":[{"text":"y"}]}"#, false, false, .Embed, 0)?
     for source in ["<li>x<input type=checkbox>", "<li><input type=radio>x", "<li><p>x</p><input type=checkbox>"] {

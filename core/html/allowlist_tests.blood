@@ -34,6 +34,7 @@ test "HTML headings, quotes, global attributes and table cells" {
     html_case("<table><caption>a</caption><thead><tr><th>b</th><th>c</th></tr></thead><tr><td>d<table><td>e</table>f</table>", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a"}]},{"id":"f2","kind":"paragraph","content":[{"text":"b"}]},{"id":"f3","kind":"paragraph","content":[{"text":"c"}]},{"id":"f4","kind":"paragraph","content":[{"text":"d"}]},{"id":"f5","kind":"paragraph","content":[{"text":"e"}]},{"id":"f6","kind":"paragraph","content":[{"text":"f"}]}"#, true, true, .Table, 2)?
     html_plain("<div dir=rtl lang=en><p><span dir=rtl lang=fr>x", "x", .Element, 0)?
     html_plain("<p dir=auto lang=x_>x", "x", .Element, 0)?
+    html_case("<p dir=r&#116;l lang=&#101;n>x", r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"en"},"content":[{"text":"x"}]}"#, true, true, .Element, 0)?
     html_case("<p DIR=RTL dir=ltr LANG=EN-us lang=ar>x<hr>", r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"en-us"},"content":[{"text":"x"}]},{"id":"f2","kind":"divider"}"#, true, false, .Element, 0)?
     html_case("<hr dir=RTL lang=AR/>x", r#"{"id":"f1","kind":"divider","attrs":{"dir":"rtl"}},{"id":"f2","kind":"paragraph","content":[{"text":"x"}]}"#, false, true, .Element, 0)?
     html_case("<hr dir=RTL lang=AR />", r#"{"id":"f1","kind":"divider","attrs":{"dir":"rtl","lang":"ar"}}"#, false, false, .Element, 0)?
