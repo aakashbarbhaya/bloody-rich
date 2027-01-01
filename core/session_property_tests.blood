@@ -43,93 +43,257 @@ priv fn session_lines(text: str) -> str {
     text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{2028}", "\n").replace("\u{2029}", "\n")
 }
 
+// Every public read of EditorState that is not derived from the others.
+// Left out, each with the reads it follows from: snapshot (document, change_id,
+// document_id), revision (change_id), queued_changes (the events), can_undo and
+// can_redo (the depths, the composition and the policy: assert_depths), and
+// selection_range, selected_object, selected_link, selection_fragment,
+// copy_selection, moved_selection, mark_coverage and extension_mark_coverage
+// (the document, the selection and the pending marks).
 @derive(Eq)
-priv struct SessionRead {
-    bytes: str
+priv struct SessionSeen {
     selection: Option<Selection>
     pending: Option<Marks>
     composing: Option<Composition>
     policy: Policy
     id: ChangeId
-    revision: u64
     origin: Option<Origin>
-    queued: u64
-    waiting: u64
+    events: Vec<ChangeEvent>
     undo: u64
     redo: u64
-    can_undo: bool
-    can_redo: bool
+    limits: HistoryLimits
+    document_id: Option<DocumentId>
+    next: BlockId
 }
 
-priv fn session_read(state: EditorState) -> SessionRead needs { std.r#test.Asserts } {
-    // I1. assert_depths also calls assert_state_valid and assert_valid, and
-    // checks both bounds across the stacks together.
-    assert_depths(state, state.undo_depth(), state.redo_depth())
-    if (state.history_limits() == HistoryLimits {}) {
-        assert state.history.undo.weight + state.history.redo.weight <= 68 * (64 + 4096 * 64 + 131072)
-    }
-    let bytes = encode(state.document())
-    assert bytes.len() <= MAX_DOCUMENT_BYTES
+priv struct SessionRead { doc: Document, bytes: str, seen: SessionSeen }
+
+priv const SESSION_ROOMY: HistoryLimits = HistoryLimits {}
+
+priv fn session_seen(state: EditorState) -> SessionSeen needs { std.r#test.Asserts } {
     let copy = state.clone()
-    let waiting: u64 = 0
-    let queued: u64 = 0
-    while copy.take_change() is .Some(e) {
-        waiting += e.count
-        queued += 1
-    }
-    assert queued == state.queued_changes() && queued <= 64
-    SessionRead {
-        bytes, queued, waiting, id: state.change_id(), revision: state.revision(), origin: state.last_origin(),
+    let events: Vec<ChangeEvent> = []
+    while copy.take_change() is .Some(e) { events.push(e) }
+    assert events.len() == state.queued_changes() && events.len() <= 64
+    assert state.revision() == state.change_id().revision
+    SessionSeen {
+        events, id: state.change_id(), origin: state.last_origin(),
         selection: if state.selection() is .Some(s) { .Some(s.to_owned()) } else { .None },
         pending: if state.pending_marks() is .Some(m) { .Some(m.to_owned()) } else { .None },
         composing: if state.composition() is .Some(c) { .Some(c.to_owned()) } else { .None },
         policy: state.policy().to_owned(), undo: state.undo_depth(), redo: state.redo_depth(),
-        can_undo: state.can_undo(), can_redo: state.can_redo()
+        limits: state.history_limits(), next: state.next_block_id(),
+        document_id: if state.document_id() is .Some(id) { .Some(id.to_owned()) } else { .None }
     }
 }
 
+priv fn session_start_read(state: EditorState) -> SessionRead needs { std.r#test.Asserts } {
+    assert_depths(state, 0, 0)
+    SessionRead { doc: state.document().to_owned(), bytes: encode(state.document()), seen: session_seen(state) }
+}
+
+// What happens to the marks chosen for typing.
 @derive(Copy, Eq, Show)
-priv enum SessionEffect { Refused, Read, Select, Local, Policy, Preedit, Drain(u64, u64), Change(Origin), Epoch }
+priv enum SessionMarks { Keep, Clear, Choose }
+
+// Idle is an undo or a redo with nothing to play. Mark and Object are the two
+// commands that succeed without a step: marks chosen at a caret, and a deletion
+// that selects the object beside the caret.
+@derive(Copy, Eq, Show)
+priv enum SessionEffect {
+    Refused, Read, Idle, Select, Mark, Object, Policy, Preedit, Drain(u64), Clear, Limits, Seed, Named,
+    Change(Origin, SessionMarks), Epoch
+}
+
+// The depths the effect leaves. With the default limits nothing is evicted in
+// a session. With smaller ones only an inequality is known: the oldest undo
+// entries go first, and redo entries only once no undo entry is left.
+priv fn session_depths(before: SessionSeen, state: EditorState, effect: SessionEffect) -> (u64, u64)
+    needs { std.r#test.Asserts } {
+    let (undo, redo) = (before.undo, before.redo)
+    let (u, r) = (state.undo_depth(), state.redo_depth())
+    let roomy = before.limits == SESSION_ROOMY
+    match effect {
+        .Epoch | .Clear | .Change(.Host, _) => (0, 0)
+        .Change(.Undo, _) => {
+            if roomy { return (undo - 1, redo + 1) }
+            assert u < undo && r <= redo + 1 && (u == 0 || r == redo + 1)
+            (u, r)
+        }
+        .Change(.Redo, _) => {
+            if roomy { return (undo + 1, redo - 1) }
+            assert r < redo && u <= undo + 1 && (u == 0 || r == redo - 1)
+            (u, r)
+        }
+        .Change(origin, _) => {
+            // Only typing and deletion at a caret can join the entry before.
+            if roomy {
+                if origin == .Transaction { return (undo + 1, 0) }
+                assert u == undo + 1 || u == undo && u > 0
+            }
+            assert u <= std.num.min(undo + 1, before.limits.depth)
+            (u, 0)
+        }
+        .Limits => {
+            let limits = state.history_limits()
+            if limits.depth == 0 || limits.bytes == 0 { return (0, 0) }
+            let over = if undo + redo > limits.depth { undo + redo - limits.depth } else { 0u64 }
+            let old = std.num.min(undo, over)
+            let (most, rest) = (undo - old, redo - (over - old))
+            if limits.bytes == SESSION_ROOMY.bytes { return (most, rest) }
+            assert u <= most && r <= rest && (u == 0 || r == rest)
+            (u, r)
+        }
+        _ => (undo, redo)
+    }
+}
+
+// The newest entry of a full queue takes the change in and stays local once
+// any change in it was (ADR-094).
+priv fn session_event(mut events: Vec<ChangeEvent>, id: ChangeId, base: u64, origin: Origin) {
+    let event = ChangeEvent { id, base_revision: base, origin, count: 1 }
+    if events.len() == 64 && events.try_remove(63) is .Some(last) {
+        event.base_revision = last.base_revision
+        event.count += last.count
+        if origin == .Host { event.origin = last.origin }
+    }
+    events.push(event)
+}
+
+priv fn session_prefix(id: BlockId) -> (str, u64) {
+    let text = id.as_str()
+    let cut = text.len()
+    while cut > 0 && text.byte(cut - 1) != '-' { cut -= 1 }
+    (text[0..cut].clone(), std.num.parse_u64(text[cut..]) ?? 0)
+}
+
+// The ID a restarted search finds: the first free number, from zero.
+priv fn session_first_id(doc: Document, stem: str) -> BlockId fails { InvalidBlockId } {
+    let n: u64 = 0
+    loop {
+        let id = BlockId.from_str("$stem$n")?
+        if !doc.contains_id(id) { return id }
+        n += 1
+    }
+}
+
+// Text blocks other than code.
+priv fn session_rich(block: Block) -> bool { session_text_block(block) && block.kind() != CODE }
+
+priv fn session_text_block(block: Block) -> bool { block.block_type() is .Some(kind) && kind != .Divider }
+
+priv fn session_change(mut want: SessionSeen, now: SessionSeen, doc: Document, origin: Origin, marks: SessionMarks)
+    needs { std.r#test.Asserts } {
+    let base = want.id.revision
+    want.id.revision += 1
+    want.origin = .Some(origin)
+    session_event(mut want.events, want.id, base, origin)
+    let outside = origin == .Transaction || origin == .Host
+    // An edit from outside has nothing to select when nothing was selected.
+    if !(outside && want.selection.is_none()) { want.selection = now.selection.clone() }
+    if want.composing is .Some(old) {
+        // Only a change from outside meets a composition. It may end it, or
+        // move its place and keep the text.
+        if outside && now.composing is .Some(new) {
+            assert new.text() == old.text()
+            want.composing = now.composing.clone()
+        } else if outside || origin == .Composition { want.composing = .None }
+    }
+    if origin == .Host {
+        let stays = now.selection is .Some(s) && doc.block(s.head.block) is .Some(block) && session_rich(block)
+        if !stays { want.pending = .None }
+    } else if marks == .Clear { want.pending = .None }
+    else if marks == .Choose { want.pending = now.pending.clone() }
+    let (stem, n) = session_prefix(want.next)
+    let (same, next) = session_prefix(now.next)
+    // A whole new value restarts the search. Any other edit moves it forward.
+    assert same == stem && (next >= n || origin == .Host)
+    want.next = now.next.clone()
+}
 
 priv fn session_check(move before: SessionRead, state: EditorState, effect: SessionEffect) -> SessionRead
     needs { std.r#test.Asserts } {
-    let after = session_read(state)
-    // I2. For a read allow only the fields the operation owns to differ.
-    if effect is .Epoch {
-        assert after.id.epoch == before.id.epoch + 1 && after.revision == 0 && after.origin.is_none()
-        assert after.queued == 0 && after.waiting == 0 && after.undo == 0 && after.redo == 0
-        assert after.policy == before.policy
-        return after
-    }
-    assert after.id.epoch == before.id.epoch
-    if effect is .Change(origin) {
-        // I3. A folded entry can keep a local origin even for a host update.
-        assert after.revision == before.revision + 1 && after.origin == .Some(origin)
-        assert after.waiting == before.waiting + 1
-        assert after.queued == std.num.min(before.queued + 1, 64)
-        assert after.policy == before.policy
-    } else {
-        if effect is .Drain(n, count) {
-            before.queued -= n
-            before.waiting -= count
+    let (undo, redo) = session_depths(before.seen, state, effect)
+    let now = session_seen(state)
+    let want = move before.seen
+    // I2. Each effect names what may differ. Everything else is compared.
+    match effect {
+        .Refused | .Read => {}
+        .Idle => want.pending = .None
+        .Select => {
+            if now.selection != want.selection { want.pending = .None }
+            want.selection = now.selection.clone()
         }
-        if effect == .Local { before.pending = after.pending.clone() }
-        if effect == .Select || effect == .Local {
-            before.selection = after.selection.clone()
-            if after.pending.is_none() { before.pending = .None }
+        .Mark => {
+            assert now.pending.is_some()
+            want.pending = now.pending.clone()
         }
-        if effect == .Preedit || effect == .Policy {
-            before.composing = after.composing.clone()
-            before.can_undo = after.can_undo
-            before.can_redo = after.can_redo
-            if effect == .Policy {
-                before.policy = after.policy.clone()
-                if after.policy.is_read_only() { before.pending = .None }
+        .Object => {
+            assert now.selection != want.selection
+            want.selection = now.selection.clone()
+            want.pending = .None
+        }
+        .Preedit => want.composing = now.composing.clone()
+        .Policy => {
+            want.policy = now.policy.clone()
+            if now.policy.is_read_only() {
+                want.composing = .None
+                want.pending = .None
             }
         }
-        assert after == before
+        .Drain(n) => for _ in 0..n { let _ = want.events.try_remove(0) }
+        .Clear => {}
+        .Limits => want.limits = now.limits
+        .Seed => want.next = now.next.clone()
+        .Named => want.document_id = now.document_id.clone()
+        // I3. One change, one event, one revision.
+        .Change(origin, marks) => session_change(mut want, now, state.document(), origin, marks)
+        .Epoch => {
+            want.id = ChangeId { epoch: want.id.epoch + 1, revision: 0 }
+            want.origin = .None
+            want.events.clear()
+            want.selection = .None
+            want.pending = .None
+            want.composing = .None
+            want.document_id = .None
+            assert session_prefix(now.next).0 == session_prefix(want.next).0
+            want.next = now.next.clone()
+        }
     }
-    after
+    want.undo = undo
+    want.redo = redo
+    assert now == want
+    // I1. A document equal to the last one in every field is as valid as it was
+    // and has the same bytes, so only a new value is encoded and checked. What
+    // assert_depths reads beside it is checked here through the public reads.
+    if state.document() == before.doc {
+        // These three write to the history and the ID source alone.
+        if effect is .Clear | .Limits | .Seed { assert_depths(state, undo, redo) }
+        session_positions(before.doc, now)
+        let open = now.composing.is_none() && !now.policy.is_read_only()
+        assert undo + redo <= now.limits.depth
+        assert state.can_undo() == (undo > 0 && open) && state.can_redo() == (redo > 0 && open)
+        return SessionRead { doc: move before.doc, bytes: move before.bytes, seen: move now }
+    }
+    assert effect is .Change(_, _) | .Epoch
+    assert_depths(state, undo, redo)
+    let bytes = encode(state.document())
+    assert bytes.len() <= MAX_DOCUMENT_BYTES
+    SessionRead { doc: state.document().to_owned(), bytes, seen: move now }
+}
+
+// Every position the state holds exists in the document.
+priv fn session_positions(doc: Document, now: SessionSeen) needs { std.r#test.Asserts } {
+    if now.selection is .Some(s) {
+        assert (try doc.check_position(s.anchor)).is_ok() && (try doc.check_position(s.head)).is_ok()
+    }
+    if now.composing is .Some(c) {
+        assert !now.policy.is_read_only()
+        assert (try doc.position_order(c.start(), c.end())) is .Ok(order) && order != .Greater
+    }
+    if now.pending.is_some() {
+        assert now.selection is .Some(s) && s.is_collapsed() && doc.block(s.head.block) is .Some(block) && block.kind() != CODE
+    }
 }
 
 // I4. Read the actual three strings, including the cut's pre-deletion clip.
@@ -162,6 +326,18 @@ priv fn session_export(state: EditorState) needs { std.r#test.Asserts } fails { 
     assert second.report.is_empty() && second.fragment == read.fragment
 }
 
+// What a session carries beside its state.
+priv struct SessionWorld {
+    registry: Registry
+    // The command a hook vetoes, if any.
+    watched: Option<Command.Id> = .None
+    clipboard: Option<Clip> = .None
+    // The next action, when the last one only prepared it.
+    planned: Option<u64> = .None
+    // A document this close to the limit can refuse any growth for its size.
+    tight: bool = false
+}
+
 priv fn session_gate(state: EditorState) -> Option<CommandError> {
     if state.policy().is_read_only() { return .Some(.ReadOnly) }
     if state.composition().is_some() { return .Some(.Composing) }
@@ -169,10 +345,222 @@ priv fn session_gate(state: EditorState) -> Option<CommandError> {
     .None
 }
 
+// A command and the arguments it was made from, so that the model of its
+// refusals never has to look inside it.
+priv struct SessionRequest {
+    command: Command
+    text: str = ""
+    to: BlockType = .Paragraph
+    fragment: Option<Fragment> = .None
+    feature: Option<Feature> = .None
+}
+
+// The selection in document order, out to whole clusters.
+priv fn session_range(doc: Document, s: Selection) -> SelectionRange fails { PositionError, OffsetError } {
+    let range = doc.selection_range(s)?
+    if range.end.at is .Offset(n) && doc.block(range.end.block) is .Some(block) { range.end.at = .Offset(block.cluster_ceil(n)?) }
+    if s.is_collapsed() { range.start.at = range.end.at }
+    else if range.start.at is .Offset(n) && doc.block(range.start.block) is .Some(block) {
+        range.start.at = .Offset(block.cluster_floor(n)?)
+    }
+    range
+}
+
+// Whether the range covers anything a deletion would take away.
+priv fn session_covers(doc: Document, range: SelectionRange) -> bool {
+    let first = doc.block_index(range.start.block) ?? 0
+    let last = doc.block_index(range.end.block) ?? 0
+    if first == last { return range.start.at != range.end.at }
+    if last > first + 1 || range.start.at == .Before || range.end.at == .After { return true }
+    // Two text ends cover at least the boundary between their blocks.
+    if range.start.at is .Offset(_) && range.end.at is .Offset(_) { return true }
+    if range.start.at is .Offset(n) { return n < doc.blocks()[first].text_len() }
+    range.end.at is .Offset(n) && n > 0
+}
+
+// Whether what replaces the range goes into a code block.
+priv fn session_into_code(doc: Document, range: SelectionRange) -> bool {
+    let id = if range.start.at is .Offset(_) { range.start.block } else { range.end.block }
+    if !(range.start.at is .Offset(_)) && !(range.end.at is .Offset(_)) { return false }
+    doc.block(id) is .Some(block) && block.kind() == CODE
+}
+
+priv fn session_erase(doc: Document, pos: Position, forward: bool) -> Option<CommandError> {
+    let i = doc.block_index(pos.block) ?? 0
+    let blocks = doc.blocks()
+    let here = blocks[i]
+    if pos.at is .Offset(n) {
+        // A kind other than a paragraph is given up first.
+        if !forward && (n > 0 || here.block_type() != .Some(.Paragraph)) { return .None }
+        if forward && n < here.text_len() { return .None }
+    } else if (pos.at == .Before) == forward { return .None }
+    if forward && i + 1 == blocks.len() || !forward && i == 0 { return .Some(.NothingToChange) }
+    let other = blocks[if forward { i + 1 } else { i - 1 }]
+    if !session_text_block(here) && session_text_block(other) && other.text_len() > 0 { return .Some(.NothingToChange) }
+    .None
+}
+
+priv fn session_has(marks: Marks, name: str) -> bool { marks.opaque().any { m => m.name().as_str() == name } }
+
+priv fn session_formatted(marks: Marks) -> bool {
+    MODEL_MARKS[..].any({ mark => marks.contains(mark) }) || session_has(marks, "0.m") || session_has(marks, "x.m")
+}
+
+priv fn session_mark(state: EditorState, id: Command.Id, place: Selection, range: SelectionRange, registry: Registry)
+    -> Option<CommandError> fails { InvalidName } {
+    let doc = state.document()
+    let blocks = doc.blocks()
+    let first = doc.block_index(range.start.block) ?? 0
+    let last = doc.block_index(range.end.block) ?? 0
+    let (text, rich, found) = (false, false, false)
+    for i in first..last + 1 {
+        let block = blocks[i]
+        if session_text_block(block) { text = true }
+        if !session_rich(block) { continue }
+        rich = true
+        let from = if i == first && range.start.at is .Offset(n) { n } else { 0u64 }
+        let to = if i == last && range.end.at is .Offset(n) { n } else { block.text_len() }
+        let at: u64 = 0
+        for item in block.content() {
+            match item.view() {
+                .Node(_) => at += 3
+                .Text(run) => {
+                    let end = at + run.text().len()
+                    if at < to && end > from {
+                        found = found || match id {
+                            .ClearMark => session_has(run.marks(), "0.m")
+                            .RemoveLink => session_has(run.marks(), "link")
+                            .ClearFormatting => session_formatted(run.marks())
+                            _ => true
+                        }
+                    }
+                    at = end
+                }
+            }
+        }
+    }
+    if !rich { return if text { .Some(.NotAllowed) } else { .Some(.NotText) } }
+    if place.is_collapsed() {
+        found = match id {
+            .ToggleMark => true
+            .SetLink | .RemoveLink => state.selected_link().is_some()
+            .ClearFormatting => MODEL_MARKS[..].any({ mark => state.mark_coverage(mark) == .Active }) ||
+                state.extension_mark_coverage(Name.from_str("0.m")?, registry) == .Active ||
+                state.extension_mark_coverage(Name.from_str("x.m")?, registry) == .Active
+            _ => false
+        }
+    }
+    if found { .None } else { .Some(.NothingToChange) }
+}
+
+priv fn session_convert(doc: Document, range: SelectionRange, to: BlockType) -> Option<CommandError> {
+    let (known, changed) = (false, false)
+    let last = doc.block_index(range.end.block) ?? 0
+    for i in (doc.block_index(range.start.block) ?? 0)..last + 1 {
+        let block = doc.blocks()[i]
+        let .Some(kind) = block.block_type() else { continue }
+        known = true
+        if kind == to { continue }
+        if to == .Divider && !block.content().is_empty() { return .Some(.NotAllowed) }
+        changed = true
+    }
+    if !known { .Some(.NotText) } else if !changed { .Some(.NothingToChange) } else { .None }
+}
+
+priv fn session_list(doc: Document, range: SelectionRange, id: Command.Id) -> Option<CommandError> {
+    let (found, changed) = (false, false)
+    let last = doc.block_index(range.end.block) ?? 0
+    for i in (doc.block_index(range.start.block) ?? 0)..last + 1 {
+        let block = doc.blocks()[i]
+        let .Some(kind) = block.block_type() else { continue }
+        if id == .ToggleTask {
+            if kind == .Task { return .None }
+            continue
+        }
+        if !kind.is_list() { continue }
+        let level = block.indent().get()
+        if id == .Indent && !found {
+            // The item above the first one must be able to hold it.
+            if i == 0 || level == 8 { return .Some(.NothingToChange) }
+            let above = doc.blocks()[i - 1]
+            if !(above.block_type() is .Some(parent) && parent.is_list()) { return .Some(.NothingToChange) }
+            if level > above.indent().get() { return .Some(.NothingToChange) }
+        }
+        found = true
+        if id == .Indent && level < 8 || id == .Outdent && level > 0 { changed = true }
+    }
+    if !found { .Some(.NotText) } else if !changed { .Some(.NothingToChange) } else { .None }
+}
+
+priv fn session_allows(policy: Policy, name: str) -> bool {
+    if (try ExtensionName.from_str(name)) is .Ok(extension) { return policy.permits(.Extension(extension)) }
+    true
+}
+
+// Whether the policy leaves something of the fragment to insert here.
+priv fn session_insertion(part: Fragment, policy: Policy, code: bool, covers: bool) -> Option<CommandError> {
+    let left: u64 = 0
+    let blank = false
+    for block in part.blocks() {
+        if block.block_type() is .Some(kind) {
+            if kind == .Divider && !policy.permits(.Divider) { continue }
+        } else if !session_allows(policy, block.kind().name().as_str()) { continue }
+        left += 1
+        blank = session_text_block(block) && !block.content().any { item =>
+            !(item.view() is .Node(node) && !session_allows(policy, node.kind().as_str()))
+        }
+    }
+    // Code takes nothing from an empty block, whatever its ends.
+    if left == 0 || left == 1 && blank && (part.open_start() && part.open_end() || code && !covers) {
+        return .Some(.NothingToChange)
+    }
+    .None
+}
+
+// The one error docs/editing.md names for this request in this state, past the
+// checks of the session: first what the command finds, then a hook's veto.
+priv fn session_refusal(state: EditorState, place: Selection, request: SessionRequest, world: SessionWorld)
+    -> Option<CommandError> fails { PositionError, OffsetError, InvalidName, InvalidExtensionName } {
+    let doc = state.document()
+    let range = session_range(doc, place)?
+    let covers = session_covers(doc, range)
+    let code = session_into_code(doc, range)
+    let id = request.command.id()
+    let empty = request.text.is_empty()
+    let found: Option<CommandError> = match id {
+        .InsertText => if empty { .Some(.NothingToChange) } else { .None }
+        .InsertLink => if code { .Some(.NotAllowed) } else if empty { .Some(.NothingToChange) } else { .None }
+        .DeleteSelection => if covers { .None } else { .Some(.NothingToChange) }
+        .DeleteBackward | .DeleteForward => if !place.is_collapsed() {
+            if covers { .None } else { .Some(.NothingToChange) }
+        } else { session_erase(doc, range.start, id == .DeleteForward) }
+        .ToggleMark | .SetMark | .ClearMark | .ClearFormatting | .SetLink | .RemoveLink =>
+            session_mark(state, id, place, range, world.registry)?
+        .SetBlockType => session_convert(doc, range, request.to)
+        .Indent | .Outdent | .ToggleTask => session_list(doc, range, id)
+        .InsertBlock => if place.anchor.block != place.head.block { .Some(.SelectionSpansBlocks) } else { .None }
+        .InsertFragment => if request.fragment is .Some(part) { session_insertion(part, state.policy(), code, covers) } else { .None }
+        .InsertNode | .SplitBlock | .InsertBreak | .InsertDivider | .InsertParagraph => .None
+    }
+    if found.is_none() && world.watched == .Some(id) { return .Some(.Vetoed(ExtensionName.from_str("app.guard")?)) }
+    found
+}
+
+// Near the limit a request that is otherwise fine can be refused for its size,
+// and only there. The exact byte is the business of session_limits.
+priv fn session_full(result: Option<CommandError>, want: Option<CommandError>, size: u64, world: SessionWorld) -> bool {
+    world.tight && want.is_none() && size + 4096 > MAX_DOCUMENT_BYTES && result is .Some(.Refused(.Step(_, .DocumentTooLarge)))
+}
+
 priv struct SessionOffer {
     fragment: Option<Vec<u8>> = .None
     html: Option<Vec<u8>> = .None
     text: Option<Vec<u8>> = .None
+    // What the damage done to each flavour must be answered with.
+    fragment_error: Option<FragmentError> = .None
+    html_error: Option<HtmlError> = .None
+    // One flipped bit anywhere can break any layer, or none.
+    flipped: bool = false
 }
 
 priv fn session_bytes(value: Option<Vec<u8>>) -> Option<[u8]> from { value } {
@@ -186,123 +574,154 @@ priv fn session_usable(f: Fragment) -> bool {
 }
 
 // Decode independently of paste. An oversized flavour matters only if none works.
-priv fn session_choice(offer: SessionOffer) -> (Option<Flavour>, str, bool) {
+priv fn session_choice(offer: SessionOffer) -> (Option<(Flavour, Fragment, str)>, bool) needs { std.r#test.Asserts } {
     let large = false
     if offer.fragment is .Some(raw) {
         match try decode_fragment(raw) {
-            .Ok(part) => if session_usable(part.fragment) { return (.Some(.Fragment), part.fragment.to_plain_text(), false) }
-            .Err(e) => match e {
-                .TooLarge => large = true
-                .Document(.Decode(d)) => large = d.kind == .DocumentTooLarge
-                .Document(.Migration(m)) => large = m.cause == .ResultTooLarge
-                .Malformed | .NotAFragment | .UnsupportedVersion(_) => {}
+            .Ok(part) => {
+                assert offer.flipped || offer.fragment_error.is_none()
+                if session_usable(part.fragment) {
+                    let plain = part.fragment.to_plain_text()
+                    return (.Some((.Fragment, move part.fragment, plain)), false)
+                }
+            }
+            .Err(e) => {
+                if offer.flipped {
+                    assert e is .Malformed | .NotAFragment | .UnsupportedVersion(_) | .Document(.Decode(_))
+                } else { assert offer.fragment_error == .Some(e) }
+                large = e == .TooLarge || e is .Document(.Decode(d)) && d.kind == .DocumentTooLarge
             }
         }
     }
     if offer.html is .Some(raw) {
         match try import_html(raw) {
-            .Ok(part) => if session_usable(part.fragment) { return (.Some(.Html), part.fragment.to_plain_text(), false) }
-            .Err(.TooLarge) => large = true
-            .Err(.TooDeep) | .Err(.NotUtf8) => {}
+            .Ok(part) => {
+                assert offer.html_error.is_none()
+                if session_usable(part.fragment) {
+                    let plain = part.fragment.to_plain_text()
+                    return (.Some((.Html, move part.fragment, plain)), false)
+                }
+            }
+            .Err(e) => {
+                assert offer.html_error == .Some(e)
+                if e == .TooLarge { large = true }
+            }
         }
     }
     if offer.text is .Some(raw) {
         if raw.len() > MAX_DOCUMENT_BYTES { large = true }
         else if (try std.text.from_utf8_slice(raw)) is .Ok(text) && !text.is_empty() {
             match try Fragment.from_plain_text(text) {
-                .Ok(_) => return (.Some(.Text), session_lines(text), false)
-                .Err(e) => if e == .TooLarge { large = true }
+                .Ok(part) => return (.Some((.Text, part, session_lines(text))), false)
+                .Err(e) => {
+                    assert e == .TooLarge
+                    large = true
+                }
             }
         }
     }
-    (.None, "", large)
+    (.None, large)
 }
 
-priv fn session_paste(mut state: EditorState, offer: SessionOffer, registry: Registry, overflow: bool) -> SessionEffect
-    needs { std.r#test.Asserts } {
+priv fn session_paste(mut state: EditorState, offer: SessionOffer, world: SessionWorld, size: u64) -> SessionEffect
+    needs { std.r#test.Asserts } fails { PositionError, OffsetError, InvalidName, InvalidExtensionName } {
     let gate = session_gate(state)
-    let (choice, expected, large) = session_choice(offer)
-    let result = try state.paste(session_bytes(offer.fragment), session_bytes(offer.html), session_bytes(offer.text), registry)
-    // I6. Check precedence even on damaged and oversized offers.
-    if gate.is_some() {
-        assert result.err() == gate
-        return .Refused
-    }
-    if choice.is_none() {
-        let error = if large { CommandError.Refused(.Step(0, .DocumentTooLarge)) } else { CommandError.NothingToChange }
-        assert result.err() == .Some(error)
-        return .Refused
-    }
-    if overflow {
-        assert result.err() == .Some(.Refused(.Step(0, .DocumentTooLarge)))
-        return .Refused
-    }
+    let (choice, large) = session_choice(offer)
+    let want: Option<CommandError> = if gate.is_some() { gate }
+        else if choice is .Some((_, part, _)) && state.selection() is .Some(s) {
+            let request = SessionRequest { command: Command.insert_fragment(part), fragment: .Some(part.clone()) }
+            session_refusal(state, s, request, world)?
+        } else if large { .Some(.Refused(.Step(0, .DocumentTooLarge))) } else { .Some(.NothingToChange) }
+    let result = try state.paste(session_bytes(offer.fragment), session_bytes(offer.html), session_bytes(offer.text), world.registry)
     match result {
         .Err(e) => {
-            assert e is .NothingToChange | .Vetoed(_)
+            // I6. The gate comes first even on damaged and oversized offers.
+            let error: Option<CommandError> = .Some(e.clone())
+            assert error == want || session_full(error, want, size, world)
             .Refused
         }
         .Ok(done) => {
-            assert choice == .Some(done.flavour)
+            assert want.is_none() && choice is .Some((flavour, _, _)) && flavour == done.flavour
             // I8. Compare with the input, before any conversion at the target.
-            if done.report.is_empty() { assert state.document().to_plain_text().contains(expected) }
-            .Change(.Command)
+            if done.report.is_empty() && choice is .Some((_, _, plain)) { assert state.document().to_plain_text().contains(plain) }
+            .Change(.Command, .Clear)
         }
     }
 }
 
-priv fn session_html(mut t: std.Tape) -> str needs { std.r#test.Asserts } {
-    match t.pick(8) {
-        0 => {
-            let deep = "<span>".repeat(257)
-            assert (try import_html(deep)).err() == .Some(.TooDeep)
-            deep
-        }
-        1 => {
-            let edge = "${"<span>".repeat(256)}x"
-            assert (try import_html(edge)).is_ok()
-            edge
-        }
+priv fn session_html(mut t: std.Tape) -> (str, Option<HtmlError>) {
+    let page: str = match t.pick(8) {
+        0 => return ("<span>".repeat(257), .Some(.TooDeep))
+        1 => "${"<span>".repeat(256)}x"
         2 => html_draw_page(mut t).0
         3 | 4 => html_draw_soup(mut t)
         5 => ""
         _ => "<p>first</p><h3>second</h3><p>last</p>"
     }
+    (page, .None)
 }
 
-priv fn session_envelope(mut t: std.Tape, original: str) -> Vec<u8> needs { std.r#test.Asserts } {
-    match t.pick(10) {
+priv fn session_document_error(kind: DecodeError.Kind, offset: u64) -> Option<FragmentError> {
+    .Some(.Document(.Decode(DecodeError { kind, offset })))
+}
+
+// A damaged envelope and the one error for the damage. An offset counts from
+// the start of the embedded document.
+priv fn session_envelope(mut t: std.Tape, original: str, mut offer: SessionOffer) fails { NotFound } {
+    let raw = match t.pick(14) {
         0 => {
+            // No UTF-8 text holds this byte.
             let data = std.bytes.of_str(original)
             data[t.pick(data.len())] = 255
-            data
+            offer.fragment_error = .Some(.Malformed)
+            offer.fragment = .Some(move data)
+            return
         }
-        1 => std.bytes.of_str(original[0..original.floor_char_boundary(t.pick(original.len()))])
-        2 => std.bytes.of_str(original.replace(r#""version":1,"open_start""#, r#""version":2,"open_start""#))
+        1 => {
+            offer.fragment_error = .Some(.Malformed)
+            original[0..original.floor_char_boundary(t.pick(original.len()))].clone()
+        }
+        2 => {
+            offer.fragment_error = .Some(.UnsupportedVersion(2))
+            original.replace(r#""version":1,"open_start""#, r#""version":2,"open_start""#)
+        }
         3 | 4 => {
             let deep = t.bool()
-            let tree = wrap_tree(BOX_U, if deep { 32 } else { 31 }, false)
-            let raw = fragment_record(with_blocks(tree), false, false)
-            let result = try decode_fragment(raw)
-            if deep {
-                assert result.err() is .Some(.Document(.Decode(e))) && e.kind == .BlockTooDeep
-            } else { assert result.is_ok() }
-            std.bytes.of_str(raw)
+            let doc = with_blocks(wrap_tree(BOX_U, if deep { 32 } else { 31 }, false))
+            if deep { offer.fragment_error = session_document_error(.BlockTooDeep, doc.find(BOX_U)?) }
+            fragment_record(doc, false, false)
         }
-        5 => {
-            let value = "${"[".repeat(33)}0${"]".repeat(33)}"
-            let block = "{\"id\":\"a\",\"kind\":\"box\",\"attrs\":{\"x\":$value}}"
-            let raw = fragment_record(with_blocks(block), false, false)
-            assert (try decode_fragment(raw)).err() is .Some(.Document(.Decode(e))) && e.kind == .ValueTooDeep
-            std.bytes.of_str(raw)
+        5 | 6 => {
+            // At the value's depth limit and one level past it.
+            let levels = 32 + t.pick(2)
+            let value = "${"[".repeat(levels)}0${"]".repeat(levels)}"
+            let doc = with_blocks("{\"id\":\"a\",\"kind\":\"box\",\"attrs\":{\"x\":$value}}")
+            if levels == 33 { offer.fragment_error = session_document_error(.ValueTooDeep, doc.find("[[")? + 32) }
+            fragment_record(doc, false, false)
         }
-        6 => []
-        _ => std.bytes.of_str(original)
+        7 => {
+            offer.fragment_error = .Some(.Malformed)
+            ""
+        }
+        8 => {
+            // A document is JSON of another format, whatever else is wrong.
+            offer.fragment_error = .Some(.NotAFragment)
+            with_blocks(BOX_U)
+        }
+        9 => {
+            let data = std.bytes.of_str(original)
+            data[t.pick(data.len())] ^= 1
+            offer.flipped = true
+            offer.fragment = .Some(move data)
+            return
+        }
+        _ => original.clone()
     }
+    offer.fragment = .Some(std.bytes.of_str(raw))
 }
 
 priv fn session_offer(mut t: std.Tape, state: EditorState, clipboard: Option<Clip>) -> SessionOffer
-    needs { std.r#test.Asserts } fails { FragmentError, HtmlError } {
+    needs { std.r#test.Asserts } fails { FragmentError, HtmlError, NotFound } {
     // Include clean single-flavour pastes often enough to check all three
     // for truncation, even in a session with an empty clipboard.
     let plain = "first\nsecond\nthird"
@@ -320,13 +739,19 @@ priv fn session_offer(mut t: std.Tape, state: EditorState, clipboard: Option<Cli
     if mask & 1 != 0 {
         let raw = if source is .Some(c) { c.fragment.clone() }
             else { encode_fragment(Fragment.from_plain_text("left\nmid\nright")?) }
-        offer.fragment = .Some(session_envelope(mut t, raw))
+        session_envelope(mut t, raw, mut offer)?
     }
     if mask & 2 != 0 {
-        if t.pick(10) == 0 { offer.html = .Some([255]) }
-        else if t.pick(4) == 0 { offer.html = .Some(std.bytes.of_str(state.document().to_html().html)) }
+        if t.pick(10) == 0 {
+            offer.html = .Some([255])
+            offer.html_error = .Some(.NotUtf8)
+        } else if t.pick(4) == 0 { offer.html = .Some(std.bytes.of_str(state.document().to_html().html)) }
         else if source is .Some(c) && t.bool() { offer.html = .Some(std.bytes.of_str(c.html)) }
-        else { offer.html = .Some(std.bytes.of_str(session_html(mut t))) }
+        else {
+            let (page, error) = session_html(mut t)
+            offer.html = .Some(std.bytes.of_str(page))
+            offer.html_error = error
+        }
     }
     if mask & 4 != 0 {
         if t.pick(8) == 0 { offer.text = .Some([255]) }
@@ -336,47 +761,86 @@ priv fn session_offer(mut t: std.Tape, state: EditorState, clipboard: Option<Cli
     offer
 }
 
-priv fn session_command(mut t: std.Tape, state: EditorState) -> Command
+priv fn session_named(name: str) -> Option<Feature> fails { InvalidExtensionName } { .Some(.Extension(ExtensionName.from_str(name)?)) }
+
+priv fn session_command(mut t: std.Tape, state: EditorState) -> SessionRequest
     fails { InvalidExtensionName, InvalidHref, FragmentError } {
     let mark = ExtensionName.from_str("0.m")?
     let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let text = session_text(mut t)
     match t.pick(22) {
-        0 => Command.insert_text(text)
-        1 => Command.delete_selection()
-        2 => Command.delete_backward()
-        3 => Command.delete_forward()
-        4 => Command.toggle_mark(MODEL_MARKS[t.pick(5)])
-        5 => Command.set_mark(mark, [])
-        6 => Command.clear_formatting()
-        7 => Command.clear_mark(mark)
-        8 => Command.split_block()
-        9 => Command.insert_break()
-        10 => Command.insert_node(ExtensionName.from_str("x.n")?, .None, [])
-        11 => Command.insert_block(state.next_block_id(), ExtensionName.from_str("x.b")?, .None, [])
-        12 => Command.set_link(href)
-        13 => Command.insert_link(href, text)
-        14 => Command.remove_link()
-        15 => Command.set_block_type(draw_type(mut t))
-        16 => Command.insert_divider()
-        17 => Command.insert_paragraph()
-        18 => Command.indent()
-        19 => Command.outdent()
-        20 => Command.toggle_task()
-        _ => Command.insert_fragment(Fragment.from_plain_text(text)?)
+        0 => SessionRequest { command: Command.insert_text(text), text }
+        1 => SessionRequest { command: Command.delete_selection() }
+        2 => SessionRequest { command: Command.delete_backward() }
+        3 => SessionRequest { command: Command.delete_forward() }
+        4 => {
+            let core = MODEL_MARKS[t.pick(5)]
+            SessionRequest { command: Command.toggle_mark(core), feature: .Some(.Mark(core)) }
+        }
+        5 => SessionRequest { command: Command.set_mark(mark, []), feature: session_named("0.m")? }
+        6 => SessionRequest { command: Command.clear_formatting() }
+        7 => SessionRequest { command: Command.clear_mark(mark) }
+        8 => SessionRequest { command: Command.split_block() }
+        9 => SessionRequest { command: Command.insert_break() }
+        10 => SessionRequest { command: Command.insert_node(ExtensionName.from_str("x.n")?, .None, []), feature: session_named("x.n")? }
+        11 => SessionRequest { command: Command.insert_block(state.next_block_id(), ExtensionName.from_str("x.b")?, .None, []),
+            feature: session_named("x.b")? }
+        12 => SessionRequest { command: Command.set_link(href), feature: .Some(.Link) }
+        13 => SessionRequest { command: Command.insert_link(href, text), text, feature: .Some(.Link) }
+        14 => SessionRequest { command: Command.remove_link() }
+        15 => {
+            let to = draw_type(mut t)
+            let feature: Option<Feature> = match to {
+                .Paragraph => .None
+                .Heading(_) => .Some(.Heading)
+                .Quote => .Some(.Quote)
+                .Code => .Some(.CodeBlock)
+                .Bullet => .Some(.BulletList)
+                .Numbered => .Some(.NumberedList)
+                .Task => .Some(.TaskList)
+                .Divider => .Some(.Divider)
+            }
+            SessionRequest { command: Command.set_block_type(to), to, feature }
+        }
+        16 => SessionRequest { command: Command.insert_divider(), feature: .Some(.Divider) }
+        17 => SessionRequest { command: Command.insert_paragraph() }
+        18 => SessionRequest { command: Command.indent() }
+        19 => SessionRequest { command: Command.outdent() }
+        20 => SessionRequest { command: Command.toggle_task(), feature: .Some(.TaskList) }
+        _ => session_insert(Fragment.from_plain_text(text)?)
     }
 }
 
-priv fn session_run(mut state: EditorState, command: Command, registry: Registry) -> SessionEffect
-    needs { std.r#test.Asserts } {
-    let gate = session_gate(state)
-    match try state.run(command, registry) {
+priv fn session_insert(move part: Fragment) -> SessionRequest {
+    SessionRequest { command: Command.insert_fragment(part), fragment: .Some(move part) }
+}
+
+priv fn session_run(mut state: EditorState, request: SessionRequest, world: SessionWorld, size: u64) -> SessionEffect
+    needs { std.r#test.Asserts } fails { PositionError, OffsetError, InvalidName, InvalidExtensionName } {
+    let id = request.command.id()
+    let want = session_gate(state)
+    // A disabled feature is named before a missing selection is.
+    if !(want is .Some(.ReadOnly) | .Some(.Composing)) && request.feature is .Some(feature) && !state.policy().permits(feature) {
+        want = .Some(.Disabled(feature.clone()))
+    }
+    if want.is_none() && state.selection() is .Some(s) { want = session_refusal(state, s, request, world)? }
+    match try state.run(request.command, world.registry) {
         .Ok(done) => {
-            assert gate.is_none()
-            if done.inverse.is_empty() { .Local } else { .Change(.Command) }
+            assert want.is_none()
+            if done.inverse.is_empty() {
+                if id == .ToggleMark || id == .ClearFormatting { return .Mark }
+                assert id == .DeleteBackward || id == .DeleteForward
+                return .Object
+            }
+            .Change(.Command, match id {
+                .InsertText => .Keep
+                .SplitBlock | .InsertBreak | .DeleteSelection | .DeleteBackward | .DeleteForward => .Choose
+                _ => .Clear
+            })
         }
         .Err(e) => {
-            if gate is .Some(.ReadOnly) | .Some(.Composing) { assert gate == .Some(e.clone()) }
+            let error: Option<CommandError> = .Some(e.clone())
+            assert error == want || session_full(error, want, size, world)
             .Refused
         }
     }
@@ -397,26 +861,92 @@ priv fn session_play(mut state: EditorState, registry: Registry, redo: bool) -> 
     // HistoryError.Refused (including size) is always a defect.
     let .Ok(mapping) = result else { assert false; return .Refused }
     assert mapping.is_some() == available
-    if available { .Change(if redo { .Redo } else { .Undo }) } else { .Local }
+    if available { .Change(if redo { .Redo } else { .Undo }, .Clear) } else { .Idle }
 }
 
-priv fn session_transaction(mut state: EditorState, registry: Registry, tx: Transaction, host: bool)
-    -> SessionEffect needs { std.r#test.Asserts } {
-    let expected = if state.policy().is_read_only() { Option.Some(TransactionError.ReadOnly) }
-        else { (try tx.check(state.document(), registry)).err() }
-    let result = if host { try state.apply_host(tx, registry) } else { try state.apply(tx, registry) }
-    assert result.err() == expected
-    if expected.is_some() { .Refused } else { .Change(if host { .Host } else { .Transaction }) }
+// One step and the error it must be refused with. Three in four apply.
+priv fn session_step(mut t: std.Tape, doc: Document) -> (Step, Option<StepError>) fails { InvalidBlockId, InvalidExtensionName } {
+    let blocks = doc.blocks()
+    let fresh = session_first_id(doc, "s")?
+    let missing = BlockId.from_str("missing")?
+    let texts: Vec<u64> = []
+    let inert: Option<BlockId> = .None
+    for i in 0..blocks.len() {
+        if session_text_block(blocks[i]) { texts.push(i) } else { inert = .Some(blocks[i].id().to_owned()) }
+    }
+    if texts.is_empty() || t.pick(8) == 0 {
+        if blocks.is_empty() || t.bool() { return (Step.insert_paragraph(fresh, .None), .None) }
+        let id = blocks[t.pick(blocks.len())].id()
+        return (if t.bool() { Step.remove_block(id) } else { Step.insert_paragraph(fresh, .Some(id.to_owned())) }, .None)
+    }
+    let i = texts[t.pick(texts.len())]
+    let id = blocks[i].id()
+    let text = blocks[i].to_text()
+    let a = text.floor_char_boundary(t.pick(text.len() + 1))
+    let b = text.floor_char_boundary(t.pick(text.len() + 1))
+    let (start, end) = (std.num.min(a, b), std.num.max(a, b))
+    let rich: Option<StepError> = if blocks[i].kind() == CODE { .Some(.NotAllowed) } else { .None }
+    match t.pick(20) {
+        0 | 1 => (Step.insert_text(id, a, t.utf8(10)), .None)
+        2 | 3 => (Step.delete_text(id, start, end), .None)
+        4 => (Step.add_mark(id, start, end, .Italic), rich)
+        5 => (Step.remove_mark(id, start, end, .Bold), .None)
+        6 => (Step.set_block_direction(id, .Some(.Rtl)), .None)
+        7 => (Step.set_block_extension(id, ExtensionName.from_str("a.b")?, .None), .None)
+        8 => (Step.set_block_language(id, .None), .None)
+        9 | 10 => (Step.split_block(id, a, fresh), .None)
+        11 | 12 => {
+            if i + 1 == blocks.len() { return (Step.join_block(id, missing), .Some(.UnknownBlock)) }
+            let next = blocks[i + 1]
+            let error: Option<StepError> = if !session_text_block(next) { .Some(.UnrecognizedBlock) }
+                else if (next.kind() == CODE) != (blocks[i].kind() == CODE) { .Some(.NotAllowed) } else { .None }
+            (Step.join_block(id, next.id()), error)
+        }
+        13 => (Step.insert_break(id, a), rich)
+        14 => (Step.insert_text(missing, 0, "x"), .Some(.UnknownBlock))
+        15 => (Step.insert_text(id, text.len() + 1, "x"), .Some(.OffsetOutOfRange))
+        16 => (Step.insert_paragraph(id, .None), .Some(.DuplicateId))
+        17 => (Step.join_block(id, id), .Some(.CannotJoin))
+        18 => if start < end { (Step.delete_text(id, end, start), .Some(.InvertedRange)) }
+            else { (Step.remove_block(missing), .Some(.UnknownBlock)) }
+        _ => {
+            for at in 0..text.len() {
+                if !text.is_char_boundary(at) { return (Step.insert_text(id, at, "x"), .Some(.NotScalarBoundary)) }
+            }
+            if inert is .Some(other) { return (Step.insert_text(other, 0, "x"), .Some(.UnrecognizedBlock)) }
+            (Step.set_language(.None), .None)
+        }
+    }
 }
 
-priv fn session_host(mut t: std.Tape, mut state: EditorState, registry: Registry) -> SessionEffect
-    needs { std.r#test.Asserts } fails { TransactionError } {
+priv fn session_transaction(mut state: EditorState, world: SessionWorld, tx: Transaction, move step: Option<StepError>,
+    host: bool, size: u64) -> SessionEffect needs { std.r#test.Asserts } {
+    let want: Option<TransactionError> = if state.policy().is_read_only() { .Some(.ReadOnly) }
+        else if step is .Some(e) { .Some(.Step(0, e)) }
+        else if tx.selection().is_some() { .Some(.Selection(.UnknownBlock)) } else { .None }
+    let result = if host { try state.apply_host(tx, world.registry) } else { try state.apply(tx, world.registry) }
+    if world.tight && want.is_none() && result is .Err(.Step(0, .DocumentTooLarge)) {
+        assert size + 4096 > MAX_DOCUMENT_BYTES
+        return .Refused
+    }
+    assert result.err() == want
+    if want.is_some() { .Refused } else if tx.is_empty() { .Read }
+        else { .Change(if host { .Host } else { .Transaction }, .Clear) }
+}
+
+priv fn session_host(mut t: std.Tape, mut state: EditorState, world: SessionWorld) -> SessionEffect
+    needs { std.r#test.Asserts } fails { InvalidBlockId } {
     let doc = state.document().to_owned()
     let change = t.bool()
     if change {
+        // At the limit the outside value cannot grow either.
         let tx = single_step(Step.insert_paragraph(state.next_block_id(), .None))
-        let _ = doc.apply(tx, registry)?
+        if (try doc.apply(tx, world.registry)) is .Err(e) {
+            assert world.tight && e == .Step(0, .DocumentTooLarge)
+            change = false
+        }
     }
+    let stem = session_prefix(state.next_block_id()).0
     let read_only = state.policy().is_read_only()
     let result = try state.update_document(move doc)
     if read_only {
@@ -425,92 +955,264 @@ priv fn session_host(mut t: std.Tape, mut state: EditorState, registry: Registry
     }
     let .Ok(old) = result else { assert false; return .Refused }
     assert old.is_some() == change
-    if change { .Change(.Host) } else { .Read }
+    if !change { return .Read }
+    assert state.next_block_id() == session_first_id(state.document(), stem)?
+    .Change(.Host, .Clear)
 }
 
-priv fn session_load(mut t: std.Tape, mut state: EditorState) -> SessionEffect needs { std.r#test.Asserts } {
-    let bytes = std.bytes.of_str(encode(state.document()))
-    let mode = t.pick(3)
-    if mode == 1 { bytes[t.pick(bytes.len())] = 255 }
-    if mode == 2 { bytes.truncate(t.pick(bytes.len())) }
-    let result = try state.load(bytes)
-    if mode == 0 {
-        assert result == .Ok(1)
-        .Epoch
-    } else {
-        assert result.is_err()
-        .Refused
+// Replacement keeps the prefix and searches from zero again.
+priv fn session_replace(mut state: EditorState, move doc: Document) -> SessionEffect
+    needs { std.r#test.Asserts } fails { InvalidBlockId } {
+    let stem = session_prefix(state.next_block_id()).0
+    let next = doc.clone()
+    let old = state.document().to_owned()
+    assert state.replace_document(move doc) == old && state.document() == next
+    assert state.next_block_id() == session_first_id(next, stem)?
+    .Epoch
+}
+
+priv fn session_load(mut t: std.Tape, mut state: EditorState) -> SessionEffect
+    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound } {
+    let text = encode(state.document())
+    let bytes = std.bytes.of_str(text)
+    let mode = t.pick(6)
+    let at = t.pick(bytes.len())
+    let want: Option<DecodeError> = .None
+    if mode == 1 { bytes[at] = 255 }
+    if mode == 2 { bytes.truncate(at) }
+    if mode == 3 {
+        let member = r#""version":1"#
+        want = .Some(DecodeError { kind: .NewerVersion(2), offset: text.find(member)? + member.len() - 1 })
+        bytes = std.bytes.of_str(text.replace(member, r#""version":2"#))
+    }
+    if mode == 4 {
+        let name = r#""bloodyrichtext""#
+        want = .Some(DecodeError { kind: .WrongFormat, offset: text.find(name)? })
+        bytes = std.bytes.of_str(text.replace(name, r#""other""#))
+    }
+    let stem = session_prefix(state.next_block_id()).0
+    let was = state.document().to_owned()
+    match try state.load(bytes) {
+        .Ok(version) => {
+            assert (mode == 0 || mode == 5) && version == 1 && state.document() == was
+            assert state.next_block_id() == session_first_id(was, stem)?
+            .Epoch
+        }
+        .Err(.Decode(e)) => {
+            // The offset names the token the damage is in, or the end.
+            if want is .Some(exact) { assert e == exact }
+            else { assert (mode == 1 || mode == 2) && e.kind == .MalformedJson && e.offset <= at }
+            .Refused
+        }
+        .Err(_) => {
+            // This version has no migration to fail.
+            assert false
+            .Refused
+        }
     }
 }
 
-priv fn session_select(mut t: std.Tape, mut state: EditorState) fails { PositionError } {
-    match t.pick(9) {
-        0 => state.select(.None)?
-        1 | 2 | 3 => { let _ = state.select_all() }
+priv fn session_select(mut t: std.Tape, mut state: EditorState) -> SessionEffect
+    needs { std.r#test.Asserts } fails { InvalidBlockId } {
+    match t.pick(10) {
+        0 => assert (try state.select(.None)).is_ok() && state.selection().is_none()
+        1 | 2 | 3 => {
+            let doc = state.document().to_owned()
+            let _ = state.select_all()
+            if doc.first_position() is .Some(anchor) && doc.last_position() is .Some(head) {
+                assert state.selection() is .Some(s) && s.anchor == anchor && s.head == head
+            }
+        }
         4 => {
             let motion = Motion { unit: MOTION_UNITS[t.pick(MOTION_UNITS.len())],
                 way: MOTION_WAYS[t.pick(MOTION_WAYS.len())], extend: t.bool() }
-            let _ = state.move_selection(motion)
+            let next = state.moved_selection(motion)
+            let moved = state.selection() is .Some(s) && next is .Some(n) && s != n
+            assert state.move_selection(motion) == moved
+            assert if state.selection() is .Some(s) { next is .Some(n) && s == n } else { next.is_none() }
+        }
+        5 => {
+            let nowhere = Selection.caret(Position.text(BlockId.from_str("missing")?, 0))
+            assert (try state.select(.Some(nowhere))).err() == .Some(.UnknownBlock)
+            return .Refused
         }
         _ => {
             let selection = draw_composition_selection(mut t, state.document())
-            state.select(move selection)?
+            assert (try state.select(selection.clone())).is_ok()
+            assert if state.selection() is .Some(s) { selection is .Some(n) && s == n } else { selection.is_none() }
         }
     }
+    .Select
 }
 
-priv fn session_cut(mut state: EditorState, registry: Registry, mut clipboard: Option<Clip>) -> SessionEffect
-    needs { std.r#test.Asserts } fails { FragmentError, HtmlError } {
-    let gate = session_gate(state)
-    let result = try state.cut(registry)
-    if gate.is_some() {
-        assert result.err() == gate
-        return .Refused
+priv fn session_cut(mut state: EditorState, mut world: SessionWorld) -> SessionEffect
+    needs { std.r#test.Asserts } fails { FragmentError, HtmlError, PositionError, OffsetError, InvalidName, InvalidExtensionName } {
+    let want = session_gate(state)
+    if want.is_none() && state.selection() is .Some(s) {
+        want = session_refusal(state, s, SessionRequest { command: Command.delete_selection() }, world)?
     }
-    match move result {
+    match try state.cut(world.registry) {
         .Err(e) => {
-            assert e is .NothingToChange | .Vetoed(_)
+            assert want == .Some(e.clone())
             .Refused
         }
         .Ok(cut) => {
+            assert want.is_none()
             session_clip(cut.clip)?
-            clipboard = .Some(move cut.clip)
-            .Change(.Command)
+            world.clipboard = .Some(move cut.clip)
+            .Change(.Command, .Choose)
         }
     }
 }
 
-priv fn session_compose(mut t: std.Tape, mut state: EditorState, registry: Registry) -> SessionEffect {
+priv fn session_commit(mut state: EditorState, world: SessionWorld, size: u64) -> SessionEffect
+    needs { std.r#test.Asserts } fails { PositionError, OffsetError, InvalidName, InvalidExtensionName } {
+    let .Some(value) = state.composition() else {
+        assert (try state.commit_composition(world.registry)).err() == .Some(.NotComposing)
+        return .Refused
+    }
+    let place = Selection { anchor: value.start().to_owned(), head: value.end().to_owned() }
+    let text = value.text().to_owned()
+    // Committing nothing over a range deletes it, and at a caret just ends.
+    let command = if text.is_empty() { Command.delete_selection() } else { Command.insert_text(text) }
+    let want = session_refusal(state, place, SessionRequest { command, text: text.clone() }, world)?
+    match try state.commit_composition(world.registry) {
+        .Ok(.None) => {
+            assert text.is_empty() && want == .Some(.NothingToChange) && state.composition().is_none()
+            .Preedit
+        }
+        .Ok(.Some(_)) => {
+            assert want.is_none()
+            .Change(.Composition, if text.is_empty() { .Choose } else { .Keep })
+        }
+        .Err(.Refused(e)) => {
+            let error: Option<CommandError> = .Some(e.clone())
+            assert error == want || session_full(error, want, size, world)
+            .Refused
+        }
+        .Err(_) => {
+            assert false
+            .Refused
+        }
+    }
+}
+
+priv fn session_compose(mut t: std.Tape, mut state: EditorState, world: SessionWorld, size: u64) -> SessionEffect
+    needs { std.r#test.Asserts } fails { PositionError, OffsetError, InvalidName, InvalidExtensionName } {
     let action = if state.composition().is_none() && t.bool() { 0u64 } else { t.pick(5) }
+    let open = state.composition().is_some()
     match action {
-        0 => if (try state.begin_composition()).is_ok() { .Preedit } else { .Refused }
-        1 | 2 => if (try state.update_composition(session_text(mut t))).is_ok() { .Preedit } else { .Refused }
-        3 => if state.cancel_composition() { .Preedit } else { .Read }
-        _ => match try state.commit_composition(registry) {
-            .Ok(.Some(_)) => .Change(.Composition)
-            .Ok(.None) => .Preedit
-            .Err(_) => .Refused
+        0 => {
+            let want: Option<CompositionError> = if state.policy().is_read_only() { .Some(.ReadOnly) }
+                else if open { .Some(.AlreadyComposing) }
+                else if state.selection().is_none() { .Some(.NoSelection) } else { .None }
+            assert (try state.begin_composition()).err() == want
+            if want.is_some() { return .Refused }
+            if state.selection() is .Some(s) {
+                let range = session_range(state.document(), s)?
+                assert state.composition() is .Some(c) && c.text().is_empty() && c.start() == range.start && c.end() == range.end
+            }
+            .Preedit
+        }
+        1 | 2 => {
+            let text = session_text(mut t)
+            let (start, end): (Option<Position>, Option<Position>) = if state.composition() is .Some(c) {
+                (.Some(c.start().to_owned()), .Some(c.end().to_owned()))
+            } else { (.None, .None) }
+            let result = try state.update_composition(text)
+            if !open {
+                assert result.err() == .Some(.NotComposing)
+                return .Refused
+            }
+            assert result.is_ok() && state.composition() is .Some(c) && c.text() == text &&
+                start is .Some(a) && a == c.start() && end is .Some(b) && b == c.end()
+            .Preedit
+        }
+        3 => {
+            assert state.cancel_composition() == open && state.composition().is_none()
+            if open { .Preedit } else { .Read }
+        }
+        _ => session_commit(mut state, world, size)?
+    }
+}
+
+// The calls that change a setting and never the document.
+priv fn session_setting(mut t: std.Tape, mut state: EditorState) -> SessionEffect
+    needs { std.r#test.Asserts } fails { InvalidBlockId, InvalidDocumentId } {
+    match t.pick(6) {
+        0 => {
+            state.clear_history()
+            .Clear
+        }
+        1 | 2 => {
+            // The prefixes of the documents' own IDs make the search count.
+            let prefix = ["b", "n", "s", "desk"][t.pick(4)]
+            state.seed_block_ids(prefix)?
+            assert state.next_block_id() == session_first_id(state.document(), "$prefix-")?
+            .Seed
+        }
+        3 => {
+            let bad = ["", "a b", "é", "${"p".repeat(44)}"][t.pick(4)]
+            assert (try state.seed_block_ids(bad)).err() == .Some(InvalidBlockId {})
+            .Refused
+        }
+        4 => {
+            let id: Option<DocumentId> = if t.pick(3) == 0 { .None } else { .Some(DocumentId.from_str("notes/${t.pick(3)}")?) }
+            state.set_document_id(id.clone())
+            assert if state.document_id() is .Some(now) { id is .Some(given) && now == given } else { id.is_none() }
+            .Named
+        }
+        _ => {
+            let limits = if t.pick(3) == 0 { SESSION_ROOMY } else { HistoryLimits { depth: t.pick(7), bytes: t.pick(301) } }
+            if t.pick(3) == 0 { limits.bytes = SESSION_ROOMY.bytes }
+            state.set_history_limits(limits)
+            assert state.history_limits() == limits
+            .Limits
         }
     }
 }
 
-priv fn session_action(mut t: std.Tape, mut state: EditorState, registry: Registry, mut clipboard: Option<Clip>,
-    drain: bool) -> SessionEffect needs { std.r#test.Asserts }
-    fails { PositionError, InvalidBlockId, InvalidExtensionName, InvalidHref, FragmentError, HtmlError, DecodeError, TransactionError } {
-    let action = t.pick(46)
-    if state.selection().is_none() && state.document().block_count() > 0 && t.bool() { action = 0 }
-    if state.composition().is_some() && t.pick(3) == 0 { action = 14 }
+priv fn session_action(mut t: std.Tape, mut state: EditorState, mut world: SessionWorld, last: SessionRead, drain: bool)
+    -> SessionEffect needs { std.r#test.Asserts }
+    fails { PositionError, InvalidBlockId, InvalidExtensionName, InvalidHref, FragmentError, HtmlError, DecodeError,
+        OffsetError, InvalidName, InvalidDocumentId, NotFound } {
+    let action = t.pick(50)
+    let size = last.bytes.len()
+    if state.selection().is_none() && state.document().block_count() > 0 && t.pick(4) != 0 { action = 0 }
+    if state.composition().is_some() && t.bool() { action = 14 }
+    // Most of a session should be open to edits.
+    if state.policy().is_read_only() && t.pick(4) == 0 { action = 38 }
+    if world.planned is .Some(next) {
+        action = next
+        world.planned = .None
+    } else if (action == 24 || action == 25) && t.pick(4) != 0 {
+        // A cut needs a range. Draw one first, as an action of its own.
+        world.planned = .Some(24)
+        let range: Option<Selection> = .None
+        for _ in 0..4 {
+            let drawn = draw_composition_selection(mut t, state.document())
+            if drawn is .Some(s) && !s.is_collapsed() { range = move drawn }
+        }
+        if range.is_some() {
+            state.select(move range)?
+            return .Select
+        }
+        let _ = state.select_all()
+        return .Select
+    }
     match action {
-        0 | 1 | 2 | 3 | 4 | 5 => {
-            session_select(mut t, mut state)?
-            .Select
-        }
+        0 | 1 | 2 | 3 | 4 | 5 => session_select(mut t, mut state)?
         6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 => {
-            let command = session_command(mut t, state)?
-            session_run(mut state, command, registry)
+            let request = session_command(mut t, state)?
+            session_run(mut state, request, world, size)?
         }
-        14 | 15 | 16 => session_compose(mut t, mut state, registry)
-        17 | 18 | 19 => session_play(mut state, registry, action == 19)
+        14 | 15 | 16 => session_compose(mut t, mut state, world, size)?
+        17 | 18 | 19 => {
+            let effect = session_play(mut state, world.registry, action == 19)
+            // Without this a redo almost never follows an undo directly.
+            if effect == .Change(.Undo, .Clear) && t.pick(3) != 0 { world.planned = .Some(19) }
+            effect
+        }
         20 => {
             state.close_history_group()
             .Read
@@ -518,21 +1220,27 @@ priv fn session_action(mut t: std.Tape, mut state: EditorState, registry: Regist
         21 | 22 | 23 => {
             if state.copy_selection() is .Some(clip) {
                 session_clip(clip)?
-                clipboard = .Some(clip.clone())
+                world.clipboard = .Some(clip.clone())
             }
             .Read
         }
-        24 | 25 => session_cut(mut state, registry, mut clipboard)?
+        24 | 25 => session_cut(mut state, mut world)?
         26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 => {
-            let offer = session_offer(mut t, state, clipboard)?
-            session_paste(mut state, offer, registry, false)
+            let offer = session_offer(mut t, state, world.clipboard)?
+            session_paste(mut state, offer, world, size)?
         }
-        34 | 35 => match try import_html(session_html(mut t)) {
-            .Err(e) => {
-                assert e == .TooDeep
-                .Refused
+        34 | 35 => {
+            let (page, error) = session_html(mut t)
+            match try import_html(page) {
+                .Err(e) => {
+                    assert error == .Some(e)
+                    .Refused
+                }
+                .Ok(part) => {
+                    assert error.is_none()
+                    session_run(mut state, session_insert(move part.fragment), world, size)?
+                }
             }
-            .Ok(part) => session_run(mut state, Command.insert_fragment(part.fragment), registry)
         }
         36 | 37 | 44 | 45 => {
             session_export(state)?
@@ -540,234 +1248,564 @@ priv fn session_action(mut t: std.Tape, mut state: EditorState, registry: Regist
         }
         38 => {
             let policy = draw_policy(mut t)?
-            policy.set_read_only(t.bool())
-            state.set_policy(move policy)
+            policy.set_read_only(t.pick(3) == 0)
+            state.set_policy(policy.clone())
+            assert state.policy() == policy
             .Policy
         }
-        39 => session_host(mut t, mut state, registry)?
+        39 => session_host(mut t, mut state, world)?
         40 => {
             let next = session_start(mut t)?
-            let _ = state.replace_document(next.document().to_owned())
-            .Epoch
+            session_replace(mut state, next.document().to_owned())?
         }
-        41 => session_load(mut t, mut state)
+        41 => session_load(mut t, mut state)?
         42 if drain => {
             let n = t.pick(state.queued_changes() + 1)
-            let count: u64 = 0
-            for _ in 0..n {
-                if state.take_change() is .Some(e) { count += e.count }
-                else { assert false }
-            }
-            .Drain(n, count)
+            for i in 0..n { assert state.take_change() == .Some(last.seen.events[i]) }
+            if n == last.seen.events.len() { assert state.take_change().is_none() }
+            .Drain(n)
         }
+        46 | 47 => session_setting(mut t, mut state)?
         _ => {
-            let step = arbitrary_step(mut t, state.document())?
-            session_transaction(mut state, registry, single_step(move step), t.bool())
+            if t.pick(16) == 0 { return session_transaction(mut state, world, Transaction.new(), .None, t.bool(), size) }
+            let (step, error) = session_step(mut t, state.document())?
+            let tx = single_step(move step)
+            // The result has no such block, so the step alone is not enough.
+            if t.pick(12) == 0 { tx.set_selection(.Some(Selection.caret(Position.text(BlockId.from_str("missing")?, 0)))) }
+            session_transaction(mut state, world, tx, error, t.bool(), size)
         }
     }
 }
 
+// What the closing check compares with.
+priv struct SessionTrail {
+    // The bytes at the last point the history was cleared.
+    start: str
+    // Nothing can have been evicted since then.
+    exact: bool = true
+    // The bytes after each action, for a session where something can.
+    seen: Vec<str> = []
+}
+
+priv fn session_note(mut trail: SessionTrail, last: SessionRead, effect: SessionEffect, keep: bool) {
+    if effect is .Epoch | .Clear | .Change(.Host, _) {
+        trail.start = last.bytes.clone()
+        trail.exact = last.seen.limits == SESSION_ROOMY
+    } else if last.seen.limits != SESSION_ROOMY { trail.exact = false }
+    if keep && (trail.seen.is_empty() || trail.seen[trail.seen.len() - 1] != last.bytes) { trail.seen.push(last.bytes.clone()) }
+}
+
 // I7. Existing redos lie below the ones we are about to create.
-priv fn session_finish(mut state: EditorState, registry: Registry, move last: SessionRead,
-    start: str, seen: Vec<str>, ballast: bool, limited: bool) needs { std.r#test.Asserts } {
-    let _ = state.cancel_composition()
-    last = session_check(move last, state, .Preedit)
+priv fn session_finish(mut state: EditorState, registry: Registry, move last: SessionRead, trail: SessionTrail)
+    -> SessionRead needs { std.r#test.Asserts } {
+    let open = state.composition().is_some()
+    assert state.cancel_composition() == open
+    last = session_check(move last, state, if open { .Preedit } else { .Read })
     let policy = state.policy().to_owned()
     policy.set_read_only(false)
     state.set_policy(move policy)
     last = session_check(move last, state, .Policy)
     let end = last.bytes.clone()
-    let depth = last.undo
+    let depth = last.seen.undo
     let k: u64 = 0
     while state.can_undo() {
         assert k < depth
         let effect = session_play(mut state, registry, false)
-        assert effect == .Change(.Undo)
+        assert effect == .Change(.Undo, .Clear)
         last = session_check(move last, state, effect)
         k += 1
     }
-    if !ballast {
-        if limited { assert seen.contains(last.bytes) }
-        else { assert k == depth && last.bytes == start }
-    }
-    let available = last.redo
+    if trail.exact { assert k == depth && last.bytes == trail.start } else { assert trail.seen.contains(last.bytes) }
+    let available = last.seen.redo
     let i: u64 = 0
-    while i < k && state.can_redo() {
-        assert i < available
-        let effect = session_play(mut state, registry, true)
-        assert effect == .Change(.Redo)
-        last = session_check(move last, state, effect)
-        i += 1
-    }
-    if !ballast {
-        if limited { assert seen.contains(last.bytes) }
-        else { assert i == k && last.bytes == end }
-    }
     while state.can_redo() {
         assert i < available
         let effect = session_play(mut state, registry, true)
-        assert effect == .Change(.Redo)
+        assert effect == .Change(.Redo, .Clear)
         last = session_check(move last, state, effect)
         i += 1
+        if i == k {
+            if trail.exact { assert last.bytes == end } else { assert trail.seen.contains(last.bytes) }
+        }
+    }
+    // With small limits the redos can run out early, at an older state.
+    if i < k { assert !trail.exact && trail.seen.contains(last.bytes) }
+    // The checks an unchanged document was spared, once on the final state.
+    assert_depths(state, last.seen.undo, last.seen.redo)
+    last
+}
+
+// The ways a document grows, each with the call that carries its refusal.
+priv enum SessionGrowth {
+    Run(Command)
+    Paste(Flavour, str)
+    Commit(str)
+    Cut
+    Apply(Step)
+    Host(Step)
+}
+
+// The transaction's error inside a call's own. Anything else is a failed test.
+priv fn session_cause(error: Option<CommandError>) -> TransactionError needs { std.r#test.Asserts } {
+    if error is .Some(.Refused(e)) { return e }
+    assert false
+    .ReadOnly
+}
+
+priv fn session_grow(mut state: EditorState, registry: Registry, growth: SessionGrowth) -> Applied
+    needs { std.r#test.Asserts } fails { TransactionError } {
+    match growth {
+        .Run(command) => state.run(command, registry) catch { e => fail session_cause(.Some(e.clone())) }
+        .Paste(flavour, data) => {
+            let raw = std.bytes.of_str(data)
+            let bytes: Option<[u8]> = .Some(raw.view_of())
+            let done = state.paste(if flavour == .Fragment { bytes } else { .None }, if flavour == .Html { bytes } else { .None },
+                if flavour == .Text { bytes } else { .None }, registry) catch { e => fail session_cause(.Some(e.clone())) }
+            assert done.flavour == flavour
+            done.applied
+        }
+        .Commit(text) => {
+            assert (try state.begin_composition()).is_ok() && (try state.update_composition(text)).is_ok()
+            let done = state.commit_composition(registry) catch {
+                e => {
+                    // A refused commit leaves the composition open.
+                    assert state.composition() is .Some(c) && c.text() == text
+                    assert state.cancel_composition()
+                    fail session_cause(if e is .Refused(cause) { .Some(cause.clone()) } else { .None })
+                }
+            }
+            let .Some(applied) = move done else { fail session_cause(.None) }
+            applied
+        }
+        .Cut => {
+            let done = state.cut(registry) catch { e => fail session_cause(.Some(e.clone())) }
+            done.applied
+        }
+        .Apply(step) => state.apply(single_step(step.clone()), registry)?
+        .Host(step) => state.apply_host(single_step(step.clone()), registry)?
     }
 }
 
-// Natively spend the space left in an existing run. A label in a separate
-// inert block leaves the edited block, its inverse and the clipboard small.
-priv fn session_edge(mut t: std.Tape, mut state: EditorState, registry: Registry)
-    needs { std.r#test.Asserts } fails { DecodeError, PositionError, FragmentError, TransactionError } {
-    let blocks = session_blocks(if t.bool() { 3 } else { 0 })
-    let shell = r#"{"id":"pad","kind":"pad","label":"z"}"#
-    let base = encode(checked_decode(with_blocks("$blocks,$shell"))?)
-    let room = t.pick(401)
+priv fn session_preview(state: EditorState, registry: Registry, growth: SessionGrowth, want: Option<TransactionError>)
+    needs { std.r#test.Asserts } {
+    if growth is .Run(command) {
+        let refused: Option<CommandError> = if want is .Some(e) { .Some(.Refused(e)) } else { .None }
+        assert (try command.prepare(state, registry)).err() == refused
+        assert command.is_available(state, registry) == want.is_none()
+    }
+    if growth is .Apply(step) | .Host(step) {
+        assert (try single_step(step.clone()).check(state.document(), registry)).err() == want
+    }
+}
+
+priv struct SessionRow {
+    growth: SessionGrowth
+    at: Selection
+    // The step that no longer fits by one byte.
+    step: u64 = 0
+    // A step that grows more than the whole edit does.
+    peak: Option<Step> = .None
+}
+
+priv const SESSION_PAD: str = r#"{"id":"pad","kind":"pad","label":"z"}"#
+
+priv fn session_pad(base: str, room: u64) -> Document needs { std.r#test.Asserts } fails { DecodeError } {
     let label = "z".repeat(MAX_DOCUMENT_BYTES + 1 - base.len() - room)
-    let pad = "{\"id\":\"pad\",\"kind\":\"pad\",\"label\":\"$label\"}"
-    let doc = checked_decode(base.replace(shell, pad))?
-    let _ = state.replace_document(move doc)
-    let id = state.document().blocks()[if state.document().blocks()[0].kind() == CODE { 0 } else { 3 }].id().to_owned()
-    state.select(.Some(span(id, 0, 0)))?
-    let last = session_read(state)
+    checked_decode(base.replace(SESSION_PAD, "{\"id\":\"pad\",\"kind\":\"pad\",\"label\":\"$label\"}"))?
+}
+
+// Leave exactly this many bytes free by changing a paragraph nothing else uses.
+priv fn session_room(mut state: EditorState, registry: Registry, move last: SessionRead, room: u64) -> SessionRead
+    needs { std.r#test.Asserts } fails { InvalidBlockId, TransactionError } {
+    let id = BlockId.from_str("room")?
+    let free = MAX_DOCUMENT_BYTES - last.bytes.len()
+    if free == room { return last }
+    let step = if free > room { Step.insert_text(id, 0, "f".repeat(free - room)) } else { Step.delete_text(id, 0, room - free) }
+    let _ = state.apply_host(single_step(move step), registry)?
+    last = session_check(move last, state, .Change(.Host, .Clear))
     assert last.bytes.len() + room == MAX_DOCUMENT_BYTES
-    if room > 0 {
-        let fill = single_step(Step.insert_text(id, 0, "f".repeat(room)))
-        let _ = state.apply(fill, registry)?
-        last = session_check(move last, state, .Change(.Transaction))
+    last
+}
+
+// Every kind of growth at the real limit: it fits to the byte, and with one
+// byte less it is refused in its own error and nothing has changed. A small
+// twin of the document measures what the edit costs.
+priv fn session_limits() needs { std.r#test.Asserts }
+    fails { DecodeError, PositionError, FragmentError, HtmlError, TransactionError,
+        InvalidBlockId, InvalidExtensionName, InvalidHref, InvalidHeadingLevel, RegistryError, LoadError, ReadOnly } {
+    let registry = editing_registry()?
+    registry.register_mark(MarkSpec { name: ExtensionName.from_str("0.m")? })?
+    let fill = "f".repeat(1000)
+    let text = r#"{"id":"p","kind":"paragraph","content":[{"text":"abc"}]},{"id":"m","kind":"paragraph","content":[{"text":"xyz","marks":["0.m","bold"]}]},{"id":"j","kind":"paragraph","content":[{"text":"j"}]},{"id":"k","kind":"code","content":[{"text":"a\nb\nc"}]}"#
+    let lists = r#"{"id":"i","kind":"bullet"},{"id":"u","kind":"bullet"},{"id":"t","kind":"task"}"#
+    let base = encode(checked_decode(with_blocks("$text,$lists,{\"id\":\"room\",\"kind\":\"paragraph\",\"content\":[{\"text\":\"$fill\"}]},$SESSION_PAD"))?)
+    let small = EditorState.new(checked_decode(base)?)
+    let (p, m, j) = (BlockId.from_str("p")?, BlockId.from_str("m")?, BlockId.from_str("j")?)
+    let (k, u, task) = (BlockId.from_str("k")?, BlockId.from_str("u")?, BlockId.from_str("t")?)
+    let (one, two) = (Fragment.from_plain_text("x")?, Fragment.from_plain_text("x\ny")?)
+    let href = Href.from_str("/go")?
+    let named = ExtensionName.from_str("0.m")?
+    let rows: Vec<SessionRow> = [
+        SessionRow { growth: .Run(Command.insert_text("x")), at: span(p, 1, 1) },
+        // The pieces of a split run each repeat its marks.
+        SessionRow { growth: .Run(Command.insert_text("a\nb")), at: span(m, 1, 1), step: 2 },
+        SessionRow { growth: .Commit("x"), at: span(p, 1, 1) },
+        SessionRow { growth: .Commit("é\n"), at: span(p, 3, 3), step: 1 },
+        SessionRow { growth: .Run(Command.split_block()), at: span(p, 1, 1) },
+        SessionRow { growth: .Run(Command.split_block()), at: span(k, 1, 1) },
+        SessionRow { growth: .Run(Command.insert_break()), at: span(p, 1, 1) },
+        SessionRow { growth: .Run(Command.insert_node(ExtensionName.from_str("x.n")?, .None, [])), at: span(p, 1, 1) },
+        SessionRow { growth: .Run(Command.insert_block(BlockId.from_str("new")?, ExtensionName.from_str("x.b")?, .None, [])), at: span(p, 1, 1) },
+        SessionRow { growth: .Run(Command.insert_link(href, "x")), at: span(p, 1, 1) },
+        SessionRow { growth: .Run(Command.set_link(href)), at: span(p, 0, 3) },
+        SessionRow { growth: .Run(Command.toggle_mark(.Bold)), at: span(p, 1, 2) },
+        SessionRow { growth: .Run(Command.set_mark(named, [])), at: span(p, 1, 2) },
+        // Clearing the middle of a run leaves three runs of one.
+        SessionRow { growth: .Run(Command.toggle_mark(.Bold)), at: span(m, 1, 2) },
+        SessionRow { growth: .Run(Command.clear_mark(named)), at: span(m, 1, 2) },
+        SessionRow { growth: .Run(Command.clear_formatting()), at: span(m, 1, 2) },
+        SessionRow { growth: .Run(Command.set_block_type(.Heading(HeadingLevel.new(2)?))), at: span(p, 0, 0) },
+        SessionRow { growth: .Run(Command.insert_divider()), at: span(p, 0, 0) },
+        SessionRow { growth: .Run(Command.insert_paragraph()), at: span(p, 0, 0) },
+        SessionRow { growth: .Run(Command.indent()), at: span(u, 0, 0) },
+        SessionRow { growth: .Run(Command.toggle_task()), at: span(task, 0, 0) },
+        // Code that becomes a paragraph turns each line feed into a break.
+        SessionRow { growth: .Run(Command.delete_backward()), at: span(k, 0, 0) },
+        SessionRow { growth: .Run(Command.delete_forward()), at: span(j, 1, 1), peak: .Some(Step.set_block_type(k, .Paragraph)) },
+        SessionRow { growth: .Run(Command.delete_selection()), peak: .Some(Step.set_block_type(k, .Paragraph)),
+            at: Selection { anchor: Position.text(j, 1), head: Position.text(k, 0) } },
+        SessionRow { growth: .Cut, peak: .Some(Step.set_block_type(k, .Paragraph)),
+            at: Selection { anchor: Position.text(j, 1), head: Position.text(k, 0) } },
+        SessionRow { growth: .Run(Command.insert_fragment(one)), at: span(p, 1, 1) },
+        SessionRow { growth: .Run(Command.insert_fragment(two)), at: span(p, 3, 3), step: 1 },
+        SessionRow { growth: .Paste(.Fragment, encode_fragment(two)), at: span(p, 3, 3), step: 1 },
+        SessionRow { growth: .Paste(.Html, "<p>x</p>"), at: span(p, 3, 3) },
+        SessionRow { growth: .Paste(.Text, "x\ny"), at: span(p, 3, 3), step: 1 },
+        SessionRow { growth: .Apply(Step.insert_text(p, 0, "x")), at: span(p, 0, 0) },
+        SessionRow { growth: .Apply(Step.split_block(p, 1, BlockId.from_str("new")?)), at: span(p, 0, 0) },
+        SessionRow { growth: .Host(Step.insert_paragraph(BlockId.from_str("new")?, .None)), at: span(p, 0, 0) }]
+
+    let state = EditorState.new(session_pad(base, 0)?)
+    let last = session_start_read(state)
+    for row in rows {
+        let twin = small.clone()
+        if row.peak is .Some(step) { let _ = twin.apply(single_step(step.clone()), registry)? }
+        else {
+            twin.select(.Some(row.at.clone()))?
+            let _ = session_grow(mut twin, registry, row.growth)?
+        }
+        let cost = encode(twin.document()).len() - base.len()
+        last = session_room(mut state, registry, move last, cost - 1)?
+        state.select(.Some(row.at.clone()))?
+        last = session_check(move last, state, .Select)
+        let full = TransactionError.Step(row.step, .DocumentTooLarge)
+        // A preview answers as the call itself does.
+        session_preview(state, registry, row.growth, .Some(full))
+        assert (try session_grow(mut state, registry, row.growth)).err() == .Some(full)
+        last = session_check(move last, state, .Refused)
+
+        last = session_room(mut state, registry, move last, cost)?
+        state.select(.Some(row.at.clone()))?
+        last = session_check(move last, state, .Select)
+        let before = last.bytes.clone()
+        session_preview(state, registry, row.growth, .None)
+        let applied = session_grow(mut state, registry, row.growth)?
+        let origin: Origin = match row.growth {
+            .Run(_) | .Paste(_, _) | .Cut => .Command
+            .Commit(_) => .Composition
+            .Apply(_) => .Transaction
+            .Host(_) => .Host
+        }
+        last = session_check(move last, state, .Change(origin, .Choose))
+        if row.peak.is_none() { assert last.bytes.len() == MAX_DOCUMENT_BYTES }
+        if origin == .Host {
+            let _ = state.apply_host(applied.inverse, registry)?
+            last = session_check(move last, state, .Change(.Host, .Clear))
+        } else {
+            for redo in [false, true, false] {
+                let effect = session_play(mut state, registry, redo)
+                assert effect == .Change(if redo { .Redo } else { .Undo }, .Clear)
+                last = session_check(move last, state, effect)
+            }
+        }
+        assert last.bytes == before
     }
-    // Delete one byte and play in both directions at the real boundary.
-    let _ = state.apply(single_step(Step.delete_text(id, 0, 1)), registry)?
-    last = session_check(move last, state, .Change(.Transaction))
-    for redo in [false, true] {
-        let effect = session_play(mut state, registry, redo)
-        assert effect == .Change(if redo { .Redo } else { .Undo })
-        last = session_check(move last, state, effect)
-        assert last.bytes.len() == MAX_DOCUMENT_BYTES - (if redo { 1 } else { 0 })
-    }
-    let edit = single_step(Step.insert_text(id, 0, "xx"))
-    assert (try state.apply(edit, registry)).err() == .Some(.Step(0, .DocumentTooLarge))
+
+    // A whole value from the host is a Document, which cannot pass the limit.
+    last = session_room(mut state, registry, move last, 1)?
+    let doc = state.document().to_owned()
+    let add = single_step(Step.insert_text(p, 0, "x"))
+    let _ = doc.apply(add, registry)?
+    assert (try doc.apply(add, registry)).err() == .Some(.Step(0, .DocumentTooLarge))
+    assert state.update_document(move doc)?.is_some()
+    last = session_check(move last, state, .Change(.Host, .Clear))
+    assert last.bytes.len() == MAX_DOCUMENT_BYTES
+    let bytes = std.bytes.of_str(last.bytes)
+    bytes.push(32)
+    let long = DecodeError { kind: .DocumentTooLarge, offset: MAX_DOCUMENT_BYTES }
+    assert (try state.load(bytes)).err() == .Some(.Decode(long))
     last = session_check(move last, state, .Refused)
-    let record = encode_fragment(Fragment.from_plain_text("xx")?)
-    let page = "<p>xx</p>"
-    for i in 0..3 {
-        let offer = SessionOffer {}
-        if i == 0 { offer.fragment = .Some(std.bytes.of_str("$record${" ".repeat(MAX_FRAGMENT_BYTES - record.len())}")) }
-        if i == 1 { offer.html = .Some(std.bytes.of_str("$page<!--${" ".repeat(MAX_HTML_BYTES - page.len() - 7)}-->")) }
-        if i == 2 { offer.text = .Some(std.bytes.of_str("xx")) }
-        assert session_choice(offer).0 == .Some([Flavour.Fragment, .Html, .Text][i])
-        let effect = session_paste(mut state, offer, registry, true)
-        last = session_check(move last, state, effect)
-    }
-    // Release the pad before trying the oversized inputs and random suffix.
-    let blank = EditorState.blank()
-    let _ = state.replace_document(blank.document().to_owned())
+    bytes.truncate(MAX_DOCUMENT_BYTES)
+    assert state.load(bytes)? == 1
     last = session_check(move last, state, .Epoch)
+    assert last.bytes.len() == MAX_DOCUMENT_BYTES
+
+    // What is read from outside: a document of the limit, and one byte more.
+    let wrapper = encode(Fragment.from_plain_text("x")?.into_document()).len() - 1
+    let most = "x".repeat(MAX_DOCUMENT_BYTES - wrapper)
+    let part = Fragment.from_plain_text(most)?
+    assert import_html("<p>$most</p>")?.fragment.blocks() == part.blocks()
+    let record = encode_fragment(part)
+    assert decode_fragment(record)?.fragment == part
+    assert (try Fragment.from_plain_text("${most}x")).err() == .Some(.TooLarge)
+    assert (try import_html("<p>${most}x</p>")).err() == .Some(.TooLarge)
+    let over = record.replace(r#""text":"x"#, r#""text":"xx"#)
+    assert (try decode_fragment(over)).err() == .Some(.Document(.Decode(long)))
+
+    // A policy without code turns code into a paragraph, which is longer.
+    let code = with_blocks("{\"id\":\"k\",\"kind\":\"code\",\"content\":[{\"text\":\"x\\ny\"}]}")
+    let plain = with_blocks("{\"id\":\"k\",\"kind\":\"paragraph\",\"content\":[{\"text\":\"x\"},{\"kind\":\"break\"},{\"text\":\"y\"}]}")
+    let policy = Policy.new()
+    policy.disable(.CodeBlock)
+    for extra in 0..2 {
+        let long_text = "\"text\":\"${"x".repeat(MAX_DOCUMENT_BYTES - plain.len() + 1 + extra)}"
+        let source = decode_fragment(fragment_record(code.replace("\"text\":\"x", long_text), false, false))?.fragment
+        let conformed = try source.conform(policy)
+        if extra == 0 {
+            assert conformed is .Ok(clean) && encode_fragment(clean.fragment) == fragment_record(plain.replace("\"text\":\"x", long_text), false, false)
+        } else {
+            assert conformed.err() == .Some(.TooLarge)
+            let blank = EditorState.blank()
+            blank.set_policy(policy.clone())
+            last = session_start_read(blank)
+            assert (try blank.run(Command.insert_fragment(source), registry)).err() == .Some(.Refused(.Step(0, .DocumentTooLarge)))
+            last = session_check(move last, blank, .Refused)
+        }
+    }
+
+    // Each line repeats the marks around it. Three copies of this mark pass the
+    // limit by less than 64 bytes, so the third line is refused and the command
+    // may stop building there. It must not apply the lines before it.
+    let empty = r#"{"kind":"y.m","attrs":{"y.v":""}}"#
+    let size = MAX_DOCUMENT_BYTES / 3 + 1
+    let mark = empty.replace(r#":"""#, ":\"${"v".repeat(size - empty.len())}\"")
+    assert 3 * size > MAX_DOCUMENT_BYTES && 3 * size <= MAX_DOCUMENT_BYTES + 64
+    let marked = EditorState.new(checked_decode(with_runs("{\"text\":\"x\",\"marks\":[$mark]}"))?)
+    marked.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
+    last = session_start_read(marked)
+    assert (try marked.run(Command.insert_text("a\nb\nc\nd"), registry)).err() == .Some(.Refused(.Step(4, .DocumentTooLarge)))
+    last = session_check(move last, marked, .Refused)
+
+    // The same for a command that gives each of four blocks a copy of a mark.
+    let four = EditorState.new(Fragment.from_plain_text("x\nx\nx\nx")?.into_document())
+    let _ = four.select_all()
+    last = session_start_read(four)
+    let value = Value.string("v".repeat(MAX_DOCUMENT_BYTES / 3 - 4))
+    let set = Command.set_mark(named, [(ExtensionName.from_str("y.v")?, move value)])
+    assert (try four.run(set, registry)).err() == .Some(.Refused(.Step(2, .DocumentTooLarge)))
+    let _ = session_check(move last, four, .Refused)
+}
+
+// A position in the small blocks before the padding. An entry of the history
+// never holds the padding then.
+priv fn session_aim(mut t: std.Tape, mut state: EditorState) fails { PositionError } {
+    let doc = state.document()
+    let ends: Vec<Position> = []
+    for _ in 0..2 {
+        let block = doc.blocks()[t.pick(doc.block_count() - 1)]
+        if session_text_block(block) {
+            let text = block.to_text()
+            ends.push(Position.text(block.id(), text.floor_char_boundary(t.pick(text.len() + 1))))
+        } else { ends.push(if t.bool() { Position.before(block.id()) } else { Position.after(block.id()) }) }
+    }
+    state.select(.Some(Selection { anchor: ends[0].clone(), head: ends[if t.pick(3) == 0 { 1 } else { 0 }].clone() }))?
+}
+
+priv fn session_growing(mut t: std.Tape, mut state: EditorState, world: SessionWorld, size: u64) -> SessionEffect
+    needs { std.r#test.Asserts } fails { PositionError, OffsetError, InvalidBlockId, InvalidName, InvalidExtensionName, InvalidHref,
+        FragmentError, CompositionError } {
+    let text = session_text(mut t)
+    match t.pick(14) {
+        0 => session_run(mut state, SessionRequest { command: Command.insert_text(text), text }, world, size)?
+        1 => session_run(mut state, SessionRequest { command: Command.insert_break() }, world, size)?
+        2 => session_run(mut state, SessionRequest { command: Command.split_block() }, world, size)?
+        3 => session_run(mut state, session_insert(Fragment.from_plain_text(text)?), world, size)?
+        4 | 5 => {
+            state.begin_composition()?
+            state.update_composition(text)?
+            let effect = session_commit(mut state, world, size)?
+            // A refused commit leaves the composition, and this action ends it.
+            if state.cancel_composition() { assert effect == .Refused }
+            if effect == .Preedit { .Read } else { effect }
+        }
+        6 => session_paste(mut state, SessionOffer { text: .Some(std.bytes.of_str(text)) }, world, size)?
+        7 => session_paste(mut state, SessionOffer { html: .Some(std.bytes.of_str("<h3>a</h3><p>b</p>")) }, world, size)?
+        8 => {
+            let record = encode_fragment(Fragment.from_plain_text("a\nb")?)
+            session_paste(mut state, SessionOffer { fragment: .Some(std.bytes.of_str(record)) }, world, size)?
+        }
+        9 => {
+            let (step, error) = session_step(mut t, state.document())?
+            session_transaction(mut state, world, single_step(move step), error, t.bool(), size)
+        }
+        10 => session_host(mut t, mut state, world)?
+        11 => session_play(mut state, world.registry, false)
+        12 => session_play(mut state, world.registry, true)
+        _ => session_run(mut state, session_command(mut t, state)?, world, size)?
+    }
+}
+
+// Natively, random growth within a few hundred bytes of the limit. The padding
+// is a label in a separate inert block, so edits and their inverses stay small.
+priv fn session_edge(mut t: std.Tape, mut state: EditorState, mut world: SessionWorld) needs { std.r#test.Asserts }
+    fails { DecodeError, PositionError, OffsetError, InvalidBlockId, InvalidName, InvalidExtensionName, InvalidHref,
+        FragmentError, CompositionError } {
+    let base = encode(checked_decode(with_blocks("${session_blocks(if t.bool() { 3 } else { 0 })},$SESSION_PAD"))?)
+    let last = session_start_read(state)
+    let effect = session_replace(mut state, session_pad(base, t.pick(401))?)?
+    last = session_check(move last, state, effect)
+    let trail = SessionTrail { start: last.bytes.clone() }
+    world.tight = true
+    for _ in 0..SESSION_EDGE_TURNS {
+        session_aim(mut t, mut state)?
+        last = session_check(move last, state, .Select)
+        // A step can take the padding away. Draw again from the same tape.
+        let pad = BlockId.from_str("pad")?
+        effect = session_growing(mut t, mut state, world, last.bytes.len())?
+        last = session_check(move last, state, effect)
+        session_note(mut trail, last, effect, false)
+        if !state.document().contains_id(pad) { break }
+    }
+    // Only an entry that holds the padding, 16 MiB, could push others past the
+    // 32 MiB of the default limits, and it takes two of them. One step at most
+    // removes it above, so nothing is evicted and the check is exact.
+    last = session_finish(mut state, world.registry, move last, trail)
+    world.tight = false
+
+    // Release the padding before trying the oversized inputs.
+    let blank = EditorState.blank()
+    effect = session_replace(mut state, blank.document().to_owned())?
+    last = session_check(move last, state, effect)
     let _ = state.select_all()
     last = session_check(move last, state, .Select)
+    // None of these bytes is UTF-8. The size is judged before any is read.
     for i in 0..3 {
         let offer = SessionOffer {}
-        if i == 0 { offer.fragment = .Some(Vec.filled(MAX_FRAGMENT_BYTES + 1, 32u8)) }
-        if i == 1 { offer.html = .Some(Vec.filled(MAX_HTML_BYTES + 1, 32u8)) }
-        if i == 2 { offer.text = .Some(Vec.filled(MAX_DOCUMENT_BYTES + 1, 32u8)) }
-        assert session_choice(offer).2
-        let effect = session_paste(mut state, offer, registry, false)
+        if i == 0 {
+            offer.fragment = .Some(Vec.filled(MAX_FRAGMENT_BYTES + 1, 255u8))
+            offer.fragment_error = .Some(.TooLarge)
+        }
+        if i == 1 {
+            offer.html = .Some(Vec.filled(MAX_HTML_BYTES + 1, 255u8))
+            offer.html_error = .Some(.TooLarge)
+        }
+        if i == 2 { offer.text = .Some(Vec.filled(MAX_DOCUMENT_BYTES + 1, 255u8)) }
+        assert session_choice(offer).1
+        effect = session_paste(mut state, offer, world, last.bytes.len())?
+        assert effect == .Refused
         last = session_check(move last, state, effect)
         if i < 2 {
             offer.text = .Some(std.bytes.of_str("ok"))
-            let fallback = session_paste(mut state, offer, registry, false)
-            assert fallback == .Change(.Command)
-            last = session_check(move last, state, fallback)
+            effect = session_paste(mut state, offer, world, last.bytes.len())?
+            assert effect == .Change(.Command, .Clear)
+            last = session_check(move last, state, effect)
         }
     }
+    state.clear_history()
+    let _ = session_check(move last, state, .Clear)
 }
+
+// Each turn checks a document of 16 MiB twice, and the closing check plays each
+// undo entry twice more.
+priv const SESSION_EDGE_TURNS: u64 = 24
 
 priv fn session_veto(state: EditorState, command: Command) -> CommandHook.Verdict { .Veto }
 
 priv fn session_case(mut t: std.Tape, ballast: bool) needs { std.r#test.Asserts }
     fails { DecodeError, PositionError, InvalidBlockId, InvalidExtensionName, InvalidHref, FragmentError,
-        HtmlError, TransactionError, RegistryError } {
-    let registry = editing_registry()?
-    registry.register_mark(MarkSpec { name: ExtensionName.from_str("0.m")? })?
+        HtmlError, RegistryError, OffsetError, InvalidName, InvalidDocumentId, NotFound, CompositionError } {
+    let world = SessionWorld { registry: editing_registry()? }
+    world.registry.register_mark(MarkSpec { name: ExtensionName.from_str("0.m")? })?
     let state = session_start(mut t)?
-    if ballast { session_edge(mut t, mut state, registry)? }
+    if ballast { session_edge(mut t, mut state, mut world)? }
     if t.pick(4) == 0 {
-        let command = session_command(mut t, state)?
-        registry.register_hook(CommandHook { name: ExtensionName.from_str("app.guard")?, command: command.id(), check: session_veto })?
+        let command = session_command(mut t, state)?.command
+        world.watched = .Some(command.id())
+        world.registry.register_hook(CommandHook { name: ExtensionName.from_str("app.guard")?, command: command.id(), check: session_veto })?
     }
-    let limited = t.pick(4) == 0
-    if limited { state.set_history_limits(HistoryLimits { depth: t.pick(7), bytes: t.pick(301) }) }
+    let last = session_start_read(state)
+    if t.pick(4) == 0 {
+        state.set_history_limits(HistoryLimits { depth: t.pick(7), bytes: t.pick(301) })
+        last = session_check(move last, state, .Limits)
+    }
     let drain = t.pick(3) != 0
-    let clipboard: Option<Clip> = .None
-    let last = session_read(state)
-    let start = last.bytes.clone()
-    let seen: Vec<str> = [start.clone()]
+    let trail = SessionTrail { start: last.bytes.clone(), exact: last.seen.limits == SESSION_ROOMY, seen: [last.bytes.clone()] }
     if !drain {
         // Cheap single steps, including a host event after the fold. A host
         // step every eight changes keeps even long prefixes out of history.
         for i in 0..65 + t.pick(26) {
             let tx = single_step(Step.set_language(.None))
-            let effect = session_transaction(mut state, registry, tx, i % 8 == 0)
-            assert effect is .Change(_)
+            let effect = session_transaction(mut state, world, tx, .None, i % 8 == 0, last.bytes.len())
+            assert effect is .Change(_, _)
             last = session_check(move last, state, effect)
+            session_note(mut trail, last, effect, true)
         }
-        assert last.queued == 64
+        assert last.seen.events.len() == 64
     }
     let _ = state.select_all()
     last = session_check(move last, state, .Select)
     if state.copy_selection() is .Some(clip) {
         session_clip(clip)?
-        clipboard = .Some(clip.clone())
+        world.clipboard = .Some(clip.clone())
     }
     last = session_check(move last, state, .Read)
     // Bias the first command toward a checked task, a legal indent or a
     // level-eight sibling. Other sessions start with a range over links and marks.
+    let first: Option<(Selection, Command)> = .None
     if state.document().contains_id(BlockId.from_str("n9")?) {
         let pick = t.pick(4)
-        let id = BlockId.from_str(["q", "n2", "n9", "n9"][pick])?
-        state.select(.Some(span(id, 0, 0)))?
-        last = session_check(move last, state, .Select)
-        let cmd = if pick == 0 { Command.toggle_task() }
-            else if pick == 3 { Command.outdent() } else { Command.indent() }
-        let effect = session_run(mut state, cmd, registry)
-        last = session_check(move last, state, effect)
-        if limited { seen.push(last.bytes.clone()) }
+        first = .Some((span(BlockId.from_str(["q", "n2", "n9", "n9"][pick])?, 0, 0), if pick == 0 { Command.toggle_task() }
+            else if pick == 3 { Command.outdent() } else { Command.indent() }))
     }
     if state.document().contains_id(BlockId.from_str("p")?) && state.document().contains_id(BlockId.from_str("d")?) {
-        state.select(.Some(span(BlockId.from_str("p")?, 2, 0)))?
-        last = session_check(move last, state, .Select)
-        let cmd = match t.pick(4) {
+        first = .Some((span(BlockId.from_str("p")?, 2, 0), match t.pick(4) {
             0 => Command.clear_mark(ExtensionName.from_str("0.m")?)
             1 => Command.remove_link()
             2 => Command.clear_formatting()
             _ => Command.set_link(Href.from_str("/changed")?)
-        }
-        let effect = session_run(mut state, cmd, registry)
-        last = session_check(move last, state, effect)
-        if limited { seen.push(last.bytes.clone()) }
+        }))
     }
-    // The prefix leaves at most seven entries. At most 61 more are made
-    // here. Even charging 4 Ki steps of overhead and 128 KiB of saved
-    // content per action gives 68 * (64 + 4096 * 64 + 131072) < 32 MiB.
-    // Check that budget on the stacks as we go, including during replay.
-    for turn in 0..20 + t.pick(41) {
+    if move first is .Some((place, command)) {
+        state.select(.Some(move place))?
+        last = session_check(move last, state, .Select)
+        let effect = session_run(mut state, SessionRequest { command }, world, last.bytes.len())?
+        last = session_check(move last, state, effect)
+        session_note(mut trail, last, effect, true)
+    }
+    // Nothing is evicted under the default limits, 100 entries and 32 MiB. The
+    // prefix leaves at most seven entries and at most 61 more are made here. An
+    // entry holds what its action removed or inserted, and a document past
+    // 8 KiB is replaced first, so even 4 Ki steps of overhead and 128 KiB of
+    // content for each give 68 * (64 + 4096 * 64 + 131072) < 32 MiB.
+    for _ in 0..20 + t.pick(41) {
         let effect = if last.bytes.len() > 8192 {
             // Keep successive self-pastes from doubling the VM's input forever.
-            let _ = state.replace_document(Document.new())
-            SessionEffect.Epoch
-        } else { session_action(mut t, mut state, registry, mut clipboard, drain)? }
+            session_replace(mut state, Document.new())?
+        } else { session_action(mut t, mut state, mut world, last, drain)? }
         last = session_check(move last, state, effect)
-        if effect is .Epoch | .Change(.Host) {
-            assert last.undo == 0 && last.redo == 0
-            start = last.bytes.clone()
-        }
-        if limited { seen.push(last.bytes.clone()) }
+        session_note(mut trail, last, effect, true)
     }
-    session_finish(mut state, registry, move last, start, seen, ballast, limited)
+    let _ = session_finish(mut state, world.registry, move last, trail)
 }
 
+// A plain blood test runs both tests. --seeds and --fuzz run the property alone
+// and skip the native one, so neither says anything about the real limit.
 test "random sessions of edits, history, clipboard and HTML stay valid within every bound" (seed: u64, mut t: std.Tape) {
     session_case(mut t, false)?
 }
 
 test "sessions at the real size limit refuse whole and keep every bound" {
+    session_limits()?
     for seed in 0..2 {
         let t = std.tape.fresh(seed)
         session_case(mut t, true)?
