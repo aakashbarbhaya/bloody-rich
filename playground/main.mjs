@@ -6,6 +6,7 @@ import { count, excerpt, marks, renderDocument, viewModel, viewNotice } from './
 import { listen, visualMove } from './input.mjs';
 import { mapping, display, first, same, clipboardText } from './selection.mjs';
 import { blockNames, blockCode, blockState, lists, listTarget, switches, originName, linkMode, insertLink } from './controls.mjs';
+import { savePanel } from './save.mjs';
 import { inspector } from './inspector.mjs';
 import { samples, invalid } from './samples.mjs';
 
@@ -40,6 +41,10 @@ const panel = inspector(({ disabled, hidden }) => run(() => {
 }));
 let handle, saved, blocks, map, policy, block;
 let composition;
+const saves = savePanel(run, toolbar, report, data => {
+  source.value = decoder.decode(data);
+  return load(false, data);
+});
 
 function report(text, status) {
   const call = $('call');
@@ -105,7 +110,7 @@ function toolbar(range = current()) {
   const composing = Boolean(bridge.composing(handle).value);
   // A host update can remove the composing range before compositionend.
   if (composition === codes.OK && !composing) composition = undefined;
-  panel.update({ range, block, coverage, link, revision, origin, history, composing, policy });
+  panel.update({ ...saves.update(), range, block, coverage, link, revision, origin, history, composing, policy });
 }
 
 // Selection-only changes reuse the existing nodes, including during a drag.
@@ -152,6 +157,8 @@ function run(action) {
       const restored = bridge.load(saved);
       if (restored.status !== codes.OK) throw new Error('Reload failed');
       handle = restored.handle;
+      saves.bind(bridge, handle);
+      saves.replaced(saved);
       composition = undefined;
       dialog.close();
       bridge.setPolicy(handle, policy.disabled, policy.hidden);
@@ -161,7 +168,7 @@ function run(action) {
       handle = undefined;
       $('toolbar').inert = view.inert = true;
       dialog.close();
-      $('policy').inert = true;
+      $('save').inert = $('policy').inert = true;
       $('load').disabled = $('host').disabled = menu.disabled = true;
       showFailure(reason + ' Recovery failed. Copy the saved JSON before retrying.');
     }
@@ -188,9 +195,8 @@ function showOffset(offset) {
   source.setSelectionRange(index, index + (text.codePointAt(index) > 0xffff ? 2 : 1));
 }
 
-function load(host = false) {
+function load(host = false, data = encoder.encode(source.value)) {
   clearError();
-  const data = encoder.encode(source.value);
   const { status, offset, changed } = host ? bridge.hostUpdate(handle, data) : bridge.replace(handle, data);
   const name = host ? 'state_update' : 'state_replace';
   report(`${name}(${count(data.length)} bytes)` + (changed === false ? ' unchanged' : ''), status);
@@ -199,6 +205,7 @@ function load(host = false) {
     const at = offset === undefined ? '' : ` at byte ${offset}`;
     $('problem').textContent = `${statusName(status)}${at}. The current document is unchanged.`;
     if (offset !== undefined) showOffset(offset);
+    toolbar();
     return;
   }
   if (host) {
@@ -207,6 +214,7 @@ function load(host = false) {
     return;
   }
   panel.clear();
+  saves.replaced(data);
   composition = undefined;
   const previous = document.activeElement;
   const focus = [$('load'), menu, document.body, source].includes(previous);
@@ -219,6 +227,7 @@ function load(host = false) {
     view.focus({ preventScroll: true });
     view.closest('section').scrollIntoView({ block: 'nearest' });
   }
+  return true;
 }
 
 function select({ anchor, head }) {
@@ -479,10 +488,14 @@ menu.onchange = () => {
 const created = bridge.create();
 if (created.status !== codes.OK) throw new Error(statusName(created.status));
 handle = created.handle;
+saves.bind(bridge, handle);
 source.value = samples[0].source;
 $('workspace').hidden = false;
 load();
 $('startup').hidden = true;
 window.addEventListener('pagehide', event => {
-  if (!event.persisted && handle !== undefined) bridge.free(handle);
+  if (event.isTrusted && !event.persisted && handle !== undefined) {
+    bridge.free(handle);
+    handle = undefined;
+  }
 });

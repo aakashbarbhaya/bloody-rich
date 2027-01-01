@@ -37,7 +37,7 @@ export function createBridge(module) {
   }
 
   const version = scratch(4, ptr => {
-    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 4) {
+    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 5) {
       throw new Error('Unsupported bridge ABI');
     }
     return view().getUint32(ptr, true);
@@ -57,6 +57,17 @@ export function createBridge(module) {
     const status = call(...args, out);
     return status === codes.OK ? { status, value: read32(out) } : { status };
   });
+
+  // Read scalar outputs only on success. Keep change IDs and attempts exact
+  // even when they would no longer fit in a JavaScript number.
+  const decimal = ptr => String(read(ptr));
+  const idDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  function outputs(size, call, unpack) {
+    return scratch(size, out => {
+      const status = call(out);
+      return status === codes.OK ? { status, value: unpack(out) } : { status };
+    });
+  }
 
   function endpoint(handle, end) {
     return scratch(88, out => {
@@ -89,6 +100,34 @@ export function createBridge(module) {
       if (status !== codes.OK) return { status };
       return { status, value: { revision: read(out), origin: read32(out + 8) } };
     }),
+    setDocumentId: (handle, id) => input(encoder.encode(id ?? ''), (ptr, length) =>
+      api.bloodyrichtext_state_set_document_id(handle, Number(id !== null), ptr, length)),
+    documentId: handle => outputs(272,
+      p => api.bloodyrichtext_state_document_id(handle, p + 16, 256, p, p + 8),
+      p => read32(p + 8) ? idDecoder.decode(bytes(p + 16, Number(read(p)))) : null),
+    change: handle => outputs(24,
+      p => api.bloodyrichtext_state_change(handle, p, p + 8, p + 16),
+      p => ({ epoch: decimal(p), revision: decimal(p + 8), queued: Number(read(p + 16)) })),
+    takeChange: (handle, now) => outputs(40,
+      p => api.bloodyrichtext_state_take_change(handle, BigInt(now), p, p + 8, p + 16, p + 24, p + 4, p + 32),
+      p => read32(p) ? {
+        epoch: decimal(p + 8), revision: decimal(p + 16), base: decimal(p + 24),
+        origin: read32(p + 4), count: decimal(p + 32),
+      } : null),
+    saveStatus: handle => outputs(24,
+      p => api.bloodyrichtext_state_save_status(handle, p, p + 4, p + 8, p + 16),
+      p => ({ status: read32(p), failure: read32(p + 4), warning: read32(p + 8), attempt: decimal(p + 16) })),
+    saveDue: (handle, now) => outputs(16,
+      p => api.bloodyrichtext_state_save_due(handle, BigInt(now), p, p + 4, p + 8),
+      p => ({ due: Boolean(read32(p)), at: read32(p + 4) ? read(p + 8) : null })),
+    saveTiming: (handle, quiet, max) => api.bloodyrichtext_state_save_timing(handle,
+      Number(quiet !== null), BigInt(quiet ?? 0), Number(max !== null), BigInt(max ?? 0)),
+    saveBegin: handle => outputs(24,
+      p => api.bloodyrichtext_state_save_begin(handle, p, p + 8, p + 16),
+      p => ({ attempt: decimal(p), epoch: decimal(p + 8), revision: decimal(p + 16) })),
+    saveFinish: (handle, attempt, outcome) => flag(api.bloodyrichtext_state_save_finish)(handle, BigInt(attempt), outcome),
+    saveDraft: (handle, { epoch, revision }) => flag(api.bloodyrichtext_state_save_draft)(handle, BigInt(epoch), BigInt(revision)),
+    saveCopy: (handle, { epoch, revision }) => flag(api.bloodyrichtext_state_save_copy)(handle, BigInt(epoch), BigInt(revision)),
     setPolicy: (handle, disabled, hidden) => api.bloodyrichtext_state_set_policy(handle, disabled, hidden),
     policy: handle => scratch(8, out => {
       const status = api.bloodyrichtext_state_policy(handle, out, out + 4);

@@ -21,6 +21,7 @@ function atLeast(actual, minimum, message) {
 
 let chrome, server, page;
 let problems = [];
+const requests = [], storage = [];
 const evaluate = (...values) => chrome.evaluate(...values);
 const text = selector => evaluate(q => document.querySelector(q).textContent, selector);
 
@@ -29,8 +30,21 @@ const text = selector => evaluate(q => document.querySelector(q).textContent, se
 // page replaces its instance when an operation throws, and `live` the documents the last one holds.
 function instrument(codes) {
   window.violations = [];
+  // Trap even transient writes, including localStorage[key] and document.cookie.
+  for (const key of ['localStorage', 'sessionStorage', 'indexedDB', 'caches', 'cookieStore']) {
+    Object.defineProperty(window, key, { get() { usedStorage(key); throw new Error(key); } });
+  }
+  Object.defineProperty(document, 'cookie', { set() { usedStorage('cookie'); } });
   window.instances = 0;
   window.calls = [];
+  window.onHide = [];
+  const listen = window.addEventListener;
+  window.addEventListener = function (type, handler, ...rest) {
+    if (type === 'pagehide') onHide.push(handler);
+    listen.call(this, type, handler, ...rest);
+  };
+  window.begins = [];
+  window.finishes = [];
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const $ = id => document.getElementById(id);
@@ -56,7 +70,7 @@ function instrument(codes) {
   });
 
   function probe(api, handle) {
-    const ptr = api.blood_alloc(88, 16);
+    const ptr = api.blood_alloc(272, 16);
     const word = (n = 0) => new DataView(api.memory.buffer).getUint32(ptr + n, true);
     const big = (n = 0) => Number(new DataView(api.memory.buffer).getBigUint64(ptr + n, true));
     const read = (method, ...args) => {
@@ -68,7 +82,8 @@ function instrument(codes) {
     read('state_policy', handle, ptr, ptr + 4);
     const policy = [word(), word(4)];
     read('state_revision', handle, ptr, ptr + 8);
-    const revision = big();
+    const decimal = n => String(new DataView(api.memory.buffer).getBigUint64(ptr + n, true));
+    const revision = decimal(0);
     const origin = ['none', 'command', 'transaction', 'composition', 'undo', 'redo', 'host'][word(8)];
     read('state_history', handle, ptr, ptr + 4);
     const history = [Boolean(word()), Boolean(word(4))];
@@ -80,8 +95,12 @@ function instrument(codes) {
     });
     read('state_link', handle, ptr, ptr + 8, ptr + 16, ptr + 24, ptr + 32);
     const link = word() ? `[${big(8)}, ${big(16)}) · ${word(24) ? 'safe to open' : 'unsafe'}` : 'none';
-    api.blood_free(ptr, 88);
-    return { abi, policy, revision, origin, history, composing, marks, link };
+    read('state_change', handle, ptr, ptr + 8, ptr + 16);
+    const change = decimal(0) + '.' + decimal(8);
+    read('state_document_id', handle, ptr + 16, 256, ptr, ptr + 8);
+    const id = word(8) ? decoder.decode(new Uint8Array(api.memory.buffer, ptr + 16, big())) : 'none';
+    api.blood_free(ptr, 272);
+    return { abi, policy, revision, origin, history, composing, marks, link, change, id };
   }
 
   // Read the live handle independently, including the direction of selection.
@@ -192,6 +211,14 @@ function instrument(codes) {
           live--;
           return exports.bloodyrichtext_state_free(handle);
         },
+        bloodyrichtext_state_save_begin(...args) {
+          begins.push(Math.floor(performance.now()));
+          return exports.bloodyrichtext_state_save_begin(...args);
+        },
+        bloodyrichtext_state_save_finish(...args) {
+          finishes.push(instances);
+          return exports.bloodyrichtext_state_save_finish(...args);
+        },
         bloodyrichtext_state_available() { throw new Error('dry run'); },
         bloodyrichtext_state_set_policy(...args) {
           if (window.rejectPolicy) return codes.INVALID_FEATURE;
@@ -229,6 +256,11 @@ function instrument(codes) {
 }
 
 function record({ method, params }) {
+  if (method === 'Runtime.bindingCalled') storage.push(params.payload);
+  if (method === 'Network.requestWillBeSent') requests.push(params.request.url);
+  if (method === 'Page.javascriptDialogOpening' && params.type === 'beforeunload') {
+    chrome.send('Page.handleJavaScriptDialog', { accept: true });
+  }
   if (method === 'Network.requestWillBeSent' && !params.request.url.startsWith('data:') &&
       !params.request.url.startsWith(page)) problems.push('request outside the page: ' + params.request.url);
   if (method === 'Network.loadingFailed') problems.push('failed request: ' + params.errorText);
@@ -432,7 +464,7 @@ async function layout() {
           return r.left >= 0 && r.right <= innerWidth && r.height >= 24 && r.width >= 24;
         });
       });
-      for (const id of ['state', 'calls', 'load', 'policy', 'saved']) {
+      for (const id of ['state', 'calls', 'load', 'policy', 'save', 'saved']) {
         await tap('#' + id + '-title');
         equal(await fits(), true, scheme + ' ' + pixels + ' ' + id);
       }
@@ -568,16 +600,16 @@ async function checkState(type, expectedRevision) {
   const describe = end => end ? end[0] + ' · ' + (typeof end[1] === 'number' ? 'byte ' : '') + end[1] : 'none';
   equal(await evaluate(() => [...document.querySelectorAll('#state dt')].map(node => node.textContent)),
     ['Anchor', 'Head', 'Block', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'Inline code', 'Link',
-      'Revision', 'Origin', 'Undo', 'Redo', 'Composing', 'Disabled', 'Hidden']);
+      'Revision', 'Origin', 'Change ID', 'Document ID', 'Undo', 'Redo', 'Composing', 'Disabled', 'Hidden']);
   equal(await evaluate(() => [...document.querySelectorAll('#state dd')].map(node => node.textContent)),
-    [describe(anchor), describe(head), type, ...data.marks, data.link, data.revision, data.origin,
+    [describe(anchor), describe(head), type, ...data.marks, data.link, data.revision, data.origin, data.change, data.id,
       ...data.history, data.composing, ...data.policy].map(String));
   equal(await text('#revision'), 'Revision ' + data.revision + ' · ' + data.origin);
   equal(await text('#revision'), 'Revision ' + expectedRevision);
 }
 
 async function tabs() {
-  const names = ['saved', 'state', 'calls', 'loader', 'policy'];
+  const names = ['saved', 'state', 'calls', 'loader', 'policy', 'save'];
   async function selectedPanel(id) {
     equal(await evaluate(() => [...document.querySelectorAll('#inspector [role=tablist] > [role=tab]')].map(tab => {
       const panel = document.getElementById(tab.getAttribute('aria-controls'));
@@ -602,7 +634,8 @@ async function tabs() {
   const bytes = await evaluate(async () => (await (await fetch('./bloodyrichtext.wasm')).arrayBuffer()).byteLength);
   equal(await text('#wasm'), 'wasm ' + bytes.toLocaleString('en-US') + ' B');
   await tap('#saved-title');
-  for (const [action, id] of [['ArrowLeft', 'policy'], ['ArrowRight', 'saved'], ['End', 'policy'],
+  for (const [action, id] of [['ArrowLeft', 'save'], ['ArrowLeft', 'policy'], ['ArrowRight', 'save'],
+    ['ArrowRight', 'saved'], ['End', 'save'],
     ['Home', 'saved'], ['ArrowRight', 'state'], ['ArrowDown', 'state']]) {
     await key(action);
     await selectedPanel(id);
@@ -963,6 +996,337 @@ async function permissions() {
   await changeFeature('Heading', 'Shown');
   await tap('#saved-title');
   await focusView();
+}
+
+async function saving() {
+  const saved = async (status, json, failure = 'none') => {
+    const facts = await evaluate(() => {
+      const read = id => document.getElementById(id).textContent;
+      return { status: read('save-status'), failure: read('failure'), queued: read('queued'),
+        change: read('change-id'), core: readState().change, disabled: document.getElementById('interrupt').disabled };
+    });
+    equal([facts.status, facts.failure, facts.queued], [status, failure, '0']);
+    equal(facts.change, facts.core);
+    equal(facts.disabled, status !== 'PENDING');
+    await invariant(json, false, true);
+  };
+  const waitFor = (selector, word) => evaluate(async (selector, word) => {
+    const start = performance.now();
+    const node = document.querySelector(selector);
+    while (!node.textContent.includes(word)) {
+      if (performance.now() - start > 2500) throw new Error(selector + ' still says ' + node.textContent);
+      await new Promise(requestAnimationFrame);
+    }
+  }, selector, word);
+  const plan = async word => {
+    await evaluate(word => {
+      const menu = document.getElementById('plan');
+      menu.value = word;
+      menu.dispatchEvent(new Event('change'));
+    }, word);
+    equal(await value('#plan'), word);
+  };
+  const type = async (letters, json) => {
+    await focusView();
+    await key('End', ctrl);
+    await insert(letters, json);
+  };
+  const events = () => evaluate(() => [...document.querySelectorAll('#events li')]
+    .map(e => e.textContent.replace(/ · \d+ ms$/, '')));
+  const unload = () => evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  const hide = () => evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  const visibility = hidden => evaluate(hidden => {
+    Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.hidden;
+  }, hidden);
+
+  await loadSource(empty);
+  await tap('#save-title');
+  await saved('CONFIRMED', empty);
+  const { nodes } = await chrome.send('Accessibility.getFullAXTree');
+  const names = nodes.map(node => node.name?.value);
+  for (const name of ['Document ID', 'Set', 'Clear document ID', 'Save now', 'Next save', 'after ms',
+    'Interrupt', 'Autosave', 'quiet ms', 'max ms', 'Store draft', 'Save as copy', 'Reload from server', 'Clear events']) {
+    equal(names.includes(name), true, 'accessible name: ' + name);
+  }
+  equal(await text('#warning'), 'nothing to lose');
+  equal(await text('#due'), 'not due');
+  equal(await unload(), false);
+  await hide();
+  equal(await text('#draft'), 'nothing stored');
+  equal(await text('#server'), 'nothing stored');
+  equal(await evaluate(() => document.getElementById('reload').disabled), true);
+  equal(await evaluate(() => document.querySelector('#save [role=status]').ariaLive), 'polite');
+  equal([await value('#delay'), await value('#quiet'), await value('#max')], ['800', '1000', '']);
+  await tap('#clear-events');
+  await type('a', note('a'));
+  await saved('EDITED', note('a'));
+  equal(await unload(), true);
+  equal(await events(), ['1. command · 0 → 1 · epoch 2']);
+  await key('ArrowLeft', 0, note('a'));
+  await select([0, 1]);
+  await tap('#outdent');
+  equal((await text('#call')).includes('COMMAND_NOT_TEXT'), true);
+  await tap('#policy-title');
+  await changeFeature('Bold', 'Enabled');
+  await tap('#save-title');
+  await saved('EDITED', note('a'));
+  equal((await events()).length, 1);
+  await tap('#undo');
+  await saved('EDITED', empty);
+  await tap('#redo');
+  await saved('EDITED', note('a'));
+  await chrome.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+  await invariant(note('a'), true);
+  equal((await events()).length, 3);
+  await insert('日', note('a日'));
+  await saved('EDITED', note('a日'));
+  equal(await events(), ['4. composition · 3 → 4 · epoch 2', '3. redo · 2 → 3 · epoch 2',
+    '2. undo · 1 → 2 · epoch 2', '1. command · 0 → 1 · epoch 2']);
+  await pickSample('Empty document');
+  await saved('CONFIRMED', documentOf());
+  equal((await events())[0], '— document replaced, epoch 3 —');
+  await loadSource(empty);
+  await tap('#load-title');
+  await field('#source', note('host'));
+  await tap('#host');
+  await tap('#save-title');
+  await saved('CONFIRMED', note('host'));
+  equal((await events()).slice(0, 2), ['5. host · 0 → 1 · epoch 4', '— document replaced, epoch 4 —']);
+  await tap('#clear-events');
+  equal(await events(), []);
+
+  await field('#document-id', 'café');
+  await tap('#set-id');
+  await saved('CONFIRMED', note('host'));
+  equal((await evaluate(() => readState())).id, 'café');
+  for (const invalid of ['', 'é'.repeat(129)]) {
+    await field('#document-id', invalid);
+    await tap('#set-id');
+    equal(await text('#id-error'), 'Refused · INVALID_DOCUMENT_ID (20)');
+    equal(await evaluate(() => document.getElementById('document-id').ariaInvalid), 'true');
+    equal(await value('#document-id'), 'café');
+    equal((await evaluate(() => readState())).id, 'café');
+    await saved('CONFIRMED', note('host'));
+  }
+  await tap('#clear-id');
+  equal(await value('#document-id'), '');
+  equal(await text('#id-error'), '');
+  equal((await evaluate(() => readState())).id, 'none');
+  await field('#document-id', 'note');
+  await tap('#set-id');
+  await tap('#state-title');
+  await checkState('paragraph', '1 · host');
+  await tap('#save-title');
+  equal(await events(), []);
+  await field('#delay', '10001');
+  await tap('#save-now');
+  equal(await value('#delay'), '800');
+  await field('#delay', '450');
+  const first = note('hosté');
+  await type('é', first);
+  await tap('#save-now');
+  await saved('PENDING', first);
+  equal(await text('#save-meaning'), 'Save 1 is in flight.');
+  await tap('#save-now');
+  equal(await text('#save-error'), 'Refused · SAVE_PENDING (700)');
+  await waitFor('#save-status', 'CONFIRMED');
+  await saved('CONFIRMED', first);
+  equal(await unload(), false);
+  equal(await text('#server'), `note, state 4.2, ${Buffer.byteLength(first)} bytes, by save 1`);
+  await tap('#save-now');
+  equal(await text('#save-error'), 'Refused · SAVE_NOTHING_TO_SAVE (703)');
+  await saved('CONFIRMED', first);
+  await tap('#calls-title');
+  const log = await text('#log');
+  for (const call of ['state_set_document_id("note") → OK (1)', 'state_save_begin() → OK (1)',
+    'state_save_finish(1, 1) → OK (1)', 'Refused · state_save_begin() → SAVE_NOTHING_TO_SAVE (703)']) {
+    equal(log.includes(call), true, call);
+  }
+  await tap('#save-title');
+  const second = note('hosté2'), third = note('hosté23');
+  await type('2', second);
+  await tap('#save-now');
+  await saved('PENDING', second);
+  await type('3', third);
+  await saved('PENDING', third);
+  await waitFor('#save-status', 'EDITED');
+  await saved('EDITED', third);
+  const earlier = `note, state 4.3, ${Buffer.byteLength(second)} bytes, by save 2`;
+  equal(await text('#server'), earlier);
+  await plan('fails');
+  await tap('#save-now');
+  await waitFor('#failure', 'error');
+  await saved('FAILED', third, 'error');
+  equal(await text('#save-now'), 'Retry');
+  equal(await text('#warning'), 'edits would be lost');
+  equal(await text('#server'), earlier);
+  await plan('succeeds');
+  await tap('#save-now');
+  await saved('PENDING', third);
+  await waitFor('#save-status', 'CONFIRMED');
+  await saved('CONFIRMED', third);
+  const fourth = note('hosté234');
+  await type('4', fourth);
+  await plan('times out');
+  await tap('#save-now');
+  await waitFor('#failure', 'timeout');
+  await saved('FAILED', fourth, 'timeout');
+  equal(await text('#server'), `note, state 4.5, ${Buffer.byteLength(fourth)} bytes, by save 5`);
+  await waitFor('#call', 'stale report ignored');
+  await saved('FAILED', fourth, 'timeout');
+  await tap('#calls-title');
+  equal((await text('#log')).includes('state_save_finish(5, 1) · stale report ignored → OK (1)'), true);
+  await tap('#save-title');
+  const fifth = note('hosté2345');
+  await type('5', fifth);
+  await saved('EDITED', fifth);
+  equal(await text('#save-now'), 'Save now');
+  await plan('conflicts');
+  await tap('#save-now');
+  await waitFor('#save-status', 'CONFLICTED');
+  await saved('CONFLICTED', fifth);
+  await tap('#save-now');
+  equal(await text('#save-error'), 'Refused · SAVE_CONFLICTED (701)');
+  await saved('CONFLICTED', fifth);
+  await tap('#reload');
+  const remote = documentOf(editable('p0', 'hosté234'), editable('server-1', 'Edited elsewhere.'));
+  await saved('CONFIRMED', remote);
+  equal(await text('#change-id'), '5.0');
+  equal(await value('#document-id'), 'note');
+  equal((await text('#view')).includes('Edited elsewhere.'), true);
+
+  await loadSource(empty);
+  await type('a', note('a'));
+  await tap('#store-draft');
+  await saved('LOCAL DRAFT', note('a'));
+  equal(await text('#draft'), `none, state 6.1, ${Buffer.byteLength(note('a'))} bytes`);
+  equal(await text('#warning'), 'a draft holds the edits');
+  equal(await unload(), true);
+  await tap('#save-copy');
+  await saved('CONFIRMED', note('a'));
+  equal(await value('#document-id'), 'document-copy-1');
+  equal((await evaluate(() => readState())).id, 'document-copy-1');
+  equal(await text('#server'), `document-copy-1, state 6.1, ${Buffer.byteLength(note('a'))} bytes`);
+  await plan('succeeds');
+  await type('b', note('ab'));
+  await tap('#save-now');
+  await tap('#interrupt');
+  await saved('FAILED', note('ab'), 'interrupted');
+  await type('c', note('abc'));
+  await tap('#save-now');
+  await visibility(false);
+  equal((await text('#draft')).includes('state 6.1'), true);
+  await visibility(true);
+  await saved('PENDING', note('abc'));
+  equal(await text('#warning'), 'a draft holds the edits');
+  equal((await text('#draft')).includes('state 6.3'), true);
+  await waitFor('#save-status', 'CONFIRMED');
+  await saved('CONFIRMED', note('abc'));
+  await type('d', note('abcd'));
+  await tap('#save-now');
+  await hide();
+  await saved('FAILED', note('abcd'), 'interrupted');
+  equal(await text('#warning'), 'a draft holds the edits');
+  equal((await text('#draft')).includes('state 6.4'), true);
+  await hide();
+  equal(await text('#call'), 'state_save_finish(9, 4) → OK');
+  await tap('#save-copy');
+  await saved('CONFIRMED', note('abcd'));
+  await field('#quiet', '200');
+  await tap('#autosave');
+  const before = await evaluate(() => begins.length);
+  await type('e', note('abcde'));
+  await saved('EDITED', note('abcde'));
+  equal((await text('#due')).startsWith('due in '), true);
+  await insert('f', note('abcdef'));
+  await saved('EDITED', note('abcdef'));
+  // Compare timestamps in the browser. Sampling after a sleep could miss
+  // an early begin or arrive after the deadline on a busy machine.
+  const editedAt = Number((await text('#events li')).match(/(\d+) ms$/)[1]);
+  await waitFor('#save-status', 'PENDING');
+  await saved('PENDING', note('abcdef'));
+  const starts = await evaluate(index => begins.slice(index), before);
+  equal(starts.length, 1);
+  atLeast(starts[0] - editedAt, 200, 'autosave after the last edit');
+  await waitFor('#save-status', 'CONFIRMED');
+  await saved('CONFIRMED', note('abcdef'));
+  await field('#quiet', '5000');
+  await field('#max', '150');
+  await type('g', note('abcdefg'));
+  await waitFor('#save-status', 'PENDING');
+  await saved('PENDING', note('abcdefg'));
+  await waitFor('#save-status', 'CONFIRMED');
+  await saved('CONFIRMED', note('abcdefg'));
+  await tap('#autosave');
+  await type('h', note('abcdefgh'));
+  equal(await text('#due'), 'not due');
+  await field('#delay', '1200');
+  await tap('#saved-title');
+  await key('End');
+  equal(await active(), 'save-title');
+  for (const id of ['document-id', 'set-id', 'clear-id', 'save-now']) {
+    await key('Tab');
+    equal(await active(), id);
+    equal(await evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
+  }
+  await key(' ', 0, note('abcdefgh'));
+  await saved('PENDING', note('abcdefgh'));
+  for (const id of ['plan', 'delay', 'interrupt', 'autosave', 'quiet', 'max',
+    'store-draft', 'save-copy', 'reload', 'clear-events']) {
+    await key('Tab');
+    equal(await active(), id);
+    equal(await evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
+  }
+  await waitFor('#save-status', 'CONFIRMED');
+  await saved('CONFIRMED', note('abcdefgh'));
+  await tap('#clear-events');
+  await loadSource(empty);
+  await focusView();
+  await evaluate(() => {
+    for (let i = 0; i < 101; i++) document.getElementById('view').dispatchEvent(
+      new InputEvent('beforeinput', { inputType: 'insertText', data: 'a', bubbles: true, cancelable: true }));
+  });
+  await saved('EDITED', note('a'.repeat(101)));
+  const changes = (await events()).filter(line => !line.startsWith('—'));
+  equal(changes.length, 100);
+  equal(changes.at(-1).includes('1 → 2'), true);
+  await clean();
+  await tap('#clear-events');
+  await loadSource(empty);
+  await evaluate(() => {
+    for (let i = 0; i < 102; i++) document.getElementById('load').click();
+  });
+  equal((await events()).filter(line => line.startsWith('—')).length, 100);
+  equal((await events())[0], '— document replaced, epoch 110 —');
+  equal((await events()).length, 100);
+
+  // Recovery creates a new session. The old clock must never report into
+  // the new controller, even if its first attempt reuses the same number.
+  const reports = await evaluate(() => finishes.length);
+  await tap('#autosave');
+  await field('#delay', '400');
+  await type('x', note('x'));
+  await tap('#save-now');
+  await saved('PENDING', note('x'));
+  await focusView();
+  await evaluate(() => { window.trap = true; });
+  await chrome.send('Input.insertText', { text: 'lost' });
+  await evaluate(() => { window.trap = false; });
+  await select([0, 1]);
+  await insert('y', note('xy'));
+  equal((await text('#due')).startsWith('due in '), true);
+  await waitFor('#save-status', 'PENDING');
+  await waitFor('#save-status', 'CONFIRMED');
+  await saved('CONFIRMED', note('xy'));
+  equal(await text('#server'), `none, state 0.1, ${Buffer.byteLength(note('xy'))} bytes, by save 1`);
+  equal(await evaluate(index => finishes.slice(index), reports), [2], 'only the new instance finishes a save');
+  await clean(2);
 }
 
 async function scenarios() {
@@ -2005,9 +2369,25 @@ async function run() {
   page = `http://127.0.0.1:${server.address().port}/bloody-rich-text/`;
   chrome = await openChrome();
   chrome.listen(record);
+  await chrome.send('Runtime.addBinding', { name: 'usedStorage' });
   await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${instrument})(${JSON.stringify(codes)})` });
   await width(1280);
   await startup();
+  await navigate();
+  await started();
+  const fetched = requests.length;
+  atLeast(fetched, 1, 'observed the playground requests');
+  await saving();
+  equal(requests.slice(fetched), [], 'the simulated host sends no requests');
+  // Synthetic pagehide events cannot carry a trusted event's disposal flag.
+  // Exercise the registered handlers at the end of this page's lifetime.
+  equal(await evaluate(() => {
+    const leave = persisted => {
+      for (const listener of onHide) listener({ isTrusted: true, persisted });
+      return live;
+    };
+    return [leave(true), leave(false), leave(false)];
+  }), [1, 0, 0], 'cached, unloaded, already disposed');
   await navigate();
   await started();
   const timing = await scenarios();
@@ -2041,7 +2421,9 @@ async function run() {
   await olderBrowsers();
   await navigate();
   await started();
+  equal(requests.filter(url => !url.startsWith(page)), [], 'only playground assets requested');
   await policy();
+  equal(storage, [], 'no browser storage access during any page lifetime');
   return timing + ', ' + times;
 }
 

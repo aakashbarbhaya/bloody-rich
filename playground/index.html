@@ -17,7 +17,7 @@
         <a href="https://github.com/aakashbarbhaya/bloody-rich-text">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
-    <p>Edit in WebAssembly and inspect the saved JSON. Rich paste, drag and drop and the extension registry are still to come.</p>
+    <p>Edit in WebAssembly, inspect JSON and simulate saves. Rich paste, drag and drop and the extension registry are still to come.</p>
   </header>
   <main>
     <noscript>Enable JavaScript to run the playground.</noscript>
@@ -81,6 +81,7 @@
           <button role="tab" id="calls-title" aria-controls="calls" aria-selected="false" tabindex="-1">Calls</button>
           <button role="tab" id="load-title" aria-controls="loader" aria-selected="false" tabindex="-1">Load</button>
           <button role="tab" id="policy-title" aria-controls="policy" aria-selected="false" tabindex="-1">Policy</button>
+          <button role="tab" id="save-title" aria-controls="save" aria-selected="false" tabindex="-1">Save</button>
         </div>
         <div role="tabpanel" id="saved" class="saved" aria-labelledby="saved-title">
           <div class="row">
@@ -114,6 +115,59 @@
             <thead><tr><th>Feature</th><th>Enabled</th><th>Shown</th></tr></thead>
             <tbody></tbody>
           </table>
+        </div>
+        <div role="tabpanel" id="save" aria-labelledby="save-title" hidden>
+          <div class="save-summary" role="status" aria-live="polite" aria-atomic="true">
+            <div><h2 id="save-status"></h2><p id="save-meaning"></p></div>
+            <dl>
+              <dt>Failure</dt><dd id="failure"></dd>
+              <dt>On close</dt><dd id="warning"></dd>
+              <dt>Autosave</dt><dd id="due"></dd>
+            </dl>
+          </div>
+          <div class="save-line identity">
+            <span>Change ID <strong id="change-id"></strong></span>
+            <span>Waiting <strong id="queued"></strong></span>
+            <label for="document-id">Document ID</label>
+            <input id="document-id" autocomplete="off" spellcheck="false" placeholder="none" aria-describedby="id-error">
+            <button id="set-id">Set</button>
+            <button id="clear-id" aria-label="Clear document ID">Clear</button>
+            <span class="error" role="alert" id="id-error"></span>
+          </div>
+          <div class="host-controls">
+            <div class="save-line">
+              <h2>Simulated host</h2>
+              <span>Server and drafts disappear when you leave this page.</span>
+            </div>
+            <div class="save-line">
+              <button id="save-now" aria-describedby="save-error">Save now</button>
+              <label>Next save
+                <select id="plan">
+                  <option>succeeds</option>
+                  <option>fails</option>
+                  <option>times out</option>
+                  <option>conflicts</option>
+                </select>
+              </label>
+              <label>after <input id="delay" type="number" min="0" max="10000" value="800" required> ms</label>
+              <button id="interrupt" disabled>Interrupt</button>
+              <span class="error" role="alert" id="save-error"></span>
+            </div>
+            <div class="save-line">
+              <label><input type="checkbox" id="autosave"> Autosave</label>
+              <label>quiet <input type="number" min="0" max="2147483647" id="quiet" value="1000" required> ms</label>
+              <label>max <input type="number" min="0" max="2147483647" id="max" placeholder="none"> ms</label>
+            </div>
+            <div class="save-line">
+              <button id="store-draft">Store draft</button>
+              <button id="save-copy">Save as copy</button>
+              <button id="reload" disabled>Reload from server</button>
+            </div>
+            <p>Server: <span id="server"></span></p>
+            <p>Local draft: <span id="draft"></span></p>
+          </div>
+          <div class="row"><h2>Newest 100 events</h2><button id="clear-events" aria-label="Clear events">Clear</button></div>
+          <ol id="events" reversed aria-label="Committed changes"></ol>
         </div>
       </section>
     </div>

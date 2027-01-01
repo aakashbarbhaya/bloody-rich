@@ -12,6 +12,9 @@ import { samples, invalid } from '../dist/playground/samples.mjs';
 
 import { blockCode, blockState, listTarget, originName, masks, switches, insertLink, linkMode } from '../dist/playground/controls.mjs';
 
+import { simulatedHost, newerVersion, statusWord, failureWord, closeWarning, changeId, explanation,
+  dueSentence, eventLine, recordLine } from '../dist/playground/server.mjs';
+
 let checks = 0;
 function equal(actual, expected) {
   assert.deepStrictEqual(actual, expected);
@@ -527,7 +530,7 @@ for (const method of ['selection', 'save', 'history', 'undo', 'redo', 'commit', 
 }
 equal(type(handle, 'x'), codes.INVALID_HANDLE);
 
-equal(bridge.version, 4);
+equal(bridge.version, 5);
 for (const [kinds, type, menu, tasks] of [
   [['paragraph'], 'paragraph', 'paragraph', false],
   [['quote', 'quote'], 'quote', 'quote', false],
@@ -662,6 +665,191 @@ for (const checked of [true, false]) {
   equal(bridge.free(task), OK);
 }
 
+equal([...statusWord.values()], ['CONFIRMED', 'EDITED', 'PENDING', 'LOCAL DRAFT', 'FAILED', 'CONFLICTED']);
+equal([...statusWord.keys()], [1, 2, 3, 4, 5, 6]);
+equal([...failureWord], [[0, 'none'], [1, 'error'], [2, 'timeout'], [3, 'interrupted']]);
+equal([...closeWarning], [[0, 'nothing to lose'], [1, 'a draft holds the edits'], [2, 'edits would be lost']]);
+const exact = '9007199254740993';
+const largeChange = { epoch: '4', base: '9007199254740990', revision: exact, origin: codes.ORIGIN_UNDO };
+equal(changeId(largeChange), '4.' + exact);
+equal(explanation({ status: codes.STATUS_PENDING, attempt: exact }), 'Save 9007199254740993 is in flight.');
+equal(eventLine({ ...largeChange, count: '3' }, 234), 'undo · 9007199254740990 → 9007199254740993 · epoch 4 ×3 · 234 ms');
+equal(eventLine({ ...largeChange, count: '1' }, 0), 'undo · 9007199254740990 → 9007199254740993 · epoch 4 · 0 ms');
+for (const [at, due, expected] of [[null, false, 'not due'], [0n, true, 'due now'],
+  [1205n, false, 'due in 1.2 s'], [6n, false, 'due in 0.1 s']]) equal(dueSentence({ due, at }, 5), expected);
+
+const blank = encode('{"format":"bloodyrichtext","version":1,"blocks":[]}');
+const remote = newerVersion(blank);
+const elsewhere = id => ({ id, kind: 'paragraph', content: [{ text: 'Edited elsewhere.' }] });
+const nestedServer = encode(JSON.stringify({ ...JSON.parse(decode(blank)), blocks: [
+  { id: 'group', kind: 'group', children: [elsewhere('server-1')] },
+] }));
+for (const [data, id] of [[blank, 'server-1'], [remote, 'server-2'], [nestedServer, 'server-2']]) {
+  const result = newerVersion(data);
+  const expected = JSON.parse(decode(data));
+  expected.blocks.push(elsewhere(id));
+  equal(JSON.parse(decode(result)), expected);
+  const loaded = load(decode(result));
+  equal(save(loaded), decode(result));
+  equal(bridge.free(loaded), OK);
+}
+
+function simulation() {
+  let now = 10, attempt = '0', id = null;
+  const pending = new Map(), reports = [], log = [];
+  const clock = {
+    now: () => now,
+    set(action, delay) { pending.set(action, now + delay); return action; },
+    clear: action => pending.delete(action),
+  };
+  const change = { epoch: '3', revision: '4', queued: 0 };
+  const fake = {
+    change: () => success(change),
+    documentId: () => success(id),
+    setDocumentId(h, value) { id = value; return OK; },
+    save: () => ({ status: OK, data: remote.slice() }),
+    saveBegin() { attempt = exact; return success({ ...change, attempt }); },
+    saveStatus: () => success({ attempt }),
+    saveFinish(h, number, code) {
+      reports.push([now, number, code]);
+      const applied = Number(attempt === number);
+      attempt = '0';
+      return success(applied);
+    },
+    saveDraft: () => success(1),
+    saveCopy: () => success(1),
+    takeChange: () => success(null),
+    saveDue: () => success({ at: null, due: false }),
+  };
+  const host = simulatedHost(fake, 1n, clock, (text, status) => log.push([text, status]));
+  host.replaced(blank);
+  return {
+    host, fake, log, reports, times: () => [...pending.values()],
+    fire(time) {
+      const action = pending.keys().next().value;
+      equal(pending.get(action), time);
+      pending.delete(action);
+      now = time;
+      action();
+    },
+  };
+}
+
+for (const [plan, outcome, stored] of [
+  ['succeeds', codes.OUTCOME_CONFIRMED, remote], ['fails', codes.OUTCOME_ERROR, undefined],
+  ['times out', codes.OUTCOME_TIMEOUT, remote], ['conflicts', codes.OUTCOME_CONFLICTED, remote],
+]) {
+  const { host, times, fire, reports, log } = simulation();
+  equal(host.begin(plan, 30), OK);
+  equal(times(), [40]);
+  equal(reports, []);
+  equal(host.server?.data, plan === 'conflicts' ? remote : undefined);
+  fire(40);
+  equal(reports, [[40, exact, outcome]]);
+  equal(host.server?.data, stored);
+  equal(host.read().draft, undefined);
+  equal(log.at(-1), [`state_save_finish(${exact}, ${outcome})`, OK]);
+  if (plan === 'times out') {
+    fire(70);
+    equal(reports[1], [70, exact, codes.OUTCOME_CONFIRMED]);
+    equal(log.at(-1), [`state_save_finish(${exact}, 1) · stale report ignored`, OK]);
+  }
+  equal(times(), []);
+}
+{
+  const { host, times, reports, fake } = simulation();
+  host.interrupt();
+  equal(reports, []);
+  host.begin('succeeds', 0);
+  host.interrupt();
+  equal(times(), []);
+  equal(reports, [[10, exact, codes.OUTCOME_INTERRUPTED]]);
+  equal(host.server, undefined);
+  host.storeDraft();
+  equal(host.read().draft.data, remote);
+  equal(recordLine(host.read().draft), `none, state 3.4, ${remote.length} bytes`);
+  host.copy();
+  equal([host.id(), host.server.id, host.server.data], ['document-copy-1', 'document-copy-1', remote]);
+  host.copy();
+  equal(host.id(), 'document-copy-1-copy-2');
+  host.name('🌐'.repeat(64));
+  host.copy();
+  equal(host.id(), '🌐'.repeat(62) + '-copy-3');
+  host.begin('conflicts', 5);
+  equal(host.server.data, newerVersion(remote));
+  equal(recordLine(host.server), `${host.id()}, server edit of state 3.4, ${host.server.data.length} bytes`);
+  host.interrupt();
+  fake.saveBegin = () => ({ status: codes.SAVE_CONFLICTED });
+  equal(host.begin('succeeds', 5), codes.SAVE_CONFLICTED);
+  equal(times(), []);
+}
+{
+  const { host, fire } = simulation();
+  // Trimming a full ID to append a suffix could recreate the original ID.
+  host.name('x'.repeat(249) + '-copy-1');
+  host.copy();
+  equal(host.id(), 'x'.repeat(249) + '-copy-2');
+  host.name('document-copy-3');
+  host.begin('succeeds', 0);
+  fire(10);
+  host.name(null);
+  host.copy();
+  equal(host.id(), 'document-copy-4');
+}
+{
+  const { host, fake, times, fire } = simulation();
+  const events = [{ ...largeChange, count: '3' }, { ...largeChange, count: '1' }];
+  const lines = [];
+  fake.takeChange = () => success(events.shift() ?? null);
+  fake.saveDue = (h, now) => success({ at: 40n, due: now >= 40 });
+  let began = 0;
+  const read = () => host.read(line => lines.push(line), () => began++);
+  equal(read().due, 'due in 0.1 s');
+  read();
+  equal(lines.length, 2);
+  equal(times(), [40]);
+  fake.saveDue = (h, now) => success({ at: 45n, due: now >= 45 });
+  fire(40);
+  equal(began, 0);
+  read();
+  fire(45);
+  equal(began, 1);
+  fake.saveDue = () => success({ at: 0n, due: true });
+  read();
+  equal(times(), [45]);
+}
+
+const saving = load(samples[0].source);
+for (const id of ['\ufeffa', '界'.repeat(85) + 'x', null]) {
+  equal(bridge.setDocumentId(saving, id), OK);
+  equal(bridge.documentId(saving), success(id));
+}
+equal(bridge.saveTiming(saving, 0, null), OK);
+equal(bridge.select(saving, start), OK);
+equal(type(saving, 'y'), OK);
+equal(bridge.change(saving), success({ epoch: '0', revision: '1', queued: 1 }));
+equal(bridge.saveBegin(saving), { status: codes.SAVE_NOT_CURRENT });
+equal(bridge.takeChange(saving, 0), success({ epoch: '0', revision: '1', base: '0', origin: codes.ORIGIN_COMMAND, count: '1' }));
+equal(bridge.takeChange(saving, 0), success(null));
+equal(bridge.saveDue(saving, 0), success({ due: true, at: 0n }));
+equal(bridge.saveTiming(saving, BigInt(exact), null), OK);
+equal(bridge.saveDue(saving, 10), success({ due: false, at: BigInt(exact) }));
+equal(bridge.saveTiming(saving, 5, 0), OK);
+equal(bridge.saveDue(saving, 0), success({ due: true, at: 0n }));
+equal(bridge.saveTiming(saving, null, null), OK);
+equal(bridge.saveDue(saving, 10), success({ due: false, at: null }));
+equal(bridge.saveBegin(saving), success({ attempt: '1', epoch: '0', revision: '1' }));
+equal(bridge.saveStatus(saving), success({ status: codes.STATUS_PENDING, failure: codes.FAILURE_NONE,
+  warning: codes.WARNING_UNSAVED, attempt: '1' }));
+equal(bridge.saveFinish(saving, '1', codes.OUTCOME_ERROR), success(1));
+equal(bridge.saveFinish(saving, '1', codes.OUTCOME_CONFIRMED), success(0));
+equal(bridge.saveDraft(saving, largeChange), success(0));
+equal(bridge.saveCopy(saving, largeChange), success(0));
+equal(bridge.free(saving), OK);
+for (const method of ['documentId', 'change', 'takeChange', 'saveBegin', 'saveStatus', 'saveDue']) {
+  equal(bridge[method](saving, 0), { status: codes.INVALID_HANDLE });
+}
+
 // Count scratch memory across every way out of a call.
 const held = new Map();
 let allocations = 0;
@@ -679,6 +867,8 @@ WebAssembly.Instance = class {
       bloodyrichtext_state_new: replace('load', exports.bloodyrichtext_state_new),
       bloodyrichtext_state_selection: replace('selection', exports.bloodyrichtext_state_selection),
       bloodyrichtext_state_save: replace('save', exports.bloodyrichtext_state_save),
+      bloodyrichtext_state_save_begin: replace('saveBegin', exports.bloodyrichtext_state_save_begin),
+      bloodyrichtext_state_save_finish: replace('saveFinish', exports.bloodyrichtext_state_save_finish),
       bloodyrichtext_state_run: replace('run', exports.bloodyrichtext_state_run),
       blood_alloc(size, align) {
         const ptr = exports.blood_alloc(size, align);
@@ -700,7 +890,7 @@ function balanced(expected, call) {
   equal([allocations, held.size], [expected, 0]);
   return result;
 }
-for (const [version, status] of [[0, OK], [1, OK], [2, OK], [3, OK], [5, OK], [4, codes.INVALID_HANDLE]]) {
+for (const [version, status] of [[0, OK], [1, OK], [2, OK], [3, OK], [4, OK], [6, OK], [5, codes.INVALID_HANDLE]]) {
   replaced.version = (out, exports) => {
     new DataView(exports.memory.buffer).setUint32(out, version, true);
     return status;
@@ -711,6 +901,24 @@ replaced = {};
 const counted = balanced(1, () => createBridge(module));
 const document = balanced(2, () => counted.load(encode(samples[0].source))).handle;
 balanced(2, () => counted.save(document));
+// The controller can outlive the range of exact JavaScript integers.
+// Detach the old memory view before writing the three distinct outputs.
+replaced.saveBegin = (h, attempt, epoch, revision, exports) => {
+  exports.memory.grow(1);
+  const view = new DataView(exports.memory.buffer);
+  view.setBigUint64(attempt, 18446744073709551615n, true);
+  view.setBigUint64(epoch, 9007199254740993n, true);
+  view.setBigUint64(revision, 9007199254740995n, true);
+  return OK;
+};
+const large = balanced(1, () => counted.saveBegin(document));
+equal(large, success({ attempt: '18446744073709551615', epoch: exact, revision: '9007199254740995' }));
+replaced.saveFinish = (h, attempt, outcome, applied, exports) => {
+  equal([attempt, outcome], [18446744073709551615n, codes.OUTCOME_CONFIRMED]);
+  new DataView(exports.memory.buffer).setUint32(applied, 1, true);
+  return OK;
+};
+equal(balanced(1, () => counted.saveFinish(document, large.value.attempt, codes.OUTCOME_CONFIRMED)), success(1));
 replaced.create = () => codes.HANDLE_UNAVAILABLE;
 equal(balanced(1, () => counted.create()), { status: codes.HANDLE_UNAVAILABLE });
 replaced.destination = () => codes.BUFFER_TOO_SMALL;

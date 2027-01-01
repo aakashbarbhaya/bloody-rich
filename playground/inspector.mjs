@@ -9,7 +9,7 @@ const coverageName = new Map([
   [c.COVERAGE_ACTIVE, 'all'], [c.COVERAGE_MIXED, 'mixed'], [c.COVERAGE_INACTIVE, 'none'],
 ]);
 
-function stateRows({ range, block, coverage, link, revision, origin, history, composing, policy }) {
+function stateRows({ range, block, coverage, link, revision, origin, change, documentId, history, composing, policy }) {
   const target = link && (link.destination === null ? 'unsafe' : 'safe to open');
   return [
     ['Anchor', range ? describe(range.anchor) : 'none'],
@@ -18,6 +18,7 @@ function stateRows({ range, block, coverage, link, revision, origin, history, co
     ...Array.from(coverage, ([mark, value]) => [features.get(mark), coverageName.get(value)]),
     ['Link', link ? `[${link.start}, ${link.end}) · ${target}` : 'none'],
     ['Revision', revision], ['Origin', originName.get(origin)],
+    ['Change ID', change], ['Document ID', documentId],
     ['Undo', history.undo], ['Redo', history.redo], ['Composing', composing],
     ['Disabled', policy.disabled], ['Hidden', policy.hidden],
   ];

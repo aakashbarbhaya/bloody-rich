@@ -262,7 +262,30 @@ dialog input { margin-top: 4px; }
 dialog .row { margin-top: 16px; }
 #cancel-link { margin-inline-start: auto; }
 #problem:not(:empty), #link-error:not(:empty), #unsafe { padding: 8px; }
+#save { overflow-wrap: anywhere; }
+.save-summary, .save-line, .save-line label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.save-summary, .identity, .host-controls, #events { padding: 16px; }
+.save-summary, .identity { border-bottom: 1px solid var(--line); }
+.save-summary { justify-content: space-between; background: var(--bar); }
+.save-summary dl { padding: 0; grid-template-columns: auto minmax(0, 24ch); gap: 0 16px; }
+#save-status { font-size: 1.6rem; }
+.identity span:not(.error), .host-controls .save-line span:not(.error) { color: var(--muted); }
+.identity strong { color: var(--ink); font-weight: normal; margin-inline-end: 16px; }
+#document-id { flex: 1 1 18ch; min-width: 0; }
+.host-controls .save-line { margin-bottom: 8px; }
+.save-line label { flex-wrap: nowrap; }
+.save-line input[type=number] { width: 11ch; }
+#save-now { min-width: 12ch; font-weight: bold; }
+#events { list-style: none; }
+#events .replacement { color: var(--muted); }
 @media (min-width: 761px) {
+  .save-summary > div { flex: 1; }
+  .host-controls .save-line { column-gap: 16px; }
   [role=tabpanel] { height: 24lh; overflow: auto; }
   #saved, #calls, #loader { display: flex; flex-direction: column; }
   pre, #log, textarea { flex: 1; min-height: 0; }
@@ -281,7 +304,11 @@ dialog .row { margin-top: 16px; }
   pre, #policy, dl, [role=tabpanel] .row, dialog { padding: 8px; }
   th, td { padding-inline: 4px; }
   dl { grid-template-columns: 14ch minmax(0, 1fr); }
-  textarea, dialog input { font-size: 16px; }
+  textarea, dialog input, #save input { font-size: 16px; }
+  .save-summary, .identity, .host-controls, #events { padding: 8px; }
+  .identity label, .host-controls label:has(input[type=number]) { flex-basis: 100%; }
+  #document-id { flex-basis: 12ch; }
+  .host-controls label input[type=number] { margin-inline-start: auto; }
 }
 @media (scripting: none) {
   #startup { display: none; }
