@@ -14,7 +14,7 @@ Keep the core marks `link` and `underline` on all four fragments of the original
 Keep the poll, both children, and the opaque attributes on the document and
 title intact. Keep the final `e` and combining acute accent separate. Compare the saved
 bytes with [expected.json](expected.json), including the absence of a final
-newline. 21. Exercise Delete with and without a selection, undoing its edit. Move by logical line and block through code and into `Tail`. Delete the backwards selection and undo. Toggle and clear italic, visit headings 2 through 5 and return to paragraph. Refuse invalid parameters and an extra argument. Insert a literal backslash followed by `n`, check the two-byte advance and undo.
+newline.
 
 From the workspace root, `blood test -k 'core derives'` checks the
 file against the desktop program's edits and the core encoder.

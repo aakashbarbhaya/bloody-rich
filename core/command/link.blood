@@ -54,28 +54,31 @@ priv fn link_extent(doc: Document, pos: Position, range_start: bool) -> Option<(
 }
 
 /// At a shared edge prefer the link ending there, then the link starting there.
+/// This reads the exact position, even inside a cluster, unlike a command at a caret.
 pub fn Document.link_at(doc: Document, position: Position) -> Option<LinkSpan> fails { PositionError } {
     doc.check_position(position)?
     let .Some((start, end, mark)) = link_extent(doc, position, false) else { return .None }
     .Some(LinkSpan { block: position.block.clone(), start, end, destination: destination(mark) })
 }
 
-/// Return a link only when it contains the whole command range.
+// The link at the start of a command range, for the read and the commands alike.
+priv fn first_link(doc: Document, range: SelectionRange) -> Option<(u64, u64, view OpaqueMark)> from { doc } {
+    link_extent(doc, range.start, range.start != range.end)
+}
+
+/// Return the link the commands act on, only if it contains the whole command range.
 pub fn EditorState.selected_link(state: EditorState) -> Option<LinkSpan> {
-    let s = state.selection()?
-    let doc = state.document()
-    if s.is_collapsed() { return doc.link_at(s.head) ?? .None }
-    if s.anchor.block != s.head.block { return .None }
-    let range = cluster_range(doc, s)?
+    let range = cluster_range(state.document(), state.selection()?)?
+    if range.start.block != range.end.block { return .None }
     let .Offset(last) = range.end.at else { return .None }
-    let (start, end, mark) = link_extent(doc, range.start, true)?
+    let (start, end, mark) = first_link(state.document(), range)?
     if last > end { return .None }
-    .Some(LinkSpan { block: s.head.block.clone(), start, end, destination: destination(mark) })
+    .Some(LinkSpan { block: range.start.block.clone(), start, end, destination: destination(mark) })
 }
 
 priv fn widen_links(doc: Document, mut range: SelectionRange) {
     let caret = range.start == range.end
-    if link_extent(doc, range.start, !caret) is .Some((start, end, _)) {
+    if first_link(doc, range) is .Some((start, end, _)) {
         range.start.at = .Offset(start)
         if caret { range.end.at = .Offset(end) }
     }

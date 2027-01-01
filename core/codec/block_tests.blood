@@ -68,6 +68,14 @@ test "level, indent and checked stay opaque on every kind that does not define t
     }
 }
 
+test "a valid level on another kind gives no heading level and leaves the block type alone" {
+    for (kind, expected) in [("paragraph", Option.Some(BlockType.Paragraph)), ("quote", .Some(.Quote)), ("figure", .None)] {
+        let doc = checked_decode(with_blocks("{\"id\":\"x\",\"kind\":\"$kind\",\"attrs\":{\"level\":2}}"))?
+        assert doc.blocks()[0].heading_level().is_none()
+        assert doc.blocks()[0].block_type() == expected
+    }
+}
+
 test "code refuses the first core mark on a run or a break at its own offset" {
     for prefix in ["", r#"{"text":"ok"},"#] {
         for mark in [r#""bold""#, r#""italic""#, r#""underline""#, r#""strikethrough""#, r#""code""#, r#"{"kind":"link","attrs":{"href":"/"}}"#, ""] {

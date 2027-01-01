@@ -395,8 +395,8 @@ For example, `/wiki/File:X` is relative, `example.com` lacks a scheme and `javas
 
 A link's extent is the longest sequence of adjacent text runs in one block with the same entire `link` mark, including all extra attributes. Bold within a label keeps one extent. An inline node, even a hard break, ends it.
 
-- `Document.link_at(position)` checks the position as `check_position` does. Atomic places give `None`. Inside a text run use its link. At a boundary prefer the link ending there, then the one starting there.
-- `EditorState.selected_link()` gives `None` without a selection and uses `link_at` for a caret. A nonempty command range must fit inside one extent, edges included. Where two links touch, the first selected byte decides which one can contain the range.
+- `Document.link_at(position)` checks the position as `check_position` does. Atomic places give `None`. Inside a text run use its link. At a boundary prefer the link ending there, then the one starting there. The position is not widened to its cluster.
+- `EditorState.selected_link()` gives `None` without a selection. It reads the same command range as `set_link` and `remove_link`. A caret inside a cluster therefore reads at the cluster's end, and a caret on a cluster boundary gives what `link_at` gives there. A nonempty command range must fit inside one extent, edges included. Where two links touch, the first selected byte decides which one can contain the range.
 
 Both reads return a `LinkSpan` with block ID and half-open byte offsets when a link exists. Its `destination` is `Some(href)` only if `Href.from_str` accepts the stored string unchanged, including at its ends. Otherwise the span still identifies the label for editing, with `destination: None`. A host may open only the checked destination. Raw attributes from `Marks.opaque()` are document data. Loading, saving and editing the label preserve even an unsafe string.
 

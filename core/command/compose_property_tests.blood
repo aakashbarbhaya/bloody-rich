@@ -50,9 +50,11 @@ priv fn outside_place(doc: Document, mapping: Mapping, place: Option<Selection>)
     .Some(Selection { anchor, head })
 }
 
+// The commit acts at the saved place without selecting it, so pending marks stay.
+// Put the twin there directly, and put it back if there was nothing to apply.
 priv fn check_composition_commit(mut state: EditorState, mut twin: EditorState, place: Selection, text: str, registry: Registry)
-    needs { std.r#test.Asserts } fails { PositionError, CompositionError, CommandError } {
-    twin.select(.Some(place.clone()))?
+    needs { std.r#test.Asserts } fails { CompositionError, CommandError } {
+    let selection = std.mem.replace(mut twin.selection, .Some(place.clone()))
     let command = if text.is_empty() { Command.delete_selection() } else { Command.insert_text(text) }
     let before = state.clone()
     let actual = state.commit_composition(registry)?
@@ -61,6 +63,7 @@ priv fn check_composition_commit(mut state: EditorState, mut twin: EditorState, 
     let expected = twin.run(command, registry) catch {
         CommandError.NothingToChange => {
             assert text.is_empty() && actual.is_none() && same_content(state, before)
+            twin.selection = selection
             return
         }
         e => fail e
@@ -70,13 +73,19 @@ priv fn check_composition_commit(mut state: EditorState, mut twin: EditorState, 
     assert same_content(state, twin)
 }
 
+// The twin is the same session without a composition, so it sees every selection change.
+priv fn select_both(mut state: EditorState, mut twin: EditorState, selection: Option<Selection>) fails { PositionError } {
+    state.select(selection.clone())?
+    twin.select(selection.clone())?
+}
+
 test "random composition keeps bytes in step with outside edits and one command per commit" (seed: u64, mut t: std.Tape) {
     let state = EditorState.new(checked_decode(draw_tree(mut t))?)
     let twin = state.clone()
     let registry = Registry.new()
     let place: Option<Selection> = .None
     let text = ""
-    state.select(draw_composition_selection(mut t, twin.document()))?
+    select_both(mut state, mut twin, draw_composition_selection(mut t, twin.document()))?
     for turn in 0..(12 + t.pick(21)) {
         let action = t.pick(10)
         if action == 0 || (place.is_none() && action >= 4) {
@@ -88,14 +97,14 @@ test "random composition keeps bytes in step with outside edits and one command 
                 text = ""
             } else {
                 assert (try state.begin_composition()).err() == .Some(.NoSelection)
-                state.select(draw_composition_selection(mut t, twin.document()))?
+                select_both(mut state, mut twin, draw_composition_selection(mut t, twin.document()))?
             }
         } else if action == 1 {
-            state.select(draw_composition_selection(mut t, twin.document()))?
+            select_both(mut state, mut twin, draw_composition_selection(mut t, twin.document()))?
         } else if action == 2 {
             let motion = Motion { unit: MOTION_UNITS[t.pick(MOTION_UNITS.len())],
                 way: MOTION_WAYS[t.pick(MOTION_WAYS.len())], extend: t.bool() }
-            let _ = state.move_selection(motion)
+            assert state.move_selection(motion) == twin.move_selection(motion)
         } else if action == 3 || action == 4 {
             let tx = draw_outside(mut t, twin.document(), place, turn)?
             let outside = twin.apply(tx, registry)?
@@ -116,6 +125,7 @@ test "random composition keeps bytes in step with outside edits and one command 
         assert_state_valid(twin)
         assert state.document() == twin.document() && encode(state.document()) == encode(twin.document())
         assert state.next_block_id() == twin.next_block_id()
+        assert state.selection == twin.selection && state.pending == twin.pending
         if place is .Some(expected) { assert_composing(state, expected, text) }
         else {
             assert_state_valid(state)

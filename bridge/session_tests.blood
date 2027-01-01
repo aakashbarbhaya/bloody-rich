@@ -117,6 +117,47 @@ test "session exports preserve the selection and committed bytes through a provi
     assert state_free(h) == 1
 }
 
+test "session selection fills a buffer of exactly the ID length and refuses one byte less untouched" {
+    for id in ["a", "b".repeat(64)] {
+        let h: u64 = 0
+        let n: u64 = 91
+        let place: u32 = 92
+        let offset: u64 = 93
+        let input = blocks("{\"id\":\"$id\",\"kind\":\"paragraph\",\"content\":[{\"text\":\"hi\"}]}")
+        assert state_new(input, mut h, mut n) == 1
+        assert state_select(h, id, 1, 1, id, 1, 2) == 1
+        for end in [1u32, 2] {
+            let small = Vec.filled<u8>(id.len() - 1, 7)
+            n = 91
+            place = 92
+            offset = 93
+            assert state_selection(h, end, mut small.view_of_mut(), mut n, mut place, mut offset) == 5
+            assert small == Vec.filled<u8>(id.len() - 1, 7) && n == 91 && place == 92 && offset == 93
+            let exact = Vec.filled<u8>(id.len(), 7)
+            assert state_selection(h, end, mut exact.view_of_mut(), mut n, mut place, mut offset) == 1
+            assert exact == std.bytes.of_str(id) && n == id.len() && place == 1 && offset == end.to_u64()
+        }
+        assert state_free(h) == 1
+    }
+}
+
+test "session accepts a 43 byte ID prefix and refuses 44 without changing the next ID" {
+    let h: u64 = 0
+    let n: u64 = 91
+    let prefix = "a".repeat(43)
+    assert state_new(SAMPLE, mut h, mut n) == 1
+    assert state_seed_block_ids(h, prefix) == 1
+    assert state_seed_block_ids(h, "b".repeat(44)) == 9
+    assert state_select(h, "b", 1, 0, "b", 1, 0) == 1
+    assert state_run(h, 10, 0, "") == 1
+    assert state_save_length(h, mut n) == 1
+    let out = Vec.filled<u8>(n, 0)
+    assert state_save(h, mut out.view_of_mut(), mut n) == 1
+    let last = r#"{"id":"b","kind":"paragraph"}"#
+    assert out == std.bytes.of_str(SAMPLE.replace(last, "$last,{\"id\":\"$prefix-0\",\"kind\":\"paragraph\"}"))
+    assert state_free(h) == 1
+}
+
 test "session group closing separates consecutive keys and text reads see the live document" {
     let h: u64 = 0
     let result: u64 = 99

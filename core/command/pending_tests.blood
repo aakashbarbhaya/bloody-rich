@@ -194,3 +194,46 @@ test "caret clear keeps link unregistered and protected marks even when the resu
     assert_state_valid(state)
     assert encode(state.document()) == with_runs(r#"{"text":"a","marks":["bold","code",{"kind":"link","attrs":{"href":"/u"}},"sub","x.keep","x.m"]},{"text":"Z","marks":[{"kind":"link","attrs":{"href":"/u"}},"sub","x.keep"]},{"text":"b","marks":["bold","code",{"kind":"link","attrs":{"href":"/u"}},"sub","x.keep","x.m"]}"#)
 }
+
+test "a commit uses and keeps pending marks exactly as the same command at the saved place" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    // The bold run ends inside the last cluster, so a caret at byte 2 acts at byte 4.
+    let input = with_runs(r#"{"text":"ae","marks":["bold"]},{"text":"~b"}"#.replace("~", "\u{301}"))
+    for s in [span(p, 0, 0), span(p, 1, 1), span(p, 2, 2), span(p, 4, 4), span(p, 1, 4), span(p, 4, 2)] {
+        for toggle in [false, true] {
+            for text in ["k", "k\nか", ""] {
+                let state = EditorState.new(checked_decode(input)?)
+                state.select(.Some(s.clone()))?
+                if toggle && s.is_collapsed() { history_key(mut state, Command.toggle_mark(.Italic))? }
+                let pending = state.pending.clone()
+                let twin = state.clone()
+                state.begin_composition()?
+                state.update_composition("x")?
+                state.update_composition(text)?
+                assert state.pending == pending
+                let done = state.commit_composition(registry)?
+                if text.is_empty() && s.is_collapsed() {
+                    expect_unavailable(twin, Command.delete_selection(), .NothingToChange)
+                    assert done.is_none() && state.pending == pending
+                } else {
+                    history_key(mut twin, if text.is_empty() { Command.delete_selection() } else { Command.insert_text(text) })?
+                    assert done.is_some()
+                    if s.is_collapsed() { assert state.pending == pending }
+                }
+                assert_state_valid(state)
+                assert same_state(state, twin)
+            }
+        }
+    }
+    // A selection change while composing clears the set. The commit then follows the caret rule.
+    let state = EditorState.new(checked_decode(input)?)
+    state.select(.Some(span(p, 1, 1)))?
+    history_key(mut state, Command.toggle_mark(.Italic))?
+    state.begin_composition()?
+    state.update_composition("k")?
+    state.select(.Some(span(p, 5, 5)))?
+    assert state.pending_marks().is_none()
+    assert state.commit_composition(registry)?.is_some()
+    assert encode(state.document()) == input.replace("ae", "ake") && state.pending_marks().is_none()
+}

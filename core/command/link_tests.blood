@@ -240,3 +240,53 @@ test "a gap between nodes has no link even when both nodes bear the same link" {
         expect_unavailable(state, Command.remove_link(), .NothingToChange)
     }
 }
+
+// Write ~ for a combining acute accent and </a> for a link mark to /a.
+priv fn split_cluster(runs: str) -> str {
+    let input = with_runs(runs).replace("~", "\u{301}")
+    for dest in ["/a", "/b", "/c"] {
+        input = input.replace("<$dest>", "{\"kind\":\"link\",\"attrs\":{\"href\":\"$dest\"}}")
+    }
+    input
+}
+
+test "a caret inside a cluster reads the link that the link commands act on" {
+    let p = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let name = Name.from_str("link")?
+    let c = Href.from_str("/c")?
+    // At byte 1 the caret follows the base. Commands take it to byte 3, after the accent.
+    // Each row has the runs, the link there, whether typing stays in it and the runs
+    // after removing the link and after setting /c.
+    let cases: Vec<(str, Option<(u64, u64, str)>, Coverage, str, str)> = [
+        (r#"{"text":"e","marks":[</a>]},{"text":"~"}"#, .None, .Inactive, "", ""),
+        (r#"{"text":"e"},{"text":"~","marks":[</a>]}"#, .Some((1, 3, "/a")), .Inactive,
+            r#"{"text":"e~"}"#, r#"{"text":"e"},{"text":"~","marks":[</c>]}"#),
+        (r#"{"text":"e"},{"text":"~x","marks":[</a>]}"#, .Some((1, 4, "/a")), .Active,
+            r#"{"text":"e~x"}"#, r#"{"text":"e"},{"text":"~x","marks":[</c>]}"#),
+        (r#"{"text":"e","marks":[</a>]},{"text":"~","marks":[</b>]}"#, .Some((1, 3, "/b")), .Inactive,
+            r#"{"text":"e","marks":[</a>]},{"text":"~"}"#, r#"{"text":"e","marks":[</a>]},{"text":"~","marks":[</c>]}"#),
+        (r#"{"text":"e~"},{"text":"x","marks":[</a>]}"#, .Some((3, 4, "/a")), .Inactive,
+            r#"{"text":"e~x"}"#, r#"{"text":"e~"},{"text":"x","marks":[</c>]}"#)]
+    for (runs, expected, coverage, removed, changed) in cases {
+        let input = split_cluster(runs)
+        let state = EditorState.new(checked_decode(input)?)
+        // On a cluster boundary the read is link_at.
+        for at in [0u64, 3] {
+            state.select(.Some(span(p, at, at)))?
+            assert state.selected_link() == state.document().link_at(Position.text(p, at))?
+        }
+        state.select(.Some(span(p, 1, 1)))?
+        let link = state.selected_link()
+        assert state.extension_mark_coverage(name, registry) == coverage
+        if expected is .Some((first, last, dest)) {
+            assert link == .Some(LinkSpan { block: p.clone(), start: first, end: last, destination: .Some(Href.from_str(dest)?) })
+            expect_command(input, 1, 1, Command.remove_link(), split_cluster(removed), first, last)?
+            expect_command(input, 1, 1, Command.set_link(c), split_cluster(changed), first, last)?
+        } else {
+            assert link.is_none()
+            expect_unavailable(state, Command.remove_link(), .NothingToChange)
+            expect_unavailable(state, Command.set_link(c), .NothingToChange)
+        }
+    }
+}

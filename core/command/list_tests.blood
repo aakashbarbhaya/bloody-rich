@@ -96,6 +96,40 @@ test "list commands toggle all tasks together and clear pending formatting" {
     }
 }
 
+// Tasks a, b and c. Those named in the argument are checked.
+priv fn task_row(checked: str) -> str {
+    let rows: Vec<str> = []
+    for id in ["a", "b", "c"] {
+        rows.push(key_block(id, if checked.contains(id) { r#""task","attrs":{"checked":true}"# } else { r#""task""# }, "x"))
+    }
+    with_blocks(std.text.join(rows, ","))
+}
+
+test "toggling tasks takes one step per task that changes and undoes them together" {
+    let a = BlockId.from_str("a")?
+    let b = BlockId.from_str("b")?
+    let c = BlockId.from_str("c")?
+    let registry = Registry.new()
+    let mixed = task_row("a")
+    let all = task_row("abc")
+    let none = task_row("")
+    let cases: Vec<(str, str, Vec<Step>)> = [
+        (mixed, all.clone(), [Step.set_checked(b, true), Step.set_checked(c, true)]),
+        (all, none, [Step.set_checked(a, false), Step.set_checked(b, false), Step.set_checked(c, false)])]
+    for (input, expected, steps) in cases {
+        let state = EditorState.new(checked_decode(input)?)
+        state.select(.Some(Selection { anchor: Position.text(a, 0), head: Position.text(c, 0) }))?
+        let toggle = Command.toggle_task()
+        assert toggle.prepare(state, registry)?.steps == steps
+        assert state.run(toggle, registry)?.inverse.len() == steps.len()
+        assert_depths(state, 1, 0)
+        assert encode(state.document()) == expected
+        assert state.undo(registry)?.is_some()
+        assert_depths(state, 0, 1)
+        assert encode(state.document()) == input
+    }
+}
+
 test "list commands check composition, selection, targets, movement, hooks and size in order" {
     let p = BlockId.from_str("p")?
     let i = BlockId.from_str("i")?
