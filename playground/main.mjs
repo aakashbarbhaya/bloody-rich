@@ -2,9 +2,11 @@ import { createBridge, statusName } from './bridge.mjs';
 import codes from './status.mjs';
 import { showFailure } from './boot.mjs';
 import { cut, toIndex } from './offsets.mjs';
-import { count, excerpt, marks, preview, renderDocument, renderJSON, viewModel, viewNotice } from './render.mjs';
+import { count, excerpt, marks, renderDocument, viewModel, viewNotice } from './render.mjs';
 import { listen, visualMove } from './input.mjs';
 import { mapping, display, first, same, clipboardText } from './selection.mjs';
+import { blockNames, blockCode, blockState, lists, listTarget, switches, originName, linkMode, insertLink } from './controls.mjs';
+import { inspector } from './inspector.mjs';
 import { samples, invalid } from './samples.mjs';
 
 const $ = id => document.getElementById(id);
@@ -23,9 +25,20 @@ const selection = display(view, $('caret'), $('position'));
 
 const response = await fetch('./bloodyrichtext.wasm');
 if (!response.ok) throw new Error('Could not fetch Wasm');
-const module = await WebAssembly.compile(await response.arrayBuffer());
+const bytes = await response.arrayBuffer();
+const module = await WebAssembly.compile(bytes);
 let bridge = createBridge(module);
-let handle, saved, blocks, json, map;
+$('abi').textContent = 'proof ABI ' + bridge.version;
+$('wasm').textContent = 'wasm ' + count(bytes.byteLength) + ' B';
+const dialog = $('link-dialog');
+const blockMenu = $('block');
+for (const [type, label] of blockNames) blockMenu.append(new Option(label, type));
+const panel = inspector(({ disabled, hidden }) => run(() => {
+  report(`state_set_policy(${disabled}, ${hidden})`, bridge.setPolicy(handle, disabled, hidden));
+  readPolicy();
+  toolbar();
+}));
+let handle, saved, blocks, map, policy, block;
 let composition;
 
 function report(text, status) {
@@ -33,6 +46,7 @@ function report(text, status) {
   call.classList.toggle('error', status !== codes.OK);
   call.textContent = text;
   if (status === undefined) return;
+  panel.record(text, status);
   call.append(' → ');
   const result = document.createElement(status === codes.OK ? 'strong' : 'span');
   result.textContent = statusName(status);
@@ -46,26 +60,63 @@ function current() {
   return result.value;
 }
 
-function toolbar() {
-  for (const mark of marks) {
-    const coverage = bridge.coverage(handle, markCode(mark)).value;
-    $(mark).setAttribute('aria-pressed', pressed.get(coverage));
+function readPolicy() {
+  policy = bridge.policy(handle).value;
+  const controls = new Map(switches(policy).map(row => [row.name, row]));
+  function apply(element, name) {
+    const { enabled, shown } = controls.get(name);
+    element.hidden = !shown;
+    element.disabled = !enabled;
+    element.dataset.title ??= element.title;
+    element.title = element.dataset.title + (enabled ? '' : ' · Disabled by policy');
   }
+  for (const id of [...marks, 'link', 'divider']) apply($(id), id);
+  for (const id of lists) apply($(id), id + '_list');
+  for (const option of blockMenu.querySelectorAll('option:not([value=mixed], [value=paragraph])')) {
+    const type = option.value.split('_')[0];
+    apply(option, type === 'code' ? 'code_block' : type);
+  }
+  for (const box of view.querySelectorAll('input')) apply(box, 'task_list');
+}
+
+function toolbar(range = current()) {
+  const coverage = new Map();
+  for (const mark of marks) {
+    const value = bridge.coverage(handle, markCode(mark)).value;
+    coverage.set(mark, value);
+    $(mark).setAttribute('aria-pressed', pressed.get(value));
+  }
+  block = blockState(blocks, map.index, range);
+  blockMenu.disabled = !range;
+  blockMenu.title = range ? 'Block type (Ctrl/Cmd+Alt+1–6 for headings)' : 'Select a block to change its type';
+  blockMenu.value = block.menu;
+  for (const list of lists) $(list).setAttribute('aria-pressed', String(block.type === list));
   const history = bridge.history(handle).value;
-  $('undo').disabled = !history.undo;
-  $('redo').disabled = !history.redo;
+  for (const action of ['undo', 'redo']) {
+    const button = $(action);
+    button.disabled = !history[action];
+    button.dataset.title ??= button.title;
+    button.title = button.dataset.title + (button.disabled ? ' · No history available' : '');
+  }
+  const { revision, origin } = bridge.revision(handle).value;
+  $('revision').textContent = `Revision ${revision} · ${originName.get(origin)}`;
+  const link = bridge.link(handle).value;
+  $('link').setAttribute('aria-pressed', String(Boolean(link)));
+  panel.update({ range, block, coverage, link, revision, origin, history, composing: composition === codes.OK, policy });
 }
 
 // Selection-only changes reuse the existing nodes, including during a drag.
 function sync(scroll = true) {
-  selection.show(map, current(), scroll);
-  toolbar();
+  const range = current();
+  selection.show(map, range, scroll);
+  toolbar(range);
 }
 
 function paint() {
   const head = current()?.head;
   const shown = excerpt(blocks, head && map.host(head));
   renderDocument(view, shown.blocks);
+  readPolicy();
   $('view-notice').textContent = viewNotice(blocks.length, shown);
 }
 
@@ -77,10 +128,7 @@ function refresh(initial = false) {
   map = mapping(view, blocks, bridge, handle);
   if (initial && blocks.length) bridge.select(handle, first(blocks[0]));
   paint();
-  json = preview(text);
-  renderJSON($('json'), json.text);
-  $('json-notice').textContent = json.complete ? ''
-    : `Preview cut after ${count(encoder.encode(json.text).length)} bytes. Copy JSON copies the complete saved document.`;
+  panel.document(text);
   $('size').textContent = `${count(result.data.length)} of 16,777,216 bytes`;
   $('copied').textContent = '';
   saved = result.data;
@@ -102,12 +150,16 @@ function run(action) {
       if (restored.status !== codes.OK) throw new Error('Reload failed');
       handle = restored.handle;
       composition = undefined;
+      dialog.close();
+      bridge.setPolicy(handle, policy.disabled, policy.hidden);
       refresh();
       report(reason + ' Restored the last saved document in a new instance. Selection and undo history lost.');
     } catch {
       handle = undefined;
       $('toolbar').inert = view.inert = true;
-      $('load').disabled = menu.disabled = true;
+      dialog.close();
+      $('policy').inert = true;
+      $('load').disabled = $('host').disabled = menu.disabled = true;
       showFailure(reason + ' Recovery failed. Copy the saved JSON before retrying.');
     }
   }
@@ -133,19 +185,25 @@ function showOffset(offset) {
   source.setSelectionRange(index, index + (text.codePointAt(index) > 0xffff ? 2 : 1));
 }
 
-function load() {
+function load(host = false) {
   clearError();
   const data = encoder.encode(source.value);
-  const { status, offset, handle: next } = bridge.load(data);
-  report(`state_new(${count(data.length)} bytes)`, status);
+  const { status, offset, changed } = host ? bridge.hostUpdate(handle, data) : bridge.replace(handle, data);
+  const name = host ? 'state_update' : 'state_replace';
+  report(`${name}(${count(data.length)} bytes)` + (changed === false ? ' unchanged' : ''), status);
   if (status !== codes.OK) {
+    panel.show('loader');
     const at = offset === undefined ? '' : ` at byte ${offset}`;
     $('problem').textContent = `${statusName(status)}${at}. The current document is unchanged.`;
     if (offset !== undefined) showOffset(offset);
     return;
   }
-  if (handle !== undefined) bridge.free(handle);
-  handle = next;
+  if (host) {
+    if (changed) refresh();
+    else sync(false);
+    return;
+  }
+  panel.clear();
   composition = undefined;
   const previous = document.activeElement;
   const focus = [$('load'), menu, document.body, source].includes(previous);
@@ -167,7 +225,7 @@ function select({ anchor, head }) {
 }
 
 function capture(extend = false) {
-  if (composition || selection.matches()) return;
+  if (dialog.open || composition || selection.matches()) return;
   const range = map.capture(getSelection());
   if (range) {
     if (extend) range.anchor = current()?.anchor ?? range.anchor;
@@ -181,18 +239,80 @@ function move(unit, way, extend) {
   report(`state_move(${unit}, ${way}, ${extend})`, status);
 }
 
-function command(action, text) {
+function command(action, text = '', parameter = 0, data = encoder.encode(text)) {
   const mark = marks.includes(action);
   const name = mark ? 'toggle_mark' : action;
-  const param = mark ? markCode(action) : 0;
-  const status = bridge.run(handle, codes['COMMAND_' + name.toUpperCase()], param, encoder.encode(text));
-  const argument = mark ? ', ' + action : text ? ', ' + JSON.stringify(cut(text, 80)) + (text.length > 80 ? '…' : '') : '';
-  report(`state_run(${name}${argument})`, status);
+  const param = mark ? markCode(action) : parameter;
+  const status = bridge.run(handle, codes['COMMAND_' + name.toUpperCase()], param, data);
+  const argument = [];
+  if (mark) argument.push(action);
+  if (parameter) argument.push(parameter);
+  if (text) argument.push(JSON.stringify(cut(text, 80)) + (text.length > 80 ? '…' : ''));
+  report(`state_run(${[name, ...argument].join(', ')})`, status);
   if (status === codes.OK) refresh();
   else sync();
+  return status;
 }
 
+function openLink() {
+  const link = bridge.link(handle).value;
+  const mode = linkMode(current(), link);
+  $('link-title').textContent = { edit: 'Edit link', insert: 'Insert link', set: 'Link selection' }[mode];
+  $('label-field').hidden = mode !== 'insert';
+  $('label').value = '';
+  $('destination').value = link?.destination ?? '';
+  $('destination').removeAttribute('aria-invalid');
+  $('label').removeAttribute('aria-invalid');
+  $('link-error').textContent = '';
+  $('remove-link').hidden = mode !== 'edit';
+  $('unsafe').hidden = link?.destination !== null;
+  $('open-link').replaceChildren();
+  if (link?.destination) {
+    const open = document.createElement('a');
+    open.textContent = 'Open';
+    open.setAttribute('href', link.destination);
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    $('open-link').append(open);
+  }
+  dialog.showModal();
+}
+
+function saveLink(remove) {
+  const destination = $('destination').value;
+  const label = $('label').value;
+  let status;
+  if (remove) status = command('remove_link');
+  else if ($('label-field').hidden) status = command('set_link', destination);
+  else {
+    const { param, data } = insertLink(destination, label);
+    status = command('insert_link', destination + label, param, data);
+  }
+  if (status === codes.OK) return dialog.close();
+  const field = status === codes.COMMAND_NOTHING_TO_CHANGE && !$('label-field').hidden ? $('label') : $('destination');
+  $('destination').removeAttribute('aria-invalid');
+  $('label').removeAttribute('aria-invalid');
+  $('link-error').textContent = statusName(status);
+  field.setAttribute('aria-invalid', 'true');
+  field.focus();
+}
+
+$('link-form').onsubmit = event => {
+  event.preventDefault();
+  run(() => saveLink(false));
+};
+$('remove-link').onclick = () => run(() => saveLink(true));
+$('cancel-link').onclick = () => dialog.close();
+dialog.onclose = () => run(() => {
+  view.focus({ preventScroll: true });
+  sync();
+});
+
 function act(action, text = '', extend = false, clipboard) {
+  if (action === 'link') return openLink();
+  if (action.startsWith('heading_')) return command('set_block_type', '', blockCode(action));
+  if (lists.includes(action)) return command('set_block_type', '', blockCode(listTarget(block.type, action)));
+  if (action === 'insert_paragraph' && block.tasks) return command('toggle_task');
   const [op, unit, way] = action.split(' ');
   if (op === 'visual') {
     if (!view.classList.contains('clipped') && getSelection().rangeCount) visualMove(view, unit, way, extend);
@@ -248,6 +368,7 @@ function update(text) {
 
 listen(view, run, {
   act, capture, update,
+  modal: () => dialog.open,
   composing: () => composition !== undefined,
   unsupported: type => report('Not supported here: ' + type),
   rtl() {
@@ -297,16 +418,35 @@ listen(view, run, {
 new ResizeObserver(() => run(() => {
   if (!composition && document.activeElement === view && selection.matches()) sync(false);
 })).observe(view);
-for (const action of [...marks, 'undo', 'redo']) {
+for (const action of [...marks, ...lists, 'indent', 'outdent', 'link', 'divider', 'undo', 'redo']) {
   $(action).onmousedown = event => event.preventDefault();
   $(action).onclick = () => run(() => {
     if (composition) return;
     capture();
     view.focus({ preventScroll: true });
-    act(action);
+    act(action === 'divider' ? 'insert_divider' : action);
   });
 }
+blockMenu.onchange = () => run(() => {
+  const type = blockMenu.value;
+  view.focus({ preventScroll: true });
+  command('set_block_type', '', blockCode(type));
+});
+view.addEventListener('click', event => {
+  if (!event.target.matches('input')) return;
+  run(() => {
+    const index = Number(event.target.parentElement.dataset.block);
+    const status = bridge.select(handle, first(blocks[index]));
+    report('state_select', status);
+    if (status === codes.OK) command('toggle_task');
+    else sync(false);
+    const box = view.children[index].querySelector('input');
+    box.checked = Boolean(blocks[index].attrs?.checked);
+    box.focus({ preventScroll: true });
+  });
+});
 $('load').onclick = () => run(load);
+$('host').onclick = () => run(() => load(true));
 source.oninput = clearError;
 $('copy').onclick = async () => {
   const data = saved;
@@ -314,7 +454,8 @@ $('copy').onclick = async () => {
     await navigator.clipboard.writeText(decoder.decode(data));
     if (data === saved) $('copied').textContent = 'Copied';
   } catch {
-    $('copied').textContent = json.complete ? 'Copy blocked. Select the JSON and copy manually.'
+    if (data !== saved) return;
+    $('copied').textContent = panel.complete() ? 'Copy blocked. Select the JSON and copy manually.'
       : 'Copy blocked. Allow clipboard access for this page and try again.';
   }
 };
@@ -332,6 +473,9 @@ menu.onchange = () => {
   run(load);
 };
 
+const created = bridge.create();
+if (created.status !== codes.OK) throw new Error(statusName(created.status));
+handle = created.handle;
 source.value = samples[0].source;
 $('workspace').hidden = false;
 load();

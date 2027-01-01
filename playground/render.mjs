@@ -197,6 +197,26 @@ export function renderDocument(view, blocks) {
       element.append(document.createElement('br'));
     }
     for (const child of block.children) element.append(render(child));
+    // Only the text paragraph participates in point(). The input contributes
+    // no text to a range measured from the start of the row.
+    if (top && kind === 'task') {
+      const row = document.createElement('div');
+      row.dataset.block = index;
+      row.dataset.kind = kind;
+      row.dataset.marker = element.dataset.marker;
+      row.dir = element.dir;
+      row.style.setProperty('--indent', attrs?.indent ?? 0);
+      delete element.dataset.block;
+      delete element.dataset.marker;
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.contentEditable = 'false';
+      box.checked = Boolean(attrs?.checked);
+      const label = cut(element.textContent, 64);
+      box.setAttribute('aria-label', label ? 'Done: ' + label : 'Task');
+      row.append(box, element);
+      return row;
+    }
     return element;
   }
   for (const [index, block] of blocks.entries()) fragment.append(render(block, index));

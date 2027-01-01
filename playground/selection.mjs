@@ -24,9 +24,14 @@ export function mapping(view, blocks, bridge, handle) {
     return { block, end: units };
   }
 
+  function textElement(block) {
+    const row = view.children[block];
+    return blocks[block].kind === 'task' ? row?.lastElementChild : row;
+  }
+
   function point(end) {
     const { block, end: units } = host(end);
-    const element = view.children[block];
+    const element = textElement(block);
     if (!element) return null;
     if (end.place !== c.PLACE_OFFSET) return [view, block + Number(end.place === c.PLACE_AFTER)];
     let left = units;
@@ -89,7 +94,7 @@ export function mapping(view, blocks, bridge, handle) {
       head: position(focusNode, focusOffset, !forward),
     };
   }
-  return { host, point, capture, index };
+  return { host, point, capture, index, textElement };
 }
 
 const endpoints = s => [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset];
@@ -132,7 +137,7 @@ export function display(view, caret, label) {
       if (i >= Math.min(left, right) && i < Math.max(left, right)) el.classList.add('selected');
     }
     if (!b) return;
-    const element = view.children[map.index.get(range.head.id)];
+    const element = map.textElement(map.index.get(range.head.id));
     if (range.head.place !== c.PLACE_OFFSET) {
       if (collapsed) element.classList.add(range.head.place === c.PLACE_BEFORE ? 'before' : 'after');
       if (scroll) element.scrollIntoView({ block: 'nearest' });

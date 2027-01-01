@@ -23,6 +23,7 @@ export const inputs = new Map(Object.entries({
 }));
 
 const shortcuts = new Map(Object.entries({
+  k: 'link',
   b: 'bold',
   i: 'italic',
   u: 'underline',
@@ -63,6 +64,7 @@ export function keyAction(event, mac, rtl) {
     const way = key === 'delete' ? 'forward' : 'backward';
     return (word ? 'word ' : mac && meta ? 'line ' : 'delete_') + way;
   }
+  if (mod && alt && /^[1-6]$/.test(key)) return 'heading_' + key;
   if (mod && !alt) {
     const action = shortcuts.get(shift && !key.startsWith('arrow') ? 'shift+' + key : key);
     if (action) return action;
@@ -97,7 +99,15 @@ export function listen(view, run, editor) {
   const mac = navigator.platform.startsWith('Mac');
   let escape = false;
   let handled;
-  view.addEventListener('keydown', event => {
+  // A native checkbox owns its Space key and input events. A modal
+  // dialog owns all editing until it returns focus to the document.
+  function on(type, handler) {
+    view.addEventListener(type, event => {
+      if (editor.modal() || event.target.matches('input')) return;
+      handler(event);
+    });
+  }
+  on('keydown', event => {
     if (event.isComposing || editor.composing()) return;
     handled = undefined;
     if (escape && event.key === 'Tab') {
@@ -114,10 +124,10 @@ export function listen(view, run, editor) {
       editor.act(action, '', event.shiftKey);
     });
   });
-  view.addEventListener('keyup', () => { handled = undefined; });
-  view.addEventListener('blur', () => { escape = false; handled = undefined; });
+  on('keyup', () => { handled = undefined; });
+  on('blur', () => { escape = false; handled = undefined; });
 
-  view.addEventListener('beforeinput', event => {
+  on('beforeinput', event => {
     event.preventDefault();
     if (editor.composing()) return;
     const action = inputs.get(event.inputType);
@@ -129,7 +139,7 @@ export function listen(view, run, editor) {
       editor.act(action, data, false, event.dataTransfer);
     });
   });
-  view.addEventListener('paste', event => {
+  on('paste', event => {
     event.preventDefault();
     if (editor.composing()) return;
     run(() => {
@@ -137,7 +147,7 @@ export function listen(view, run, editor) {
       editor.act('insert_text', event.clipboardData.getData('text/plain'));
     });
   });
-  view.addEventListener('cut', event => {
+  on('cut', event => {
     event.preventDefault();
     if (editor.composing()) return;
     run(() => {
@@ -146,14 +156,14 @@ export function listen(view, run, editor) {
     });
   });
   // On a non-cancellable edit the browser may have changed the DOM after beforeinput.
-  view.addEventListener('input', () => {
+  on('input', () => {
     if (!editor.composing()) run(editor.repair);
   });
-  view.addEventListener('compositionstart', () => run(editor.begin));
-  view.addEventListener('compositionupdate', event => run(() => editor.update(event.data)));
-  view.addEventListener('compositionend', event => run(() => editor.end(event.data)));
+  on('compositionstart', () => run(editor.begin));
+  on('compositionupdate', event => run(() => editor.update(event.data)));
+  on('compositionend', event => run(() => editor.end(event.data)));
   document.addEventListener('selectionchange', () => run(editor.capture));
-  view.addEventListener('click', event => run(() => {
+  on('click', event => run(() => {
     if (editor.composing()) return;
     const atom = event.target.closest('#view > [contenteditable="false"]');
     const object = atom ?? event.target.closest('.chip');

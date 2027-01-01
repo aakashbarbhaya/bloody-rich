@@ -12,10 +12,12 @@
   <header>
     <div class="row">
       <h1><img src="./icon.svg" alt=""> Bloody Rich Text <span>Playground</span></h1>
-      <a href="https://github.com/aakashbarbhaya/bloody-rich-text">GitHub <span aria-hidden="true">↗</span></a>
+      <div class="facts">
+        <span id="abi"></span><span id="wasm"></span>
+        <a href="https://github.com/aakashbarbhaya/bloody-rich-text">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
     </div>
-    <p>Type in the document, format a selection or paste plain text. The editor core moves the caret, handles undo and saves the JSON you see here.</p>
-    <p>Next up are a block menu, list buttons, a link dialog and clickable task boxes. Rich paste, drag and drop and the extension registry aren’t available yet.</p>
+    <p>Edit in WebAssembly and inspect the saved JSON. Rich paste, drag and drop and the extension registry are still to come.</p>
   </header>
   <main>
     <noscript>Enable JavaScript to run the playground.</noscript>
@@ -25,24 +27,35 @@
     </div>
     <div id="workspace" hidden>
       <section class="editor" aria-labelledby="document-title">
-        <div class="row">
-          <h2 id="document-title">Document</h2>
-          <div class="field">
-            <label for="samples">Samples</label>
-            <select id="samples">
-              <option value="" disabled selected>Choose a sample</option>
-            </select>
-          </div>
-        </div>
+        <h2 id="document-title" hidden>Document</h2>
         <div class="paper">
-          <div id="toolbar" role="group" aria-label="Formatting and history">
-            <button class="bold" aria-pressed="false" id="bold">Bold</button>
-            <button class="italic" aria-pressed="false" id="italic">Italic</button>
-            <button class="underline" aria-pressed="false" id="underline">Underline</button>
-            <button class="strikethrough" aria-pressed="false" id="strikethrough" aria-label="Strikethrough">Strike</button>
-            <button class="code" aria-pressed="false" id="code" aria-label="Inline code">Code</button>
-            <button id="undo" disabled>Undo</button>
-            <button id="redo" disabled>Redo</button>
+          <div id="toolbar" role="group" aria-label="Editing and samples">
+            <div>
+              <button id="undo" title="Undo (Ctrl/Cmd+Z)" disabled>Undo</button>
+              <button id="redo" title="Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)" disabled>Redo</button>
+            </div>
+            <select id="block" aria-label="Block type" title="Block type (Ctrl/Cmd+Alt+1–6 for headings)">
+              <option value="mixed" disabled>Mixed</option>
+            </select>
+            <div>
+              <button class="bold" aria-pressed="false" id="bold" title="Bold (Ctrl/Cmd+B)">Bold</button>
+              <button class="italic" aria-pressed="false" id="italic" title="Italic (Ctrl/Cmd+I)">Italic</button>
+              <button class="underline" aria-pressed="false" id="underline" title="Underline (Ctrl/Cmd+U)">Underline</button>
+              <button class="strikethrough" aria-pressed="false" id="strikethrough" aria-label="Strikethrough" title="Strikethrough (Ctrl/Cmd+Shift+X)">Strike</button>
+              <button id="code" aria-pressed="false" aria-label="Inline code" title="Inline code (Ctrl/Cmd+E)">Code</button>
+              <button id="link" aria-haspopup="dialog" title="Link (Ctrl/Cmd+K)">Link</button>
+            </div>
+            <div>
+              <button id="bullet" aria-pressed="false" aria-label="Bullet list" title="Bullet list">Bullet</button>
+              <button id="numbered" aria-pressed="false" aria-label="Numbered list" title="Numbered list">Numbered</button>
+              <button id="task" aria-pressed="false" aria-label="Task list" title="Task list (Ctrl/Cmd+Enter to check tasks)">Task</button>
+              <button id="indent" title="Indent (Tab)">Indent</button>
+              <button id="outdent" title="Outdent (Shift+Tab)">Outdent</button>
+            </div>
+            <button id="divider" title="Insert divider">Divider</button>
+            <select id="samples" aria-label="Samples" title="Replace with a sample">
+              <option value="" disabled selected>Samples</option>
+            </select>
           </div>
           <p id="view-notice" class="notice"></p>
           <div class="sheet">
@@ -52,35 +65,73 @@
           </div>
           <div class="strip">
             <span id="position"></span>
+            <span id="revision"></span>
             <code id="call" role="status" aria-atomic="true"></code>
+            <details>
+              <summary id="keys">Keys</summary>
+              <p id="hint">Ctrl/Cmd+K opens Link. Ctrl/Cmd+Enter checks tasks or adds a paragraph. Ctrl/Cmd+Alt+1–6 sets a heading. Enter splits a block. Shift+Enter adds a line break. Tab and Shift+Tab change list depth. Press Escape, then Tab to leave. Up, Down, Home and End follow the browser’s lines. Line deletion stops at a hard break or code newline.</p>
+            </details>
           </div>
         </div>
-        <p id="hint">Enter splits a block. Shift+Enter adds a line break. Tab and Shift+Tab change list depth. Press Escape, then Tab to leave. Up, Down, Home and End follow the browser’s lines. Line deletion stops at a hard break or code newline.</p>
       </section>
-      <section class="saved" aria-labelledby="saved-title">
-        <div class="row">
-          <h2 id="saved-title">Saved document</h2>
-          <button id="copy" title="Copy the exact saved bytes">Copy JSON</button>
+      <section id="inspector" aria-label="Inspector">
+        <div role="tablist" aria-label="Inspector">
+          <button role="tab" id="saved-title" aria-controls="saved" aria-selected="true">JSON</button>
+          <button role="tab" id="state-title" aria-controls="state" aria-selected="false" tabindex="-1">State</button>
+          <button role="tab" id="calls-title" aria-controls="calls" aria-selected="false" tabindex="-1">Calls</button>
+          <button role="tab" id="load-title" aria-controls="loader" aria-selected="false" tabindex="-1">Load</button>
+          <button role="tab" id="policy-title" aria-controls="policy" aria-selected="false" tabindex="-1">Policy</button>
         </div>
-        <div class="paper">
-          <div class="strip">
+        <div role="tabpanel" id="saved" class="saved" aria-labelledby="saved-title">
+          <div class="row">
             <span id="size"></span>
             <span id="copied" role="status"></span>
+            <button id="copy" title="Copy the exact saved bytes">Copy JSON</button>
           </div>
           <p id="json-notice" class="notice"></p>
           <pre id="json" tabindex="0" aria-label="Saved JSON, formatted for reading" aria-describedby="json-notice"></pre>
         </div>
-      </section>
-      <section class="load" aria-labelledby="load-title">
-        <div class="row">
-          <h2 id="load-title"><label for="source">Load document</label></h2>
-          <button id="load">Load</button>
+        <div role="tabpanel" id="state" aria-labelledby="state-title" tabindex="0" hidden>
+          <dl></dl>
         </div>
-        <p id="problem" role="alert"></p>
-        <textarea id="source" rows="7" spellcheck="false" autocapitalize="off" autocomplete="off"
-                  aria-describedby="problem" placeholder="Paste document JSON here"></textarea>
+        <div role="tabpanel" id="calls" aria-labelledby="calls-title" hidden>
+          <div class="row"><span>Newest 100 calls</span><button id="clear">Clear</button></div>
+          <ol id="log" reversed tabindex="0" aria-label="Session calls"></ol>
+        </div>
+        <div role="tabpanel" id="loader" class="load" aria-labelledby="load-title" hidden>
+          <div class="row">
+            <label for="source">Document JSON</label>
+            <button id="load" title="Reset selection and history">Replace</button>
+            <button id="host" title="Keep valid selection positions, clear history on change">Update as host</button>
+          </div>
+          <p id="problem" role="alert"></p>
+          <textarea id="source" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off"
+                    aria-describedby="problem" placeholder="Paste document JSON here"></textarea>
+        </div>
+        <div role="tabpanel" id="policy" aria-labelledby="policy-title" hidden>
+          <p>Enabled permits commands. Shown displays controls. Neither removes content.</p>
+          <table>
+            <thead><tr><th>Feature</th><th>Enabled</th><th>Shown</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
       </section>
     </div>
+    <dialog id="link-dialog" aria-labelledby="link-title">
+      <form id="link-form">
+        <h2 id="link-title">Link</h2>
+        <label>Destination<input id="destination" autofocus autocomplete="off" spellcheck="false" aria-describedby="unsafe link-error"></label>
+        <p id="unsafe" hidden>The stored destination is not a safe address.</p>
+        <label id="label-field">Label<input id="label" autocomplete="off" aria-describedby="link-error"></label>
+        <p id="link-error" role="alert"></p>
+        <div class="row">
+          <button type="submit" id="save-link">Save</button>
+          <button type="button" id="remove-link">Remove</button>
+          <span id="open-link"></span>
+          <button type="button" id="cancel-link">Cancel</button>
+        </div>
+      </form>
+    </dialog>
   </main>
   <script type="module" src="./boot.mjs"></script>
 </body>

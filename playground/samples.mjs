@@ -24,6 +24,20 @@ export const samples = [
     ]),
     paragraph('signoff', [{ text: 'Wish you were here.', marks: ['italic'] }]),
   ], { lang: 'en' }),
+  sample('Release checklist', [
+    { id: 'release', kind: 'heading', attrs: { level: 1 }, content: [{ text: 'Release checklist' }] },
+    paragraph('try', [
+      { text: 'Check a task, then use Link to compare ' },
+      { text: 'the guide', marks: [{ kind: 'link', attrs: { href: 'https://example.org/guide' } }] },
+      { text: ' and ' },
+      { text: 'an unsafe address', marks: [{ kind: 'link', attrs: { href: 'javascript:alert(1)' } }] },
+      { text: '.' },
+    ]),
+    { id: 'build', kind: 'numbered', content: [{ text: 'Verify the playground' }] },
+    { id: 'tests', kind: 'task', attrs: { checked: true, indent: 1 }, content: [{ text: 'Run the tests' }] },
+    { id: 'review', kind: 'task', attrs: { indent: 1 }, content: [{ text: 'Review the saved JSON' }] },
+    { id: 'command', kind: 'code', content: [{ text: 'node playground/check.mjs' }] },
+  ]),
   sample('Plain text', [
     paragraph('first', 'The last train leaves at eight.'),
     paragraph('blank'),
@@ -87,7 +101,7 @@ export const samples = [
       { text: 'the travel guide', marks: [{ kind: 'link', attrs: { href: 'https://example.org/guide' } }] },
       { text: ' or ' },
       { text: 'an unsafe destination', marks: [{ kind: 'link', attrs: { href: 'javascript:alert(1)' } }] },
-      { text: '. Neither opens.' },
+      { text: '. Use Link to see which can open.' },
     ]),
   ]),
   sample('Headings and quote', [

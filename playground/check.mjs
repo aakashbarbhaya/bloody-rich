@@ -10,6 +10,8 @@ import {
 } from '../dist/playground/render.mjs';
 import { samples, invalid } from '../dist/playground/samples.mjs';
 
+import { blockCode, blockState, listTarget, originName, masks, switches, insertLink, linkMode } from '../dist/playground/controls.mjs';
+
 let checks = 0;
 function equal(actual, expected) {
   assert.deepStrictEqual(actual, expected);
@@ -525,6 +527,141 @@ for (const method of ['selection', 'save', 'history', 'undo', 'redo', 'commit', 
 }
 equal(type(handle, 'x'), codes.INVALID_HANDLE);
 
+equal(bridge.version, 4);
+for (const [kinds, type, menu, tasks] of [
+  [['paragraph'], 'paragraph', 'paragraph', false],
+  [['quote', 'quote'], 'quote', 'quote', false],
+  [['heading_1', 'heading_1'], 'heading_1', 'heading_1', false],
+  [['heading_1', 'heading_6'], 'mixed', 'mixed', false],
+  [['code', 'task', 'code'], 'mixed', 'mixed', true],
+  [['bullet'], 'bullet', 'mixed', false],
+  [['numbered', 'numbered'], 'numbered', 'mixed', false],
+  [['task', 'task'], 'task', 'mixed', true],
+  [['divider'], 'divider', 'mixed', false],
+  [['unknown'], 'unknown', 'mixed', false],
+  [[], 'none', 'mixed', false],
+]) {
+  const blocks = kinds.map(name => ({ kind: name.split('_')[0], attrs: { level: Number(name.at(-1)) } }));
+  const index = new Map([['a', 0], ['b', blocks.length - 1]]);
+  for (const [anchor, head] of [['a', 'b'], ['b', 'a']]) {
+    const range = blocks.length ? { anchor: at(anchor), head: at(head) } : null;
+    const state = blockState(blocks, index, range);
+    equal(state, { type, menu, tasks });
+    for (const list of ['bullet', 'numbered', 'task']) {
+      equal(listTarget(state.type, list), list === type ? 'paragraph' : list);
+    }
+  }
+}
+for (const [i, type] of ['paragraph', 'quote', 'code', 'divider', 'bullet', 'numbered', 'task'].entries()) {
+  equal(blockCode(type), i + 1);
+}
+for (let n = 1; n <= 6; n++) equal(blockCode('heading_' + n), 10 + n);
+equal([...originName], [[0, 'none'], [1, 'command'], [2, 'transaction'], [3, 'composition'], [4, 'undo'], [5, 'redo'], [6, 'host']]);
+for (const disabled of [0, 1, 3401, 8191]) {
+  for (const hidden of [0, 2, 5602, 8191]) {
+    const rows = switches({ disabled, hidden });
+    equal(rows.length, 13);
+    for (const [i, row] of rows.entries()) equal([row.enabled, row.shown], [!(disabled & (1 << i)), !(hidden & (1 << i))]);
+    equal(masks(rows), { disabled, hidden });
+  }
+}
+equal(blockState([{ kind: 'heading_1' }], new Map([['title', 0]]), selection(start).value).menu, 'mixed');
+const caret = selection(start).value, range = selection(start, end).value;
+for (const [place, link, mode] of [
+  [caret, null, 'insert'], [range, null, 'set'], [null, null, 'set'],
+  [caret, { destination: '/x' }, 'edit'], [range, { destination: null }, 'edit'],
+]) equal(linkMode(place, link), mode);
+for (const mac of [true, false]) {
+  const mod = mac ? { metaKey: true } : { ctrlKey: true };
+  equal(keyAction({ key: 'k', ...mod }, mac), 'link');
+  for (const n of ['1', '2', '3', '4', '5', '6']) equal(keyAction({ key: n, ...mod, altKey: true }, mac), 'heading_' + n);
+  for (const event of [{ key: '0', ...mod, altKey: true }, { key: '1', altKey: true }, { key: '2', ...mod }]) {
+    equal(keyAction(event, mac), undefined);
+  }
+}
+
+const { handle: session, status: created } = bridge.create();
+equal(created, OK);
+equal(bridge.selection(session), selection(at('b-0')));
+equal(bridge.policy(session), success({ disabled: 0, hidden: 0 }));
+equal(bridge.revision(session), success({ revision: 0n, origin: codes.ORIGIN_NONE }));
+equal(bridge.link(session), success(null));
+for (const [destination, size] of [['/here', 5], ['/café', 6], ['/🌏', 5]]) {
+  const { param, data } = insertLink(destination, 'Zoë');
+  equal([param, data], [size, encode(destination + 'Zoë')]);
+  equal(bridge.run(session, codes.COMMAND_INSERT_LINK, param, data), OK);
+  equal(bridge.link(session), success({ start: 0, end: 4, destination }));
+  equal(bridge.undo(session), success(1));
+}
+equal(bridge.setPolicy(session, 2, 5), OK);
+equal(bridge.setPolicy(session, 8192, 0), codes.INVALID_FEATURE);
+for (const method of ['replace', 'hostUpdate']) {
+  equal(bridge[method](session, encode('[')), { status: codes.DECODE_MALFORMED_JSON, offset: 1 });
+  equal(bridge[method](0n, encode(samples[0].source)), { status: codes.INVALID_HANDLE });
+}
+equal(bridge.replace(session, encode(samples[0].source)), { status: OK });
+equal(bridge.selection(session), { status: codes.NO_SELECTION });
+equal(bridge.hostUpdate(session, encode(samples[0].source)), { status: OK, changed: false });
+equal(bridge.hostUpdate(session, encode(samples[1].source)), { status: OK, changed: true });
+equal(bridge.policy(session), success({ disabled: 2, hidden: 5 }));
+equal(bridge.revision(session), success({ revision: 1n, origin: codes.ORIGIN_HOST }));
+equal(bridge.select(session, at('try', 54)), OK);
+equal(bridge.link(session), success({ start: 53, end: 70, destination: null }));
+equal(bridge.free(session), OK);
+for (const method of ['policy', 'revision', 'link']) equal(bridge[method](session), { status: codes.INVALID_HANDLE });
+
+// Render a real task, then round-trip every boundary through the same mapping as a paragraph.
+for (const checked of [true, false]) {
+  const attrs = checked ? { checked } : undefined;
+  const text = 'aé中🌍';
+  const json = JSON.stringify({ format: 'bloodyrich', version: 1, blocks: [
+    { id: 't', kind: 'task', attrs, content: [{ text }] }, { id: 'empty', kind: 'task' },
+  ] });
+  const task = load(json), blocks = viewModel(json);
+  const element = tag => ({
+    tag, dataset: {}, children: [], style: { setProperty() {} },
+    setAttribute(name, value) { this[name] = value; },
+    append(...nodes) {
+      for (const node of nodes) {
+        node.parentNode = this;
+        this.children.push(node);
+        this.lastElementChild = node;
+      }
+    },
+    set textContent(value) { this.firstChild = { parentNode: this, text: value }; },
+    get textContent() { return this.firstChild?.text ?? this.children.map(node => node.textContent).join(''); },
+  });
+  const view = element('view');
+  view.contains = node => Boolean(node);
+  view.replaceChildren = fragment => view.append(...fragment.children);
+  globalThis.document = {
+    createElement: element, createDocumentFragment: element,
+    createRange: () => ({
+      setStart() {}, setEnd(node, offset) { this.prefix = node.text.slice(0, offset); },
+      toString() { return this.prefix; },
+    }),
+  };
+  try {
+    renderDocument(view, blocks);
+    const [box, paragraph] = view.children[0].children;
+    equal([box.tag, box.type, box.checked, box['aria-label']], ['input', 'checkbox', checked, 'Done: ' + text]);
+    equal(view.children[1].children[0]['aria-label'], 'Task');
+    equal([paragraph.tag, paragraph.textContent, paragraph.children.length], ['p', text, 1]);
+    const map = mapping(view, blocks, bridge, task);
+    for (const [index, byte] of [[0, 0], [1, 1], [2, 3], [3, 6], [5, 10]]) {
+      const [node, offset] = map.point(at('t', byte));
+      equal(node === paragraph.children[0].firstChild, true);
+      equal(offset, index);
+      equal(map.capture({ anchorNode: node, focusNode: node, anchorOffset: offset, isCollapsed: true }),
+        selection(at('t', byte)).value);
+    }
+    equal(mapping({ children: [] }, blocks, bridge, task).point(at('t')), null);
+  } finally {
+    delete globalThis.document;
+  }
+  equal(bridge.free(task), OK);
+}
+
 // Count scratch memory across every way out of a call.
 const held = new Map();
 let allocations = 0;
@@ -537,6 +674,8 @@ WebAssembly.Instance = class {
     this.exports = {
       ...exports,
       bloodyrichtext_abi_version: replace('version', exports.bloodyrichtext_abi_version),
+      bloodyrichtext_state_create: replace('create', exports.bloodyrichtext_state_create),
+      bloodyrichtext_state_link_destination: replace('destination', exports.bloodyrichtext_state_link_destination),
       bloodyrichtext_state_new: replace('load', exports.bloodyrichtext_state_new),
       bloodyrichtext_state_selection: replace('selection', exports.bloodyrichtext_state_selection),
       bloodyrichtext_state_save: replace('save', exports.bloodyrichtext_state_save),
@@ -572,6 +711,15 @@ replaced = {};
 const counted = balanced(1, () => createBridge(module));
 const document = balanced(2, () => counted.load(encode(samples[0].source))).handle;
 balanced(2, () => counted.save(document));
+replaced.create = () => codes.HANDLE_UNAVAILABLE;
+equal(balanced(1, () => counted.create()), { status: codes.HANDLE_UNAVAILABLE });
+replaced.destination = () => codes.BUFFER_TOO_SMALL;
+const links = load(samples[1].source);
+equal(counted.replace(document, encode(save(links))), { status: OK });
+equal(counted.select(document, at('try', 40)), OK);
+equal(balanced(2, () => counted.link(document)), { status: codes.BUFFER_TOO_SMALL });
+equal(counted.replace(document, encode(samples[0].source)), { status: OK });
+equal(bridge.free(links), OK);
 balanced(2, () => counted.load(encode(invalid[0].source)));
 balanced(1, () => counted.save(0n));
 balanced(1, () => counted.run(document, codes.COMMAND_INSERT_TEXT, 0, encode('x')));

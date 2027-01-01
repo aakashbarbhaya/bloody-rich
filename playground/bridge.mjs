@@ -36,10 +36,11 @@ export function createBridge(module) {
     });
   }
 
-  scratch(4, ptr => {
+  const version = scratch(4, ptr => {
     if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 4) {
       throw new Error('Unsupported bridge ABI');
     }
+    return view().getUint32(ptr, true);
   });
 
   function offset(call, handle, block, at, mode) {
@@ -66,7 +67,48 @@ export function createBridge(module) {
     });
   }
 
+  function changeDocument(call, handle, data) {
+    return scratch(16, out => input(data, (ptr, length) => {
+      const status = call(handle, ptr, length, out, out + 8);
+      if (statusName(status).startsWith('DECODE_')) return { status, offset: Number(read(out)) };
+      if (status !== codes.OK || call === api.bloodyrichtext_state_replace) return { status };
+      return { status, changed: Boolean(read32(out + 8)) };
+    }));
+  }
+
   return {
+    version,
+    create: () => scratch(8, out => {
+      const status = api.bloodyrichtext_state_create(out);
+      return status === codes.OK ? { status, handle: read(out) } : { status };
+    }),
+    replace: (handle, data) => changeDocument(api.bloodyrichtext_state_replace, handle, data),
+    hostUpdate: (handle, data) => changeDocument(api.bloodyrichtext_state_update, handle, data),
+    revision: handle => scratch(16, out => {
+      const status = api.bloodyrichtext_state_revision(handle, out, out + 8);
+      if (status !== codes.OK) return { status };
+      return { status, value: { revision: read(out), origin: read32(out + 8) } };
+    }),
+    setPolicy: (handle, disabled, hidden) => api.bloodyrichtext_state_set_policy(handle, disabled, hidden),
+    policy: handle => scratch(8, out => {
+      const status = api.bloodyrichtext_state_policy(handle, out, out + 4);
+      if (status !== codes.OK) return { status };
+      return { status, value: { disabled: read32(out), hidden: read32(out + 4) } };
+    }),
+    link: handle => scratch(32, out => {
+      const status = api.bloodyrichtext_state_link(handle, out, out + 8, out + 16, out + 4, out + 24);
+      if (status !== codes.OK) return { status };
+      if (!read32(out)) return { status, value: null };
+      const value = { start: Number(read(out + 8)), end: Number(read(out + 16)), destination: null };
+      if (!read32(out + 4)) return { status, value };
+      const length = Number(read(out + 24));
+      return scratch(length, ptr => {
+        const status = api.bloodyrichtext_state_link_destination(handle, ptr, length, out);
+        if (status !== codes.OK) return { status };
+        value.destination = decoder.decode(bytes(ptr, Number(read(out))));
+        return { status, value };
+      });
+    }),
     hostOffset: (...args) => offset(api.bloodyrichtext_host_offset, ...args),
     byteOffset: (...args) => offset(api.bloodyrichtext_byte_offset, ...args),
     clusterBoundary: (...args) => offset(api.bloodyrichtext_cluster_boundary, ...args),

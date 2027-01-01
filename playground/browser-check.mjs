@@ -37,7 +37,7 @@ function instrument(codes) {
   document.addEventListener('beforeinput', () => { window.start = performance.now(); }, true);
   document.addEventListener('beforeinput', event => {
     window.duration = performance.now() - start;
-    if (event.cancelable && !event.defaultPrevented) violations.push('native edit: ' + event.inputType);
+    if ($('view').contains(event.target) && event.cancelable && !event.defaultPrevented) violations.push('native edit: ' + event.inputType);
   });
   const end = ([where, index, inText]) => {
     const element = document.querySelector(typeof where === 'number' ? `#view > [data-block="${where}"]` : where);
@@ -55,6 +55,35 @@ function instrument(codes) {
     select(...ends);
   });
 
+  function probe(api, handle) {
+    const ptr = api.blood_alloc(88, 16);
+    const word = (n = 0) => new DataView(api.memory.buffer).getUint32(ptr + n, true);
+    const big = (n = 0) => Number(new DataView(api.memory.buffer).getBigUint64(ptr + n, true));
+    const read = (method, ...args) => {
+      const status = api['bloodyrichtext_' + method](...args);
+      if (status !== codes.OK) throw new Error('probe ' + method + ' status ' + status);
+    };
+    read('abi_version', ptr);
+    const abi = word();
+    read('state_policy', handle, ptr, ptr + 4);
+    const policy = [word(), word(4)];
+    read('state_revision', handle, ptr, ptr + 8);
+    const revision = big();
+    const origin = ['none', 'command', 'transaction', 'composition', 'undo', 'redo', 'host'][word(8)];
+    read('state_history', handle, ptr, ptr + 4);
+    const history = [Boolean(word()), Boolean(word(4))];
+    read('state_composing', handle, ptr);
+    const composing = Boolean(word());
+    const marks = ['BOLD', 'ITALIC', 'UNDERLINE', 'STRIKETHROUGH', 'CODE'].map(mark => {
+      read('state_coverage', handle, codes['MARK_' + mark], ptr);
+      return ['', 'none', 'mixed', 'all'][word()];
+    });
+    read('state_link', handle, ptr, ptr + 8, ptr + 16, ptr + 24, ptr + 32);
+    const link = word() ? `[${big(8)}, ${big(16)}) · ${word(24) ? 'safe to open' : 'unsafe'}` : 'none';
+    api.blood_free(ptr, 88);
+    return { abi, policy, revision, origin, history, composing, marks, link };
+  }
+
   // Read the live handle independently, including the direction of selection.
   function inspect(api, handle, provisional, outside) {
     const ptr = api.blood_alloc(88, 16);
@@ -70,7 +99,12 @@ function instrument(codes) {
     const view = $('view');
     const selection = getSelection();
     const problem = message => { throw new Error(message + ' at ' + $('position').textContent + ', ' + $('call').textContent.slice(0, 150)); };
+    // A hidden panel is lazy. Exercise activation and restore the current tab
+    // before checking the rest of the live view.
+    const active = document.querySelector('[role=tab][aria-selected=true]');
+    if ($('saved').hidden) $('saved-title').click();
     const preview = $('json').textContent;
+    if (active.id !== 'saved-title') active.click();
     if ($('json-notice').textContent) {
       if (preview !== window.preview(saved).text) problem('clipped preview');
     } else if (preview !== window.preview(saved).text) problem('JSON mismatch');
@@ -118,7 +152,8 @@ function instrument(codes) {
     }
     if (Boolean(composing) !== provisional) problem('composition');
     if (!outside && !provisional && anchor && !view.classList.contains('clipped')) {
-      const headBlock = view.children[blocks.findIndex(b => b.id === head[0])];
+      const row = view.children[blocks.findIndex(b => b.id === head[0])];
+      const headBlock = row.dataset.kind === 'task' ? row.lastElementChild : row;
       const chip = selection.focusNode?.parentElement?.closest('.chip');
       const drawn = document.getElementById('caret');
       const needsCaret = typeof head[1] === 'number' && describe(anchor) === describe(head) &&
@@ -136,23 +171,34 @@ function instrument(codes) {
       if (window.broken) throw new Error('No instance');
       const { exports } = new Instance(module);
       window.live = 0;
+      function publish(status, out) {
+        if (status === codes.OK) {
+          live++;
+          const h = new DataView(exports.memory.buffer).getBigUint64(out, true);
+          window.inspect = (...args) => inspect(exports, h, ...args);
+          window.readState = () => probe(exports, h);
+        }
+        return status;
+      }
       this.exports = {
         ...exports,
+        bloodyrichtext_state_create(out) {
+          return publish(exports.bloodyrichtext_state_create(out), out);
+        },
         bloodyrichtext_state_new(p, n, out, offset) {
-          const status = exports.bloodyrichtext_state_new(p, n, out, offset);
-          if (status === codes.OK) {
-            live++;
-            const h = new DataView(exports.memory.buffer).getBigUint64(out, true);
-            window.inspect = (...args) => inspect(exports, h, ...args);
-          }
-          return status;
+          return publish(exports.bloodyrichtext_state_new(p, n, out, offset), out);
         },
         bloodyrichtext_state_free(handle) {
           live--;
           return exports.bloodyrichtext_state_free(handle);
         },
         bloodyrichtext_state_available() { throw new Error('dry run'); },
+        bloodyrichtext_state_set_policy(...args) {
+          if (window.rejectPolicy) return codes.INVALID_FEATURE;
+          return exports.bloodyrichtext_state_set_policy(...args);
+        },
         bloodyrichtext_state_select(...args) {
+          if (window.rejectSelection) return codes.POSITION_UNKNOWN_BLOCK;
           calls.push('select');
           return exports.bloodyrichtext_state_select(...args);
         },
@@ -173,6 +219,7 @@ function instrument(codes) {
           return exports.bloodyrichtext_byte_offset(handle, block, index, unit, out);
         },
         bloodyrichtext_state_run(handle, command, param, ptr, length) {
+          if (window.refuseTask && command === codes.COMMAND_TOGGLE_TASK) return codes.COMMAND_DISABLED;
           if (window.fault) throw new window.fault('In a mark');
           return exports.bloodyrichtext_state_run(handle, command, param, window.trap ? 0xfffffff0 : ptr, length);
         },
@@ -261,6 +308,7 @@ async function point(selector) {
 }
 
 async function click(selector, times = 1) {
+  if (['#load', '#source'].includes(selector)) await evaluate(() => document.getElementById('load-title').click());
   const [x, y] = await point(selector);
   for (let i = 1; i <= times; i++) {
     await mouse('mousePressed', x, y, i);
@@ -325,11 +373,93 @@ async function startup() {
   problems = [];
 }
 
+async function layout() {
+  for (const scheme of ['dark', 'light']) {
+    await media(scheme, 'reduce');
+    for (const pixels of [1280, 360]) {
+      await width(pixels);
+      await pickSample('Release checklist');
+      const info = await evaluate(() => {
+        const el = selector => document.querySelector(selector);
+        const style = selector => getComputedStyle(el(selector));
+        const bounds = selector => el(selector).getBoundingClientRect();
+        const root = style(':root');
+        const toolbar = bounds('#toolbar'), editor = bounds('.editor'), inspector = bounds('#inspector');
+        return {
+          order: [...document.querySelectorAll('header, .editor, #inspector')].map(e => e.tagName),
+          below: bounds('header').bottom <= editor.top && editor.bottom <= inspector.top &&
+            toolbar.bottom <= bounds('#view').top && bounds('.sheet').bottom <= bounds('.strip').top,
+          wrapped: bounds('#undo').bottom < bounds('#samples').top,
+          facts: bounds('.facts').top >= bounds('h1').bottom,
+          mono: [root.fontFamily, style('#block').fontFamily, style('#view').fontFamily,
+            style('#view [data-kind=code]').fontFamily].map(font => font.includes('monospace')),
+          backgrounds: [root.backgroundColor, style('.paper').backgroundColor, style('#toolbar').backgroundColor],
+          ink: root.color, muted: style('header p').color, red: style('#view .link').color,
+          accent: style('[aria-selected=true]').borderBottomColor,
+          control: style('#samples').borderTopColor, check: style('#view input').accentColor,
+          caret: style('#view').caretColor,
+          selection: getComputedStyle(el('#view'), '::selection').backgroundColor,
+          actions: [...document.querySelectorAll('#toolbar button, #toolbar select')].every(e => {
+            const b = e.getBoundingClientRect();
+            return e.title && b.top >= toolbar.top && b.bottom <= toolbar.bottom && b.left >= toolbar.left &&
+              b.right <= toolbar.right && b.width >= 24 && b.height >= 24;
+          }),
+        };
+      });
+      equal(info.order, ['HEADER', 'SECTION', 'SECTION']);
+      equal([info.below, info.actions, info.wrapped, info.facts], [true, true, pixels === 360, pixels === 360]);
+      equal(info.mono, [true, true, false, true]);
+      equal([info.backgrounds[0], info.ink], scheme === 'dark'
+        ? ['rgb(10, 10, 10)', 'rgb(242, 242, 242)'] : ['rgb(246, 245, 242)', 'rgb(20, 20, 20)']);
+      equal([info.accent, info.check, info.caret], Array(3).fill('rgb(220, 31, 58)'));
+      await key('Escape');
+      await key('Tab');
+      const focus = await evaluate(() => {
+        const style = getComputedStyle(document.activeElement);
+        return [style.outlineColor, style.outlineStyle, style.outlineWidth];
+      });
+      equal(focus, [info.accent, 'solid', '2px']);
+      for (const background of info.backgrounds) {
+        for (const color of [info.ink, info.muted, info.red]) atLeast(contrast(color, background), 4.5, color);
+        for (const color of [info.control, focus[0]]) atLeast(contrast(color, background), 3, color);
+      }
+      atLeast(contrast(info.ink, info.selection), 4.5, 'selected text');
+      atLeast(contrast('rgb(255, 255, 255)', info.check), 4.5, 'checked glyph');
+      const fits = () => evaluate(() => {
+        const targets = document.querySelectorAll('button, select, input, textarea, summary, a, #view');
+        return document.documentElement.scrollWidth <= innerWidth && [...targets].filter(e => e.checkVisibility()).every(e => {
+          const r = e.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.height >= 24 && r.width >= 24;
+        });
+      });
+      for (const id of ['state', 'calls', 'load', 'policy', 'saved']) {
+        await tap('#' + id + '-title');
+        equal(await fits(), true, scheme + ' ' + pixels + ' ' + id);
+      }
+      await focusView();
+      await select([0, 1]);
+      await tap('#link');
+      equal(await fits(), true, 'dialog at ' + pixels);
+      equal(await evaluate(() => {
+        const box = document.querySelector('dialog').getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
+      }), true);
+      await tap('#cancel-link');
+      await select([1, 42]);
+      await tap('#link');
+      equal(await fits(), true, 'dialog with Open at ' + pixels);
+      await tap('#cancel-link');
+    }
+  }
+  await width(1280);
+}
+
 async function appearance() {
   for (const scheme of ['light', 'dark']) {
     await media(scheme);
     await pickSample('Bold and italic');
     for (const selector of ['#italic', '#bold', '#copy', '#load', '#samples']) {
+      await evaluate(id => document.getElementById(id).click(), selector === '#load' ? 'load-title' : 'saved-title');
       // The first paragraph is bold throughout, so selecting it leaves Bold pressed.
       if (selector === '#bold') await click('#view p', 3);
       for (const state of ['rest', 'hover']) {
@@ -346,6 +476,7 @@ async function appearance() {
       }
     }
   }
+  await evaluate(() => document.getElementById('saved-title').click());
   await media('light', 'reduce');
   for (const pixels of [360, 1280]) {
     await width(pixels);
@@ -388,13 +519,14 @@ const button = async id => {
   await evaluate(id => document.getElementById(id).click(), id);
   return invariant();
 };
-const keys = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Tab: 9, Escape: 27,
+const keys = { ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Tab: 9, Escape: 27,
   Enter: 13, Home: 36, End: 35, Backspace: 8, Delete: 46, PageUp: 33, PageDown: 34 };
 async function key(key, modifiers = 0, expected) {
   for (const type of ['keyDown', 'keyUp']) {
     await chrome.send('Input.dispatchKeyEvent', { type, key, modifiers,
-      code: keys[key] ? key : 'Key' + key.toUpperCase(), windowsVirtualKeyCode: keys[key] ?? key.toUpperCase().charCodeAt(0) });
+      code: key === ' ' ? 'Space' : keys[key] ? key : 'Key' + key.toUpperCase(), windowsVirtualKeyCode: keys[key] ?? key.toUpperCase().charCodeAt(0) });
   }
+  if (key === 'Escape') await settled();
   return invariant(expected, false, await evaluate(() => document.activeElement.id !== 'view'));
 }
 async function input(inputType, data, expected) {
@@ -412,10 +544,438 @@ const doc = (kind, text, attrs) => documentOf(block(kind, text, attrs));
 const empty = note(undefined);
 const marked = (text, ...marks) => ({ text, marks });
 
+const active = () => evaluate(() => document.activeElement.id);
+const value = selector => evaluate(q => document.querySelector(q).value, selector);
+const chosen = () => evaluate(() => document.querySelector('#block').value);
+const focusView = () => evaluate(() => document.getElementById('view').focus({ preventScroll: true }));
+const tap = async selector => {
+  const pos = await point(selector);
+  await mouse('mousePressed', ...pos, 1);
+  await mouse('mouseReleased', ...pos, 1);
+  await settled();
+};
+const field = async (selector, text) => {
+  await tap(selector);
+  await evaluate(q => document.querySelector(q).select(), selector);
+  await chrome.send('Input.insertText', { text });
+};
+
+async function checkState(type, expectedRevision) {
+  const previous = await evaluate(() => document.getElementById('state').textContent);
+  const { anchor, head } = await invariant(undefined, false, true);
+  equal(await text('#state'), previous, 'visible state was current before tab activation');
+  const data = await evaluate(() => readState());
+  const describe = end => end ? end[0] + ' · ' + (typeof end[1] === 'number' ? 'byte ' : '') + end[1] : 'none';
+  equal(await evaluate(() => [...document.querySelectorAll('#state dt')].map(node => node.textContent)),
+    ['Anchor', 'Head', 'Block', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'Inline code', 'Link',
+      'Revision', 'Origin', 'Undo', 'Redo', 'Composing', 'Disabled', 'Hidden']);
+  equal(await evaluate(() => [...document.querySelectorAll('#state dd')].map(node => node.textContent)),
+    [describe(anchor), describe(head), type, ...data.marks, data.link, data.revision, data.origin,
+      ...data.history, data.composing, ...data.policy].map(String));
+  equal(await text('#revision'), 'Revision ' + data.revision + ' · ' + data.origin);
+  equal(await text('#revision'), 'Revision ' + expectedRevision);
+}
+
+async function tabs() {
+  const names = ['saved', 'state', 'calls', 'loader', 'policy'];
+  async function selectedPanel(id) {
+    equal(await evaluate(() => [...document.querySelectorAll('#inspector [role=tablist] > [role=tab]')].map(tab => {
+      const panel = document.getElementById(tab.getAttribute('aria-controls'));
+      return [panel.id, panel.role, panel.getAttribute('aria-labelledby') === tab.id,
+        tab.ariaSelected, tab.tabIndex, panel.hidden, panel.checkVisibility()];
+    })), names.map(name => [name, 'tabpanel', true, String(name === id), name === id ? 0 : -1, name !== id, name === id]));
+  }
+  await selectedPanel('saved');
+  equal(await text('#state dl'), '', 'hidden State waits for activation');
+  equal(await evaluate(() => document.getElementById('block').title.includes('Ctrl/Cmd')), true);
+  const titles = () => evaluate(() => ['undo', 'redo'].map(id => document.getElementById(id).title));
+  equal(await titles(), ['Undo (Ctrl/Cmd+Z) · No history available', 'Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y) · No history available']);
+  await evaluate(async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async () => { throw new Error('clipboard denied'); },
+    } });
+    await document.getElementById('copy').onclick();
+    delete navigator.clipboard;
+  });
+  equal(await text('#copied'), 'Copy blocked. Select the JSON and copy manually.');
+  equal(await text('#abi'), 'proof ABI ' + (await evaluate(() => readState())).abi);
+  const bytes = await evaluate(async () => (await (await fetch('./bloodyrichtext.wasm')).arrayBuffer()).byteLength);
+  equal(await text('#wasm'), 'wasm ' + bytes.toLocaleString('en-US') + ' B');
+  await tap('#saved-title');
+  for (const [action, id] of [['ArrowLeft', 'policy'], ['ArrowRight', 'saved'], ['End', 'policy'],
+    ['Home', 'saved'], ['ArrowRight', 'state'], ['ArrowDown', 'state']]) {
+    await key(action);
+    await selectedPanel(id);
+    equal(await active(), (id === 'loader' ? 'load' : id) + '-title');
+  }
+  await focusView();
+  const hiddenJSON = await text('#json');
+  await evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: () => new Promise((_, reject) => { window.deny = reject; }),
+    } });
+    document.getElementById('saved-title').click();
+    window.pendingCopy = document.getElementById('copy').onclick();
+    document.getElementById('state-title').click();
+    delete navigator.clipboard;
+  });
+  await chrome.send('Input.insertText', { text: 'a' });
+  await evaluate(async () => { deny(new Error('late refusal')); await pendingCopy; });
+  equal(await text('#copied'), '', 'a late clipboard refusal belongs to the previous save');
+  equal(await text('#json'), hiddenJSON, 'JSON waits until selected');
+  await checkState('paragraph', '1 · command');
+  await loadSource(note([marked('a', 'bold'), { text: 'bc' }]));
+  await checkState('paragraph', '0 · none');
+  await select([0, 0], [0, 2]);
+  await checkState('paragraph', '0 · none');
+  equal(await pressed('bold'), 'mixed');
+  await click('#italic');
+  equal((await titles())[0], 'Undo (Ctrl/Cmd+Z)');
+  await checkState('paragraph', '1 · command');
+  await click('#undo');
+  await checkState('paragraph', '2 · undo');
+  const updated = note('abcd');
+  await tap('#load-title');
+  await field('#source', updated);
+  await tap('#host');
+  await invariant(updated);
+  equal(await states(), [false, false]);
+  await tap('#state-title');
+  await checkState('paragraph', '3 · host');
+  await pickSample('Release checklist');
+  await select([1, 42]);
+  equal(await pressed('link'), 'true');
+  await checkState('paragraph', '0 · none');
+  await select([1, 55]);
+  await checkState('paragraph', '0 · none');
+  await pickSample('Empty document');
+  equal(await evaluate(() => document.getElementById('block').title), 'Select a block to change its type');
+  await checkState('none', '0 · none');
+  equal(await evaluate(() => document.getElementById('block').disabled), true);
+  await tap('#saved-title');
+  await focusView();
+}
+
+async function menuAndLists() {
+  await loadSource(doc('paragraph', 'edit'));
+  // Use type-ahead on the focused select. The OS popup lives outside Chrome.
+  const menu = async (keyName, expected) => {
+    await evaluate(() => document.getElementById('block').focus());
+    for (const ch of keyName) {
+      await chrome.send('Input.dispatchKeyEvent', { type: 'char', key: ch, text: ch });
+    }
+    await settled();
+    equal(await active(), 'view');
+    await invariant(expected);
+  };
+  for (let level = 1; level <= 6; level++) {
+    await menu('h', doc('heading', 'edit', { level }));
+    equal(await chosen(), 'heading_' + level);
+    equal(await text('#call'), 'state_run(set_block_type, ' + codes['BLOCK_HEADING_' + level] + ') → OK');
+  }
+  await menu('q', doc('quote', 'edit'));
+  await menu('c', doc('code', 'edit'));
+  await menu('p', doc('paragraph', 'edit'));
+  for (const kind of ['bullet', 'numbered', 'task']) {
+    equal((await click('#' + kind)).saved, doc(kind, 'edit'));
+    equal(await pressed(kind), 'true');
+    equal(await chosen(), 'mixed');
+    equal((await click('#' + kind)).saved, doc('paragraph', 'edit'));
+    equal(await pressed(kind), 'false');
+  }
+  await loadSource(documentOf(block('bullet', 'one'), editable('two', 'two')));
+  await select([1, 0], [0, 1]);
+  equal(await chosen(), 'mixed');
+  equal(await pressed('bullet'), 'false');
+  const list = indent => documentOf(block('bullet', 'one'), block('bullet', 'two', indent ? { indent } : undefined, 'two'));
+  equal((await click('#bullet')).saved, list(0));
+  equal(await pressed('bullet'), 'true');
+  await select([1, 0]);
+  equal((await click('#indent')).saved, list(1));
+  equal((await click('#outdent')).saved, list(0));
+  await loadSource(note('one'));
+  equal((await click('#divider')).saved, documentOf(editable('p0', 'one'), { id: 'b-0', kind: 'divider' }));
+  equal(await chosen(), 'mixed');
+  await loadSource(documentOf(box('n', 'x')));
+  equal(await chosen(), 'mixed');
+  await menu('p', documentOf(box('n', 'x')));
+  equal(await evaluate(() => document.getElementById('call').classList.contains('error')), true);
+}
+
+async function links() {
+  const link = href => ({ kind: 'link', attrs: { href } });
+  const linked = href => note([marked('cat', link(href))]);
+  const modal = () => evaluate(() => document.querySelector('dialog').matches(':modal'));
+  const closed = async expected => {
+    await settled();
+    equal(await modal(), false);
+    equal(await active(), 'view');
+    await invariant(expected);
+  };
+  await loadSource(empty);
+  await tap('#link');
+  equal(await modal(), true);
+  equal(await evaluate(() => document.getElementById('unsafe').hidden), true);
+  equal(await active(), 'destination');
+  equal(await text('#link-title'), 'Insert link');
+  equal(await evaluate(() => document.getElementById('label').checkVisibility()), true);
+  for (const id of ['label', 'save-link', 'cancel-link', 'destination']) {
+    await key('Tab');
+    equal(await active(), id, 'focus stays inside the modal');
+  }
+  await evaluate(() => {
+    const view = document.getElementById('view');
+    view.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    view.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'wrong', cancelable: true }));
+  });
+  await invariant(empty, false, true);
+  for (const [destination, id, status] of [['javascript:alert(1)', 'destination', 'INVALID_LINK'],
+    ['/café', 'label', 'COMMAND_NOTHING_TO_CHANGE']]) {
+    await field('#destination', destination);
+    await tap('#save-link');
+    await invariant(empty, false, true);
+    equal(await modal(), true);
+    equal(await text('#link-error'), status);
+    equal(await evaluate(id => {
+      const field = document.getElementById(id);
+      return [field.ariaInvalid, field.getAttribute('aria-describedby').includes('link-error')];
+    }, id), ['true', true]);
+  }
+  await field('#label', 'cat');
+  await tap('#save-link');
+  await closed(linked('/café'));
+  equal(await text('#call'), 'state_run(insert_link, 6, "/cafécat") → OK');
+  await key('k', mod);
+  equal(await text('#link-title'), 'Edit link');
+  equal(await evaluate(() => document.getElementById('unsafe').hidden), true);
+  equal(await value('#destination'), '/café');
+  equal(await evaluate(() => {
+    const a = document.querySelector('dialog a');
+    return [a.getAttribute('href'), a.target, a.rel, a.textContent];
+  }), ['/café', '_blank', 'noopener noreferrer', 'Open']);
+  await field('#destination', '/new');
+  await tap('#save-link');
+  await closed(linked('/new'));
+  await tap('#link');
+  await tap('#remove-link');
+  await closed(note('cat'));
+  await select([0, 3], [0, 0]);
+  for (const cancel of ['cancel', 'escape', 'save']) {
+    await key('k', mod);
+    equal(await text('#link-title'), 'Link selection');
+    equal(await evaluate(() => ['label', 'remove-link'].map(id => document.getElementById(id).checkVisibility())),
+      [false, false]);
+    await field('#destination', '/map');
+    if (cancel === 'escape') await key('Escape');
+    else await tap('#' + cancel + '-link');
+    await closed(cancel === 'save' ? linked('/map') : note('cat'));
+    const { anchor, head } = await invariant();
+    equal([anchor, head], [['p0', 3], ['p0', 0]]);
+  }
+  await loadSource(linked('javascript:alert(1)'));
+  await tap('#link');
+  equal(await value('#destination'), '');
+  equal(await evaluate(() => [document.getElementById('unsafe').checkVisibility(), document.querySelector('dialog a')]),
+    [true, null]);
+  await tap('#remove-link');
+  await closed(note('cat'));
+}
+
+async function tasks() {
+  const source = checked => documentOf(editable('p', 'first'), block('task', 'aé中🌍', checked ? { checked } : undefined, 't'));
+  await loadSource(source(false));
+  const box = '#view input[type=checkbox]';
+  for (const [units, byte] of [[0, 0], [1, 1], [2, 3], [3, 6], [5, 10]]) {
+    equal((await select([1, units])).head, ['t', byte]);
+  }
+  const check = async checked => {
+    const { anchor, head } = await invariant(source(checked));
+    equal([anchor, head], [['t', 0], ['t', 0]]);
+    equal(await evaluate(q => {
+      const box = document.querySelector(q);
+      return [box === document.activeElement, box.checked, box.ariaLabel, box.nextElementSibling.textContent];
+    }, box), [true, checked, 'Done: aé中🌍', 'aé中🌍']);
+  };
+  equal(await evaluate(() => getComputedStyle(document.querySelector('#view > [data-kind=task]')).getPropertyValue('--indent')), '0');
+  await tap(box);
+  await check(true);
+  await key(' ');
+  await check(false);
+  await focusView();
+  await select([1, 1]);
+  equal((await key('Enter', mod, source(true))).head, ['t', 1]);
+  equal(await active(), 'view');
+  await select([0, 1], [1, 0]);
+  await key('Enter', mod, source(false));
+  await evaluate(() => { window.refuseTask = true; });
+  await tap(box);
+  await check(false);
+  equal(await text('#call'), 'state_run(toggle_task) → COMMAND_DISABLED');
+  await evaluate(() => { window.refuseTask = false; window.rejectSelection = true; });
+  await tap(box);
+  await check(false);
+  equal(await text('#call'), 'state_select → POSITION_UNKNOWN_BLOCK');
+  await evaluate(() => { window.rejectSelection = false; });
+  await focusView();
+}
+
+async function callsAndLoad() {
+  await loadSource(note('abc'));
+  await tap('#calls-title');
+  const log = () => evaluate(() => [...document.querySelectorAll('#log li')].map(item => [item.value, item.textContent]));
+  equal(await log(), []);
+  await focusView();
+  await select([0, 1]);
+  await chrome.send('Input.imeSetComposition', { text: 'a', selectionStart: 1, selectionEnd: 1 });
+  equal((await log())[0][1], 'state_update_composition → OK (1)');
+  await chrome.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+  await insert('z', note('azbc'));
+  equal(await text('#revision'), 'Revision 1 · command');
+  equal((await log())[0][1], 'state_run(insert_text, "z") → OK (1)');
+  await tap('#outdent');
+  equal((await log())[0][1], 'Refused · state_run(outdent) → COMMAND_NOT_TEXT (403)');
+  const last = await text('#call');
+  await tap('#clear');
+  equal(await log(), []);
+  equal(await text('#call'), last);
+  await evaluate(() => {
+    for (let i = 0; i < 101; i++) document.getElementById('bold').click();
+  });
+  const rows = await log();
+  equal(rows.length, 100);
+  equal(rows.map(row => row[0]), Array.from({ length: 100 }, (_, i) => rows[0][0] - i));
+  equal(rows.every(row => row[1] === 'state_run(toggle_mark, bold) → OK (1)'), true);
+  await tap('#load-title');
+  await field('#source', note('azbc'));
+  await tap('#host');
+  equal(await text('#call'), 'state_update(105 bytes) unchanged → OK');
+  equal(await text('#revision'), 'Revision 1 · command');
+  equal(await states(), [true, false]);
+  equal((await invariant(note('azbc'))).head, ['p0', 2]);
+  await field('#source', 'bad');
+  for (const action of ['#host', '#load']) {
+    await tap(action);
+    equal(await text('#problem'), 'DECODE_MALFORMED_JSON at byte 0. The current document is unchanged.');
+    equal(await active(), 'source');
+    equal(await states(), [true, false]);
+    await invariant(note('azbc'), false, true);
+  }
+  await field('#source', note('new text'));
+  await tap('#host');
+  equal(await text('#revision'), 'Revision 2 · host');
+  equal(await states(), [false, false]);
+  equal((await invariant(note('new text'))).head, ['p0', 2]);
+  await tap('#load');
+  equal((await invariant(note('new text'))).head, ['p0', 0]);
+  equal(await text('#revision'), 'Revision 0 · none');
+  await tap('#calls-title');
+  equal(await log(), []);
+  await click('#bold');
+  await pickSample('Release checklist');
+  equal(await log(), []);
+  await tap('#saved-title');
+  await focusView();
+}
+
+const changeFeature = async (label, column) => tap('#policy input[aria-label="' + label + ' ' + column + '"]');
+async function permissions() {
+  const items = [
+    ['Bold', '#bold'], ['Italic', '#italic'], ['Underline', '#underline'], ['Strikethrough', '#strikethrough'],
+    ['Inline code', '#code'], ['Link', '#link'], ['Heading', '#block option[value^=heading]'],
+    ['Quote', '#block option[value=quote]'], ['Code block', '#block option[value=code]'], ['Divider', '#divider'],
+    ['Bullet list', '#bullet'], ['Numbered list', '#numbered'], ['Task list', '#task, #view input'],
+  ];
+  const original = doc('task', [marked('abc', 'bold'), { text: 'd' }]);
+  await loadSource(original);
+  await select([0, 0], [0, 4]);
+  await tap('#policy-title');
+  const policy = async (disabled, hidden) => {
+    equal(await evaluate(() => readState().policy), [disabled, hidden]);
+    equal(await evaluate(() => [...document.querySelectorAll('#policy input')].map(input => [input.ariaLabel, input.checked])),
+      items.flatMap(([name], i) => [[name + ' Enabled', !(disabled & (1 << i))], [name + ' Shown', !(hidden & (1 << i))]]));
+  };
+  await policy(0, 0);
+  // The panel must read back the masks even when the requested change fails.
+  await evaluate(() => { window.rejectPolicy = true; });
+  await changeFeature('Bold', 'Enabled');
+  await changeFeature('Heading', 'Shown');
+  equal(await text('#call'), 'state_set_policy(0, 64) → INVALID_FEATURE');
+  await policy(0, 0);
+  equal(await chosen(), 'mixed');
+  equal(await evaluate(() => document.getElementById('block').disabled), false);
+  await evaluate(() => { window.rejectPolicy = false; });
+  for (const [i, [name, selector]] of items.entries()) {
+    await changeFeature(name, 'Enabled');
+    await policy(1 << i, 0);
+    const state = () => evaluate(q => [...document.querySelectorAll(q)].map(control =>
+      [control.disabled, control.hidden, control.title.includes('Disabled by policy')]), selector);
+    const count = name === 'Heading' ? 6 : name === 'Task list' ? 2 : 1;
+    equal(await state(), Array(count).fill([true, false, true]));
+    if (name === 'Bold') equal(await pressed('bold'), 'mixed');
+    await changeFeature(name, 'Shown');
+    await policy(1 << i, 1 << i);
+    equal(await state(), Array(count).fill([true, true, true]));
+    await changeFeature(name, 'Enabled');
+    equal(await state(), Array(count).fill([false, true, false]));
+    await changeFeature(name, 'Shown');
+    equal(await state(), Array(count).fill([false, false, false]));
+    await invariant(original, false, true);
+  }
+  for (const [name, initial, expected, selector, shortcut, modifier] of [
+    ['Bold', note('cat'), note([marked('cat', 'bold')]), '#view .bold', 'b', mod],
+    ['Link', note('cat'), note([marked('cat', { kind: 'link', attrs: { href: '/cat' } })]), '#view .link', 'k', mod],
+    ['Heading', note('cat'), documentOf(block('heading', 'cat', { level: 2 }, 'p0')), '#view [aria-level="2"]', '2', mod + 1],
+    ['Task list', doc('task', 'cat'), doc('task', 'cat', { checked: true }), '#view [data-marker="☑"]', 'Enter', mod],
+  ]) {
+    await focusView();
+    await loadSource(initial);
+    await select([0, 0], [0, 3]);
+    for (const disabled of [true, false]) {
+      await changeFeature(name, 'Enabled');
+      if (!disabled) await changeFeature(name, 'Shown');
+      await focusView();
+      await key(shortcut, modifier);
+      if (name === 'Link') {
+        await field('#destination', '/cat');
+        await tap('#save-link');
+        if (disabled) {
+          equal(await text('#link-error'), 'COMMAND_DISABLED');
+          await tap('#cancel-link');
+        }
+      }
+      if (disabled) equal((await text('#call')).endsWith('→ COMMAND_DISABLED'), true, name);
+      await invariant(disabled ? initial : expected);
+    }
+    equal(await evaluate(q => document.querySelector(q).checkVisibility(), selector), true);
+    if (name === 'Task list') equal(await evaluate(q => getComputedStyle(document.querySelector(q), '::after').content, selector), '"☑"');
+    await changeFeature(name, 'Shown');
+  }
+  await changeFeature('Bold', 'Enabled');
+  await changeFeature('Heading', 'Shown');
+  await pickSample('Release checklist');
+  await policy(1, 64);
+  await tap('#load-title');
+  await field('#source', note('host'));
+  await tap('#host');
+  await tap('#policy-title');
+  await policy(1, 64);
+  await changeFeature('Bold', 'Enabled');
+  await changeFeature('Heading', 'Shown');
+  await tap('#saved-title');
+  await focusView();
+}
+
 async function scenarios() {
   const mac = await evaluate(() => navigator.platform.startsWith('Mac'));
   mod = mac ? 4 : ctrl;
   word = mac ? 1 : ctrl;
+  await tabs();
+  await menuAndLists();
+  await links();
+  await tasks();
+  await callsAndLoad();
+  await permissions();
+  await clean();
   equal(await evaluate(() => {
     const view = document.getElementById('view');
     return [view.isContentEditable, view.spellcheck, view.getAttribute('autocorrect'), view.autocapitalize,
@@ -451,6 +1011,10 @@ async function scenarios() {
   equal((await key('ArrowLeft')).call, 'state_move(cluster, backward, false) → OK');
   await key('Delete', 0, empty);
   await key('Escape');
+  await key('Tab');
+  equal(await evaluate(() => document.activeElement.id), 'keys');
+  await key('Tab');
+  equal(await evaluate(() => document.activeElement.id), 'saved-title');
   await key('Tab');
   equal(await evaluate(() => document.activeElement.id), 'copy');
   await formatting();
@@ -795,12 +1359,13 @@ async function pointer() {
     const result = await select(a, b);
     equal([result.anchor, result.head], [start, end]);
   }
+  await evaluate(() => { document.querySelector('details').open = true; });
   for (const ends of [[['h1 span', 0, 'text'], [0, 0]], [[0, 2], ['#hint', 4, 'text']]]) {
     await evaluate(ends => selected(...ends), ends);
     equal((await invariant(undefined, false, true)).anchor, ['p2', 0]);
   }
   await evaluate(() => selected(['h1 span', 0, 'text'], ['h1 span', 4, 'text']));
-  equal(await evaluate(() => getSelection().toString()), 'Play');
+  equal(await evaluate(() => getSelection().toString()), 'play');
   equal((await invariant(undefined, false, true)).anchor, ['p2', 0]);
   await button('bold');
   equal(await evaluate(() => getSelection().toString()), 'Last');
@@ -867,13 +1432,15 @@ async function pointer() {
   equal(await evaluate(() => document.querySelector('#view .chip').ariaLabel), 'app.user');
   await click('#load');
   equal(await evaluate(() => document.activeElement.id), 'view');
+  await evaluate(() => document.getElementById('saved-title').click());
   await evaluate(() => document.getElementById('copy').focus());
   await evaluate(() => selected(['h1 span', 0, 'text'], ['h1 span', 4, 'text']));
   await loadSource(documentOf());
-  equal(await evaluate(() => getSelection().toString()), 'Play', 'no core selection leaves an outside range intact');
+  equal(await evaluate(() => getSelection().toString()), 'play', 'no core selection leaves an outside range intact');
   await loadSource(note('One'));
   equal(await evaluate(() => document.activeElement.id), 'copy');
   await click('#load');
+  await evaluate(() => document.getElementById('saved-title').click());
 }
 
 async function clipboard() {
@@ -1015,6 +1582,7 @@ async function compositions() {
   await ime('click', empty);
   await click('#source');
   await invariant(note('click'), false, true);
+  await evaluate(() => document.getElementById('saved-title').click());
   await loadSource(empty);
   await evaluate(() => { window.refuseCommit = true; });
   await ime('open', empty);
@@ -1099,7 +1667,7 @@ async function rendering() {
   equal(await evaluate(() => document.querySelector('#view [role=separator]').childElementCount), 0);
   equal(await text('#view [data-kind=quote]'), 'We stayed until the rain stopped.');
   await loadSource(doc('task', 'Open'));
-  equal(await evaluate(() => document.querySelector('#view p').dataset.marker), '☐');
+  equal(await evaluate(() => document.querySelector('#view input[type=checkbox]').checked), false);
   await pickSample('Code block');
   equal(await evaluate(() => document.querySelector('#view p').lastChild.nodeName), 'BR');
   equal(await evaluate(() => {
@@ -1111,9 +1679,9 @@ async function rendering() {
     await media(scheme);
     await width(pixels);
     await pickSample('Nested lists');
-    equal(await evaluate(() => [...document.querySelectorAll('#view > p')].map(e =>
-      [getComputedStyle(e, '::after').content, getComputedStyle(e).getPropertyValue('--indent')])),
-    [['"1."', '0'], ['"•"', '1'], ['"☑"', '2'], ['"☐"', '2'], ['"•"', '1'], ['"2."', '0']]);
+    equal(await evaluate(() => [...document.querySelectorAll('#view > [data-block]')].map(e =>
+      [e.querySelector('input') ? e.querySelector('input').checked : getComputedStyle(e, '::after').content, getComputedStyle(e).getPropertyValue('--indent')])),
+    [['"1."', '0'], ['"•"', '1'], [true, '2'], [false, '2'], ['"•"', '1'], ['"2."', '0']]);
     await pickSample('Poll and reply');
     equal(await evaluate(() => {
       const box = document.querySelector('#view > .readonly');
@@ -1221,7 +1789,7 @@ async function refusals() {
     ['Older version', 'DECODE_OLDER_VERSION'],
   ]) {
     await pickSample(sample);
-    equal(await text('#call'), `state_new(60 bytes) → ${status}`);
+    equal(await text('#call'), `state_replace(60 bytes) → ${status}`);
     equal(await text('#problem'), `${status} at byte 41. The current document is unchanged.`);
     equal(await text('#json'), before);
   }
@@ -1259,10 +1827,16 @@ async function recovery() {
   await insert('Now: ');
   const saved = await text('#json');
   equal(JSON.parse(saved).blocks[0].content[0].text, 'Now: The last train leaves at eight.');
+  await tap('#policy-title');
+  await changeFeature('Heading', 'Enabled');
+  await changeFeature('Task list', 'Shown');
+  await tap('#saved-title');
+  await focusView();
   await evaluate(() => { window.trap = true; });
   await insert('lost');
   equal(await text('#call'), 'WebAssembly trapped. Restored the last saved document in a new instance. Selection and undo history lost.');
   equal(await text('#json'), saved);
+  equal(await evaluate(() => readState().policy), [codes.FEATURE_HEADING, codes.FEATURE_TASK_LIST]);
   await evaluate(() => { window.trap = false; });
   await select([0, 0]);
   await insert('Again: ');
@@ -1322,7 +1896,7 @@ async function largeInputs() {
   equal(await text('#problem'),
     'DECODE_DOCUMENT_TOO_LARGE at byte 16777216. The current document is unchanged.');
   const valid = await load(LIMIT);
-  equal(await text('#call'), 'state_new(16,777,216 bytes) → OK');
+  equal(await text('#call'), 'state_replace(16,777,216 bytes) → OK');
   equal([refused < 800, valid < 2000], [true, true], `load times ${refused} ms and ${valid} ms`);
 
   await evaluate(() => { window.shown = document.querySelector('#view > p'); });
@@ -1331,6 +1905,7 @@ async function largeInputs() {
   equal((await button('bold')).call, 'state_run(toggle_mark, bold) → COMMAND_REFUSED');
   equal(await evaluate(() => shown === document.querySelector('#view > p')), true, 'refusal preserves the view');
 
+  await evaluate(() => document.getElementById('saved-title').click());
   const { view, json, copied, last } = await evaluate(async () => {
     const element = id => document.getElementById(id);
     // Keeps the check away from the real clipboard.
@@ -1402,6 +1977,8 @@ async function run() {
   await navigate();
   await started();
   const timing = await scenarios();
+  await evaluate(() => document.getElementById('saved-title').click());
+  await layout();
   await appearance();
   await savedJSON();
   await languages();
