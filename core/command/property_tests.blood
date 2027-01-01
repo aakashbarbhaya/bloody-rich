@@ -631,6 +631,27 @@ priv fn check_cell_coverage(state: EditorState, blocks: [CellBlock], extension: 
     assert state.extension_mark_coverage(extension.as_name(), registry) == cell_coverage(marks, has_model_mark)
 }
 
+priv fn draw_policy(mut t: std.Tape) -> Policy fails { InvalidExtensionName } {
+    let policy = Policy.new()
+    for feature in CORE_FEATURES {
+        if t.pick(4) == 0 { policy.disable(feature) }
+        if t.pick(4) == 0 { policy.hide(feature) }
+    }
+    for name in ["0.m", "x.n", "x.b"] {
+        let feature = Feature.Extension(ExtensionName.from_str(name)?)
+        if t.pick(4) == 0 { policy.disable(feature) }
+        if t.pick(4) == 0 { policy.hide(feature) }
+    }
+    policy
+}
+
+priv fn check_disabled(state: EditorState, command: Command, registry: Registry) -> bool needs { std.r#test.Asserts } {
+    let .Some(feature) = command.feature() else { return false }
+    if state.policy().permits(feature) { return false }
+    assert_unavailable(state, command, .Disabled(feature), registry)
+    true
+}
+
 test "random commands match a scalar model for availability selection marks and undo" (seed: u64, mut t: std.Tape) {
     let raw = draw_link_tree(mut t)
     if t.bool() { raw = raw.replace(r#"["a","bold""#, r#"["0.m","a","bold""#) }
@@ -724,15 +745,18 @@ test "random commands match a scalar model for availability selection marks and 
     let watched = if t.bool() { kind } else { choices[t.pick(choices.len())].0 }
     let hook = ExtensionName.from_str("app.guard")?
     registry.register_hook(CommandHook { name: hook.clone(), command: watched, check: veto_p })?
+    let policy = draw_policy(mut t)?
+    state.set_policy(policy.clone())
+    assert state.policy() == policy
+    let selection = Selection { anchor: cell_position(blocks, a), head: cell_position(blocks, h) }
+    let veto = watched == kind && selection.anchor.block == p
+    if mode != 0 { state.select(.Some(move selection))? }
+    check_cell_coverage(state, blocks, extension, registry)?
+    if check_disabled(state, command, registry) { return }
     if mode == 0 {
-        check_cell_coverage(state, blocks, extension, registry)?
         assert_unavailable(state, command, .NoSelection, registry)
         return
     }
-    let selection = Selection { anchor: cell_position(blocks, a), head: cell_position(blocks, h) }
-    let veto = watched == kind && selection.anchor.block == p
-    state.select(.Some(move selection))?
-    check_cell_coverage(state, blocks, extension, registry)?
     let marking = kind is .ToggleMark | .SetMark | .ClearMark | .ClearFormatting | .SetLink | .RemoveLink
     if a.0 != h.0 && kind == .InsertBlock {
         assert_unavailable(state, command, .SelectionSpansBlocks, registry)
@@ -801,7 +825,7 @@ test "random commands match a scalar model for availability selection marks and 
     let _ = prepared.apply(tx, registry)?
     assert_state_valid(prepared)
     let applied = state.run(command, registry)?
-    assert same_content(prepared, state)
+    assert same_content(prepared, state) && prepared.policy() == before.policy() && state.policy() == before.policy()
     if marking || list_command { assert state.pending == pending }
     assert_state_valid(state)
     assert state.selection() is .Some(s) && s == expected

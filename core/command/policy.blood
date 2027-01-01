@@ -1,0 +1,106 @@
+namespace bloodyrichtext
+
+/// A feature a command can request explicitly, independent of the selection.
+@derive(Eq)
+pub enum Feature {
+    Mark(Mark)
+    Link
+    Heading
+    Quote
+    CodeBlock
+    Divider
+    BulletList
+    NumberedList
+    TaskList
+    Extension(ExtensionName)
+}
+
+priv fn feature_bit(feature: Feature) -> u32 {
+    match feature {
+        .Mark(mark) => mark_bit(mark).to_u32()
+        .Link => 32
+        .Heading => 64
+        .Quote => 128
+        .CodeBlock => 256
+        .Divider => 512
+        .BulletList => 1024
+        .NumberedList => 2048
+        .TaskList => 4096
+        .Extension(_) => 0
+    }
+}
+
+priv fn feature_name_index(names: Vec<ExtensionName>, name: ExtensionName) -> (u64, bool) {
+    let (i, found) = find_spec(names) { item => item.cmp(name) }
+    (i, found.is_some())
+}
+
+priv fn has_feature(set: FeatureSet, feature: Feature) -> bool {
+    if feature is .Extension(name) { return feature_name_index(set.names, name).1 }
+    (set.bits & feature_bit(feature)) != 0
+}
+
+priv fn set_feature(mut set: FeatureSet, feature: Feature, present: bool) {
+    if feature is .Extension(name) {
+        let (i, found) = feature_name_index(set.names, name)
+        if found == present { return }
+        if present { insert_spec(mut set.names, i, name.clone()) }
+        else { let _ = set.names.try_remove(i) }
+    } else {
+        let bit = feature_bit(feature)
+        let found = (set.bits & bit) != 0
+        if found != present { set.bits ^= bit }
+    }
+}
+
+/// Refuse commands naming this feature, leaving its visibility unchanged.
+pub fn Policy.disable(mut policy: Policy, feature: Feature) { set_feature(mut policy.disabled, feature, true) }
+
+/// Permit commands naming this feature, subject to the usual command checks.
+pub fn Policy.enable(mut policy: Policy, feature: Feature) { set_feature(mut policy.disabled, feature, false) }
+
+/// Ask the host to hide this control without affecting editing.
+pub fn Policy.hide(mut policy: Policy, feature: Feature) { set_feature(mut policy.hidden, feature, true) }
+
+/// Ask the host to show this control without affecting editing.
+pub fn Policy.show(mut policy: Policy, feature: Feature) { set_feature(mut policy.hidden, feature, false) }
+
+/// Whether the policy permits commands naming this feature.
+pub fn Policy.permits(policy: Policy, feature: Feature) -> bool { !has_feature(policy.disabled, feature) }
+
+/// Whether the host should offer this control.
+pub fn Policy.shows(policy: Policy, feature: Feature) -> bool { !has_feature(policy.hidden, feature) }
+
+/// Only explicit requests name features. Continuation and removal name none.
+pub fn Command.feature(command: Command) -> Option<Feature> {
+    match command.data {
+        .Mark(data) => match data {
+            .ToggleMark(mark) => .Some(.Mark(mark))
+            .SetLink(_) => .Some(.Link)
+            .SetMark(name, _) => .Some(.Extension(name.clone()))
+            .ClearFormatting | .ClearMark(_) | .RemoveLink => .None
+        }
+        .Edit(data) => match data {
+            .InsertLink(_, _) => .Some(.Link)
+            .InsertNode(kind, _, _) => .Some(.Extension(kind.clone()))
+            .InsertText(_) | .DeleteSelection | .DeleteBackward | .DeleteForward | .SplitBlock | .InsertBreak => .None
+        }
+        .SetBlockType(to) => match to {
+            .Paragraph => .None
+            .Heading(_) => .Some(.Heading)
+            .Quote => .Some(.Quote)
+            .Code => .Some(.CodeBlock)
+            .Divider => .Some(.Divider)
+            .Bullet => .Some(.BulletList)
+            .Numbered => .Some(.NumberedList)
+            .Task => .Some(.TaskList)
+        }
+        .List(action) => match action {
+            .ToggleTask => .Some(.TaskList)
+            .Indent | .Outdent => .None
+        }
+        .InsertDivider => .Some(.Divider)
+        .InsertParagraph => .None
+        .InsertBlock(_, kind, _, _) => .Some(.Extension(kind.clone()))
+    }
+}

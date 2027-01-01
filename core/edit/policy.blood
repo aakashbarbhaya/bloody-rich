@@ -1,0 +1,25 @@
+namespace bloodyrichtext
+
+// Keep the session data independent of commands. Each set stores the core
+// features inline and extension names in ascending order without duplicates.
+@derive(Eq)
+priv struct FeatureSet {
+    bits: u32 = 0
+    names: Vec<ExtensionName> = []
+}
+
+/// Independent edit permissions and control visibility for one instance.
+@derive(Eq)
+pub struct Policy {
+    priv disabled: FeatureSet = FeatureSet {}
+    priv hidden: FeatureSet = FeatureSet {}
+}
+
+/// Permit and show every feature.
+pub fn Policy.new() -> Policy { Policy {} }
+
+/// Borrow the current feature policy.
+pub fn EditorState.policy(state: EditorState) -> view Policy { state.policy }
+
+/// Replace only the policy, even during composition or an open typing group.
+pub fn EditorState.set_policy(mut state: EditorState, move policy: Policy) { state.policy = move policy }

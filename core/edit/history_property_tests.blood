@@ -129,7 +129,7 @@ priv fn list_turn(doc: Document, choice: u64) -> Option<(Selection, u64)> {
 }
 
 priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: HistoryModel, turn: u64)
-    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound, InvalidHref, PositionError } {
+    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound, InvalidHref, PositionError, InvalidExtensionName, RegistryError } {
     let target: Option<(Selection, u64)> = if t.pick(5) == 0 { list_turn(state.document(), t.pick(3)) } else { .None }
     if target is .Some((selection, _)) && state.selection != .Some(selection.clone()) {
         state.select(.Some(selection.clone()))?
@@ -147,8 +147,10 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         model_record(mut model, move before, state, .None, false, .Transaction)?
         return
     }
+    let extension = ExtensionName.from_str("0.m")?
+    registry.register_mark(MarkSpec { name: extension.clone() })?
     let choices = ["a", " ", "é", "は", "x", "two", "\n"]
-    let i = if target is .Some((_, index)) { index } else { t.pick(31) }
+    let i = if target is .Some((_, index)) { index } else { t.pick(32) }
     let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let mark = MODEL_MARKS[t.pick(5)]
     let command = if i < choices.len() { Command.insert_text(choices[i]) }
@@ -167,10 +169,12 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         else if i == 27 { Command.insert_break() }
         else if i == 28 { Command.indent() }
         else if i == 29 { Command.outdent() }
-        else { Command.toggle_task() }
+        else if i == 30 { Command.toggle_task() }
+        else { Command.set_mark(extension, []) }
+    if check_disabled(state, command, registry) { return }
     let prepared = try command.prepare(state, registry)
     let .Ok(result) = try state.run(command, registry) else {
-        assert prepared.is_err()
+        assert prepared.is_err() && !(prepared is .Err(.Disabled(_)))
         assert same_state(state, saved)
         return
     }
@@ -213,11 +217,18 @@ test "random history replays each retained snapshot across branches grouping and
     let input = draw_link_tree(mut t)
     let state = EditorState.new(checked_decode(input)?)
     let model = HistoryModel {}
+    let policy = draw_policy(mut t)?
+    state.set_policy(policy.clone())
     if t.bool() { state.set_history_limits(HistoryLimits { depth: 1 + t.pick(6), bytes: 128 + t.pick(1024) }) }
     let initial = draw_composition_selection(mut t, state.document())
     state.select(move initial)?
     check_history_model(state, mut model)?
     for turn in 0..(16 + t.pick(25)) {
+        assert state.policy() == policy
+        if t.pick(5) == 0 {
+            policy = draw_policy(mut t)?
+            state.set_policy(policy.clone())
+        }
         let action = t.pick(15)
         if action < 4 {
             model_playback(mut state, mut model, action >= 2)?
@@ -259,6 +270,6 @@ test "random history replays each retained snapshot across branches grouping and
     if model.dropped == 0 { assert encode(state.document()) == input }
     while state.can_redo() { model_playback(mut state, mut model, true)? }
     model_playback(mut state, mut model, true)?
-    assert encode(state.document()) == end
+    assert encode(state.document()) == end && state.policy() == policy
     assert_session(bystander, snapshot)
 }

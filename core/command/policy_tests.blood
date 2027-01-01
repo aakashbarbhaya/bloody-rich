@@ -1,0 +1,213 @@
+namespace bloodyrichtext
+
+priv const CORE_FEATURES: [Feature; 13] = [
+    .Mark(.Bold), .Mark(.Italic), .Mark(.Underline), .Mark(.Strikethrough), .Mark(.Code),
+    .Link, .Heading, .Quote, .CodeBlock, .Divider, .BulletList, .NumberedList, .TaskList
+]
+
+priv fn check_policy_answers(policy: Policy, features: [Feature], disabled: Option<Feature>, hidden: Option<Feature>)
+    needs { std.r#test.Asserts } {
+    for feature in features {
+        assert policy.permits(feature) == !(disabled is .Some(d) && d == feature)
+        assert policy.shows(feature) == !(hidden is .Some(h) && h == feature)
+    }
+}
+
+test "policy setters are independent and idempotent for every feature" {
+    let features: Vec<Feature> = []
+    for feature in CORE_FEATURES { features.push(feature.clone()) }
+    features.push(.Extension(ExtensionName.from_str("app.one")?))
+    features.push(.Extension(ExtensionName.from_str("app.two")?))
+    let policy = Policy.new()
+    check_policy_answers(policy, features, .None, .None)
+    for feature in features {
+        for _ in 0..2 {
+            policy.disable(feature)
+            check_policy_answers(policy, features, .Some(feature.clone()), .None)
+        }
+        let reverse = Policy.new()
+        reverse.hide(feature)
+        check_policy_answers(reverse, features, .None, .Some(feature.clone()))
+        reverse.disable(feature)
+        for _ in 0..2 {
+            policy.hide(feature)
+            check_policy_answers(policy, features, .Some(feature.clone()), .Some(feature.clone()))
+            assert policy == reverse
+        }
+        for _ in 0..2 {
+            policy.enable(feature)
+            check_policy_answers(policy, features, .None, .Some(feature.clone()))
+            reverse.show(feature)
+            check_policy_answers(reverse, features, .Some(feature.clone()), .None)
+        }
+        for _ in 0..2 {
+            policy.show(feature)
+            reverse.enable(feature)
+            assert policy == Policy.new() && reverse == policy
+        }
+    }
+}
+
+test "policy extension sets have one order and find first middle last and absent names" {
+    let a = Feature.Extension(ExtensionName.from_str("a.x")?)
+    let b = Feature.Extension(ExtensionName.from_str("b.x")?)
+    let c = Feature.Extension(ExtensionName.from_str("c.x")?)
+    let left = Policy.new()
+    let right = Policy.new()
+    for feature in [c.clone(), a.clone(), b.clone(), a.clone()] {
+        left.hide(feature)
+        left.disable(feature)
+    }
+    for feature in [b.clone(), a.clone(), c.clone()] {
+        right.disable(feature)
+        right.hide(feature)
+    }
+    assert left == right
+    for feature in [a.clone(), b.clone(), c.clone()] { assert !left.permits(feature) && !left.shows(feature) }
+    for name in ["0.x", "a.y", "c.y"] {
+        let feature = Feature.Extension(ExtensionName.from_str(name)?)
+        assert left.permits(feature) && left.shows(feature)
+    }
+    left.enable(b)
+    left.show(b)
+    assert left.permits(b) && left.shows(b)
+    for feature in [a, c] {
+        assert !left.permits(feature) && !left.shows(feature)
+        left.enable(feature)
+        left.show(feature)
+    }
+    assert left == Policy.new()
+}
+
+test "policy command features cover every constructor mark and block type" {
+    let name = ExtensionName.from_str("app.x")?
+    let href = Href.from_str("/go")?
+    let id = BlockId.from_str("x")?
+    let rows: Vec<(Command, Option<Feature>)> = [
+        (Command.toggle_mark(.Bold), .Some(.Mark(.Bold))),
+        (Command.toggle_mark(.Italic), .Some(.Mark(.Italic))),
+        (Command.toggle_mark(.Underline), .Some(.Mark(.Underline))),
+        (Command.toggle_mark(.Strikethrough), .Some(.Mark(.Strikethrough))),
+        (Command.toggle_mark(.Code), .Some(.Mark(.Code))),
+        (Command.set_link(href), .Some(.Link)), (Command.insert_link(href, "x"), .Some(.Link)),
+        (Command.set_block_type(.Heading(HeadingLevel.new(1)?)), .Some(.Heading)),
+        (Command.set_block_type(.Heading(HeadingLevel.new(6)?)), .Some(.Heading)),
+        (Command.set_block_type(.Quote), .Some(.Quote)), (Command.set_block_type(.Code), .Some(.CodeBlock)),
+        (Command.set_block_type(.Bullet), .Some(.BulletList)), (Command.set_block_type(.Numbered), .Some(.NumberedList)),
+        (Command.set_block_type(.Task), .Some(.TaskList)), (Command.set_block_type(.Divider), .Some(.Divider)),
+        (Command.insert_divider(), .Some(.Divider)), (Command.toggle_task(), .Some(.TaskList)),
+        (Command.set_mark(name, []), .Some(.Extension(name.clone()))),
+        (Command.insert_node(name, .None, []), .Some(.Extension(name.clone()))),
+        (Command.insert_block(id, name, .None, []), .Some(.Extension(name.clone()))),
+        (Command.set_block_type(.Paragraph), .None), (Command.insert_text("x"), .None),
+        (Command.delete_selection(), .None), (Command.delete_backward(), .None), (Command.delete_forward(), .None),
+        (Command.split_block(), .None), (Command.insert_break(), .None), (Command.insert_paragraph(), .None),
+        (Command.clear_formatting(), .None), (Command.remove_link(), .None), (Command.clear_mark(name), .None),
+        (Command.indent(), .None), (Command.outdent(), .None)]
+    let registry = Registry.new()
+    registry.register_mark(MarkSpec { name: name.clone() })?
+    registry.register_inline(InlineSpec { kind: name.clone() })?
+    registry.register_block(BlockSpec { kind: name.clone() })?
+    let hidden = Policy.new()
+    for feature in CORE_FEATURES { hidden.hide(feature) }
+    hidden.hide(.Extension(name.clone()))
+    let state = EditorState.new(paragraph("ab")?)
+    state.set_policy(move hidden)
+    assert state.select_all()
+    for (command, expected) in rows {
+        assert command.feature() == expected
+        let copy = state.clone()
+        compare_policy_command(mut copy, command, registry)?
+    }
+}
+
+// A stored hook cannot capture a counter. Fail here if the engine calls it
+// before checking the policy, even if it discards the verdict afterwards.
+priv fn veto_enabled_bold(state: EditorState, command: Command) -> CommandHook.Verdict {
+    assert state.policy().permits(.Mark(.Bold))
+    .Veto
+}
+
+test "policy precedence blocks both toggle directions before applicability and hooks" {
+    let id = BlockId.from_str("b1")?
+    let name = ExtensionName.from_str("app.veto")?
+    let registry = Registry.new()
+    registry.register_hook(CommandHook { name: name.clone(), command: .ToggleMark, check: veto_enabled_bold })?
+    let bold = Command.toggle_mark(.Bold)
+    let state = EditorState.new(checked_decode(with_runs(r#"{"text":"a"},{"text":"b","marks":["bold"]}"#))?)
+    let disabled = feature_policy(.Mark(.Bold), true, false)
+    for (a, b, coverage) in [(0u64, 1u64, Coverage.Inactive), (1, 2, .Active), (0, 2, .Mixed), (0, 0, .Inactive), (2, 2, .Active)] {
+        state.select(.Some(span(id, a, b)))?
+        state.set_policy(Policy.new())
+        assert_unavailable(state, bold, .Vetoed(name.clone()), registry)
+        state.set_policy(disabled.clone())
+        assert state.mark_coverage(.Bold) == coverage
+        assert_unavailable(state, bold, .Disabled(.Mark(.Bold)), registry)
+    }
+    let code = BlockId.from_str("c")?
+    let divider = BlockId.from_str("d")?
+    let other = EditorState.new(checked_decode(with_blocks("$TYPE_CODE,$TYPE_RULE"))?)
+    for (selection, cause) in [(Selection.block(divider), CommandError.NotText), (span(code, 1, 1), .NotAllowed)] {
+        other.select(.Some(selection.clone()))?
+        other.set_policy(Policy.new())
+        expect_unavailable(other, bold, cause)
+        other.set_policy(disabled.clone())
+        assert_unavailable(other, bold, .Disabled(.Mark(.Bold)), registry)
+    }
+    let convert = Command.set_block_type(.Code)
+    expect_unavailable(other, convert, .NothingToChange)
+    other.set_policy(feature_policy(.CodeBlock, true, false))
+    expect_unavailable(other, convert, .Disabled(.CodeBlock))
+    other.begin_composition()?
+    other.select(.None)?
+    expect_unavailable(other, convert, .Composing)
+    assert other.cancel_composition()
+    expect_unavailable(other, convert, .Disabled(.CodeBlock))
+}
+
+test "policy extension names bind all three registration categories and precede registration checks" {
+    let registry = editing_registry()?
+    let name = ExtensionName.from_str("x.m")?
+    registry.register_inline(InlineSpec { kind: name.clone(), fallback_label: .Some("Token") })?
+    registry.register_block(BlockSpec { kind: name.clone(), fallback_label: .Some("Item") })?
+    let other = ExtensionName.from_str("x.other")?
+    registry.register_mark(MarkSpec { name: other.clone() })?
+    let id = BlockId.from_str("b1")?
+    let fresh = BlockId.from_str("new")?
+    let raw = with_blocks(r#"{"id":"b1","kind":"paragraph","content":[{"text":"ab","marks":["x.m"]},{"kind":"x.m"}]},{"id":"b2","kind":"x.m"}"#)
+    let state = EditorState.new(checked_decode(raw)?)
+    state.select(.Some(span(id, 0, 2)))?
+    for candidate in [name.clone(), ExtensionName.from_str("x.missing")?] {
+        let feature = Feature.Extension(candidate.clone())
+        for command in [Command.set_mark(candidate, []), Command.insert_node(candidate, .None, []),
+            Command.insert_block(fresh, candidate, .None, [])] {
+            let visible = state.clone()
+            visible.set_policy(feature_policy(feature, false, true))
+            if candidate == name { assert command.is_available(visible, registry) }
+            else {
+                let index: u64 = if command.id() == .InsertNode { 1 } else { 0 }
+                assert_unavailable(visible, command, .Refused(.Step(index, .Unregistered)), registry)
+            }
+            compare_policy_command(mut visible, command, registry)?
+            for hidden in [true, false] {
+                state.set_policy(feature_policy(feature, true, hidden))
+                assert_unavailable(state, command, .Disabled(feature.clone()), registry)
+            }
+        }
+    }
+    state.set_policy(feature_policy(.Extension(name.clone()), true, true))
+    assert state.extension_mark_coverage(name.as_name(), registry) == .Active
+    assert registry.plain_text(state.document()) == "abToken\nItem"
+    assert registry.block_fallback_label(state.document().blocks()[1]) == "Item"
+    let .Node(node) = state.document().blocks()[0].content()[1].view() else { fail NotFound {} }
+    assert registry.inline_fallback_label(node) == "Token"
+    assert encode(state.document()) == raw
+    let cross = state.clone()
+    assert cross.select_all()
+    assert_unavailable(cross, Command.insert_block(fresh, name, .None, []), .Disabled(.Extension(name.clone())), registry)
+    compare_policy_command(mut state, Command.clear_mark(name), registry)?
+    assert encode(state.document()) == with_blocks(r#"{"id":"b1","kind":"paragraph","content":[{"text":"ab"},{"kind":"x.m"}]},{"id":"b2","kind":"x.m"}"#)
+    compare_policy_command(mut state, Command.set_mark(other, []), registry)?
+    assert state.extension_mark_coverage(other.as_name(), registry) == .Active
+    assert encode(state.document()) == with_blocks(r#"{"id":"b1","kind":"paragraph","content":[{"text":"ab","marks":["x.other"]},{"kind":"x.m"}]},{"id":"b2","kind":"x.m"}"#)
+}

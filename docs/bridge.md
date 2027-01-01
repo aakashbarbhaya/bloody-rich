@@ -88,7 +88,7 @@ State calls validate host input before borrowing the session, then check the han
 | `state_selection(handle, end, id, id_len, place, offset)` | Check end (15), handle (2), presence (11), then capacity (5). Copy the ID without a terminator, write its length, place and byte offset (0 for either atomic place). A 64-byte buffer always fits. |
 | `state_move(handle, unit, way, extend, changed)` | Check unit, way, then extend (12). Move in logical order. With extend 1 keep the anchor. Write whether the selection changed, 0 without a selection. |
 | `state_select_all(handle, changed)` | Select from first to last position and write whether the selection changed. |
-| `state_run(handle, command, param, argument)` | Decode as below, check the handle and run the command. An engine refusal gives 400–407. |
+| `state_run(handle, command, param, argument)` | Decode as below, check the handle and run the command. An engine refusal gives 400–408. |
 | `state_available(handle, command, param, argument, available)` | Same decoding and handle checks. Write 1 for a command the engine would accept and 0 for one it would refuse. |
 | `state_coverage(handle, mark, coverage)` | Check the mark (4) before the handle. Write coverage across selected text or the mark typing would take at a caret. |
 | `state_begin_composition(handle)` | Capture the current selection. Check for an open composition (500) before a missing selection (501). |
@@ -238,6 +238,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 405 | `COMMAND_VETOED` | `CommandError.Vetoed` |
 | 406 | `COMMAND_REFUSED` | `CommandError.Refused` |
 | 407 | `COMMAND_NOT_ALLOWED` | `CommandError.NotAllowed` for a forbidden mark, link or divider conversion |
+| 408 | `COMMAND_DISABLED` | `CommandError.Disabled(feature)` for a feature disabled by the session policy |
 | 500 | `COMPOSITION_ALREADY_COMPOSING` | `CompositionError.AlreadyComposing` |
 | 501 | `COMPOSITION_NO_SELECTION` | `CompositionError.NoSelection` |
 | 502 | `COMPOSITION_NOT_COMPOSING` | `CompositionError.NotComposing` |

@@ -321,6 +321,10 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     let command = Command.toggle_mark(mark)
     let saved_command = command.clone()
     assert Command.id(command) == .ToggleMark
+    assert Command.feature(command) == .Some(.Mark(mark))
+    let policy = EditorState.policy(state)
+    assert policy == Policy.new()
+    assert Policy.permits(policy, .Mark(mark)) && Policy.shows(policy, .Mark(mark))
     assert Command.is_available(command, state, registry)
     assert Command.prepare(command, state, registry)?.is_empty()
     assert EditorState.pending_marks(state).is_none()

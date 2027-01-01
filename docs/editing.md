@@ -15,7 +15,7 @@ Hold [`EditorState`](../core/edit/state.blood) directly when the host supplies t
 - `Editor.new(move registry)` and `EditorState.blank()` create one empty paragraph named `b-0`, a caret at byte 0 and `b-1` as the next ID. Typing works immediately.
 - `Editor.with_document(move document, move registry)` and `EditorState.new(move document)` start with the given document and no selection. A document with zero blocks stays empty.
 - `load(bytes)` opens another document with the [versioned loader](../core/codec/load.blood) and returns the source version. A `LoadError` retains its offset and any migration details. Failure leaves the whole session intact, including a typing group and provisional input.
-- `replace_document(move document)` returns the old document. Replacement and successful load clear the selection, pending marks, composition and both history stacks. They keep the ID prefix and history limits and restart the ID search.
+- `replace_document(move document)` returns the old document. Replacement and successful load clear the selection, pending marks, composition and both history stacks. They keep the feature policy, ID prefix and history limits and restart the ID search.
 
 ### Host updates
 
@@ -255,7 +255,7 @@ The [ID source](../core/edit/ids.blood) belongs to the state. It starts with pre
 
 `state.seed_block_ids(prefix)` restarts the search at zero with a host-supplied prefix. Use distinct prefixes for different devices. The prefix must be 1 to 43 ASCII letters, digits, underscores or hyphens. This leaves room for a hyphen and all 20 digits of the counter. A bad prefix gives `InvalidBlockId` and leaves the state unchanged. Registered block insertion still takes a caller-supplied ID.
 
-`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `pending_marks()`, `composition()`, `next_block_id()`, both history depths, the limits, `revision()` and `last_origin()`.
+`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `pending_marks()`, `composition()`, `next_block_id()`, both history depths, the limits, `policy()`, `revision()` and `last_origin()`.
 
 ## Undo and redo
 
@@ -341,7 +341,7 @@ Pass a `Motion` with `unit`, `way` and optional `extend` to `state.moved_selecti
 
 Deleting everything leaves a caret at 0 in one empty text block. Keep the first block when it takes text, otherwise the last if it takes text. A surviving text block keeps its ID, type and attributes. With two atomic ends, use a fresh paragraph even if there were paragraphs between them. A new one saves as `{"id":"b-0","kind":"paragraph"}` with its assigned ID. There is no content or placeholder text. The host can draw a placeholder.
 
-A document with zero blocks is valid and saves with `"blocks":[]`. It has no position, `select_all()` returns false and every command gives `NoSelection`. To start editing, apply a transaction with `Step.insert_paragraph` and a selection at offset 0 in that paragraph.
+A document with zero blocks is valid and saves with `"blocks":[]`. It has no position, `select_all()` returns false and every command that passes the [feature policy](#feature-policies) gives `NoSelection`. To start editing, apply a transaction with `Step.insert_paragraph` and a selection at offset 0 in that paragraph.
 
 ## Composition
 
@@ -380,6 +380,60 @@ An outside transaction can still use `state.apply`. On success a caret maps once
 ### Drawing provisional text inline
 
 Core offsets always address committed content. In the host's UTF-16 coordinates, let `s` and `e` be the start and end and `n` the candidate's UTF-16 length. Use `to_host_offset` with `.Utf16` for text offsets. For a range across blocks, first put both ends in one host coordinate system that counts any separators the host displays. Hide `[s, e)` and draw the candidate at `s`. Earlier offsets stay unchanged. A committed offset `p >= e` on the trailing side displays at `s + n + (p - e)`. At a caret this is `p + n`. For example, replacing three units at `[2, 5)` with 😀 (two units) displays offset 7 at 6. The host owns the caret inside the candidate, at `s + k` for its local UTF-16 offset `k`.
+
+## Feature policies
+
+A [`Policy`](../core/edit/policy.blood) belongs to the instance. Four decisions stay separate (ADR-086).
+
+| Decision | Who makes it |
+| --- | --- |
+| Edit permission | The core refuses a command when the feature it names is disabled. Buttons and shortcuts that issue the same command get the same answer. |
+| Control visibility | The host reads the hidden set. The core stores it and never uses it to decide an edit. Hiding a control changes only the answer to `shows`. |
+| Rendering | The host chooses how to draw the document. Coverage, link spans, block types, levels, list numbers, task checks, plain text and registry labels remain available. |
+| Data preservation | There is no switch. Loading, continuing an edit and saving keep the same data under every policy. The policy stays out of the saved bytes. |
+
+New instances use `Policy.new()`, which permits and shows everything. Call `disable` or `enable` for permission and `hide` or `show` for visibility. Repeating a setting has no further effect. To change just one setting, start from `state.policy().to_owned()` and pass the result to `state.set_policy(move policy)` or `editor.set_policy(move policy)`.
+
+```blood
+let policy = bloodyrichtext.Policy.new()
+policy.hide(.Mark(.Bold))
+policy.disable(.Link)
+editor.set_policy(move policy)
+let current = editor.state().policy()
+assert current.permits(.Mark(.Bold)) && !current.shows(.Mark(.Bold))
+assert !current.permits(.Link) && current.shows(.Link)
+```
+
+For a toolbar, read `state.policy().permits(feature)` for enabled and `state.policy().shows(feature)` for shown. Neither needs a dry run. Use `command.is_available(state, registry)` when the control also needs to reflect the current selection, composition, hooks and transaction checks.
+
+### Which feature a command names
+
+[`command.feature()`](../core/command/policy.blood) uses only the command and its arguments. A command with no named feature passes the policy check.
+
+| Command | Feature |
+| --- | --- |
+| `toggle_mark(m)` | `Mark(m)` for `Bold`, `Italic`, `Underline`, `Strikethrough` or inline `Code` |
+| `set_link(href)`, `insert_link(href, label)` | `Link` |
+| `set_block_type(t)` | The target feature. All six heading levels name `Heading`. Quote, code and divider name `Quote`, `CodeBlock` and `Divider`. Bullet, numbered and task items name `BulletList`, `NumberedList` and `TaskList`. A paragraph names none. |
+| `insert_divider()` | `Divider` |
+| `toggle_task()` | `TaskList`, whether checking or reopening |
+| `set_mark`, `insert_node`, `insert_block` | [`Extension(name)`](extensions.md#disabling-a-registered-name) for the supplied mark name or kind |
+| `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `split_block`, `insert_break`, `insert_paragraph` | None |
+| `clear_formatting`, `remove_link`, `clear_mark`, `indent`, `outdent` | None |
+
+Disabling bold blocks both directions of its toggle, including on bold text and at a caret with pending marks. Use `clear_formatting` for removal. A disabled heading cannot change level, but it can become a paragraph. A numbered item can become a bullet whenever the policy permits `BulletList`, even with `NumberedList` disabled.
+
+### Continuation and playback
+
+Continuation means an edit derives formatting or structure from existing content. It follows the ordinary editing rules.
+
+- With bold disabled, typing `X` between the letters of **ab** gives **aXb**. Retyping after deletion or Enter still takes the pending marks. Replacing a linked word keeps the first selected text's link and formatting.
+- With lists disabled, Enter between `a` and `b` in a checked task leaves a checked item containing `a` and an open item containing `b` at the same level. Tab and Shift+Tab still change indentation. Empty items still follow the [exit rules](#enter-and-backspace-by-block-type).
+- Remove a link, then disable links. Undo restores the linked text and its destination. Redo removes the link again. Both operations leave links disabled.
+
+Changing policy preserves the document, selection, pending marks, provisional input, history including the open group, next ID, revision and origin. Direct transactions, host updates, document replacement, loading, undo, redo and composition commits bypass the feature check. All keep the instance's policy.
+
+Disabling all features still allows plain editing. Read-only enforcement belongs to P3-07. P3-10 will apply the policy to incoming rich paste by dropping disabled marks, retaining link text and flattening disabled block types to paragraphs (ADR-087).
 
 ## Commands and queries
 
@@ -531,7 +585,7 @@ The three [list commands](../core/command/list.blood) include both endpoint bloc
 - `outdent` moves each selected item above level 0 up one level. Top-level items stay in the list. Neither command moves unselected descendants, even when this leaves a gap in the levels.
 - `toggle_task` skips other kinds. If any selected task is open, check all of them. Otherwise reopen all of them.
 
-Check refusals in order. `Composing` precedes `NoSelection`, then `NotText` for a range without a list item (without a task for `toggle_task`). `NothingToChange` follows for a blocked indent or an outdent with no item above level 0. Finally check `Vetoed` and `Refused`. To leave the list use Enter in an empty item or Backspace at its start.
+After the [shared checks](#refusals-and-coverage), a range without a list item (without a task for `toggle_task`) gives `NotText`. A blocked indent or an outdent with no item above level 0 gives `NothingToChange`. To leave the list use Enter in an empty item or Backspace at its start.
 
 ### Enter and Backspace by block type
 
@@ -562,9 +616,19 @@ Read each column at the edge named for that key. “Stop” means `NothingToChan
 
 ### Refusals and coverage
 
-The first `CommandError` wins. Check `Composing`, then `NoSelection`. Only `insert_block` can give `SelectionSpansBlocks`. For `set_block_type`, check `NotText` if the range has no recognized block, `NotAllowed` if converting to a divider would discard content, then `NothingToChange` if every recognized block already matches. The two block insertion commands proceed directly to hooks and transaction checks.
+The first applicable `CommandError` wins for `prepare` and `run`. Any refusal makes `is_available` false and preserves the entire state. The [feature policy](#feature-policies) check runs before any selection read or hook.
 
-Mark and link formatting commands give `NotText` if the range has no text block, then `NotAllowed` if all text blocks are code. Next comes `NothingToChange`, including a range without eligible text, an inactive named mark to clear or no formatting to remove. Then come the first [hook](extensions.md#allow-or-veto-a-command) giving `Vetoed(name)` and finally `Refused` carrying a transaction error. A refusal preserves the whole state.
+| Order | Error | When it applies |
+| --- | --- | --- |
+| 1 | `Composing` | A composition is in progress. |
+| 2 | `Disabled(feature)` | The command names a disabled feature. |
+| 3 | `NoSelection` | The state has no selection. |
+| 4 | `SelectionSpansBlocks` | Only `insert_block`, when the ends name different blocks. |
+| 5 | `NotText` | No suitable block, such as no recognized block for conversion or no text block for formatting. |
+| 6 | `NotAllowed` | For example, all text blocks are code for a mark or link change, or conversion to a divider would discard content. |
+| 7 | `NothingToChange` | For example, all recognized blocks already match the target, no eligible text is selected, or the mark to clear is absent. |
+| 8 | `Vetoed(name)` | The first matching [hook](extensions.md#allow-or-veto-a-command) to veto the command. |
+| 9 | `Refused(cause)` | The transaction fails its checks. |
 
 [EditorState.mark_coverage](../core/command/query.blood) uses the same widened range across blocks. It reports `Active` for all eligible text marked, `Mixed` for some and `Inactive` for none. With no selection, a range without eligible text, a code caret or an atomic caret, the answer is `Inactive`. A text caret reports pending marks or what typing would take.
 

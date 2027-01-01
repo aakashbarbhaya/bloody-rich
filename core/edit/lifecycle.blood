@@ -28,7 +28,7 @@ pub fn EditorState.load(mut state: EditorState, bytes: [u8]) -> u64 fails { Load
     loaded.source_version
 }
 
-/// Start another document, keeping the ID prefix and history limits.
+/// Start another document, keeping the policy, ID prefix and history limits.
 pub fn EditorState.replace_document(mut state: EditorState, move document: Document) -> Document {
     state.clear_history()
     state.selection = .None

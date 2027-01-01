@@ -23,7 +23,7 @@ priv fn same_state(a: EditorState, b: EditorState) -> bool {
 }
 
 priv fn same_except_pending_and_origin(a: EditorState, b: EditorState) -> bool {
-    same_content(a, b) && a.revision() == b.revision() && a.ids == b.ids && a.composition == b.composition &&
+    same_content(a, b) && a.policy() == b.policy() && a.revision() == b.revision() && a.ids == b.ids && a.composition == b.composition &&
         a.history.group == b.history.group && a.history.limits == b.history.limits &&
         same_stack(a.history.undo, b.history.undo) && same_stack(a.history.redo, b.history.redo)
 }

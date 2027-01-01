@@ -1,0 +1,76 @@
+namespace bloodyrichtext
+
+priv fn change_only_policy(mut state: EditorState, policy: Policy) needs { std.r#test.Asserts } {
+    let before = state.clone()
+    state.set_policy(policy.clone())
+    assert state.policy() == policy
+    before.policy = policy.clone()
+    assert same_state(state, before)
+    assert_state_valid(state)
+}
+
+test "policy changes preserve pending marks composition typing groups and both stacks" {
+    let state = active_session()?
+    let registry = Registry.new()
+    let policy = Policy.new()
+    policy.disable(.Mark(.Bold))
+    policy.hide(.TaskList)
+    change_only_policy(mut state, policy)
+    assert state.commit_composition(registry)?.is_some()
+    assert_depths(state, 2, 0)
+    assert_revision(state, 3, .Some(.Composition))
+    assert state.pending_marks() is .Some(marks) && marks.contains(.Bold)
+    expect_unavailable(state, Command.toggle_mark(.Bold), .Disabled(.Mark(.Bold)))
+    change_only_policy(mut state, Policy.new())
+    change_only_policy(mut state, policy)
+    history_key(mut state, Command.insert_text("c"))?
+    assert_depths(state, 2, 0)
+    let bytes = with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"a"},{"text":"b仮c","marks":["bold"]}]}"#)
+    assert encode(state.document()) == bytes
+    assert state.undo(registry)?.is_some()
+    assert_depths(state, 1, 1)
+    assert encode(state.document()) == with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"a"}]}"#)
+    change_only_policy(mut state, Policy.new())
+    history_key(mut state, Command.toggle_mark(.Bold))?
+    state.begin_composition()?
+    state.update_composition("候")?
+    change_only_policy(mut state, policy)
+    assert state.cancel_composition()
+    assert_depths(state, 1, 1)
+    assert state.redo(registry)?.is_some()
+    assert_depths(state, 2, 0)
+    assert encode(state.document()) == bytes && state.policy() == policy
+}
+
+test "policy survives direct transactions host changes load and replacement" {
+    let state = EditorState.new(paragraph("ab")?)
+    let id = BlockId.from_str("b1")?
+    let registry = Registry.new()
+    let blank = EditorState.blank()
+    assert state.policy() == Policy.new() && blank.policy() == Policy.new()
+    let policy = Policy.new()
+    policy.disable(.Mark(.Bold))
+    policy.disable(.Quote)
+    policy.hide(.Extension(ExtensionName.from_str("app.k")?))
+    state.set_policy(policy.clone())
+    let _ = state.apply(single_step(Step.add_mark(id, 0, 2, .Bold)), registry)?
+    assert_state_valid(state)
+    let marked = with_runs(r#"{"text":"ab","marks":["bold"]}"#)
+    assert encode(state.document()) == marked && state.policy() == policy
+    let _ = state.apply_host(single_step(Step.set_block_type(id, .Quote)), registry)?
+    assert_state_valid(state)
+    let quote = with_blocks(r#"{"id":"b1","kind":"quote","content":[{"text":"ab","marks":["bold"]}]}"#)
+    assert encode(state.document()) == quote && state.policy() == policy
+    assert state.update_document(checked_decode(marked)?).is_some()
+    assert_state_valid(state)
+    assert encode(state.document()) == marked && state.policy() == policy
+    let _ = state.replace_document(checked_decode(quote)?)
+    assert_state_valid(state)
+    assert encode(state.document()) == quote && state.policy() == policy
+    assert state.load(marked)? == 1
+    assert_state_valid(state)
+    assert encode(state.document()) == marked && state.policy() == policy
+    let saved = state.clone()
+    assert (try state.load("{")).is_err()
+    assert same_state(state, saved)
+}

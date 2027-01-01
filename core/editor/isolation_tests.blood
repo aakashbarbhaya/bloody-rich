@@ -1,7 +1,7 @@
 namespace bloodyrichtext
 
 // Keep the saved bytes and the public ID read as well as the full stacks,
-// current group, composition and remaining session fields in the copy.
+// current group, composition, policy and remaining session fields in the copy.
 priv struct SessionSnapshot {
     state: EditorState
     registry: Registry
@@ -26,7 +26,11 @@ priv fn isolated_editor(veto: bool) -> Editor fails { InvalidExtensionName, Regi
         registry.register_hook(CommandHook { name: ExtensionName.from_str("only.here")?,
             command: .InsertText, check: { _, _ => .Veto } })?
     }
-    Editor.new(move registry)
+    let editor = Editor.new(move registry)
+    let policy = Policy.new()
+    policy.disable(if veto { .Mark(.Bold) } else { .Mark(.Italic) })
+    editor.set_policy(move policy)
+    editor
 }
 
 // Each turn performs one write. The guarded editor can still accept a
@@ -61,18 +65,23 @@ priv fn instance_turn(mut editor: Editor, veto: bool, turn: u64) needs { std.r#t
         14 => assert editor.update_document(paragraph("other")?).is_some()
         15 => assert editor.load(with_runs(r#"{"text":"stored"}"#))? == 1
         16 => { let _ = editor.replace_document(paragraph("value")?) }
-        17 => editor.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
-        18 => { let _ = editor.run(Command.toggle_mark(.Underline))? }
-        19 => editor.begin_composition()?
-        20 => editor.update_composition("rest")?
-        21 => assert editor.commit_composition()?.is_some()
-        22 => assert editor.undo()?.is_some()
-        23 => assert editor.redo()?.is_some()
-        24 => { let _ = editor.run(Command.split_block())? }
-        25 => assert editor.move_selection(Motion { unit: .Document, way: .Backward })
-        26 => assert editor.select_all()
-        27 => { let _ = editor.run(key)? }
-        28 => editor.close_history_group()
+        17 => {
+            let policy = editor.state().policy().to_owned()
+            policy.hide(if veto { .Link } else { .Quote })
+            editor.set_policy(move policy)
+        }
+        18 => editor.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
+        19 => { let _ = editor.run(Command.toggle_mark(.Underline))? }
+        20 => editor.begin_composition()?
+        21 => editor.update_composition("rest")?
+        22 => assert editor.commit_composition()?.is_some()
+        23 => assert editor.undo()?.is_some()
+        24 => assert editor.redo()?.is_some()
+        25 => { let _ = editor.run(Command.split_block())? }
+        26 => assert editor.move_selection(Motion { unit: .Document, way: .Backward })
+        27 => assert editor.select_all()
+        28 => { let _ = editor.run(key)? }
+        29 => editor.close_history_group()
         _ => { let _ = editor.run(Command.insert_text("!"))? }
     }
     assert_state_valid(editor.state())
@@ -80,14 +89,14 @@ priv fn instance_turn(mut editor: Editor, veto: bool, turn: u64) needs { std.r#t
 
 test "editor isolation keeps interleaved sessions identical to running alone and survives dropping one" {
     let solo_guard = isolated_editor(true)?
-    for i in 0..20 { instance_turn(mut solo_guard, true, i)? }
+    for i in 0..21 { instance_turn(mut solo_guard, true, i)? }
     let solo = isolated_editor(false)?
     for i in 0..40 { instance_turn(mut solo, false, i)? }
     for drop_early in [false, true] {
         let writer = isolated_editor(false)?
         {
             let guard = isolated_editor(true)?
-            for i in 0..20 {
+            for i in 0..21 {
                 let right = session_snapshot(guard)
                 instance_turn(mut writer, false, i)?
                 assert_session(guard, right)
@@ -98,7 +107,7 @@ test "editor isolation keeps interleaved sessions identical to running alone and
             assert_session(guard, session_snapshot(solo_guard))
             assert guard.state().composition().is_some() && writer.state().composition().is_some()
             if !drop_early {
-                for i in 20..40 {
+                for i in 21..40 {
                     let right = session_snapshot(guard)
                     instance_turn(mut writer, false, i)?
                     assert_session(guard, right)
@@ -107,13 +116,17 @@ test "editor isolation keeps interleaved sessions identical to running alone and
             }
         }
         // The guarded instance is gone. The writer can finish the same composition.
-        if drop_early { for i in 20..40 { instance_turn(mut writer, false, i)? } }
+        if drop_early { for i in 21..40 { instance_turn(mut writer, false, i)? } }
         assert_session(writer, session_snapshot(solo))
     }
 }
 
 priv fn history_bystander() -> Editor needs { std.r#test.Asserts } fails { InvalidExtensionName, RegistryError, CommandError } {
     let editor = Editor.new(editing_registry()?)
+    let policy = Policy.new()
+    policy.hide(.Mark(.Italic))
+    policy.disable(.Extension(ExtensionName.from_str("x.m")?))
+    editor.set_policy(move policy)
     let _ = editor.run(Command.insert_text("held"))?
     assert_state_valid(editor.state())
     let _ = editor.run(Command.toggle_mark(.Italic))?

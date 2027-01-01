@@ -78,6 +78,12 @@ After resolving the target or insertion anchor, a step checks registration (`Unr
 
 A block outside both the core and registry still refuses attribute edits with `UnrecognizedBlock`. Text inside atomic blocks and all their descendants stay inaccessible to edits even with a registry. Unregistered marks and nodes survive editing around them. You can delete a whole node or block. The inverse restores the exact old content with any registry, including an empty one.
 
+## Disabling a registered name
+
+Call `policy.disable(.Extension(name))` and install the [policy](editing.md#feature-policies) on the editor. The same `ExtensionName` covers `set_mark`, `insert_node` and `insert_block` across all three registration categories. Other names remain independent. A name can be disabled before registration. A command naming it then gives `Disabled` before any hook or registration check.
+
+The policy still permits `clear_mark(name)`. Existing marks, nodes, blocks and fallback labels remain readable and survive saving. Use `policy.hide(.Extension(name))` to hide a control while leaving editing unchanged.
+
 ## Allow or veto a command
 
 A Blood application registers a function that captures nothing. It receives read-only borrows of the original state and command. It can return `Allow` or `Veto`. It cannot edit the state, add steps or change the transaction. Each hook watches one command ID. Register separate names to watch several IDs. Reusing a hook name gives `RegistryError.DuplicateHook` and leaves every registration unchanged.

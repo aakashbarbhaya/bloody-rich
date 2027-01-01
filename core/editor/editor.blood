@@ -76,6 +76,8 @@ pub fn Editor.close_history_group(mut editor: Editor) { editor.state.close_histo
 
 pub fn Editor.clear_history(mut editor: Editor) { editor.state.clear_history() }
 
+pub fn Editor.set_policy(mut editor: Editor, move policy: Policy) { editor.state.set_policy(move policy) }
+
 pub fn Editor.set_history_limits(mut editor: Editor, limits: HistoryLimits) { editor.state.set_history_limits(limits) }
 
 pub fn Editor.seed_block_ids(mut editor: Editor, prefix: str) fails { InvalidBlockId } {

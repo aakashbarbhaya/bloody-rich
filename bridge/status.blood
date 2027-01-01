@@ -75,6 +75,7 @@ priv const COMMAND_NOTHING_TO_CHANGE: i32 = 404
 priv const COMMAND_VETOED: i32 = 405
 priv const COMMAND_REFUSED: i32 = 406
 priv const COMMAND_NOT_ALLOWED: i32 = 407
+priv const COMMAND_DISABLED: i32 = 408
 
 priv const COMPOSITION_ALREADY_COMPOSING: i32 = 500
 priv const COMPOSITION_NO_SELECTION: i32 = 501
@@ -217,6 +218,7 @@ priv fn position_status(error: bloodyrichtext.PositionError) -> i32 {
 priv fn command_status(error: bloodyrichtext.CommandError) -> i32 {
     match error {
         .Composing => COMMAND_COMPOSING
+        .Disabled(_) => COMMAND_DISABLED
         .NoSelection => COMMAND_NO_SELECTION
         .SelectionSpansBlocks => COMMAND_SELECTION_SPANS_BLOCKS
         .NotText => COMMAND_NOT_TEXT

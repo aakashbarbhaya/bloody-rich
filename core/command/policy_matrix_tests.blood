@@ -1,0 +1,291 @@
+namespace bloodyrichtext
+
+priv fn feature_policy(feature: Feature, disabled: bool, hidden: bool) -> Policy {
+    let policy = Policy.new()
+    if disabled { policy.disable(feature) }
+    if hidden { policy.hide(feature) }
+    policy
+}
+
+// Compare the document reads as well as the selection-dependent toolbar reads.
+priv fn compare_policy_reads(state: EditorState, twin: EditorState, registry: Registry)
+    needs { std.r#test.Asserts } fails { PositionError } {
+    let doc = state.document()
+    let other = twin.document()
+    assert_reads(doc)
+    assert doc == other && encode(doc) == encode(other)
+    assert doc.to_plain_text() == other.to_plain_text() && registry.plain_text(doc) == registry.plain_text(other)
+    assert state.selection_range() == twin.selection_range() && state.selected_object() == twin.selected_object()
+    for mark in MODEL_MARKS { assert state.mark_coverage(mark) == twin.mark_coverage(mark) }
+    assert state.selected_link() == twin.selected_link()
+    if state.selection() is .Some(s) { assert doc.link_at(s.head)? == other.link_at(s.head)? }
+    let left = ListCounter.new()
+    let right = ListCounter.new()
+    for i in 0..doc.block_count() {
+        let a = doc.blocks()[i]
+        let b = other.blocks()[i]
+        assert a.block_type() == b.block_type() && a.heading_level() == b.heading_level()
+        assert a.indent() == b.indent() && a.is_checked() == b.is_checked()
+        assert left.next(a) == right.next(b)
+    }
+}
+
+// Run a permitted request against a twin with the default policy. Compare the
+// entire result, including a refusal for a reason unrelated to the policy.
+priv fn compare_policy_command(mut state: EditorState, command: Command, registry: Registry)
+    needs { std.r#test.Asserts } fails { CommandError, PositionError } {
+    let twin = state.clone()
+    twin.set_policy(Policy.new())
+    let policy = state.policy().to_owned()
+    compare_policy_reads(state, twin, registry)?
+    let tx = command.prepare(twin, registry) catch {
+        e => {
+            assert_unavailable(state, command, e, registry)
+            return
+        }
+    }
+    assert command.is_available(state, registry) && command.prepare(state, registry)? == tx
+    let expected = twin.run(command, registry)?
+    assert_state_valid(twin)
+    let result = state.run(command, registry)?
+    assert_state_valid(state)
+    assert_same_application(result, expected)
+    compare_policy_reads(state, twin, registry)?
+    twin.set_policy(move policy)
+    assert same_state(state, twin)
+}
+
+priv fn check_feature_command(state: EditorState, feature: Feature, command: Command, disabled: bool)
+    needs { std.r#test.Asserts } fails { CommandError, PositionError } {
+    if disabled {
+        expect_unavailable(state, command, if state.composition().is_some() { .Composing } else { .Disabled(feature.clone()) })
+    } else {
+        let copy = state.clone()
+        compare_policy_command(mut copy, command, Registry.new())?
+    }
+}
+
+priv fn feature_matrix(feature: Feature, input: str, request: Command, removal: Command, plain: str)
+    needs { std.r#test.Asserts } fails { LoadError, DecodeError, CommandError, PositionError, HistoryError, CompositionError } {
+    let registry = Registry.new()
+    let twin = EditorState.new(checked_decode(input)?)
+    let id = twin.document().blocks()[0].id()
+    let caret = if feature == .Divider { Selection.caret(Position.before(id)) } else { span(id, 1, 1) }
+    let range = if feature == .Divider { Selection.block(id) } else { span(id, 0, 2) }
+    for (disabled, hidden) in [(true, false), (false, true), (true, true)] {
+        let policy = feature_policy(feature, disabled, hidden)
+        let state = EditorState.blank()
+        state.set_policy(policy.clone())
+        assert state.load(input)? == 1
+        assert_state_valid(state)
+        assert state.policy() == policy && state.policy().shows(feature) == !hidden && state.policy().permits(feature) == !disabled
+        assert encode(state.document()) == input
+        check_feature_command(state, feature, request, disabled)?
+        for selection in [caret.clone(), range.clone()] {
+            state.select(.Some(selection.clone()))?
+            let baseline = twin.clone()
+            baseline.select(.Some(selection.clone()))?
+            compare_policy_reads(state, baseline, registry)?
+            check_feature_command(state, feature, request, disabled)?
+            state.begin_composition()?
+            check_feature_command(state, feature, request, disabled)?
+            assert state.cancel_composition()
+        }
+        compare_policy_command(mut state, removal, registry)?
+        assert encode(state.document()) == plain
+        assert state.undo(registry)?.is_some()
+        assert_state_valid(state)
+        assert encode(state.document()) == input
+        assert state.redo(registry)?.is_some()
+        assert_state_valid(state)
+        assert encode(state.document()) == plain
+        let saved = encode(state.document())
+        assert state.load(saved)? == 1
+        assert_state_valid(state)
+        assert state.policy() == policy && encode(state.document()) == plain
+    }
+    // Disable only after the original edit. Its inverse must restore this
+    // feature, and the redo must still be able to remove it.
+    let replay = twin.clone()
+    replay.select(.Some(range))?
+    history_key(mut replay, removal)?
+    assert encode(replay.document()) == plain
+    replay.set_policy(feature_policy(feature, true, false))
+    assert replay.undo(registry)?.is_some()
+    assert_state_valid(replay)
+    assert encode(replay.document()) == input && !replay.policy().permits(feature)
+    assert replay.redo(registry)?.is_some()
+    assert_state_valid(replay)
+    assert encode(replay.document()) == plain && !replay.policy().permits(feature)
+}
+
+test "policy matrix loads reads refuses removes saves and replays every core feature" {
+    let plain = with_runs(r#"{"text":"ab"}"#)
+    let marks: Vec<(Mark, str)> = [(.Bold, "bold"), (.Italic, "italic"), (.Underline, "underline"),
+        (.Strikethrough, "strikethrough"), (.Code, "code")]
+    for (mark, name) in marks {
+        let input = with_runs(r#"{"text":"ab","marks":["MARK"]}"#.replace("MARK", name))
+        feature_matrix(.Mark(mark), input, Command.toggle_mark(mark), Command.clear_formatting(), plain)?
+    }
+    let linked = with_runs(r#"{"text":"ab","marks":[{"kind":"link","attrs":{"href":"/old"}}]}"#)
+    let href = Href.from_str("/new")?
+    for request in [Command.set_link(href), Command.insert_link(href, "new")] {
+        feature_matrix(.Link, linked, request, Command.remove_link(), plain)?
+    }
+    let rows: Vec<(Feature, str, Command)> = [
+        (.Heading, r#""heading","attrs":{"level":3}"#, Command.set_block_type(.Heading(HeadingLevel.new(2)?))),
+        (.Quote, r#""quote""#, Command.set_block_type(.Quote)),
+        (.CodeBlock, r#""code""#, Command.set_block_type(.Code)),
+        (.BulletList, LIST_TOP, Command.set_block_type(.Bullet)),
+        (.NumberedList, r#""numbered","attrs":{"indent":2}"#, Command.set_block_type(.Numbered)),
+        (.TaskList, r#""task","attrs":{"checked":true}"#, Command.toggle_task()),
+        (.TaskList, r#""task""#, Command.toggle_task()),
+        (.TaskList, r#""task""#, Command.set_block_type(.Task))]
+    for (feature, fields, request) in rows {
+        feature_matrix(feature, with_blocks(key_block("b1", fields, "ab")), request, Command.set_block_type(.Paragraph), plain)?
+    }
+    for command in [Command.insert_divider(), Command.set_block_type(.Divider)] {
+        feature_matrix(.Divider, with_blocks(TYPE_RULE), command, Command.set_block_type(.Paragraph),
+            with_blocks(r#"{"id":"d","kind":"paragraph"}"#))?
+    }
+}
+
+priv fn policy_script(input: str, selection: Selection, commands: [Command], expected: str)
+    needs { std.r#test.Asserts } fails { LoadError, CommandError, PositionError } {
+    for (disabled, hidden) in [(true, false), (false, true), (true, true)] {
+        let policy = Policy.new()
+        for feature in CORE_FEATURES {
+            if disabled { policy.disable(feature) }
+            if hidden { policy.hide(feature) }
+        }
+        let state = EditorState.blank()
+        state.set_policy(move policy)
+        assert state.load(input)? == 1
+        assert_state_valid(state)
+        state.select(.Some(selection.clone()))?
+        for command in commands {
+            assert command.is_available(state, Registry.new())
+            compare_policy_command(mut state, command, Registry.new())?
+        }
+        assert encode(state.document()) == expected
+        assert state.load(expected)? == 1
+        assert_state_valid(state)
+        assert encode(state.document()) == expected
+    }
+}
+
+priv const POLICY_RUN: str = r#"{"text":"ab","marks":["bold","code","italic",{"kind":"link","attrs":{"href":"/go"}},"strikethrough","underline"]}"#
+
+test "policy leaves typed replaced deleted and split text with its inherited marks" {
+    let id = BlockId.from_str("b1")?
+    let input = with_runs(POLICY_RUN)
+    let replace = with_runs(r#"{"text":"X","marks":["bold","code","italic",{"kind":"link","attrs":{"href":"/go"}},"strikethrough","underline"]}"#)
+    policy_script(input, span(id, 1, 1), [Command.insert_text("X")],
+        with_runs(r#"{"text":"aXb","marks":["bold","code","italic",{"kind":"link","attrs":{"href":"/go"}},"strikethrough","underline"]}"#))?
+    policy_script(input, span(id, 0, 2), [Command.insert_text("X")], replace)?
+    policy_script(input, span(id, 0, 2), [Command.delete_selection(), Command.insert_text("X")], replace)?
+    let next = r#"{"id":"b-0","kind":"paragraph","content":[{"text":"X","marks":["bold","italic","strikethrough","underline"]}]}"#
+    policy_script(input, span(id, 2, 2), [Command.split_block(), Command.insert_text("X")],
+        with_blocks("{\"id\":\"b1\",\"kind\":\"paragraph\",\"content\":[$POLICY_RUN]},$next"))?
+}
+
+test "policy keeps list continuations indentation task splits exits and code joins" {
+    let id = BlockId.from_str("p")?
+    let start = span(id, 0, 0)
+    let middle = span(id, 1, 1)
+    let parent = r#"{"id":"q","kind":"bullet"}"#
+    let para = r#"{"id":"p","kind":"paragraph","content":[{"text":"ab"}]}"#
+    for (fields, nested, open) in [(LIST_TOP, LIST_ONE, LIST_TOP),
+        (r#""numbered""#, r#""numbered","attrs":{"indent":1}"#, r#""numbered""#),
+        (r#""task","attrs":{"checked":true}"#, LIST_CHECKED, r#""task""#)] {
+        let item = key_block("p", fields, "ab")
+        let child = key_block("p", nested, "ab")
+        let left = key_block("p", fields, "a")
+        let right = key_block("b-0", open, "b")
+        policy_script(with_blocks(item), middle, [Command.split_block()], with_blocks("$left,$right"))?
+        policy_script(with_blocks("$parent,$item"), middle, [Command.indent()], with_blocks("$parent,$child"))?
+        policy_script(with_blocks("$parent,$child"), middle, [Command.outdent()], with_blocks("$parent,$item"))?
+        policy_script(with_blocks(item), start, [Command.delete_backward()], with_blocks(para))?
+        policy_script(with_blocks(key_block("p", fields, "")), start, [Command.split_block()], with_blocks(LIST_P))?
+    }
+    let task = r#"{"id":"p","kind":"task","attrs":{"checked":true},"content":[{"text":"ab"}]}"#
+    let empty = r#"{"id":"p","kind":"task"}"#
+    let checked = r#"{"id":"b-0","kind":"task","attrs":{"checked":true},"content":[{"text":"ab"}]}"#
+    policy_script(with_blocks(task), start, [Command.split_block()], with_blocks("$empty,$checked"))?
+    let heading = r#"{"id":"p","kind":"heading","attrs":{"level":3},"content":[{"text":"ab"}]}"#
+    policy_script(with_blocks(heading), span(id, 2, 2), [Command.split_block()], with_blocks("$heading,$BLANK"))?
+    policy_script(with_blocks(heading), start, [Command.delete_backward()], with_blocks(para))?
+    policy_script(with_blocks(r#"{"id":"p","kind":"quote"}"#), start, [Command.split_block()], with_blocks(LIST_P))?
+    policy_script(with_blocks("$para,$TYPE_CODE"), span(id, 2, 2), [Command.delete_forward()],
+        with_blocks(r#"{"id":"p","kind":"paragraph","content":[{"text":"abx"},{"kind":"break"},{"text":"y"}]}"#))?
+    policy_script(with_blocks("$TYPE_CODE,$para"), start, [Command.delete_backward()],
+        with_blocks(r#"{"id":"c","kind":"code","content":[{"text":"x\nyab"}]}"#))?
+}
+
+test "policy checks the target list kind independently of the current one" {
+    let state = EditorState.new(checked_decode(with_blocks(r#"{"id":"p","kind":"numbered","content":[{"text":"ab"}]}"#))?)
+    assert state.select_all()
+    let command = Command.set_block_type(.Bullet)
+    state.set_policy(feature_policy(.BulletList, true, false))
+    expect_unavailable(state, command, .Disabled(.BulletList))
+    state.set_policy(feature_policy(.NumberedList, true, false))
+    compare_policy_command(mut state, command, Registry.new())?
+    assert encode(state.document()) == with_blocks(r#"{"id":"p","kind":"bullet","content":[{"text":"ab"}]}"#)
+}
+
+test "policy disabling every core feature still allows plain editing movement history and reads" {
+    let rich = "{\"id\":\"p\",\"kind\":\"paragraph\",\"content\":[$POLICY_RUN]}"
+    let quote = r#"{"id":"q","kind":"quote"}"#
+    let lists = r#"{"id":"b","kind":"bullet"},{"id":"n","kind":"numbered","attrs":{"indent":1}},{"id":"t","kind":"task","attrs":{"checked":true}}"#
+    let rest = "$TYPE_HEAD,$quote,$TYPE_CODE,$TYPE_RULE,$lists"
+    let input = with_blocks("$rich,$rest")
+    let registry = Registry.new()
+    let state = EditorState.blank()
+    let policy = Policy.new()
+    for feature in CORE_FEATURES { policy.disable(feature) }
+    state.set_policy(policy.clone())
+    assert state.load(input)? == 1
+    assert_state_valid(state)
+    for feature in CORE_FEATURES { assert !state.policy().permits(feature) && state.policy().shows(feature) }
+    assert state.select_all()
+    assert state.move_selection(Motion { unit: .Document, way: .Backward })
+    assert state.move_selection(Motion { unit: .Cluster, way: .Forward })
+    let id = BlockId.from_str("p")?
+    let twin = EditorState.new(checked_decode(input)?)
+    twin.select(.Some(span(id, 1, 1)))?
+    assert same_content(state, twin)
+    compare_policy_reads(state, twin, registry)?
+    for mark in MODEL_MARKS { assert state.mark_coverage(mark) == .Active }
+    let link = LinkSpan { block: id.clone(), start: 0, end: 2, destination: .Some(Href.from_str("/go")?) }
+    assert state.selected_link() == .Some(link.clone()) && state.document().link_at(Position.text(id, 1))? == .Some(link.clone())
+    assert state.document().to_plain_text() == "ab\nab\n\nx\ny\n\n\n\n"
+    let counter = ListCounter.new()
+    let blocks = state.document().blocks()
+    assert blocks[1].heading_level() == .Some(HeadingLevel.new(2)?)
+    assert blocks[6].indent().get() == 1 && blocks[7].is_checked()
+    for i in 0..blocks.len() {
+        let ordinal = counter.next(blocks[i])
+        if i == 6 { assert ordinal == .Some(1) } else { assert ordinal.is_none() }
+    }
+    let commands = [Command.insert_text("x"), Command.delete_backward(), Command.delete_forward(),
+        Command.insert_text("b"), Command.insert_break(), Command.split_block()]
+    for command in commands {
+        assert command.is_available(state, registry)
+        compare_policy_command(mut state, command, registry)?
+    }
+    let broken = "{\"id\":\"p\",\"kind\":\"paragraph\",\"content\":[$POLICY_RUN,{\"kind\":\"break\"}]}"
+    let after = with_blocks("$broken,$BLANK,$rest")
+    assert encode(state.document()) == after
+    assert state.undo(registry)?.is_some()
+    assert_state_valid(state)
+    assert encode(state.document()) == with_blocks("$broken,$rest")
+    assert state.redo(registry)?.is_some()
+    assert_state_valid(state)
+    assert encode(state.document()) == after && state.policy() == policy
+    assert state.select_all()
+    history_key(mut state, Command.delete_selection())?
+    assert encode(state.document()) == with_blocks(LIST_P)
+    assert state.undo(registry)?.is_some()
+    assert_state_valid(state)
+    assert encode(state.document()) == after
+}

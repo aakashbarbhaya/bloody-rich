@@ -18,6 +18,17 @@ test "editor forwards every operation to its state with the bound registry" {
     assert_twin(editor, state, registry)
     let id = BlockId.from_str("b-0")?
     let mark = ExtensionName.from_str("x.m")?
+    let policy = Policy.new()
+    policy.disable(.Mark(.Bold))
+    policy.hide(.Extension(mark.clone()))
+    editor.set_policy(policy.clone())
+    state.set_policy(move policy)
+    assert_twin(editor, state, registry)
+    let bold = Command.toggle_mark(.Bold)
+    assert !editor.is_available(bold)
+    assert (try editor.prepare(bold)).err() == .Some(.Disabled(.Mark(.Bold)))
+    assert (try editor.run(bold)).err() == .Some(.Disabled(.Mark(.Bold)))
+    assert_twin(editor, state, registry)
     let limits = HistoryLimits { depth: 3, bytes: 8192 }
     editor.set_history_limits(limits)
     state.set_history_limits(limits)
