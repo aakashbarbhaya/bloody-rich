@@ -378,11 +378,18 @@ priv fn session_covers(doc: Document, range: SelectionRange) -> bool {
     range.end.at is .Offset(n) && n > 0
 }
 
-// Whether what replaces the range goes into a code block.
+// Whether what replaces the range goes into a code block. With both ends gone
+// that is the block after the gap, or the one before it at the document's end.
 priv fn session_into_code(doc: Document, range: SelectionRange) -> bool {
-    let id = if range.start.at is .Offset(_) { range.start.block } else { range.end.block }
-    if !(range.start.at is .Offset(_)) && !(range.end.at is .Offset(_)) { return false }
-    doc.block(id) is .Some(block) && block.kind() == CODE
+    let blocks = doc.blocks()
+    let first = doc.block_index(range.start.block) ?? 0
+    let last = doc.block_index(range.end.block) ?? 0
+    let site: Option<u64> = if range.start.at is .Offset(_) { .Some(first) }
+        else if range.end.at is .Offset(_) { .Some(last) }
+        else if range.start.at != .Before || range.end.at != .After { .None }
+        else if last + 1 < blocks.len() { .Some(last + 1) }
+        else if first > 0 { .Some(first - 1) } else { .None }
+    site is .Some(i) && blocks[i].kind() == CODE
 }
 
 priv fn session_erase(doc: Document, pos: Position, forward: bool) -> Option<CommandError> {
@@ -497,8 +504,14 @@ priv fn session_allows(policy: Policy, name: str) -> bool {
     true
 }
 
+// Whether a range that covers nothing leaves its caret at the end of a text.
+priv fn session_at_end(doc: Document, range: SelectionRange) -> bool {
+    let site = if range.start.at is .Offset(_) { range.start } else { range.end }
+    site.at is .Offset(n) && doc.block(site.block) is .Some(block) && n == block.text_len()
+}
+
 // Whether the policy leaves something of the fragment to insert here.
-priv fn session_insertion(part: Fragment, policy: Policy, code: bool, covers: bool) -> Option<CommandError> {
+priv fn session_insertion(part: Fragment, policy: Policy, code: bool, covers: bool, at_end: bool) -> Option<CommandError> {
     let left: u64 = 0
     let blank = false
     for block in part.blocks() {
@@ -510,8 +523,9 @@ priv fn session_insertion(part: Fragment, policy: Policy, code: bool, covers: bo
             !(item.view() is .Node(node) && !session_allows(policy, node.kind().as_str()))
         }
     }
-    // Code takes nothing from an empty block, whatever its ends.
-    if left == 0 || left == 1 && blank && (part.open_start() && part.open_end() || code && !covers) {
+    // Code takes nothing from an empty block, whatever its ends. Elsewhere one
+    // open at the start alone only parts the text before it from the text after.
+    if left == 0 || left == 1 && blank && (part.open_start() && (part.open_end() || !covers && at_end) || code && !covers) {
         return .Some(.NothingToChange)
     }
     .None
@@ -539,7 +553,7 @@ priv fn session_refusal(state: EditorState, place: Selection, request: SessionRe
         .SetBlockType => session_convert(doc, range, request.to)
         .Indent | .Outdent | .ToggleTask => session_list(doc, range, id)
         .InsertBlock => if place.anchor.block != place.head.block { .Some(.SelectionSpansBlocks) } else { .None }
-        .InsertFragment => if request.fragment is .Some(part) { session_insertion(part, state.policy(), code, covers) } else { .None }
+        .InsertFragment => if request.fragment is .Some(part) { session_insertion(part, state.policy(), code, covers, session_at_end(doc, range)) } else { .None }
         .InsertNode | .SplitBlock | .InsertBreak | .InsertDivider | .InsertParagraph => .None
     }
     if found.is_none() && world.watched == .Some(id) { return .Some(.Vetoed(ExtensionName.from_str("app.guard")?)) }
@@ -1798,10 +1812,48 @@ priv fn session_case(mut t: std.Tape, ballast: bool) needs { std.r#test.Asserts 
     let _ = session_finish(mut state, world.registry, move last, trail)
 }
 
-// A plain blood test runs both tests. --seeds and --fuzz run the property alone
-// and skip the native one, so neither says anything about the real limit.
+// A plain blood test runs every test here. --seeds and --fuzz run the property
+// alone and skip the others, so neither says anything about the real limit.
 test "random sessions of edits, history, clipboard and HTML stay valid within every bound" (seed: u64, mut t: std.Tape) {
     session_case(mut t, false)?
+}
+
+// Random sessions reach these about once in twenty thousand.
+test "a command is refused by where its range leaves the caret" {
+    let world = SessionWorld { registry: editing_registry()? }
+    let code = r#"{"id":"k","kind":"code","content":[{"text":"a"}]}"#
+    let empty = r#"{"id":"e","kind":"paragraph"}"#
+    let text = r#"{"id":"p","kind":"paragraph","content":[{"text":"a"}]}"#
+    let (d, e, p, u) = (BlockId.from_str("d")?, BlockId.from_str("e")?, BlockId.from_str("p")?, BlockId.from_str("u")?)
+    let label = "x"
+    let link = SessionRequest { command: Command.insert_link(Href.from_str("/go")?, label), text: label, feature: .Some(.Link) }
+    let blank = session_insert(move decode_fragment(fragment_record(with_blocks(empty), true, false))?.fragment)
+    let rows: Vec<(str, Position, Position, SessionRequest, Option<CommandError>)> = [
+        // With both ends gone the caret goes after the gap, else before it.
+        ("$TYPE_RULE,$empty,$BOX_U,$code", Position.before(d), Position.after(u), link.clone(), .Some(.NotAllowed)),
+        ("$TYPE_RULE,$code", Position.before(d), Position.after(d), link.clone(), .Some(.NotAllowed)),
+        ("$code,$TYPE_RULE", Position.before(d), Position.after(d), link.clone(), .Some(.NotAllowed)),
+        ("$code,$TYPE_RULE,$empty", Position.before(d), Position.after(d), link.clone(), .None),
+        ("$TYPE_RULE,$code,$BOX_U", Position.before(d), Position.after(u), link.clone(), .None),
+        // An empty block open at the start parts two texts, if there are two.
+        ("$text", Position.text(p, 1), Position.text(p, 1), blank.clone(), .Some(.NothingToChange)),
+        ("$empty", Position.text(e, 0), Position.text(e, 0), blank.clone(), .Some(.NothingToChange)),
+        ("$text,$BOX_U", Position.text(p, 1), Position.before(u), blank.clone(), .Some(.NothingToChange)),
+        ("$BOX_U,$empty", Position.after(u), Position.text(e, 0), blank.clone(), .Some(.NothingToChange)),
+        ("$text", Position.text(p, 0), Position.text(p, 0), blank.clone(), .None),
+        ("$BOX_U,$text", Position.after(u), Position.text(p, 0), blank.clone(), .None),
+        ("$text", Position.text(p, 0), Position.text(p, 1), blank.clone(), .None)]
+    for (json, start, end, request, want) in rows {
+        for back in [false, true] {
+            let state = EditorState.new(checked_decode(with_blocks(json))?)
+            let (anchor, head) = if back { (end.clone(), start.clone()) } else { (start.clone(), end.clone()) }
+            state.select(.Some(Selection { anchor, head }))?
+            assert (try request.command.prepare(state, world.registry)).err() == want
+            let last = session_start_read(state)
+            let effect = session_run(mut state, request, world, last.bytes.len())?
+            let _ = session_check(move last, state, effect)
+        }
+    }
 }
 
 test "sessions at the real size limit refuse whole and keep every bound" {
