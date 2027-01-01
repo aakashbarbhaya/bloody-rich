@@ -50,7 +50,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
   scratch(16, result => {
     const offset = result + 8;
     equal(api.bloodyrichtext_abi_version(result), OK);
-    equal(view().getUint32(result, true), 3);
+    equal(view().getUint32(result, true), 4);
 
     function reject(data, status, at) {
       for (const load of [api.bloodyrichtext_load, api.bloodyrichtext_state_new]) {
@@ -60,6 +60,15 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
         equal(read64(result), 71n);
         equal(read64(offset), at);
       }
+      input(data, (p, n) => {
+        write64(offset, 72n);
+        equal(api.bloodyrichtext_state_replace(0n, p, n, offset), status);
+        equal(read64(offset), at);
+        write64(offset, 72n);
+        equal(api.bloodyrichtext_state_update(0n, p, n, offset, result), status);
+        equal(read64(offset), at);
+        equal(read64(result), 71n);
+      });
     }
     reject(utf8.encode('{"é":'), MALFORMED, 6n);
     reject(Uint8Array.of(0xff), MALFORMED, 0n);
@@ -186,13 +195,14 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
     .map(([name, call]) => [name.slice('bloodyrichtext_state_'.length), call]));
   const INVALID_ID = 9, INVALID_PLACE = 10, NO_SELECTION = 11, INVALID_MOTION = 12;
   const INVALID_ARGUMENT = 13, INVALID_COMMAND = 14, INVALID_END = 15, INVALID_LINK = 16, INVALID_BLOCK_TYPE = 17;
+  const HANDLE_UNAVAILABLE = 6, NO_LINK = 18, INVALID_FEATURE = 19, COMMAND_DISABLED = 408;
   const read32 = ptr => view().getUint32(ptr, true);
   const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
   const data = value => typeof value === 'string' ? utf8.encode(value) : value;
   const commands = { insert_text: 1, delete_selection: 2, delete_backward: 3, delete_forward: 4,
     toggle_mark: 5, set_link: 6, remove_link: 7, clear_formatting: 8, split_block: 10, insert_break: 11,
     set_block_type: 12, insert_divider: 13, insert_paragraph: 14,
-    indent: 15, outdent: 16, toggle_task: 17 };
+    indent: 15, outdent: 16, toggle_task: 17, insert_link: 18 };
 
   scratch(88, out => {
     const place = out + 8, offset = out + 16, id = out + 24;
@@ -252,12 +262,55 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
       equal(actual !== null && actual.every((value, i) => value === expected[i]), true);
     }
 
+    function revision(h) {
+      equal(state.revision(h, out, place), OK);
+      return [read64(out), read32(place)];
+    }
+
+    function policy(h) {
+      equal(state.policy(h, out, place), OK);
+      return [read32(out), read32(place)];
+    }
+
+    function expectPair(actual, expected) {
+      equal(actual[0], expected[0]);
+      equal(actual[1], expected[1]);
+    }
+
+    const readLink = h => state.link(h, out, place, offset, id, id + 8);
+    function expectLink(h, start, end, destination) {
+      bytes(out, 40).fill(0xa5);
+      equal(readLink(h), OK);
+      equal(read32(out), Number(start !== undefined));
+      equal(read64(place), start ?? 0n);
+      equal(read64(offset), end ?? 0n);
+      equal(read32(id), Number(destination !== undefined));
+      const n = destination?.length ?? 0;
+      equal(read64(id + 8), BigInt(n));
+      if (!destination) {
+        reject(NO_LINK, () => state.link_destination(h, id, 64, out));
+        return;
+      }
+      equal(n > 0, true);
+      scratch(n, p => {
+        bytes(p, n).fill(0xa5);
+        reject(SHORT, () => state.link_destination(h, p, n - 1, out));
+        equal(bytes(p, n).every(b => b === 0xa5), true);
+        equal(state.link_destination(h, p, n, out), OK);
+        equal(read64(out), BigInt(n));
+        sameBytes(bytes(p, n), destination);
+      });
+    }
+
     function unchanged(h, call) {
+      const rev = revision(h), masks = policy(h);
       const before = saved(h), anchor = endpoint(h, 1), head = endpoint(h, 2);
       call();
       sameBytes(saved(h), before);
       expectEnd(h, 1, anchor);
       expectEnd(h, 2, head);
+      expectPair(revision(h), rev);
+      expectPair(policy(h), masks);
     }
 
     function flag(call, expected) {
@@ -269,6 +322,10 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
     function badState(h) {
       const pos = ['title', 1, 0n];
       const calls = [
+        () => input(editing, (p, n) => state.replace(h, p, n, offset)),
+        () => input(editing, (p, n) => state.update(h, p, n, offset, out)),
+        () => state.revision(h, out, place), () => state.set_policy(h, 1, 2), () => state.policy(h, out, place),
+        () => readLink(h), () => state.link_destination(h, id, 64, out),
         () => state.free(h), () => state.save_length(h, out), () => state.save(h, id, 64, out),
         () => select(h, pos, pos), () => state.deselect(h), () => readEnd(h, 1),
         () => state.move(h, 1, 1, 0, out), () => state.select_all(h, out),
@@ -294,6 +351,15 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
     function checkState(h) {
       const bad = Uint8Array.of(0xff), pos = ['title', 1, 0n], end = ['title', 1, 5n];
       reject(NO_SELECTION, () => readEnd(h, 1));
+      expectLink(h);
+      equal(state.set_policy(h, 1, 2), OK);
+      for (const masks of [[8192, 0], [0, 8192]]) {
+        reject(INVALID_FEATURE, () => state.set_policy(h, ...masks));
+        expectPair(policy(h), [1, 2]);
+      }
+      reject(COMMAND_DISABLED, () => state.run(h, commands.toggle_mark, BOLD, 0, 0));
+      flag(p => state.available(h, commands.toggle_mark, BOLD, 0, 0, p), 0);
+      equal(state.set_policy(h, 0, 0), OK);
       reject(501, () => state.begin_composition(h));
       reject(502, () => state.update_composition(h, 0, 0));
       reject(502, () => state.commit_composition(h, out));
@@ -320,6 +386,8 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
             reject(INVALID_MOTION, () => state.move(handle, ...args, out));
           }
           for (const [code, param, arg, status] of [
+            [18, 2, bad, INVALID_ARGUMENT], [18, 2, '/é', INVALID_UTF8], [18, 1, bad, INVALID_UTF8],
+            [18, 1, Uint8Array.of(120, 255), INVALID_UTF8], [18, 1, 'x', INVALID_LINK],
             [99, 1, bad, INVALID_COMMAND], [5, 0, bad, INVALID_MARK], [1, 1, bad, INVALID_ARGUMENT],
             [12, 8, bad, INVALID_BLOCK_TYPE], [12, 11, bad, INVALID_UTF8], [12, 11, 'x', INVALID_ARGUMENT],
             [6, 0, bad, INVALID_UTF8], [6, 0, 'x', INVALID_LINK], [7, 0, 'x', INVALID_ARGUMENT],
@@ -400,16 +468,44 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
       equal(state.free(h), OK);
       equal(api.bloodyrichtext_free(doc), OK);
     }
-    const session = open(editing);
+    // Fill the wasm32 table, then reuse a slot for the script.
+    const handles = [];
     try {
-      badState(h);
-      play(session);
-      sameBytes(saved(session), edited);
+      for (let i = 0; i < 1023; i++) {
+        equal(state.create(out), OK);
+        handles.push(read64(out));
+      }
+      reject(HANDLE_UNAVAILABLE, () => state.create(out));
+      input(editing, (p, n) => reject(HANDLE_UNAVAILABLE, () => state.new(p, n, out, offset)));
     } finally {
-      equal(state.free(session), OK);
+      for (const handle of handles) equal(state.free(handle), OK);
     }
 
-    function play(handle) {
+    const sessions = { a: open(editing), b: undefined };
+    try {
+      badState(h);
+      play();
+      equal(Boolean(sessions.a), true);
+      sameBytes(saved(sessions.a), edited);
+    } finally {
+      for (const handle of Object.values(sessions)) {
+        if (handle) equal(state.free(handle), OK);
+      }
+    }
+
+    function play() {
+      let current = 'a', freed;
+      const origins = { none: 0, command: 1, transaction: 2, composition: 3, undo: 4, redo: 5, host: 6 };
+      function switchTo(name) {
+        equal(name === 'a' || name === 'b', true);
+        if (sessions[name] === undefined) {
+          equal(state.create(out), OK);
+          sessions[name] = read64(out);
+        }
+        equal(Boolean(sessions[name]), true);
+        current = name;
+      }
+
       const places = { o: 1, b: 2, a: 3 };
       const units = { cluster: 1, word: 2, line: 3, block: 4, document: 5 };
       const ways = { backward: 1, forward: 2 };
@@ -428,7 +524,58 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
         if (!line || line.startsWith('#')) continue;
         const [op, ...f] = line.split(' ');
         try {
-          if (op === 'select' || op === 'expect') {
+          const handle = sessions[current];
+          if (op === 'session') {
+            equal(f.length, 1);
+            switchTo(f[0]);
+          } else if (op === 'free') {
+            equal(f.length, 0);
+            equal(state.free(handle), OK);
+            sessions[current] = null;
+            freed = handle;
+            switchTo(current === 'a' ? 'b' : 'a');
+          } else if (op === 'gone') {
+            equal(f.length, 0);
+            equal(Boolean(freed), true);
+            reject(INVALID_HANDLE, () => state.save_length(freed, out));
+            reject(INVALID_HANDLE, () => state.run(freed, commands.delete_forward, 0, 0, 0));
+          } else if (op === 'saved') {
+            sameBytes(saved(handle), argument(f));
+          } else if (op === 'host' || op === 'replace') {
+            write64(offset, 99n);
+            if (op === 'host') {
+              equal(f[0] === '0' || f[0] === '1', true);
+              input(argument(f.slice(1)), (p, n) => flag(q => state.update(handle, p, n, offset, q), Number(f[0])));
+            } else {
+              input(argument(f), (p, n) => equal(state.replace(handle, p, n, offset), OK));
+            }
+            equal(read64(offset), 99n);
+          } else if (op === 'rejected') {
+            equal(f[0] === 'host' || f[0] === 'replace', true);
+            const json = argument(f.slice(1));
+            equal(json.length > 0, true);
+            unchanged(handle, () => input(json, (p, n) => {
+              write64(out, 99n);
+              write64(offset, 0xffff_ffff_ffff_ffffn);
+              const result = f[0] === 'host' ? state.update(handle, p, n, offset, out) : state.replace(handle, p, n, offset);
+              equal(result === OK, false);
+              equal(read64(out), 99n);
+              equal(read64(offset) <= BigInt(n), true);
+            }));
+          } else if (op === 'revision') {
+            equal(f.length, 2);
+            expectPair(revision(handle), [decimal(f[0]), code(origins, f[1])]);
+          } else if (op === 'policy' || op === 'policies') {
+            equal(f.length, 2);
+            const masks = f.map(field => Number(decimal(field, 0xffff_ffffn)));
+            if (op === 'policy') equal(state.set_policy(handle, ...masks), OK);
+            else expectPair(policy(handle), masks);
+          } else if (op === 'link') {
+            expectLink(handle, decimal(f[0]), decimal(f[1]), f.length > 2 ? argument(f.slice(2)) : undefined);
+          } else if (op === 'nolink') {
+            equal(f.length, 0);
+            expectLink(handle);
+          } else if (op === 'select' || op === 'expect') {
             equal(f.length, 6);
             const pos = i => [f[i], code(places, f[i + 1]), decimal(f[i + 2])];
             if (op === 'select') equal(select(handle, pos(0), pos(3)), OK);

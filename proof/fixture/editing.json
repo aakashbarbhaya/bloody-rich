@@ -9,6 +9,6 @@
       {"kind":"app.tag","label":"Tag"}
     ]},
     {"id":"x1","kind":"app.card","label":"Card"},
-    {"id":"p3","kind":"paragraph","content":[{"text":"The end"}]}
+    {"id":"p3","kind":"paragraph","content":[{"text":"The "},{"text":"e","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]},{"text":"nd"}]}
   ]
 }

@@ -1,0 +1,237 @@
+namespace bloodyrichtext_bridge
+
+priv const BLANK: str = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+priv const TYPED: str = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph","content":[{"text":"Hi"}]}]}"#
+
+priv fn expect_caret(h: u64, at: u64) needs { std.r#test.Asserts } {
+    for end in [1u32, 2] {
+        let result = std.hot.try_with_box<Session, Option<(str, u32, u64)>>(h) { s => endpoint(s, end) }
+        assert result == .Some(.Some(("b-0", 1, at)))
+    }
+}
+
+test "session lifecycle keeps independent origins and frees one editor while the other composes" {
+    let a: u64 = 0
+    assert state_create(mut a) == 1 && a != 0
+    let b: u64 = 0
+    assert state_create(mut b) == 1 && b != 0
+    let revision: u64 = 99
+    let origin: u32 = 99
+    let disabled: u32 = 99
+    let hidden: u32 = 99
+    let changed: u32 = 99
+    let offset: u64 = 91
+    assert session_json(a) == .Some(BLANK)
+    expect_caret(a, 0)
+    assert state_revision(a, mut revision, mut origin) == 1 && revision == 0 && origin == 0
+    assert state_policy(a, mut disabled, mut hidden) == 1 && disabled == 0 && hidden == 0
+    assert state_run(a, 1, 0, "Hi") == 1
+    assert state_revision(a, mut revision, mut origin) == 1 && revision == 1 && origin == 1
+    assert state_undo(a, mut changed) == 1 && changed == 1
+    assert state_revision(a, mut revision, mut origin) == 1 && revision == 2 && origin == 4
+    assert state_redo(a, mut changed) == 1 && changed == 1
+    assert state_revision(a, mut revision, mut origin) == 1 && revision == 3 && origin == 5
+    assert state_begin_composition(a) == 1
+    assert state_update_composition(a, "!") == 1
+    assert session_json(b) == .Some(BLANK)
+    assert state_revision(b, mut revision, mut origin) == 1 && revision == 0 && origin == 0
+    assert state_set_policy(b, 4096, 1) == 1
+    assert state_update(b, SAMPLE, mut offset, mut changed) == 1 && changed == 1 && offset == 91
+    assert state_revision(b, mut revision, mut origin) == 1 && revision == 1 && origin == 6
+    assert state_policy(b, mut disabled, mut hidden) == 1 && disabled == 4096 && hidden == 1
+    assert session_json(b) == .Some(SAMPLE)
+    assert state_free(b) == 1
+    assert state_save_length(b, mut offset) == 2 && offset == 91
+    assert state_run(b, 1, 0, "x") == 2
+    assert session_json(a) == .Some(TYPED)
+    assert state_policy(a, mut disabled, mut hidden) == 1 && disabled == 0 && hidden == 0
+    expect_caret(a, 2)
+    assert state_revision(a, mut revision, mut origin) == 1 && revision == 3 && origin == 5
+    assert state_commit_composition(a, mut changed) == 1 && changed == 1
+    assert state_revision(a, mut revision, mut origin) == 1 && revision == 4 && origin == 3
+    assert session_json(a) == .Some(TYPED.replace("Hi", "Hi!"))
+    assert state_free(a) == 1
+}
+
+test "session lifecycle decodes before the handle and keeps the live state on refusal and equality" {
+    let h: u64 = 0
+    assert state_create(mut h) == 1 && h != 0
+    let revision: u64 = 99
+    let origin: u32 = 99
+    let disabled: u32 = 99
+    let hidden: u32 = 99
+    let changed: u32 = 97
+    let offset: u64 = 98
+    let undo: u32 = 95
+    let redo: u32 = 96
+    assert state_run(h, 1, 0, "Hi") == 1
+    assert state_set_policy(h, 1, 2) == 1
+    let cases: Vec<(str, i32, u64)> = [
+        ("{", 100, 1), (r#"{"version":2,"format":"bloodyrich"}"#, 129, 11),
+        (r#"{"version":0,"format":"bloodyrich"}"#, 130, 11),
+        (blocks(r#"{"id":"a","kind":"paragraph"},{"id":"a","kind":"paragraph"}"#), 111, 81)
+    ]
+    for (json, status, at) in cases {
+        for handle in [0u64, h] {
+            offset = 98
+            assert state_replace(handle, json, mut offset) == status && offset == at
+            offset = 98
+            assert state_update(handle, json, mut offset, mut changed) == status && offset == at && changed == 97
+            assert session_json(h) == .Some(TYPED)
+            expect_caret(h, 2)
+            assert state_revision(h, mut revision, mut origin) == 1 && revision == 1 && origin == 1
+            assert state_policy(h, mut disabled, mut hidden) == 1 && disabled == 1 && hidden == 2
+            assert state_history(h, mut undo, mut redo) == 1 && undo == 1 && redo == 0
+        }
+    }
+    offset = 98
+    assert state_update(h, " $TYPED", mut offset, mut changed) == 1 && changed == 0 && offset == 98
+    expect_caret(h, 2)
+    assert state_revision(h, mut revision, mut origin) == 1 && revision == 1 && origin == 1
+    assert state_undo(h, mut changed) == 1 && changed == 1
+    assert session_json(h) == .Some(BLANK)
+    assert state_redo(h, mut changed) == 1 && changed == 1
+    assert state_update(h, TYPED.replace("Hi", "Hi!"), mut offset, mut changed) == 1 && changed == 1 && offset == 98
+    expect_caret(h, 2)
+    assert state_revision(h, mut revision, mut origin) == 1 && revision == 4 && origin == 6
+    assert state_undo(h, mut changed) == 1 && changed == 0
+    assert state_run(h, 1, 0, "?") == 1
+    assert state_begin_composition(h) == 1
+    assert state_replace(h, SAMPLE, mut offset) == 1 && offset == 98
+    assert session_json(h) == .Some(SAMPLE)
+    assert state_revision(h, mut revision, mut origin) == 1 && revision == 0 && origin == 0
+    assert state_policy(h, mut disabled, mut hidden) == 1 && disabled == 1 && hidden == 2
+    assert state_history(h, mut undo, mut redo) == 1 && undo == 0 && redo == 0
+    assert state_composing(h, mut changed) == 1 && changed == 0
+    assert state_run(h, 1, 0, "!") == 401
+    assert state_free(h) == 1
+}
+
+test "session policies map every bit to its command and reject unknown bits before the handle" {
+    let h: u64 = 0
+    let disabled: u32 = 99
+    let hidden: u32 = 99
+    let available: u32 = 99
+    assert state_create(mut h) == 1
+    let cases: Vec<(u32, u32, u32)> = [
+        (1, 5, 1), (2, 5, 2), (4, 5, 3), (8, 5, 4), (16, 5, 5),
+        (32, 18, 1), (64, 12, 11), (128, 12, 2), (256, 12, 3), (512, 13, 0),
+        (1024, 12, 5), (2048, 12, 6), (4096, 12, 7)
+    ]
+    for (bit, command, param) in cases {
+        let arg = if bit == 32 { "/x" } else { "" }
+        assert state_set_policy(h, bit, 0) == 1
+        assert state_policy(h, mut disabled, mut hidden) == 1 && disabled == bit && hidden == 0
+        assert state_run(h, command, param, arg) == 408
+        assert state_available(h, command, param, arg, mut available) == 1 && available == 0
+        assert state_set_policy(h, 0, bit) == 1
+        assert state_policy(h, mut disabled, mut hidden) == 1 && disabled == 0 && hidden == bit
+        assert state_available(h, command, param, arg, mut available) == 1 && available == 1
+    }
+    assert state_set_policy(h, 8191, 8191) == 1
+    assert state_policy(h, mut disabled, mut hidden) == 1 && disabled == 8191 && hidden == 8191
+    assert state_run(h, 17, 0, "") == 408
+    assert state_set_policy(h, 1, 2) == 1
+    for handle in [0u64, h] {
+        for (d, v) in [(8192u32, 8192u32), (8192, 0), (0, 8192), (0, std.u32.MAX), (std.u32.MAX, 0)] {
+            assert state_set_policy(handle, d, v) == 19
+            assert state_policy(h, mut disabled, mut hidden) == 1 && disabled == 1 && hidden == 2
+        }
+    }
+    assert session_json(h) == .Some(BLANK)
+    assert state_free(h) == 1
+}
+
+test "session link validates framing and both UTF-8 parts before destination and handle" {
+    let h: u64 = 0
+    let available: u32 = 91
+    assert state_create(mut h) == 1
+    for handle in [0u64, h] {
+        let cases: Vec<(u32, u32, Vec<u8>, i32)> = [
+            (19, 2, [255], 14), (18, 2, [255], 13), (18, std.u32.MAX, [], 13),
+            (18, 1, [255, 'x'], 3), (18, 1, ['x', 255], 3), (18, 1, ['/', 255], 3),
+            (18, 2, std.bytes.of_str("/é"), 3), (18, 0, [], 16),
+            (18, 11, std.bytes.of_str("javascript:label"), 16)
+        ]
+        for (code, param, arg, status) in cases {
+            assert state_run(handle, code, param, arg) == status
+            assert state_available(handle, code, param, arg, mut available) == status && available == 91
+        }
+    }
+    assert state_run(0, 18, 1, "/") == 2
+    assert state_available(0, 18, 1, "/", mut available) == 2 && available == 91
+    assert state_run(h, 18, 1, "/") == 404
+    assert state_available(h, 18, 1, "/", mut available) == 1 && available == 0
+    assert session_json(h) == .Some(BLANK)
+    expect_caret(h, 0)
+    assert state_free(h) == 1
+}
+
+test "session link returns a whole checked extent and copies only a complete destination" {
+    let h: u64 = 0
+    let present: u32 = 91
+    let start: u64 = 92
+    let end: u64 = 93
+    let has: u32 = 94
+    let length: u64 = 95
+    let written: u64 = 96
+    let short: [u8; 2] = [7; 2]
+    let exact: [u8; 3] = [7; 3]
+    assert state_create(mut h) == 1
+    assert state_run(h, 1, 0, "xy") == 1
+    assert state_select(h, "b-0", 1, 1, "b-0", 1, 1) == 1
+    assert state_run(h, 18, 3, "/éa b") == 1
+    let saved = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph","content":[{"text":"x"},{"text":"a b","marks":[{"kind":"link","attrs":{"href":"/é"}}]},{"text":"y"}]}]}"#
+    assert session_json(h) == .Some(saved.clone())
+    for (a, b) in [(1u64, 1u64), (2, 2), (4, 4), (1, 4), (3, 2)] {
+        assert state_select(h, "b-0", 1, a, "b-0", 1, b) == 1
+        assert state_link(h, mut present, mut start, mut end, mut has, mut length) == 1
+        assert present == 1 && start == 1 && end == 4 && has == 1 && length == 3
+        written = 96
+        assert state_link_destination(h, mut short, mut written) == 5 && written == 96 && short == [7, 7]
+        assert state_link_destination(h, mut exact, mut written) == 1 && written == 3 && exact == ['/', 195, 169]
+    }
+    for (a, b) in [(0u64, 0u64), (5, 5), (0, 3), (2, 5)] {
+        assert state_select(h, "b-0", 1, a, "b-0", 1, b) == 1
+        assert state_link(h, mut present, mut start, mut end, mut has, mut length) == 1
+        assert present == 0 && start == 0 && end == 0 && has == 0 && length == 0
+        assert state_link_destination(h, mut short, mut written) == 18 && written == 3 && short == [7, 7]
+    }
+    let unsafe = saved.replace("/é", "javascript:x")
+    assert state_replace(h, unsafe, mut written) == 1
+    assert state_select(h, "b-0", 1, 2, "b-0", 1, 2) == 1
+    assert state_link(h, mut present, mut start, mut end, mut has, mut length) == 1
+    assert present == 1 && start == 1 && end == 4 && has == 0 && length == 0
+    assert state_link_destination(h, mut short, mut written) == 18 && written == 3 && short == [7, 7]
+    assert state_deselect(h) == 1
+    assert state_link(h, mut present, mut start, mut end, mut has, mut length) == 1
+    assert present == 0 && start == 0 && end == 0 && has == 0 && length == 0
+    assert state_link_destination(h, mut short, mut written) == 18 && written == 3 && short == [7, 7]
+    assert session_json(h) == .Some(move unsafe)
+    assert state_free(h) == 1
+}
+
+test "session lifecycle exports leave every output untouched for wrong and stale handles" {
+    let doc = open_sample()
+    let stale: u64 = 0
+    assert state_create(mut stale) == 1
+    assert state_free(stale) == 1
+    for h in [0u64, doc, stale, std.u64.MAX] {
+        let a: u32 = 90
+        let b: u32 = 91
+        let x: u64 = 92
+        let y: u64 = 93
+        let z: u64 = 94
+        let out: [u8; 2] = [7; 2]
+        assert state_replace(h, SAMPLE, mut x) == 2
+        assert state_update(h, SAMPLE, mut x, mut a) == 2
+        assert state_revision(h, mut x, mut a) == 2
+        assert state_set_policy(h, 1, 2) == 2
+        assert state_policy(h, mut a, mut b) == 2
+        assert state_link(h, mut a, mut x, mut y, mut b, mut z) == 2
+        assert state_link_destination(h, mut out, mut x) == 2
+        assert a == 90 && b == 91 && x == 92 && y == 93 && z == 94 && out == [7, 7]
+    }
+    assert_saved(doc, SAMPLE)
+    assert free_document(doc) == 1
+}

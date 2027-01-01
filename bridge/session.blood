@@ -125,6 +125,14 @@ priv fn decode_command(code: u32, param: u32, text: [u8]) -> Result<bloodyrichte
             let href = bloodyrichtext.Href.from_str(value) catch { _ => return .Err(INVALID_LINK) }
             .Ok(bloodyrichtext.Command.set_link(href))
         }
+        COMMAND_INSERT_LINK => {
+            let split = param.to_u64()
+            if split > text.len() { return .Err(INVALID_ARGUMENT) }
+            let dest = std.text.from_utf8_slice(text[..split]) catch { std.Malformed { .. } => return .Err(INVALID_UTF8) }
+            let label = std.text.from_utf8_slice(text[split..]) catch { std.Malformed { .. } => return .Err(INVALID_UTF8) }
+            let href = bloodyrichtext.Href.from_str(dest) catch { _ => return .Err(INVALID_LINK) }
+            .Ok(bloodyrichtext.Command.insert_link(href, label))
+        }
         COMMAND_DELETE_SELECTION => without_text(param, text, bloodyrichtext.Command.delete_selection())
         COMMAND_DELETE_BACKWARD => without_text(param, text, bloodyrichtext.Command.delete_backward())
         COMMAND_DELETE_FORWARD => without_text(param, text, bloodyrichtext.Command.delete_forward())
@@ -146,5 +154,76 @@ priv fn decode_command(code: u32, param: u32, text: [u8]) -> Result<bloodyrichte
         COMMAND_SPLIT_BLOCK => without_text(param, text, bloodyrichtext.Command.split_block())
         COMMAND_INSERT_BREAK => without_text(param, text, bloodyrichtext.Command.insert_break())
         _ => .Err(INVALID_COMMAND)
+    }
+}
+
+priv fn features() -> [(u32, bloodyrichtext.Feature); 13] {
+    [
+        (FEATURE_BOLD, .Mark(.Bold)),
+        (FEATURE_ITALIC, .Mark(.Italic)),
+        (FEATURE_UNDERLINE, .Mark(.Underline)),
+        (FEATURE_STRIKETHROUGH, .Mark(.Strikethrough)),
+        (FEATURE_CODE, .Mark(.Code)),
+        (FEATURE_LINK, .Link),
+        (FEATURE_HEADING, .Heading),
+        (FEATURE_QUOTE, .Quote),
+        (FEATURE_CODE_BLOCK, .CodeBlock),
+        (FEATURE_DIVIDER, .Divider),
+        (FEATURE_BULLET_LIST, .BulletList),
+        (FEATURE_NUMBERED_LIST, .NumberedList),
+        (FEATURE_TASK_LIST, .TaskList)
+    ]
+}
+
+priv fn policy_from_masks(disabled: u32, hidden: u32) -> bloodyrichtext.Policy {
+    let policy = bloodyrichtext.Policy.new()
+    for (bit, feature) in features() {
+        if (disabled & bit) != 0 { policy.disable(feature) }
+        if (hidden & bit) != 0 { policy.hide(feature) }
+    }
+    policy
+}
+
+priv fn policy_masks(policy: bloodyrichtext.Policy) -> (u32, u32) {
+    let disabled: u32 = 0
+    let hidden: u32 = 0
+    for (bit, feature) in features() {
+        if !policy.permits(feature) { disabled |= bit }
+        if !policy.shows(feature) { hidden |= bit }
+    }
+    (disabled, hidden)
+}
+
+priv fn selected_link(handle: u64) -> Option<Option<bloodyrichtext.LinkSpan>> {
+    std.hot.try_with_box<Session, Option<bloodyrichtext.LinkSpan>>(handle) { s => s.state.selected_link() }
+}
+
+priv fn session_document(json: [u8], mut offset: u64) -> Result<bloodyrichtext.Document, i32> {
+    let doc = bloodyrichtext.decode(json) catch {
+        e => {
+            offset = e.offset
+            return .Err(decode_status(e.kind))
+        }
+    }
+    .Ok(move doc)
+}
+
+// A borrow callback cannot move a captured document. Lease the same typed
+// slot directly so the decoded value passes to the state without a deep copy.
+priv fn set_document(handle: u64, json: [u8], mut offset: u64, update: bool) -> Result<bool, i32> {
+    let doc = session_document(json, mut offset)?
+    match move std.hot.try_box_lease<Session>(handle, std.hot.box_key<Session>()) {
+        .Busy | .Invalid => .Err(INVALID_HANDLE)
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let changed = if update {
+                session.state.update_document(move doc).is_some()
+            } else {
+                let _ = session.state.replace_document(move doc)
+                true
+            }
+            std.hot.box_restore(move lease, move session)
+            .Ok(changed)
+        }
     }
 }

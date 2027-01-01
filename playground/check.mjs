@@ -561,7 +561,7 @@ function balanced(expected, call) {
   equal([allocations, held.size], [expected, 0]);
   return result;
 }
-for (const [version, status] of [[0, OK], [1, OK], [2, OK], [4, OK], [3, codes.INVALID_HANDLE]]) {
+for (const [version, status] of [[0, OK], [1, OK], [2, OK], [3, OK], [5, OK], [4, codes.INVALID_HANDLE]]) {
   replaced.version = (out, exports) => {
     new DataView(exports.memory.buffer).setUint32(out, version, true);
     return status;

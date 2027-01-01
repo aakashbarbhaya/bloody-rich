@@ -35,11 +35,23 @@ The table was calculated independently with JavaScript string lengths, scalar it
 
 ## Editing script
 
-Start with [editing.json](editing.json) in a fresh state. Run [editing.script](editing.script) through the core on desktop or through [proof ABI 3](../../docs/bridge.md#editing-sessions) in JavaScript and C. Compare the saved bytes with [editing-expected.json](editing-expected.json), with no final newline.
+Start with [editing.json](editing.json) in session `a`. Run [editing.script](editing.script) through `Editor` on desktop or through [proof ABI 4](../../docs/bridge.md#editing-sessions) in JavaScript and C. Compare the saved bytes of `a` with [editing-expected.json](editing-expected.json), with no final newline.
 
-The script is UTF-8, one operation per line. Skip empty lines and lines beginning with `#`. Separate fields with one ASCII space. The optional text in `run`, `refused` and `update` takes the rest of the line, including spaces. A second space after the parameter therefore inserts a leading space. Decode `\n` as LF and `\\` as one backslash. Other characters stay literal. Omitting text gives empty bytes. Fail on an unknown operation, a malformed field, unexpected status or failed assertion.
+The script is UTF-8, one operation per line. Skip empty lines and lines beginning with `#`. Separate fields with one ASCII space. The final text, destination, JSON or byte argument takes the rest of the line, including spaces. A second space after the parameter therefore inserts a leading space. Decode `\n` as LF and `\\` as one backslash. Other characters stay literal. Omitting optional command or composition text gives empty bytes. Double a JSON backslash in the script so the JSON decoder still sees it. Fail on an unknown operation, a malformed field, unexpected status or failed assertion.
 
 ```text
+session <a|b>
+free
+gone
+saved <json>
+replace <json>
+host <0|1> <json>
+rejected <replace|host> <bytes>
+revision <n> <none|command|transaction|composition|undo|redo|host>
+policy <disabled mask> <hidden mask>
+policies <disabled mask> <hidden mask>
+link <start> <end> [destination]
+nolink
 seed <prefix>
 select <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 deselect
@@ -57,9 +69,15 @@ close
 expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 ```
 
+`session` switches the current editor. The first switch to `b` creates a blank editor. Every other operation uses the current editor. `free` releases it and switches to the other one. `gone` requires the freed slot to be empty on desktop and both save length and a command to return `INVALID_HANDLE` on the bridge. Naming a freed editor or ending with `a` freed fails.
+
+`saved` compares the exact committed bytes. `replace` opens another document, using `Editor.load` on desktop and strict decode on the bridge. `host` updates the current document and checks whether it changed (1) or stayed equal (0). `rejected` requires the named operation to fail and preserve saved bytes, both selection ends or their absence, revision, origin and policy. `revision` checks the last change. `policy` sets both [feature masks](../../docs/bridge.md#revision-and-policy) as unsigned decimal numbers. `policies` checks both.
+
+`link` checks a whole extent in UTF-8 bytes. Supply the exact checked destination or omit it to require an extent without one. Both bridge hosts check that a buffer one byte short leaves the destination bytes and count untouched, then read with exactly enough space. `nolink` requires no extent. For `run insert_link <n> <destination><label>` (command 18), count the destination's UTF-8 bytes in `n`. The label starts at that byte with no separator.
+
 `select` sets the anchor then head. `expect` checks both ends in that order. Use `o` for a UTF-8 byte offset, `b` for before an atomic block and `a` for after it. Write 0 for either atomic offset. `move` takes an extend flag, with 1 keeping the anchor. `all` selects the document. `close` ends a history group. `begin`, `update`, `commit` and `cancel` drive composition.
 
-`run` requires success. `refused` requires a refusal for any reason (any status other than `OK` on the bridge, including `INVALID_LINK` 16, or any error including `InvalidHref` on desktop), identical saved bytes and an identical selection, including absence. An unknown command on a `refused` line fails the script. Desktop, Node and native C check that separately. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `set_link`, `remove_link`, `clear_formatting`, `split_block`, `insert_break`, `set_block_type`, `insert_divider`, `insert_paragraph`, `indent`, `outdent` and `toggle_task`. `insert_text` takes text. `set_link` (6) takes a destination. `remove_link` (7) takes no argument. For `toggle_mark` use 1 for bold, 2 for italic, 3 for underline, 4 for strikethrough or 5 for code. Clear formatting is command 8 with parameter 0 and no argument. For `set_block_type` (12), use 1 for paragraph, 2 for quote, 3 for code, 4 for divider, 5 for bullet, 6 for numbered, 7 for task or 11 through 16 for headings 1 through 6. Use parameter 0 for `insert_divider` (13), `insert_paragraph` (14), `indent` (15), `outdent` (16) and `toggle_task` (17). All six block commands take no argument.
+`run` requires success. `refused` requires a refusal for any reason (any status other than `OK` on the bridge, including `INVALID_LINK` 16, or any error including `InvalidHref` on desktop), identical saved bytes and an identical selection, including absence. The hosts also compare revision, origin and policy. An unknown command on a `refused` line fails the script. Desktop, Node and native C check that separately. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `set_link`, `insert_link`, `remove_link`, `clear_formatting`, `split_block`, `insert_break`, `set_block_type`, `insert_divider`, `insert_paragraph`, `indent`, `outdent` and `toggle_task`. `insert_text` takes text. `set_link` (6) takes a destination. `remove_link` (7) takes no argument. For `toggle_mark` use 1 for bold, 2 for italic, 3 for underline, 4 for strikethrough or 5 for code. Clear formatting is command 8 with parameter 0 and no argument. For `set_block_type` (12), use 1 for paragraph, 2 for quote, 3 for code, 4 for divider, 5 for bullet, 6 for numbered, 7 for task or 11 through 16 for headings 1 through 6. Use parameter 0 for `insert_divider` (13), `insert_paragraph` (14), `indent` (15), `outdent` (16) and `toggle_task` (17). All six block commands take no argument.
 
 1. Seed IDs with `web` and type a word in `p1`. In `p2` type `é` after the flag. A cluster move and Backspace cross the whole family emoji, from byte 12 to 37 and back.
 2. Check both sides of `x1`. Replace from inside `p1` to inside `p3`, removing `p2` and the entire unrecognized leaf and joining the ends.
@@ -82,6 +100,13 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 19. Check, reopen and check `Review` again. Enter adds an open task. Indent `Finish`, then press Backspace twice at its start to return it to paragraph. Refuse a task toggle there.
 20. Type `Publish` in the open task and split at its end. Enter outdents the empty item, then Enter again makes it a paragraph without changing its ID. Refuse a task toggle there.
 21. Exercise Delete with and without a selection, undoing its edit. Move by logical line and block through code and into `Tail`. Delete the backwards selection and undo. Toggle and clear italic, visit headings 2 through 5 and return to paragraph. Refuse invalid parameters and an extra argument. Insert a literal backslash followed by `n`, check the two-byte advance and undo.
+22. Starting at revision 101, type, undo, redo, cancel one composition and commit another. Check each origin. Moving the caret and cancelling leave the revision alone.
+23. Read the unsafe link on the `e` in `web-2`, originally in `p3`. Insert `Go now` with the six-byte destination `/café` in `web-4`. Type inside the label, read both edges and a backward range, then refuse a disallowed scheme and an excessive destination length.
+24. Check the entire saved document before handing it back with text added to `web-5` and `web-15` removed. Keep the caret in `web-7` through the update, empty undo and equal update. Remove its block and require typing to fail without a selection. Reject malformed host JSON.
+25. Disable bold and hide italic. Reject a newer document and duplicate block IDs. Refuse the bold toggle on bold and plain text. Apply italic to ` new`, continue bold inside `Goood` and clear it on `!+`.
+26. Disable tasks, refuse a toggle and split `Review` into checked and open tasks. Disable headings, convert `web-3` to a paragraph and refuse conversion back.
+27. Create `b`, check its blank save and caret, seed with `local`, type `Two`, split, set a separate policy and undo. Between changes move the caret in `a`. Check the other editor's selection, revision, origin and policy at each switch.
+28. Replace the document in `b` and check the reset revision and retained policy. Begin composing `月` in `a`, check and free `b` and verify disposal. Commit the pending text in `a` at revision 115.
 
 From the workspace root, `blood test -k 'core derives'` checks both expected documents. After deliberately extending the script, regenerate its output through the desktop core and inspect the change before running the proofs.
 

@@ -343,3 +343,50 @@ test "registered content and a vetoing application hook work across packages" {
     let guard = bloodyrichtext.ExtensionName.from_str("app.one-poll")?
     assert (try state.run(poll, registry)).err() == .Some(.Vetoed(guard.clone()))
 }
+
+test "editing script sessions require live slots and always save the first editor" {
+    let blank = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    let empty = r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
+    assert play(empty, "session b\nsaved $blank\nexpect b-0 o 0 b-0 o 0") == .Ok(empty.clone())
+    assert play(empty, "session b\nfree\ngone\nsaved $empty\nsession a").is_ok()
+    assert play(empty, "session b\nfree\nsession b") == .Err(3)
+    assert play(empty, "session b\nfree\nfree") == .Err(3)
+    assert play(empty, "free\nsession a") == .Err(2)
+    assert play(empty, "free") == .Err(1)
+    assert play(empty, "session b\nsession a\nfree") == .Err(3)
+    for bad in ["session", "session c", "session a b", "session  b", "gone", "gone a", "free b", "saved", "saved {}"] {
+        assert play(empty, "# comment\n$bad") == .Err(2)
+    }
+}
+
+test "editing script document and policy verbs reject malformed fields and wrong expectations at their line" {
+    let empty = r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
+    let doc = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"a b"}]}]}"#
+    assert play(empty, "host 1 $doc\nhost 0 $doc\nrevision 1 host\nsaved $doc\nreplace $empty\nrevision 0 none").is_ok()
+    assert play(empty, "policy 8191 0\npolicies 8191 0\nrejected host {\nrejected replace {").is_ok()
+    for bad in ["replace", "replace {", "host", "host 0", "host 2 $doc", "host 01 $doc", "host 1 {",
+        "host 0 $doc", "host 1 $empty", "rejected", "rejected host", "rejected replace ", "rejected load {",
+        "rejected host $doc", "rejected replace $doc", "revision", "revision 0", "revision 1 none",
+        "revision 0 command", "revision 0 missing", "revision 0 none extra", "revision +0 none",
+        "revision 18446744073709551616 none", "policy", "policy 1", "policy -1 0", "policy 0 +1",
+        "policy 1 2 3", "policy 8192 0", "policy 0 8192", "policies", "policies 0", "policies 0 0 0",
+        "policies 1 0", "policies 0 1", "policies 0 8192", "policies 4294967296 0"] {
+        assert play(empty, "revision 0 none\n$bad") == .Err(2)
+    }
+}
+
+test "editing script link uses a byte split and requires exact checked destinations" {
+    let empty = r#"{"format":"bloodyrich","version":1,"blocks":[]}"#
+    let start = "session b\nrun insert_link 3 /éa b"
+    assert play(empty, "nolink\n$start\nlink 0 3 /é\nrefused insert_link 2 /éx\nrefused insert_link 4 /").is_ok()
+    for bad in ["link", "link 0", "link -1 3 /é", "link 0 x /é", "link 0 3", "link 0 3 /e", "link 0 3 /é ",
+        "link 1 3 /é", "link 0 4 /é", "nolink", "nolink extra", "run insert_link", "run insert_link +1 /x",
+        "run insert_link 0 /x", "run insert_link 2 /éx", "run insert_link 4 /x", "run insert_link 1 /",
+        "run insert_link 11 javascript:x", "refused insert_link 1 /x"] {
+        assert play(empty, "$start\n$bad") == .Err(3)
+    }
+    assert play(empty, "link 0 1") == .Err(1)
+    let unsafe = r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"x","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]}]}]}"#
+    assert play(unsafe, "all\nlink 0 1").is_ok()
+    assert play(unsafe, "all\nlink 0 1 javascript:x") == .Err(2)
+}

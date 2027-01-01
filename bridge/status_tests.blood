@@ -1,6 +1,6 @@
 namespace bloodyrichtext_bridge
 
-test "proof ABI 3 pins every status and selector number" {
+test "proof ABI 4 pins every status and selector number" {
     assert CALL_NOT_COMPLETED == 0
     assert OK == 1
     assert INVALID_HANDLE == 2
@@ -18,6 +18,29 @@ test "proof ABI 3 pins every status and selector number" {
     assert INVALID_COMMAND == 14
     assert INVALID_END == 15
     assert INVALID_LINK == 16 && INVALID_BLOCK_TYPE == 17
+
+    assert NO_LINK == 18 && INVALID_FEATURE == 19
+    assert COMMAND_INSERT_LINK == 18
+    assert origin_code(.None) == 0
+    assert origin_code(.Some(.Command)) == 1
+    assert origin_code(.Some(.Transaction)) == 2
+    assert origin_code(.Some(.Composition)) == 3
+    assert origin_code(.Some(.Undo)) == 4
+    assert origin_code(.Some(.Redo)) == 5
+    assert origin_code(.Some(.Host)) == 6
+    assert FEATURE_BOLD == 1
+    assert FEATURE_ITALIC == 2
+    assert FEATURE_UNDERLINE == 4
+    assert FEATURE_STRIKETHROUGH == 8
+    assert FEATURE_CODE == 16
+    assert FEATURE_LINK == 32
+    assert FEATURE_HEADING == 64
+    assert FEATURE_QUOTE == 128
+    assert FEATURE_CODE_BLOCK == 256
+    assert FEATURE_DIVIDER == 512
+    assert FEATURE_BULLET_LIST == 1024
+    assert FEATURE_NUMBERED_LIST == 2048
+    assert FEATURE_TASK_LIST == 4096
 
     assert position_status(.UnknownBlock) == 300
     assert position_status(.InertAncestor) == 301
@@ -132,7 +155,7 @@ test "no status shares the number reserved for a call that did not complete" {
     let statuses = [
         OK, INVALID_HANDLE, INVALID_UTF8, INVALID_MARK, BUFFER_TOO_SMALL, HANDLE_UNAVAILABLE, INVALID_UNIT, INVALID_DIRECTION,
         INVALID_BLOCK_ID, INVALID_PLACE, NO_SELECTION, INVALID_MOTION, INVALID_ARGUMENT, INVALID_COMMAND,
-        INVALID_END, INVALID_LINK, POSITION_UNKNOWN_BLOCK, POSITION_INERT_ANCESTOR, POSITION_NOT_TEXT, POSITION_NOT_ATOMIC,
+        INVALID_END, INVALID_LINK, NO_LINK, INVALID_FEATURE, POSITION_UNKNOWN_BLOCK, POSITION_INERT_ANCESTOR, POSITION_NOT_TEXT, POSITION_NOT_ATOMIC,
         POSITION_OFFSET_OUT_OF_RANGE, POSITION_NOT_SCALAR_BOUNDARY, COMMAND_COMPOSING, COMMAND_NO_SELECTION,
         COMMAND_SELECTION_SPANS_BLOCKS, COMMAND_NOT_TEXT, COMMAND_NOTHING_TO_CHANGE, COMMAND_VETOED,
         COMMAND_REFUSED, COMMAND_NOT_ALLOWED, COMMAND_DISABLED, COMPOSITION_ALREADY_COMPOSING, COMPOSITION_NO_SELECTION, COMPOSITION_NOT_COMPOSING,

@@ -16,7 +16,7 @@ test "exports apply the fixture edits" {
         let expected = fixture("expected")?
         let version: u32 = 0
         assert abi_version(mut version) == 1
-        assert version == 3
+        assert version == 4
         let h: u64 = 0
         let offset: u64 = 99
         assert load_json(input, mut h, mut offset) == 1

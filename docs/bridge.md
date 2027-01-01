@@ -1,8 +1,8 @@
 # Bridge proof
 
-Proof ABI **3** is unstable until Phase 4 (ADR-017, ADR-018). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
+Proof ABI **4** is frozen until the full bridge in Phase 4 (ADR-017, ADR-018, ADR-088). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
 
-A document handle supports the original index-based edits. A state handle supports selection, movement, commands, composition and history (ADR-080). Only the three text reads take either kind. The bridge passes an empty [registry](extensions.md). Registered-content commands, hooks, transactions, mappings and incremental change delivery stay outside this proof. Phase 4 owns the full channel (AR1-08).
+A document handle supports the original index-based edits. A state handle supports selection, movement, commands, composition, history, host updates, feature policies and link reads (ADR-080, ADR-088). Only the three text reads take either kind. The bridge passes an empty [registry](extensions.md). Registered-content commands, hooks, transactions, mappings and incremental change delivery stay outside this proof. Phase 4 owns the full channel (AR1-08).
 
 ## Run from the workspace root
 
@@ -44,7 +44,7 @@ Each call returns an `int32_t` status. All pointers belong to the caller and are
 
 | Function | Contract |
 | --- | --- |
-| `bloodyrichtext_abi_version(version)` | Write 3 to a `uint32_t` and return 1 (`OK`). |
+| `bloodyrichtext_abi_version(version)` | Write 4 to a `uint32_t` and return 1 (`OK`). |
 | `bloodyrichtext_load(json_ptr, json_len, handle, offset)` | On success write a new nonzero `uint64_t` handle. On a decode error write only the zero-based byte offset as `uint64_t`. On status 6 write neither. |
 | `bloodyrichtext_insert_text(handle, block, offset, text_ptr, text_len)` | Insert validated UTF-8. An empty insertion still checks the position. |
 | `bloodyrichtext_add_mark(handle, block, start, end, mark)` | Add a mark to [start, end), preserving other marks and skipping inline nodes. |
@@ -75,11 +75,19 @@ Query the length, allocate that many bytes and call save without editing between
 
 Every function in this table starts with `bloodyrichtext_`. Each byte argument (`json`, `anchor`, `head`, `id`, `out`, `argument`, `text`, `prefix`) expands to a pointer and a byte count, in that order. Only `id` and `out` are writable byte buffers. Handles, offsets and returned byte counts are `uint64_t`. Codes, parameters and flags are `uint32_t`. Each scalar output needs a writable pointer. Flags are 0 or 1.
 
-State calls validate host input before borrowing the session, then check the handle, then apply [core editing rules](editing.md). The first failure wins. A refusal preserves the saved bytes and selection and leaves all outputs untouched, except the decode offset from `state_new`.
+State calls validate host input before borrowing the session, then check the handle, then apply [core editing rules](editing.md). The first failure wins. A refusal preserves the saved bytes and selection and leaves all outputs untouched, except the decode offset from `state_new`, `state_replace` or `state_update`. These three calls use strict `decode` without migrations. Only a decode error writes the offset.
 
 | Function | Contract and check order |
 | --- | --- |
 | `state_new(json, handle, offset)` | Strict decode and publication as for `load`, with identical statuses and output rules. The new state has no selection, composition or history. |
+| `state_create(handle)` | Publish a blank session with a caret at byte 0 of the empty paragraph `b-0`. As for `state_new`, a failed publication returns 6 and leaves the handle untouched. |
+| `state_replace(handle, json, offset)` | Decode as for `state_new`, check the handle, then replace the document. Clear selection, pending marks, composition and history. Reset revision and origin. Keep the policy, ID prefix and history limits. |
+| `state_update(handle, json, offset, changed)` | Decode as for `state_new`, check the handle, then apply a [whole-document host update](editing.md#host-updates). Write 0 for an equal document, leaving everything intact. Otherwise write 1, keep the selection only when both endpoints remain valid, clear history and advance the revision with origin `Host`. |
+| `state_revision(handle, revision, origin)` | Check the handle. Write the committed revision and the last origin code. Both start at 0. |
+| `state_set_policy(handle, disabled, hidden)` | Check disabled bits, then hidden bits (19 for any unassigned bit), then the handle. Replace both masks without changing the document, history or revision. |
+| `state_policy(handle, disabled, hidden)` | Check the handle and write both masks, initially 0. |
+| `state_link(handle, present, start, end, has_destination, length)` | Check the handle. Write five zeros without a selected link. Otherwise write 1, the label's half-open byte extent in its block, then 1 and the checked destination's byte count or two zeros for an unchecked destination. |
+| `state_link_destination(handle, out, written)` | Check handle, checked destination (18), then capacity (5). Copy the complete UTF-8 destination without a terminator and write its byte count. |
 | `state_free(handle)` | Release the state once, including its document and history. |
 | `state_save_length(handle, length)` | As for `save_length`, using the committed document. |
 | `state_save(handle, out, written)` | As for `save`, including the short buffer rule. Provisional composition text never enters the bytes. |
@@ -111,6 +119,22 @@ IDs are 1–64 ASCII letters, digits, underscores or hyphens. A prefix uses the 
 | Way | `WAY_BACKWARD` (1), `WAY_FORWARD` (2) |
 | Coverage | `COVERAGE_INACTIVE` (1), `COVERAGE_MIXED` (2), `COVERAGE_ACTIVE` (3) |
 
+### Revision and policy
+
+The origin codes are `ORIGIN_NONE` (0), `ORIGIN_COMMAND` (1), `ORIGIN_TRANSACTION` (2), `ORIGIN_COMPOSITION` (3), `ORIGIN_UNDO` (4), `ORIGIN_REDO` (5) and `ORIGIN_HOST` (6). A session has no direct transaction call. Compare the revision before and after each call to distinguish a new change from a previous one. Selection movement, pending marks and provisional input leave it alone. A host can skip saving its own update when the revision advances with origin 6.
+
+Both masks use the same bits. The [policy](editing.md#feature-policies) can hide a control independently of disabling its command. Disabled commands give `COMMAND_DISABLED` (408) after the composition check, and `state_available` reports 0. Hiding alone never blocks an edit. Extension names do not cross this bridge.
+
+| Feature bit | Value | Feature bit | Value |
+| --- | --- | --- | --- |
+| `FEATURE_BOLD` | 1 | `FEATURE_QUOTE` | 128 |
+| `FEATURE_ITALIC` | 2 | `FEATURE_CODE_BLOCK` | 256 |
+| `FEATURE_UNDERLINE` | 4 | `FEATURE_DIVIDER` | 512 |
+| `FEATURE_STRIKETHROUGH` | 8 | `FEATURE_BULLET_LIST` | 1024 |
+| `FEATURE_CODE` | 16 | `FEATURE_NUMBERED_LIST` | 2048 |
+| `FEATURE_LINK` | 32 | `FEATURE_TASK_LIST` | 4096 |
+| `FEATURE_HEADING` | 64 | All assigned bits | 8191 |
+
 ### Commands
 
 Both calls check the command code (14), parameter (4 for a bad mark, 17 for a bad block type, otherwise 13), argument UTF-8 (3), argument shape (16 for a rejected destination, otherwise 13), then handle (2). A malformed request to `state_available` returns a status and leaves its output untouched. Use coverage, history, composition and selection reads to refresh a toolbar. Polling availability for every button runs a dry run for each command, copying each touched block.
@@ -133,6 +157,9 @@ Both calls check the command code (14), parameter (4 for a bad mark, 17 for a ba
 | 15 | `COMMAND_INDENT` | 0 | Empty |
 | 16 | `COMMAND_OUTDENT` | 0 | Empty |
 | 17 | `COMMAND_TOGGLE_TASK` | 0 | Empty |
+| 18 | `COMMAND_INSERT_LINK` | Destination byte length | Destination followed immediately by the label |
+
+For command 18, check the command code, then reject a parameter larger than the argument length (13). Decode the destination and label as separate UTF-8 byte slices in that order (3). Splitting a scalar fails even if the whole argument is valid. Check the destination with `Href.from_str` (16), then the handle (2). An empty label reaches the engine. In JavaScript measure the destination with `TextEncoder` before concatenating the bytes.
 
 Block type parameters are `BLOCK_PARAGRAPH` (1), `BLOCK_QUOTE` (2), `BLOCK_CODE` (3), `BLOCK_DIVIDER` (4), `BLOCK_BULLET` (5), `BLOCK_NUMBERED` (6), `BLOCK_TASK` (7) and `BLOCK_HEADING_1` through `BLOCK_HEADING_6` (11 through 16). Every unassigned value gives `INVALID_BLOCK_TYPE`. The editing script exercises conversions, Enter, Backspace, both insertions and refusals in code and on nonempty text.
 
@@ -140,7 +167,17 @@ The script also indents a range, changes nested items to numbered and task, togg
 
 Toggle and clear formatting skip code and atomic blocks. At a caret in eligible text they update [pending marks](editing.md#pending-marks) without changing the saved bytes or creating an undo entry. The [editing script](../proof/fixture/README.md#editing-script) exercises these calls through the C and JavaScript hosts and the corresponding engine operations directly on desktop. All compare with the same canonical bytes.
 
-The script sets a link, changes its destination at a caret, types at its trailing edge and inside its label, rejects two invalid destinations and removes a second link. A `refused` line accepts any non-`OK` status and requires unchanged saved bytes and selection. The desktop host also counts a failed destination check. The two-string `insert_link` command and link reads stay in the core.
+The script sets a link, changes its destination at a caret, types at its trailing edge and inside its label, rejects two invalid destinations and removes a second link. A `refused` line accepts any non-`OK` status and requires unchanged saved bytes and selection. The desktop host counts a failed destination check as a refusal. Every host inserts a linked label, reads both edges and checks an unsafe stored link.
+
+### Reading a link
+
+`state_link` follows [`selected_link`](editing.md#links). A caret inside a grapheme cluster reads at its end. At an edge prefer the link ending there, then the link starting there. For a range, the first selected byte decides and the entire cluster-adjusted range must fit one extent. The read always returns the whole label. With no selection or no matching extent it returns `OK` and five zeros.
+
+Only a stored destination accepted unchanged by `Href.from_str` can be copied. An unsafe link still has an editable extent. With `has_destination` set, allocate `length` bytes and call `state_link_destination` before changing the selection or document. A short buffer leaves both bytes and count untouched. Use only the returned destination for opening a link.
+
+## Two sessions
+
+Each session owns its document, selection, pending marks, composition, ID source, history, policy, revision and origin (ADR-085). Freeing one leaves the other intact. The [editing script](../proof/fixture/editing.script) frees one while the other composes. Sessions and documents share the handle table. A Wasm trap invalidates the whole module instance for the host, including every session (ADR-022). Give editors separate module instances when they need independent recovery.
 
 ## Lifetime and host obligations
 
@@ -174,7 +211,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 2 | `INVALID_HANDLE` | Unknown, freed, busy or wrong kind of handle |
 | 3 | `INVALID_UTF8` | Invalid text or argument bytes |
 | 4 | `INVALID_MARK` | Unknown numeric mark |
-| 5 | `BUFFER_TOO_SMALL` | Insufficient capacity for JSON or a block ID |
+| 5 | `BUFFER_TOO_SMALL` | Insufficient capacity for JSON, a block ID or a destination |
 | 6 | `HANDLE_UNAVAILABLE` | Could not publish the document or state |
 | 7 | `INVALID_UNIT` | Unknown numeric host unit |
 | 8 | `INVALID_DIRECTION` | Unknown numeric cluster direction |
@@ -185,8 +222,10 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 13 | `INVALID_ARGUMENT` | Unexpected parameter or argument |
 | 14 | `INVALID_COMMAND` | Unknown command code |
 | 15 | `INVALID_END` | Unknown selection end |
-| 16 | `INVALID_LINK` | `InvalidHref` from `COMMAND_SET_LINK` |
+| 16 | `INVALID_LINK` | `InvalidHref` from `COMMAND_SET_LINK` or `COMMAND_INSERT_LINK` |
 | 17 | `INVALID_BLOCK_TYPE` | Unknown type parameter for `COMMAND_SET_BLOCK_TYPE` |
+| 18 | `NO_LINK` | No link with a checked destination at the selection |
+| 19 | `INVALID_FEATURE` | Unassigned bit in either policy mask |
 | 100 | `DECODE_MALFORMED_JSON` | `MalformedJson` |
 | 101 | `DECODE_LONE_SURROGATE` | `LoneSurrogate` |
 | 102 | `DECODE_TRAILING_CONTENT` | `TrailingContent` |

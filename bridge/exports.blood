@@ -2,7 +2,7 @@ namespace bloodyrichtext_bridge
 
 @export("bloodyrichtext_abi_version")
 pub fn abi_version(mut version: u32) -> i32 {
-    version = 3
+    version = 4
     OK
 }
 
@@ -58,11 +58,9 @@ pub fn cluster_boundary(handle: u64, block: u64, offset: u64, direction: u32, mu
 
 @export("bloodyrichtext_state_new")
 pub fn state_new(json: [u8], mut handle: u64, mut offset: u64) -> i32 {
-    let doc = bloodyrichtext.decode(json) catch {
-        e => {
-            offset = e.offset
-            return decode_status(e.kind)
-        }
+    let doc = match move session_document(json, mut offset) {
+        .Ok(value) => move value
+        .Err(status) => return status
     }
     let session = Session { state: bloodyrichtext.EditorState.new(move doc) }
     publish(std.hot.try_box_new_shared(move session), mut handle)
@@ -247,4 +245,84 @@ pub fn state_seed_block_ids(handle: u64, prefix: [u8]) -> i32 {
         s.state.seed_block_ids(id.as_str()) catch { bloodyrichtext.InvalidBlockId {} => return INVALID_BLOCK_ID }
         OK
     }
+}
+
+@export("bloodyrichtext_state_create")
+pub fn state_create(mut handle: u64) -> i32 {
+    let session = Session { state: bloodyrichtext.EditorState.blank() }
+    publish(std.hot.try_box_new_shared(move session), mut handle)
+}
+
+@export("bloodyrichtext_state_replace")
+pub fn state_replace(handle: u64, json: [u8], mut offset: u64) -> i32 {
+    match set_document(handle, json, mut offset, false) {
+        .Err(status) => status
+        .Ok(_) => OK
+    }
+}
+
+@export("bloodyrichtext_state_update")
+pub fn state_update(handle: u64, json: [u8], mut offset: u64, mut changed: u32) -> i32 {
+    match set_document(handle, json, mut offset, true) {
+        .Err(status) => status
+        .Ok(value) => {
+            changed = flag(value)
+            OK
+        }
+    }
+}
+
+@export("bloodyrichtext_state_revision")
+pub fn state_revision(handle: u64, mut revision: u64, mut origin: u32) -> i32 {
+    let answer = std.hot.try_with_box<Session, (u64, u32)>(handle) { s =>
+        (s.state.revision(), origin_code(s.state.last_origin()))
+    }
+    let .Some((number, code)) = answer else { return INVALID_HANDLE }
+    revision = number
+    origin = code
+    OK
+}
+
+@export("bloodyrichtext_state_set_policy")
+pub fn state_set_policy(handle: u64, disabled: u32, hidden: u32) -> i32 {
+    if disabled > 8191 || hidden > 8191 { return INVALID_FEATURE }
+    with_session(handle) { mut s =>
+        s.state.set_policy(policy_from_masks(disabled, hidden))
+        OK
+    }
+}
+
+@export("bloodyrichtext_state_policy")
+pub fn state_policy(handle: u64, mut disabled: u32, mut hidden: u32) -> i32 {
+    let answer = std.hot.try_with_box<Session, (u32, u32)>(handle) { s => policy_masks(s.state.policy()) }
+    let .Some((d, h)) = answer else { return INVALID_HANDLE }
+    disabled = d
+    hidden = h
+    OK
+}
+
+@export("bloodyrichtext_state_link")
+pub fn state_link(handle: u64, mut present: u32, mut start: u64, mut end: u64, mut has_destination: u32, mut length: u64) -> i32 {
+    let .Some(link) = move selected_link(handle) else { return INVALID_HANDLE }
+    present = flag(link.is_some())
+    if link is .Some(span) {
+        start = span.start
+        end = span.end
+        has_destination = flag(span.destination.is_some())
+        length = if span.destination is .Some(href) { href.as_str().len() } else { 0 }
+    } else {
+        start = 0
+        end = 0
+        has_destination = 0
+        length = 0
+    }
+    OK
+}
+
+@export("bloodyrichtext_state_link_destination")
+pub fn state_link_destination(handle: u64, mut out: [u8], mut written: u64) -> i32 {
+    let .Some(link) = move selected_link(handle) else { return INVALID_HANDLE }
+    let .Some(span) = move link else { return NO_LINK }
+    let .Some(href) = move span.destination else { return NO_LINK }
+    save(href.as_str(), mut out, mut written)
 }

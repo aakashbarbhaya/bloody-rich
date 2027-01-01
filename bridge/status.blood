@@ -20,6 +20,8 @@ priv const INVALID_COMMAND: i32 = 14
 priv const INVALID_END: i32 = 15
 priv const INVALID_LINK: i32 = 16
 priv const INVALID_BLOCK_TYPE: i32 = 17
+priv const NO_LINK: i32 = 18
+priv const INVALID_FEATURE: i32 = 19
 
 priv const DECODE_MALFORMED_JSON: i32 = 100
 priv const DECODE_LONE_SURROGATE: i32 = 101
@@ -135,6 +137,29 @@ priv const COMMAND_INSERT_PARAGRAPH: u32 = 14
 priv const COMMAND_INDENT: u32 = 15
 priv const COMMAND_OUTDENT: u32 = 16
 priv const COMMAND_TOGGLE_TASK: u32 = 17
+priv const COMMAND_INSERT_LINK: u32 = 18
+
+priv const ORIGIN_NONE: u32 = 0
+priv const ORIGIN_COMMAND: u32 = 1
+priv const ORIGIN_TRANSACTION: u32 = 2
+priv const ORIGIN_COMPOSITION: u32 = 3
+priv const ORIGIN_UNDO: u32 = 4
+priv const ORIGIN_REDO: u32 = 5
+priv const ORIGIN_HOST: u32 = 6
+
+priv const FEATURE_BOLD: u32 = 1
+priv const FEATURE_ITALIC: u32 = 2
+priv const FEATURE_UNDERLINE: u32 = 4
+priv const FEATURE_STRIKETHROUGH: u32 = 8
+priv const FEATURE_CODE: u32 = 16
+priv const FEATURE_LINK: u32 = 32
+priv const FEATURE_HEADING: u32 = 64
+priv const FEATURE_QUOTE: u32 = 128
+priv const FEATURE_CODE_BLOCK: u32 = 256
+priv const FEATURE_DIVIDER: u32 = 512
+priv const FEATURE_BULLET_LIST: u32 = 1024
+priv const FEATURE_NUMBERED_LIST: u32 = 2048
+priv const FEATURE_TASK_LIST: u32 = 4096
 
 priv const BLOCK_PARAGRAPH: u32 = 1
 priv const BLOCK_QUOTE: u32 = 2
@@ -242,5 +267,17 @@ priv fn history_status(error: bloodyrichtext.HistoryError) -> i32 {
     match error {
         .Composing => HISTORY_COMPOSING
         .Refused(_) => HISTORY_REFUSED
+    }
+}
+
+priv fn origin_code(origin: Option<bloodyrichtext.Origin>) -> u32 {
+    match origin {
+        .None => ORIGIN_NONE
+        .Some(.Command) => ORIGIN_COMMAND
+        .Some(.Transaction) => ORIGIN_TRANSACTION
+        .Some(.Composition) => ORIGIN_COMPOSITION
+        .Some(.Undo) => ORIGIN_UNDO
+        .Some(.Redo) => ORIGIN_REDO
+        .Some(.Host) => ORIGIN_HOST
     }
 }

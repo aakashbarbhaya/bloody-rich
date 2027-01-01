@@ -37,7 +37,7 @@ export function createBridge(module) {
   }
 
   scratch(4, ptr => {
-    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 3) {
+    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 4) {
       throw new Error('Unsupported bridge ABI');
     }
   });
