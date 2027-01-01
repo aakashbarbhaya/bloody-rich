@@ -9,6 +9,11 @@ priv const SAVE_TIMING: SaveTiming = SaveTiming { quiet_ms: 10, max_ms: .Some(50
 
 priv fn save_revision(number: u64) -> HostRevision fails { InvalidHostRevision } { HostRevision.from_str("r$number")? }
 
+priv fn optional_revision(number: Option<u64>) -> Option<HostRevision> fails { InvalidHostRevision } {
+    let .Some(n) = number else { return .None }
+    .Some(save_revision(n)?)
+}
+
 priv fn has_save_base(c: SaveController, expected: Option<u64>) -> bool {
     match c.base() {
         .Some(revision) => expected is .Some(n) && revision.as_str() == "r$n"
@@ -553,20 +558,20 @@ test "save controller skips zero when the attempt number wraps" {
 }
 
 test "save retries keep one key across all failures until confirmation even with intervening edits" {
-    for edit in [false, true] {
-        let c = SaveController.unsaved(S0, .Some(save_revision(7)?), 2)
+    for (edit, base) in [(false, Option<u64>.Some(7)), (true, .Some(7)), (false, .None), (true, .None)] {
+        let c = SaveController.unsaved(S0, optional_revision(base)?, 2)
         c.set_timing(.Some(SAVE_TIMING))
         let a = c.begin(S0)?
         assert a.id() == 1 && a.key() == 1
         for (reason, next, number) in [(SaveFailure.Error, S1, 2u64), (.Timeout, S2, 3), (.Interrupted, S3, 4)] {
             assert c.finish(a, .Failed(reason), c.current())
             let failed = c.clone()
-            assert c.rebase(save_revision(7)?) && c == failed
+            if base is .Some(n) { assert c.rebase(save_revision(n)?) && c == failed }
             assert c.failure() == .Some(reason) && !c.due(std.u64.MAX)
             assert (try c.begin(OTHER_DOC)) == .Err(.NotCurrent) && c == failed
             if edit { assert c.record(save_event(next.revision - 1, next, .Command), 10) }
             a = c.begin(c.current())?
-            assert a.id() == number && a.key() == 1 && has_save_base(c, .Some(7))
+            assert a.id() == number && a.key() == 1 && has_save_base(c, base)
             assert a.change() == (if edit { next } else { S0 })
         }
         assert c.finish(a, .Confirmed(save_revision(8)?), c.current())
@@ -580,27 +585,44 @@ test "save retries keep one key across all failures until confirmation even with
 }
 
 test "save keys reset on both restarts a copy and confirmation even when the token repeats" {
-    let failed = SaveController.unsaved(S0, .Some(save_revision(1)?), 0)
-    let a = failed.begin(S0)?
-    assert failed.finish(a, .Failed(.Timeout), S0)
-    for action in 0..4 {
-        let c = failed.clone()
-        match action {
-            0 => c.restart(S0, save_revision(1)?)
-            1 => c.restart_unsaved(S0, .Some(save_revision(1)?), 0)
-            2 => assert c.saved_as_copy(S0, S0, save_revision(1)?)
-            _ => {
-                let retry = c.begin(S0)?
-                assert retry.key() == 1 && c.finish(retry, .Confirmed(save_revision(1)?), S0)
+    for base in [Option<u64>.None, .Some(1)] {
+        let failed = SaveController.unsaved(S0, optional_revision(base)?, 0)
+        let a = failed.begin(S0)?
+        assert a.key() == 1 && failed.finish(a, .Failed(.Timeout), S0)
+        for action in 0..5 {
+            let c = failed.clone()
+            match action {
+                0 => c.restart(S0, save_revision(1)?)
+                1 => c.restart_unsaved(S0, optional_revision(base)?, 0)
+                2 => c.restart_unsaved(S0, if base.is_some() { .None } else { .Some(save_revision(1)?) }, 0)
+                3 => assert c.saved_as_copy(S0, S0, save_revision(1)?)
+                _ => {
+                    let retry = c.begin(S0)?
+                    assert retry.key() == 1 && c.finish(retry, .Confirmed(save_revision(1)?), S0)
+                }
             }
+            assert c.record(save_event(0, S1, .Command), 10)
+            let next = c.begin(S1)?
+            assert next.id() == (if action == 4 { 3 } else { 2 }) && next.key() == next.id()
         }
-        assert c.record(save_event(0, S1, .Command), 10)
-        let next = c.begin(S1)?
-        assert next.id() == (if action == 3 { 3 } else { 2 }) && next.key() == next.id()
     }
-    assert failed.rebase(save_revision(2)?) && failed.status() == .Failed
-    let fresh = failed.begin(S0)?
-    assert fresh.id() == 2 && fresh.key() == 2 && has_save_base(failed, .Some(2))
+}
+
+test "save keys reset when a rebase gives the first revision or another one and then stay" {
+    for (base, next) in [(Option<u64>.None, 1u64), (.Some(1), 2)] {
+        for conflict in [false, true] {
+            let c = SaveController.unsaved(S0, optional_revision(base)?, 0)
+            let a = c.begin(S0)?
+            assert a.key() == 1 && c.finish(a, if conflict { .Conflicted } else { .Failed(.Timeout) }, S0)
+            assert c.rebase(save_revision(next)?) && c.status() == (if conflict { .Edited } else { .Failed })
+            let fresh = c.begin(S0)?
+            assert fresh.id() == 2 && fresh.key() == 2 && has_save_base(c, .Some(next))
+            assert c.finish(fresh, if conflict { .Conflicted } else { .Failed(.Error) }, S0)
+            assert c.rebase(save_revision(next)?)
+            let retry = c.begin(S0)?
+            assert retry.id() == 3 && retry.key() == 2
+        }
+    }
 }
 
 test "resolving a conflict reveals a current confirmation even after revision wrap" {
@@ -614,21 +636,32 @@ test "resolving a conflict reveals a current confirmation even after revision wr
     assert c.confirmed() == .Some(S0) && c.due_at().is_none()
 }
 
+priv fn has_base_length(c: SaveController, length: u64) -> bool { c.base() is .Some(token) && token.as_str().len() == length }
+
+// The tokens are 256 bytes long down to 250, taken in that order. None of them is stored inline.
 @budget(max_heap_allocs: 0)
-priv fn save_with_long_tokens(move initial: HostRevision, move next: HostRevision)
-    needs { std.r#test.Asserts } fails { SaveError } {
-    let c = SaveController.new(S0, move initial)
+priv fn save_with_long_tokens(move tokens: Vec<HostRevision>) needs { std.r#test.Asserts } fails { SaveError, NotFound } {
+    let c = SaveController.new(S0, tokens.pop()?)
     c.set_timing(.Some(SAVE_TIMING))
     assert c.record(save_event(0, S1, .Command), 5)
     assert c.status() == .Edited && c.due_at() == .Some(15) && c.close_warning(S1) == .Unsaved
     let a = c.begin(S1)?
-    assert c.base() is .Some(token) && token.as_str().len() == 256
-    assert c.finish(a, .Confirmed(move next), S1) && c.status() == .Confirmed
-    assert c.base() is .Some(token) && token.as_str().len() == 255
+    assert has_base_length(c, 256) && !c.rebase(tokens.pop()?) && has_base_length(c, 256)
+    assert c.finish(a, .Failed(.Timeout), S1) && has_base_length(c, 256)
+    assert c.rebase(tokens.pop()?) && has_base_length(c, 254)
+    let b = c.begin(S1)?
+    assert c.finish(b, .Confirmed(tokens.pop()?), S1) && c.status() == .Confirmed && has_base_length(c, 253)
+    assert c.saved_as_copy(S1, S1, tokens.pop()?) && has_base_length(c, 252)
+    c.restart(S0, tokens.pop()?)
+    assert has_base_length(c, 251)
+    c.restart_unsaved(S0, .Some(tokens.pop()?), 5)
+    assert has_base_length(c, 250) && tokens.is_empty()
 }
 
-test "save controller moves heap backed revisions through begin and finish without allocating" {
-    save_with_long_tokens(HostRevision.from_str("a".repeat(256))?, HostRevision.from_str("b".repeat(255))?)?
+test "save controller moves heap backed revisions through every call that takes one without allocating" {
+    let tokens = Vec.new<HostRevision>()
+    for size in 250..257 { tokens.push(HostRevision.from_str("a".repeat(size))?) }
+    save_with_long_tokens(move tokens)?
 }
 
 test "rebase on the same revision ends a conflict and keeps the key and both deadlines" {

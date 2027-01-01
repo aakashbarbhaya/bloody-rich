@@ -45,6 +45,11 @@ test "draft checks syntax before format then unsigned version before members and
         (EMPTY_DRAFT.replace("[]", r#"["\udc00"]"#), .Malformed),
         (EMPTY_DRAFT.replace("null", r#""\uD800""#), .Malformed),
         (EMPTY_DRAFT.replace(r#""base""#, r#""ba\uDFFFse""#), .Malformed),
+        // The first format names the record, then the version decides, and only then is a repeated member refused:
+        // a later version may define members this one does not know.
+        (r#"{"format":"bloodyrichtext-draft","format":"other","version":2}"#, .UnsupportedVersion(2)),
+        (EMPTY_DRAFT.replace(r#""bloodyrichtext-draft","#, r#""bloodyrichtext-draft","format":"other","#), .Malformed),
+        (EMPTY_DRAFT.replace(r#""format":"bloodyrichtext-draft","#, r#""format":"other","format":"bloodyrichtext-draft","#), .NotADraft),
         ("$EMPTY_DRAFT true", .Malformed), ("$EMPTY_DRAFT}", .Malformed),
         (EMPTY_DRAFT.replace(r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#, "{}"),
             .Document(.Decode(DecodeError { kind: .MissingMember, offset: 1 })))
@@ -103,11 +108,7 @@ test "draft scope bounds count decoded UTF-8 bytes for all three identifiers" {
     state.set_document_id(.Some(DocumentId.from_str(full)?))
     let owner = AccountId.from_str(full)?
     let revision = HostRevision.from_str(full)?
-    let point = state.snapshot()
-    let before = std.perf.heap_allocs()
-    let bytes = encode_draft(point, .Some(owner), .Some(revision))
-    assert std.perf.heap_allocs() - before == 1
-    let record = decode_draft(bytes)?
+    let record = decode_draft(encode_draft(state.snapshot(), .Some(owner), .Some(revision)))?
     assert record.scope.verdict(.Some(owner), state.document_id(), .Some(revision)) == .Current
     for name in ["account", "document_id", "base"] {
         let member = "\"$name\":null"
@@ -120,9 +121,55 @@ test "draft scope bounds count decoded UTF-8 bytes for all three identifiers" {
     }
 }
 
+test "draft encoding allocates once for plain and fully escaped scopes and for none" {
+    let plain = "é".repeat(128)
+    // Each of these bytes takes six in JSON, the most any byte can take.
+    let control = "\u{1}".repeat(256)
+    let rows: Vec<(str, str)> = [(plain.clone(), move plain), (move control, r#"\u0001"#.repeat(256))]
+    for (text, escaped) in rows {
+        assert text.len() == 256
+        let state = EditorState.new(Document.new())
+        state.set_document_id(.Some(DocumentId.from_str(text)?))
+        let owner = AccountId.from_str(text)?
+        let revision = HostRevision.from_str(text)?
+        let point = state.snapshot()
+        let before = std.perf.heap_allocs()
+        let bytes = encode_draft(point, .Some(owner), .Some(revision))
+        assert std.perf.heap_allocs() - before == 1
+        assert bytes == EMPTY_DRAFT.replace("null", "\"$escaped\"")
+        assert decode_draft(bytes)?.scope.verdict(.Some(owner), state.document_id(), .Some(revision)) == .Current
+    }
+    let point = EditorState.new(Document.new()).snapshot()
+    let before = std.perf.heap_allocs()
+    let bytes = encode_draft(point, .None, .None)
+    assert std.perf.heap_allocs() - before == 1 && bytes == EMPTY_DRAFT
+}
+
+test "draft holds the largest document beside fully escaped scopes and refuses one byte more" {
+    let doc = Document.new()
+    doc.insert_paragraph(0, BlockId.from_str("b1")?)?
+    doc.insert_text(0, 0, "x".repeat(16_777_216 - with_runs(r#"{"text":""}"#).len()))?
+    let state = EditorState.new(move doc)
+    let control = "\u{1}".repeat(256)
+    state.set_document_id(.Some(DocumentId.from_str(control)?))
+    let owner = AccountId.from_str(control)?
+    let revision = HostRevision.from_str(control)?
+    let point = state.snapshot()
+    assert point.bytes.len() == 16_777_216
+    let bytes = encode_draft(point, .Some(owner), .Some(revision))
+    assert bytes.len() > 16_777_216 + 3 * 6 * 256 && bytes.len() < 16_785_408
+    let record = decode_draft(bytes)?
+    assert record.document == state.document()
+    assert record.scope.verdict(.Some(owner), state.document_id(), .Some(revision)) == .Current
+    // The record is still within its own limit. The document inside it is not.
+    let over = bytes.replace(r#""document":{"#, r#""document":{ "#)
+    assert over.len() == bytes.len() + 1
+    expect_draft_error(over, .Document(.Decode(DecodeError { kind: .DocumentTooLarge, offset: 16_777_216 })))
+}
+
 @budget(max_heap_allocs: 0)
-priv fn reject_large_header(bytes: [u8]) needs { std.r#test.Asserts } {
-    expect_draft_error(bytes, .Malformed)
+priv fn reject_large_header(bytes: [u8], expected: DraftError) needs { std.r#test.Asserts } {
+    expect_draft_error(bytes, expected)
 }
 
 test "draft enforces the real byte limit before parsing and bounds untrusted headers" {
@@ -132,9 +179,14 @@ test "draft enforces the real byte limit before parsing and bounds untrusted hea
     assert decode_draft(exact)?.document == Document.new()
     exact.push("!")
     expect_draft_error(exact, .TooLarge)
-    let huge = "x".repeat(1_000_000)
-    reject_large_header(EMPTY_DRAFT.replace("null", "\"$huge\""))
-    reject_large_header(EMPTY_DRAFT.replace(r#""base""#, "\"$huge\""))
+    for huge in ["x".repeat(1_000_000), r#"\u0001"#.repeat(200_000)] {
+        for name in ["account", "document_id", "base"] {
+            reject_large_header(EMPTY_DRAFT.replace("\"$name\":null", "\"$name\":\"$huge\""), .Malformed)
+            reject_large_header(EMPTY_DRAFT.replace("\"$name\"", "\"$huge\""), .Malformed)
+        }
+        reject_large_header(EMPTY_DRAFT.replace(r#""bloodyrichtext-draft""#, "\"$huge\""), .NotADraft)
+        reject_large_header(EMPTY_DRAFT.replace(r#""version":1,"account""#, "\"version\":\"$huge\",\"account\""), .Malformed)
+    }
 }
 
 test "draft verdict compares account and document before the base with absence on either side" {

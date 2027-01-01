@@ -6,8 +6,8 @@ priv struct LocalEdit { revision: u64, time: u64 }
 // One version in the host's store. Session 0 is another device.
 priv struct StoreRevision { number: u64, bytes: str, session: u64, key: u64, id: u64 }
 
-// A write as it left the host, kept for late and repeated deliveries.
-priv struct SentWrite { session: u64, attempt: SaveAttempt, base: Option<u64>, bytes: str }
+// A write as it left the host, kept for late and repeated deliveries. opening counts the drafts reopened by then.
+priv struct SentWrite { session: u64, opening: u64, attempt: SaveAttempt, base: Option<u64>, bytes: str }
 
 @derive(Copy, Eq)
 priv enum ModelTrouble { Failed(SaveFailure), Conflicted }
@@ -21,6 +21,7 @@ priv struct SaveHost {
     store: Vec<StoreRevision> = []
     numbers: u64 = 0
     session: u64 = 1
+    opening: u64 = 1
     // The model's own base and retry key.
     base: Option<u64> = .None
     chain: Option<u64> = .None
@@ -28,6 +29,8 @@ priv struct SaveHost {
     diverged: bool = false
     sent: Vec<SentWrite> = []
     sending: bool = false
+    // The store's answer to the write in flight. None: it has not arrived. Some(None): refused.
+    answer: Option<Option<u64>> = .None
     draft: Option<str> = .None
     draft_base: Option<u64> = .None
     draft_at: Option<ChangeId> = .None
@@ -67,7 +70,7 @@ priv fn held_since_base(h: SaveHost, bytes: str) -> bool {
     false
 }
 
-// Every version after the write's base is this session's own earlier write of the same chain.
+// Every version after the write's base is this session's own write of the same chain, up to this one.
 priv fn only_own_since(h: SaveHost, base: Option<u64>, a: SaveAttempt) -> bool {
     let start: u64 = 0
     if base is .Some(number) {
@@ -75,7 +78,7 @@ priv fn only_own_since(h: SaveHost, base: Option<u64>, a: SaveAttempt) -> bool {
         start = i + 1
     }
     for i in start..h.store.len() {
-        if h.store[i].session != h.session || h.store[i].key != a.key() || h.store[i].id >= a.id() { return false }
+        if h.store[i].session != h.session || h.store[i].key != a.key() || h.store[i].id > a.id() { return false }
     }
     true
 }
@@ -83,6 +86,7 @@ priv fn only_own_since(h: SaveHost, base: Option<u64>, a: SaveAttempt) -> bool {
 // The store's atomic check. Some is the revision answered, None a refusal as stale.
 priv fn deliver(mut h: SaveHost, index: u64) -> Option<u64> needs { std.r#test.Asserts } {
     let session = h.sent[index].session
+    let opening = h.sent[index].opening
     let a = h.sent[index].attempt
     let base = h.sent[index].base
     let bytes = h.sent[index].bytes.clone()
@@ -97,7 +101,8 @@ priv fn deliver(mut h: SaveHost, index: u64) -> Option<u64> needs { std.r#test.A
     let id = h.store[n - 1].id
     if base == .Some(number) {
         // Another device's version is replaced only when the editor has all of it, or the user chose to.
-        if foreign && session == h.session { assert !h.diverged }
+        // A write of a document opened earlier says nothing about what the editor holds now.
+        if foreign && opening == h.opening { assert !h.diverged }
         return .Some(push_revision(mut h, move bytes, session, a.key(), a.id()))
     }
     if own && id < a.id() { return .Some(push_revision(mut h, move bytes, session, a.key(), a.id())) }
@@ -210,7 +215,15 @@ priv fn drain_save_events(mut h: SaveHost, limit: u64) needs { std.r#test.Assert
     }
 }
 
-priv fn start_host_write(mut h: SaveHost) needs { std.r#test.Asserts } {
+// The number in the controller's own base, read as a host would read it.
+priv fn sent_base(c: SaveController) -> Option<u64> needs { std.r#test.Asserts } fails { std.Malformed, std.Overflow } {
+    let .Some(revision) = c.base() else { return .None }
+    let text = revision.as_str()
+    assert text.starts_with("r")
+    .Some(std.num.parse_u64(text[1..])?)
+}
+
+priv fn start_host_write(mut h: SaveHost) needs { std.r#test.Asserts } fails { std.Malformed, std.Overflow } {
     let before = h.controller.clone()
     match try h.controller.begin(h.editor.change_id()) {
         .Err(reason) => {
@@ -230,8 +243,11 @@ priv fn start_host_write(mut h: SaveHost) needs { std.r#test.Asserts } {
             h.chain = .Some(a.key())
             let snapshot = h.editor.snapshot()
             assert a.change() == snapshot.change
-            h.sent.push(SentWrite { session: h.session, attempt: a, base: h.base, bytes: move snapshot.bytes })
+            let base = sent_base(h.controller)?
+            assert base == h.base
+            h.sent.push(SentWrite { session: h.session, opening: h.opening, attempt: a, base, bytes: move snapshot.bytes })
             h.sending = true
+            h.answer = .None
             h.writes.push(a)
             h.trouble = .None
         }
@@ -243,19 +259,28 @@ priv fn move_model_base(mut h: SaveHost, number: u64) {
     h.base = .Some(number)
 }
 
+// The write in flight reaches the store, once or again. Its report comes later.
+priv fn deliver_in_flight(mut h: SaveHost, mut t: std.Tape) needs { std.r#test.Asserts } {
+    if !h.sending { return }
+    let last = h.sent.len() - 1
+    let size = h.store.len()
+    let must_accept = only_own_since(h, h.sent[last].base, h.sent[last].attempt)
+    let result = deliver(mut h, last)
+    // A write never conflicts with this session's own earlier writes, nor with itself.
+    if must_accept { assert result.is_some() }
+    if result.is_some() { h.diverged = false }
+    if h.answer is .Some(first) {
+        // A repeated delivery changes nothing. Either answer can be the one the host hears.
+        assert h.store.len() == size && (result.is_none() || result == first)
+        if t.bool() { return }
+    }
+    h.answer = .Some(result)
+}
+
 priv fn finish_host_write(mut h: SaveHost, mut t: std.Tape) needs { std.r#test.Asserts } fails { InvalidHostRevision } {
     let .Some(a) = h.controller.in_flight() else { return }
-    let last = h.sent.len() - 1
-    // None: the write has not arrived. Some(None): the store refused it.
-    let answer: Option<Option<u64>> = .None
-    if t.bool() {
-        let must_accept = only_own_since(h, h.sent[last].base, a)
-        let result = deliver(mut h, last)
-        // A write never conflicts with this session's own earlier writes.
-        if must_accept { assert result.is_some() }
-        if result.is_some() { h.diverged = false }
-        answer = .Some(result)
-    }
+    if h.answer.is_none() && t.bool() { deliver_in_flight(mut h, mut t) }
+    let answer = h.answer
     let lost = t.pick(4)
     let trouble: Option<ModelTrouble> = if lost == 2 { .Some(.Failed(.Timeout)) } else if lost == 3 { .Some(.Failed(.Interrupted)) }
         else if answer is .Some(result) { if result.is_some() { .None } else { .Some(.Conflicted) } }
@@ -275,6 +300,7 @@ priv fn finish_host_write(mut h: SaveHost, mut t: std.Tape) needs { std.r#test.A
     h.sending = false
     h.trouble = trouble
     if trouble.is_none() && answer is .Some(.Some(number)) {
+        // The reported revision, even when the store has a newer one by now.
         h.base = .Some(number)
         h.chain = .None
         let saved = a.change().revision
@@ -428,9 +454,10 @@ priv fn restart_save_host(mut h: SaveHost, saved: bool) fails { LoadError, Inval
     h.snapshots.push(h.editor.snapshot())
 }
 
-// Only the stored record, the store and the network survive a process restart.
-// draft_base belongs to the oracle. The new controller gets its base from the record.
-priv fn reopen_draft(mut h: SaveHost) needs { std.r#test.Asserts }
+// A new process keeps only the stored record, the store and the network. The same process also
+// keeps its session value, attempt numbers and timing, and drops a write in flight.
+// draft_base belongs to the oracle. The controller gets its base from the record.
+priv fn reopen_draft(mut h: SaveHost, new_process: bool) needs { std.r#test.Asserts }
     fails { DraftError, InvalidHostRevision, InvalidDocumentId, InvalidAccountId } {
     let .Some(bytes) = h.draft else { return }
     let record = decode_draft(bytes)?
@@ -443,15 +470,19 @@ priv fn reopen_draft(mut h: SaveHost) needs { std.r#test.Asserts }
         record.scope.verdict(.Some(owner), .Some(name), .Some(revision))
     } else { record.scope.verdict(.Some(owner), .Some(name), .None) }
     assert verdict == expected
-    let editor = EditorState.blank()
-    let _ = editor.replace_document(move record.document)
-    editor.set_document_id(move record.scope.document)
-    let at = editor.change_id()
-    let controller = SaveController.unsaved(at, move record.scope.base, h.now)
-    assert controller.draft_stored(at)
-    h.editor = move editor
-    h.controller = move controller
-    h.session += 1
+    if new_process { h.editor = EditorState.blank() }
+    let _ = h.editor.replace_document(move record.document)
+    h.editor.set_document_id(move record.scope.document)
+    let at = h.editor.change_id()
+    if new_process {
+        h.controller = SaveController.unsaved(at, move record.scope.base, h.now)
+        h.session += 1
+        h.timing = .None
+        h.snapshots = []
+        h.writes = []
+    } else { h.controller.restart_unsaved(at, move record.scope.base, h.now) }
+    assert h.controller.draft_stored(at)
+    h.opening += 1
     h.base = h.draft_base
     h.chain = .None
     h.diverged = expected == .Stale
@@ -460,10 +491,8 @@ priv fn reopen_draft(mut h: SaveHost) needs { std.r#test.Asserts }
     h.recorded = 0
     h.stored = []
     h.trouble = .None
-    h.timing = .None
     h.edits = [LocalEdit { revision: 0, time: h.now }]
-    h.snapshots = [h.editor.snapshot()]
-    h.writes = []
+    h.snapshots.push(h.editor.snapshot())
 }
 
 test "random saves never report a confirmed document that differs from what the host stored" (seed: u64, mut t: std.Tape) {
@@ -477,10 +506,10 @@ test "random saves never report a confirmed document that differs from what the 
     h.snapshots.push(h.editor.snapshot())
     for turn in 0..(40 + t.pick(41)) {
         h.now += t.pick(15)
-        let action = t.pick(35)
+        let action = t.pick(45)
         if action < 6 { save_host_change(mut h, turn, if action < 4 { 0 } else { 1 })? }
         else if action < 10 { drain_save_events(mut h, [0u64, 1, MAX_QUEUED_CHANGES, MAX_QUEUED_CHANGES][action - 6]) }
-        else if action < 14 { start_host_write(mut h) }
+        else if action < 14 { start_host_write(mut h)? }
         else if action < 17 { finish_host_write(mut h, mut t)? }
         else if action == 17 { late_host_report(mut h, mut t)? }
         else if action < 21 { store_host_snapshot(mut h, mut t, action == 20)? }
@@ -494,7 +523,24 @@ test "random saves never report a confirmed document that differs from what the 
         else if action < 25 { save_host_change(mut h, turn, 2)? }
         else if action < 28 { late_delivery(mut h, mut t) }
         else if action < 31 { rebase_host(mut h, action - 28)? }
-        else if action < 34 { reopen_draft(mut h)? }
+        else if action < 34 {
+            // A fresh draft can still stand on the store's newest revision.
+            if t.bool() { store_host_snapshot(mut h, mut t, false)? }
+            check_save_host(h)?
+            reopen_draft(mut h, t.bool())?
+        }
+        else if action < 38 {
+            deliver_in_flight(mut h, mut t)
+            check_save_host(h)?
+            // Often another device writes before the answer is reported.
+            if t.pick(3) == 0 { save_host_change(mut h, turn, 2)? }
+        }
+        else if action < 44 {
+            // An explicit save: edit, drain and start.
+            save_host_change(mut h, turn, 0)?
+            drain_save_events(mut h, MAX_QUEUED_CHANGES)
+            start_host_write(mut h)?
+        }
         else {
             h.controller.draft_discarded()
             h.draft = .None
