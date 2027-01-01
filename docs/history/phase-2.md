@@ -437,3 +437,238 @@ Measured in release mode on the development Mac with `compare/run.sh engine` on 
 **Time.** Design took about 20 minutes to the first brief (baseline, the architectural review, probes of line terminators, stored breaks and the ID source, eleven decisions), with the later briefs written while Astra implemented. Implementation took about 47 minutes over five briefs (8 to 10 minutes each), with the harness built beside them, each committed locally after the fast checks. The testing pass took 39 minutes, the fix for F-01 21, the full review 17, the fixes of round 1 16 and the second review about 10. The fuzz campaign took 35 minutes as three parallel jobs, after 18 minutes and an hour of single jobs that were stopped. On the clock the chunk took about four hours and twenty minutes, from 02:00 to 06:20, for four items of the engine in five briefs and the harness, against four hours and ten minutes for the three items of the chunk before. Implementing first and testing once held again: the sweep, the full review and the campaign ran once for four items. What it cost beyond the ideal: the remediation of F-01, which the lead's own testing brief caused (21 minutes; rule 18 of the tracker), one cycle of remediation and delta review (about 26 minutes), and about half an hour of waiting for a campaign that ran on one core of eight until it was split. Rule 18 and the additions to rules 3 and 14 come from this chunk.
 
 **Outstanding issues.** R1-04 of the last chunk still stands and now shows in typing: every key copies the paragraph it types into (P4-11). No command, movement, composition or history call crosses the proof bridge, so the page and the WebAssembly build do not use them yet; `PG-02` in the next chunk adds a typing surface as proof ABI 3, and AR1-08 remains the real channel. The marks a selection across blocks can take, and what typing after a break inherits, are P2-06's. The fifth architectural review is due after five more completed items or at the end of Phase 2.
+
+## P2-06 — Core inline marks
+
+**Requirement.** "Toggle and combine bold, italic, underline, strikethrough, and inline code; clear formatting on selection only, and keep marks when replacing a uniformly formatted word."
+
+**Decisions.** ADR-072 (strict shapes, no new format version), ADR-073 (five marks as one bit set; marks across blocks), ADR-074 (what typed text takes; pending marks), ADR-075 (clear formatting).
+
+**Considered and rejected**: marks as names only, which would have made the five commonest marks cost an allocation and a comparison of strings on every run; a sixth flag for `link`, which carries an attribute and so cannot be a bit; pending marks kept by the host, which would let two hosts type differently into the same document; a pending-mark change as an undo step, which makes Undo appear to do nothing; an insertion followed by a mark step for text typed with chosen marks, which would have made one typed key two steps and broken the typing groups of ADR-069 (the fifth review's first required change).
+
+**Acceptance criteria.**
+
+- M1. `underline`, `strikethrough` and `code` are stored and loaded as plain strings in canonical order with `bold` and `italic`; the object form of any of the five is refused; cached lengths stay exact; the proof ABI carries their codes.
+- M2. `toggle_mark` works for each of the five, alone and combined, over a range: active coverage clears, anything else sets, other marks and inline nodes are untouched, one transaction with an exact inverse.
+- M3. Mark commands, clear formatting and coverage act across blocks, skipping atomic blocks and inline nodes, and agree with each other; `SelectionSpansBlocks` is returned only by `insert_block`.
+- M4. Typed text takes its marks by the five-case rule of ADR-074: emphasis and unregistered marks continue at an edge; `code`, a `link`-named mark and a registered non-inclusive mark are kept only between two runs that carry the equal mark; after hard breaks the run before them continues.
+- M5. Pending marks are set by a toggle or clear formatting at a caret (no change to the document, its bytes or the history; hooks run; available), by a deletion and by Enter and a hard break; typing and a committed composition use and keep them; every clearing event of ADR-074 clears them; a refusal leaves them; coverage at a caret reports them.
+- M6. Text that replaces a selection takes all marks of the first text run of that selection, for a uniform word, a mixed one, one under a mark with attributes, and a range across blocks.
+- M7. `clear_formatting` removes the five marks and clearable registered marks from the selection only, across blocks, keeps `link`, unregistered and non-clearable marks, leaves every byte outside the selection unchanged, and is `NothingToChange` when nothing would change.
+- M8. Typing stays one step: text typed with explicit marks forms typing groups, a group undoes and redoes as one entry with its marks, its weight counts the marks it holds, and a change of pending marks is never an undo step.
+- M9. `MarkSpec.inclusive` and `MarkSpec.clearable` default to true and existing registrations are unchanged; `extension_mark_coverage` takes the registry.
+- M10. The refusal order (`Composing`, `NoSelection`, `NotText`, `NothingToChange`, `Vetoed`, `Refused`) is documented and pinned pair by pair.
+- M11. The command and history properties draw the new marks, caret toggles and clear formatting and hold every invariant they held; no property is added.
+- M12. The editing script exercises the three marks across blocks, a caret toggle through a typing group and its undo, both kinds of trailing edge, a replaced word and clear formatting, with one expected output on every host.
+- M13. `docs/format.md`, `docs/editing.md`, `docs/extensions.md` and `docs/bridge.md` describe all of it.
+- M14. A toggle and a coverage read over `select_all` of 10,000 paragraphs do not grow faster than the input.
+
+**Implementation summary.** Committed as `b1237c6`, with tests of the testing pass in `58ddd02` and the seam of `code` and the composition property's model in `a1deb34` (see the chunk below). `Mark` has five cases held as one private `u8` bit set beside the sorted list of other marks; the saved names are `bold`, `code`, `italic`, `strikethrough` and `underline`, plain strings only, written in one order with the listed marks. `core/command/marks.blood` holds the rule for what typed text takes (`insertion_marks`: inside a run, at a trailing edge, after hard breaks, at a leading edge, nowhere), with `code`, `link` and a registered mark whose `MarkSpec.inclusive` is false kept only between two runs that carry the equal mark. `EditorState` holds pending marks (`pending_marks()`): a toggle or `clear_formatting` at a caret, a deletion, Enter and a hard break set them; typing and a committed composition use and keep them; a selection change, any other transaction, undo, redo and `replace_document` clear them; they are never in the document, the bytes or the history, and a change of them closes the typing group. Inserted text is one step with optional explicit marks, so typing with chosen marks still groups, and a group is undone and redone as one entry with its marks. The mark commands, `clear_formatting` and coverage act across blocks; `SelectionSpansBlocks` is left to `insert_block`. Text that replaces a selection takes the marks of the first text run it replaced. `Step.clear_formatting` removes the five marks and registered marks that are `clearable`, and keeps links and marks nobody registered. The two history suggestions of the last chunk (R2-01, R2-02) went in with it.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| The five marks in the saved form: one spelling each, one order with the attributed marks, exact lengths at the document limit | `core/codec/inline_tests.blood` |
+| What typed text takes inside a run, at a seam, across hard breaks and beside nodes, and that coverage at a caret reports the same | `core/command/marks_tests.blood` |
+| Replacement takes the marks of the first selected text, across words, nodes, paragraphs and line terminators; every middle piece of a multi-line insertion | `core/command/marks_tests.blood` |
+| Toggles and marks across blocks, backward selections, skipped objects, one history entry per command; the refusal order; large repeated marks | `core/command/marks_tests.blood` |
+| Pending marks through typing, a word boundary and a committed composition; hooks; nothing in undo, redo or the saved bytes; what clears and what keeps them; deletion, Enter and a hard break; clear formatting at a caret | `core/command/pending_tests.blood` |
+| The clear-formatting step clips runs, keeps links and other owners' marks and joins equal neighbours; an insertion with explicit marks joins either neighbour and undoes exactly | `core/edit/formatting_tests.blood` |
+| A typing group with marks: its weight, its playback as one step | `core/edit/history_limits_tests.blood`, `core/edit/history_playback_tests.blood` |
+| Random commands and random histories with the five marks, caret toggles and clear formatting | The properties in `core/command/property_tests.blood` and `core/edit/history_property_tests.blood` |
+| A toggle and a coverage read over 2,500, 5,000 and 10,000 paragraphs | `core/command/scale_tests.blood` |
+| The same behaviour on every host | `proof/fixture/editing.script` |
+
+**Checkbox.** Ticked. Every part of the text is verified on Blood on macOS and, through the editing script and the page, on WebAssembly in Node and headless Chrome. What a registered mark declares (`inclusive`, `clearable`) is verified natively only, because a session of the proof bridge holds no registry; the requirement's text does not name it.
+
+**Outstanding issues.** A key typed with marks that differ from what the caret would inherit rebuilds the run it lands in: 15 to 19 µs in a paragraph of 100,000 characters against 5 µs for a plain key (P4-11). Paste is P3-10 and will consume pending marks as typing does. A toolbar for registered marks needs a registry across the bridge (AR1-08).
+
+## P2-07 — Links
+
+**Requirement.** "Create, edit, open, and remove links independently of label text while enforcing safe URL schemes; trailing-edge typing continues emphasis but exits links and inline code by default."
+
+**Decisions.** ADR-076 (the checked destination and the commands), with ADR-072 (the stored shape) and ADR-074 (the edges).
+
+**Considered and rejected**: checking the scheme on load, which would refuse or silently change a document another writer saved and break the round trip; rewriting an unsafe stored destination, for the same reason; a denylist of schemes, which the next scheme a browser invents walks past; normalizing a destination beyond trimming, which would make the saved bytes differ from what the user typed; a link as an inline node holding its label, which would have made the label something other than ordinary text.
+
+**Acceptance criteria.**
+
+- L1. A link is stored as `{"kind":"link","attrs":{"href":…}}`; a plain string `link`, a missing `href` and an `href` that is not a string are refused on load with the documented error and offset; other attributes of a link survive; the scheme is not checked on load.
+- L2. `Href` accepts exactly the destinations of ADR-076 and refuses every other with the reason and no text: the table of schemes, case, white space at the ends, white space, control characters and backslashes inside, `//` and `/\`, a scheme-like prefix after a `/`, `?` or `#`, an empty authority, an empty `mailto` or `tel`, a bare word.
+- L3. `set_link` creates a link over selected text across blocks, changes the destination of a link under a caret or touched by the selection over its whole extent and keeps its other attributes; `insert_link` replaces the selection with linked text; `remove_link` removes the link over the same extent; each is one transaction with an exact inverse, and the label's text is never changed by any of them.
+- L4. Editing the label (typing inside, deleting part, replacing it) never changes the destination.
+- L5. `selected_link` and `link_at` give a link's extent, and a destination only when it passes the `Href` check; a stored link with another scheme survives load, edits elsewhere, edits inside its label and save byte for byte and is never handed out as a destination.
+- L6. Typing at the trailing edge of a link leaves it, typing at its leading edge does not start it, typing inside continues it, and emphasis still continues (M4 with a real link).
+- L7. Links are refused inside a code block once P2-08 lands, and the refusal order is documented and pinned.
+- L8. The editing script creates, edits and removes a link and is refused an unsafe destination, with one expected output on every host.
+- L9. The checkbox stays open: "open" needs a host (Phase 4). The tracker says so.
+
+**Implementation summary.** Committed as `cf1e15e`, with tests of the testing pass in `58ddd02` and the link read at a caret inside a cluster in `a1deb34`. A link is the mark `{"kind":"link","attrs":{"href":"…"}}` in the sorted list of marks; a plain string `link`, a missing `href` and an `href` that is not a string are refused on load, and the scheme is not checked there. `Href` (`core/model/link.blood`) is a destination that passed the check: trimmed of ASCII white space, with no white space, control character or backslash, and either `http` or `https` with an authority, `mailto` or `tel` with something after the colon, or a relative reference that starts with `/` (not `//`), `#`, `?`, `./` or `../`. `Command.set_link` creates a link over selected text or changes the destination of the link under the caret or touched by the selection over its whole extent, keeping its other attributes; `insert_link` replaces the selection with linked text; `remove_link` removes it over the same extent. `Document.link_at` and `EditorState.selected_link` return a `LinkSpan` whose destination is present only when the stored string passes the check unchanged, so a stored `javascript:` link survives every edit and save byte for byte and is never handed to a host as something to open. Typing at a link's trailing edge leaves it, by the rule of P2-06.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| The stored shape of a link and its refusals; the scheme is not checked on load | `core/codec/inline_tests.blood` |
+| The table of destinations: schemes and their case, trimming, white space, control characters and backslashes inside, `//`, a scheme-like prefix after `/`, `?` or `#`, empty authorities, a bare word | `core/model/link_tests.blood` |
+| A stored destination is handed out only when it passes the whole table unchanged | `core/command/link_tests.blood` |
+| The extent of a link at a caret and under a range; a gap between two linked nodes | `core/command/link_tests.blood` |
+| `set_link`, `remove_link` and `insert_link`: widened extents, other attributes kept, selection direction, across paragraphs, the label never changed | `core/command/link_tests.blood` |
+| Label edits keep the destination; typing at both edges of a link, of inline code and of emphasis | `core/command/link_tests.blood`, `core/command/marks_tests.blood` |
+| A stored `javascript:` link through unrelated edits, typing inside, a split and undo | `core/command/link_tests.blood` |
+| The link steps at every boundary, over a linked node, with split attributes and merged neighbours; what the history charges | `core/edit/link_tests.blood` |
+| The refusal order, and links refused in a code block | `core/command/link_tests.blood`, `core/command/block_tests.blood` |
+| Creating, retargeting and removing a link and a refused unsafe destination on every host | `proof/fixture/editing.script` |
+
+**Checkbox.** Open. "Open" needs a host: the core offers the checked destination and opens nothing, and no host of the two targets opens a link yet (the playground shows a link's destination and deliberately has no link a click can follow). Everything else in the text is built and verified on Blood on macOS and on WebAssembly.
+
+**Outstanding issues.** Opening a link waits for a host. `selected_link`, `link_at` and `insert_link` do not cross the proof ABI; PG-03's dialog needs them. Sanitizing destinations in imported content is P3-08 and reuses `Href`. The link steps change text runs only: an inline node that carries a link mark in a stored document keeps it and ends an extent.
+
+## P2-08 — Core blocks
+
+**Requirement.** "Convert between paragraphs, headings (H1–H6), blockquotes, code blocks (preserving whitespace), and dividers; Enter at the end of a heading starts a paragraph."
+
+**Decisions.** ADR-071 (flat blocks), ADR-072 (strict shapes), ADR-077 (the conversion step, the code rule, the commands), ADR-078 (Enter and Backspace by type).
+
+**Considered and rejected**: a quote as a container of paragraphs and lists as containers of items, which needs recognized blocks that nest (structural steps with inverses and mappings, a range deletion that re-parents children) and freezes everything inside a container on a device that does not know it; format version 2 with a migration for the new names, which the fifth review declined because version 1 is unreleased and its vocabulary grows until the first release; recognizing a name only in its strict shape and keeping every other shape inert, which would have put a permissive rule beside the strict one and accepted two spellings; keeping emphasis inside a code block; a divider made from a block with text, which would lose the text.
+
+**Acceptance criteria.**
+
+- B1. `heading` (levels 1 to 6), `quote`, `code` and `divider` are loaded, saved and recognized in exactly the shapes of ADR-072; every other shape is refused with the documented error and offset; a nested core block under an unrecognized ancestor stays inert.
+- B2. `set_block_type` converts between every pair of types in both directions with marks, nodes, breaks, attributes, language and direction on the block, and its inverse restores the bytes exactly; to and from `code` the breaks and line feeds convert and the six core marks are removed on the way in; a divider converts only from and to an empty block.
+- B3. `Command.set_block_type` converts every core block of a selection in one transaction and is refused cleanly when nothing would change or the conversion is not allowed; `insert_divider` and `insert_paragraph` behave as ADR-077 says.
+- B4. Enter and Backspace follow ADR-078 at every edge of every type, and "Enter at the end of a heading starts a paragraph" holds for every level.
+- B5. Whitespace in a code block (spaces, tabs, line feeds, a trailing line feed, other line terminators) survives typing, Enter, Shift+Enter, deletion, a split and a join, save and reload byte for byte; no mark, link or hard break can be put into a code block by any command or step.
+- B6. Movement, selection, the range builder, deletion across blocks and joins work across the new types; a join across a code block and another type converts the second block; a divider is passed and selected like any atomic block and removed by the second press.
+- B7. A created core block is checked against the registry's rules for every block when the transaction's steps have run, and attribute steps address a divider.
+- B8. Plain text, the reads inventory and the invariant checker know the new types.
+- B9. A conversion over 10,000 blocks is one transaction that does not grow faster than its input; the history weighs a conversion's inverse by the content it holds.
+- B10. The editing script converts through every type, splits a heading at its end, leaves a quote and a code block by keyboard, and inserts and removes a divider, with one expected output on every host.
+
+**Implementation summary.** Committed as `8122832`, with tests of the testing pass in `58ddd02`, the fix for an opaque `level` in `e4b1bf1` and the read of a level on another kind pinned in `a1deb34`. `heading` (with `level` 1 to 6), `quote` and `code` are text blocks and `divider` is a recognized atomic block, all at the top level; `BlockType` names them and `Block.block_type` and `heading_level` read them. `level` lives in the block's attribute list and is changed only by a conversion. `Step.set_block_type` changes the kind and its own attributes and, to and from `code`, the content: each hard break becomes U+000A and back, and the six core marks are removed on the way in; its private inverse holds what it replaced, so undo is exact; the mapping moves positions after each converted break by two bytes. A block becomes a divider only when it is empty. In a code block a line ends at U+000A, and the model, the steps and the commands refuse a core mark, a link and a hard break there (`NotAllowed`); two text blocks join only when both are code or neither is, and a command that joins across that line converts the second block first. `Step.insert_core_block` creates an empty block of any type, checked against the registry's rules for every block when the transaction's steps have run. `Command.set_block_type` converts every recognized block of the selection in one transaction; `insert_divider` and `insert_paragraph` are the two insertions. Enter inserts a line feed in a code block, turns an empty quote into a paragraph, and after the end of a heading starts a paragraph; Backspace at the start of a heading, a quote or a code block makes it a paragraph before the next press joins.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| The shapes of `heading`, `quote`, `code` and `divider` and each refusal with its offset; `level`, `indent` and `checked` opaque on a kind that does not define them; inert under an unrecognized ancestor | `core/codec/block_tests.blood` |
+| Every pair of types in both directions with foreign attributes, nodes and marks, and exact inverses; an opaque `level`, `indent` or `checked` displaced only by a kind that owns it | `core/edit/block_tests.blood` |
+| Positions mapped through a conversion to and from code, and a literal line feed told from a converted break on undo | `core/edit/block_tests.blood` |
+| The code rule in steps, saved inverses, model edits and both directions of a join; stale inverses | `core/edit/block_tests.blood` |
+| Created blocks checked against the registry's rules; a divider's attributes; a registered opaque block refusing core attributes | `core/edit/block_tests.blood` |
+| The commands over a selection, their refusal order, the two insertions | `core/command/block_tests.blood` |
+| Enter at the start, middle and end of every type, in an empty block and over a selection; Backspace demoting before it joins | `core/command/block_tests.blood` |
+| Whitespace in a code block through typing, composition, joins and typing groups; joins across the code line with undo | `core/command/block_tests.blood` |
+| Movement over a divider, and the two presses that remove it | `core/command/block_tests.blood` |
+| The weight of a conversion's inverse, with large attributed marks and a displaced level | `core/edit/block_tests.blood` |
+| Plain text and the invariant checker for the new types | `core/plain_text_tests.blood`, `core/invariants_tests.blood` |
+| Conversions over 2,500, 5,000 and 10,000 blocks | `core/command/scale_tests.blood` |
+| Every type, the heading exit, the quote and code exits and a divider on every host | `proof/fixture/editing.script` |
+
+**Checkbox.** Ticked. Every conversion pair, whitespace in code blocks and the heading exit at every level are verified on Blood on macOS; on WebAssembly the editing script and two extra matrices run every kind and level, representative conversions with content, whitespace and the keyboard exits in Node and headless Chrome.
+
+**Outstanding issues.** A quote is one flat block: it cannot hold a list, a heading or a second paragraph until Phase 5 adds containers (ADR-071). Enter in an empty heading starts a paragraph below and leaves the empty heading; Backspace at its start makes it a paragraph. A code block has no language for highlighting beyond the block's `lang`. The page has no block menu yet (PG-03).
+
+## P2-09 — Lists and tasks
+
+**Requirement.** "Support nested bullet, numbered, and task lists with split, indent/outdent, Backspace join, task toggle, and a keyboard-only exit from empty items."
+
+**Decisions.** ADR-071 (flat list items), ADR-072 (strict shapes), ADR-078 (Enter and Backspace), ADR-079 (indent, tasks, numbering).
+
+**Considered and rejected**: nested list containers (see P2-08); a stored ordinal, which two devices could disagree on after a merge; a stored start number, left out until something needs it; `"checked":false` and `"indent":0` as second spellings of the absent state; an outdent that also moves the children below the selection, which changes blocks the user did not select.
+
+**Acceptance criteria.**
+
+- T1. `bullet`, `numbered` and `task` items with `indent` and `checked` are loaded, saved and recognized in exactly the shapes of ADR-072; every other shape is refused with the documented error and offset.
+- T2. Enter splits an item and the new item keeps kind and level; of a checked task the half the split leaves empty, else the new half, is open (ADR-078), so exactly one half keeps the check; Enter in an empty item outdents and at the top level leaves the list.
+- T3. `indent` and `outdent` move every list item of the selection together under the rules of ADR-079 (a list item before the first, one level deeper at most, never past 8, never above the top level), at every boundary and depth, across items and with other blocks between.
+- T4. Backspace at the start of an item outdents, then makes a paragraph, then joins; Delete at its end joins the next block.
+- T5. `toggle_task` checks and unchecks a task at a caret and every task of a selection.
+- T6. `set_block_type` converts a selection of blocks to and from each list kind, keeping the level between list kinds.
+- T7. `ListCounter` numbers any sibling sequence by ADR-079, including gaps and orphaned levels, and is pinned by a table of sequences.
+- T8. Every command has an exact inverse and is one undo step; the command and history properties draw the list commands and hold their invariants.
+- T9. The editing script builds a nested list of the three kinds, indents, outdents, toggles a task and leaves the list by keyboard, with one expected output on every host.
+
+**Implementation summary.** Committed as `7d36911`, with tests of the testing pass in `58ddd02` and the steps of a task toggle pinned in `a1deb34`. `bullet`, `numbered` and `task` are text blocks; `indent` (1 to 8, absent at the top) nests an item and `checked` (only `true`) marks a task done; `Block.indent` and `is_checked` read them and `Step.set_indent` and `set_checked` change them, each with the old value as its inverse. `Command.indent` and `outdent` move every list item of the selection by one level together: indenting needs a list item right before the first of them and goes at most one level deeper than it and never past 8. `Command.toggle_task` checks every task of the selection, or opens them when all are checked. Enter splits an item and both halves keep kind and level, with one half of a checked task left open; in an empty item it outdents, and at the top level leaves the list. Backspace at an item's start outdents, then makes a paragraph, then joins. `set_block_type` converts to and from the three kinds and keeps the level between them. `ListCounter` is the numbering fold a host or an exporter feeds the blocks of one sibling sequence: a level counts on while its items are numbered, a deeper level starts at 1 under each parent, and any other block, or another list kind at the same level, starts a new count. Nothing is stored.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| The shapes of the three list kinds with `indent` 1 to 8 and `checked`, and each refusal with its offset | `core/codec/block_tests.blood` |
+| `ListCounter` over sibling sequences with gaps, orphaned levels and restarts | `core/model/list_tests.blood` |
+| The indent and check steps with exact inverses; conversions between list kinds and out of them; what the history charges | `core/edit/list_tests.blood` |
+| Indent and outdent at a caret and over ranges, at both bounds, with other blocks between | `core/command/list_tests.blood` |
+| Toggling one task and every task of a selection | `core/command/list_tests.blood` |
+| Enter at either edge and in the middle of an item, and which half of a checked task stays checked; the keyboard exit from an empty item | `core/command/list_tests.blood` |
+| Backspace outdenting, then making a paragraph, then joining; Delete at an item's end | `core/command/list_tests.blood` |
+| The refusal order | `core/command/list_tests.blood` |
+| Random commands and histories with list turns | The properties in `core/command/property_tests.blood` and `core/edit/history_property_tests.blood` |
+| A nested list of the three kinds, both indent directions, a check and the keyboard exit on every host | `proof/fixture/editing.script` |
+
+**Checkbox.** Ticked. Every part of the text is verified on Blood on macOS, with the full tables for Backspace, checked splits and numbering; on WebAssembly the editing script and the page run nested lists of the three kinds, splits, indent and outdent, the Backspace steps, the task toggle and the keyboard exit in Node and headless Chrome. `ListCounter` does not cross the proof ABI: the page numbers with its own fold, checked against the same sequences.
+
+**Outstanding issues.** An item is one block and cannot hold two paragraphs (ADR-071). `outdent` does not move the items below the selection, so a level can be skipped; the numbering fold is defined for that. There is no stored start number. The page has no list buttons and a task's box cannot be clicked yet (PG-03).
+
+## PG-02, P2-06, P2-07, P2-08 and P2-09 — the chunk, tested once
+
+The fourth chunk worked under rule 13 of the tracker: five items in six briefs, one of them across the bridge and one the page. PG-02's own entry is in the [playground history](playground.md). The fifth architectural review ran in its design stage; its outcome is in the tracker's table of reviews.
+
+**What the design stage decided.** Blocks stay flat (ADR-071): every core block of Phase 2 is a top-level text block or an atomic leaf, a list nests by an `indent` level and is numbered by a fold, and containers wait for Phase 5. The new names join format version 1 with strict shapes checked on load, and there is no version 2 (ADR-072): version 1 has never been released. This went against the draft in the chunk's prompt, which counted any newly refused shape as a version change, and against the lead's first design of recognizing a name only in its shape; the reviewer showed that design to be a second, permissive rule beside the strict one. From the approved cuts the third was taken: the page's block menu, list buttons, link dialog and task checkbox are `PG-03`. Nothing of the engine was cut.
+
+**Acceptance criteria.**
+
+- C1. Every criterion of the items is met on Blood on macOS, and on WebAssembly (Node and headless Chrome) as far as the proof bridge reaches: every command through the editing script and the page, with registered content, the link reads, `insert_link` and `ListCounter` verified natively only, since they do not cross the proof ABI.
+- C2. `blood test`, `blood test --release`, `blood check`, `blood lint`, the 300-second fuzz campaign over every property, `proof/run.sh` for `desktop`, `node`, `chrome`, `native`, `native-asan`, `header-check` and `reads-check`, the playground build and both checks are clean on the final tree by hash.
+- C3. No document that loaded before the chunk and used none of the new names loads or saves differently; the fixtures of ABI 2 keep their bytes.
+- C4. The transaction applier keeps one path, `EditorState.apply` and `run` stay the one way a document changes, and no item adds a cost that grows faster than its input beyond the accepted copy of each touched block.
+- C5. Every public read is in the reads inventory; no user text is in any error.
+- C6. `docs/comparison.md` is regenerated, with the engine called through ABI 3 for the cells that said "not behind the bridge yet".
+
+Two criteria were reworded before review because they contradicted what they rested on, and the reviewer agreed with both: T2 had said that the new half of a split task is always the open one, where ADR-078 leaves open the half the split leaves empty; C1 had claimed WebAssembly for reads that do not cross the proof ABI.
+
+**A finding before review (F-01).** The lead's brief for core blocks said that a conversion writes `level` on a heading and removes it "otherwise". ADR-077 says a conversion changes only the kind and its own attributes, and ADR-072 keeps `level` an extension value on a kind that does not define it. The code followed the brief: a paragraph carrying an opaque `level` lost it when it became a quote, a code block or a list item (undo restored it; a save in between did not). The lead found it with a probe while reading the testing handoff. Opus fixed it while round 1 read a frozen copy of the tree: `level` is written or removed only when a heading is on either side, as `indent` and `checked` already were, with the matrix of every pair of kinds that do not own it. Committed as `e4b1bf1`.
+
+**A finding from the fuzz campaign (F-02).** The first 300-second campaign passed 18 of 19 properties. "Random composition keeps bytes in step with outside edits and one command per commit" failed at its 52nd case; the implementer's 30-second run had drawn 10. The property compares the state with a twin that runs one plain command per commit. It changed the state's selection and never the twin's, which did not matter until P2-06: a selection change now clears pending marks, so the twin kept marks the state had rightly dropped. The engine was right and the model stale. The twin now sees every selection change, is placed at a composition's place directly (a commit acts there without selecting it, which matters for a caret inside a cluster), and the property compares selection and pending marks on every turn; a unit test pins that a commit uses and keeps pending marks exactly as the same command would. Committed with the fixes of round 1 as `a1deb34`.
+
+**Testing and verification.** On the approved tree, by the hash of its inputs (Blood sources `b6ecace5…`, proof inputs `dca014df…`, playground `266b791d…`), every command with exit code 0 unless said. By Opus in the checkout after its last change: `BLOOD_NO_VERDICT_CACHE=1 blood test` (445 of 445, 19 of them tape-driven properties; a first run had one timing test over its limit while other checks ran beside it), `blood test --release` (445 of 445), `blood check`, `blood lint` (0 findings), `proof/run.sh` for `desktop`, `node`, `chrome`, `native`, `native-asan`, `header-check` and `reads-check`, `playground/build.sh`, `node playground/check.mjs` (1,263 checks), `node playground/browser-check.mjs` (1,460 checks), `git diff --check`. By Neon in a scratch copy: the suite (442 passed beside the campaign, and the three timing tests named "… scale …" passed alone), the checks and the playground checks again. Astra's testing pass had run all of these on the tree as first tested (434 tests then), with `blood test --fuzz 30s` over the 19 properties (6,744 cases) and two extra matrices of 2,861 assertions through the bridge in Node and in Chrome. The committed trees were checked against the hashes the checks ran on (`58ddd02` is the tree of the testing pass, `e4b1bf1` the tree after F-01, `554de60` the approved tree).
+
+By Fable on the approved Blood sources: the fuzz campaign, 19 properties for 300 seconds each as three jobs at the same time, 48,355 cases, none failing, in 35 minutes from 09:19 to 09:54 (the cases per property are in the table below). An earlier campaign, on the sources after F-01, had passed 18 of 19 properties in 36 minutes and found F-02. Fable looked at the built page in headless Chrome in light and dark at 1,280 px and at 360 px with the samples for the five marks, stored links, headings and a quote, a code block and nested lists: every kind is drawn, a numbered list counts across its nested items, checked and open tasks differ, nothing overflows at 360 px.
+
+Not run under ADR-031: `desktop-x64`, `native-x64`, `bun`, `firefox`, `ios-sim`, `android`, `linux-arm64`, `linux-x64`. Docker, the simulator and the emulator were not started.
+
+| Property, 300 seconds each | Cases |
+| --- | ---: |
+| a migration chain yields what its steps describe or changes nothing | 4,661 |
+| arbitrary bytes and mutated documents decode safely | 4,760 |
+| bridge operations match the core after each step | 2,493 |
+| cluster and host reads agree with a forward walk and scalar counts | 6,195 |
+| constructed extension values round trip with fixed canonical bytes | 1,998 |
+| edit sequences match IDs, text, marks and canonical JSON after each step | 519 |
+| escape spellings preserve every key and string in a tree | 2,164 |
+| member order and whitespace preserve trees and locate forbidden values | 1,311 |
+| random commands match a scalar model for availability selection marks and undo | 3,086 |
+| random composition keeps bytes in step with outside edits and one command per commit | 152 |
+| random history replays each retained snapshot across branches grouping and limits | 245 |
+| random navigation agrees with model stops and preserves every document and anchor | 300 |
+| random transactions agree with sequential edits check inverse redo and all mapped positions | 758 |
+| registry random registrations and validation agree with a JSON oracle | 571 |
+| replacement agrees with decode on generated, mutated and arbitrary bytes | 2,526 |
+| schema errors are reported exactly and only for well-formed JSON | 13,348 |
+| small limits accept exactly the edits whose canonical bytes fit | 669 |
+| small load limits count input bytes and canonical encoding never grows | 2,168 |
+| unrecognized content survives edits and refusals byte for byte | 431 |
+
+Injected bugs, each in a scratch copy, one at a time, with `blood check` first so that a refusal by the compiler could not pass for a catch. Astra swept every condition, early return, guard and fallback the engine items and the bridge changed, Blood, JavaScript and C alike: 1,316, of which 1,298 were caught and 18 change nothing on any input the code supports (each with its reason in the handoff); and the page on its own: 433, 428 caught and 5 explained. Opus with the fix for F-01: 8, all caught. Neon in round 1: 92, 89 caught; the three survivors were guards no test pinned and became R1-03. Fable: 18 in the core (the destination check, the edge rule, the list commands, Enter by type, the join across code, the numbering fold), 17 caught and one survivor, a toggle that also wrote tasks already in the target state, which got its test (L18). Opus with the fixes of round 1: 22, all caught. Neon in round 2: 26, all caught.
+
+Measured in release mode on the development Mac on the final tree, medians; the whole tables are in `docs/comparison.md`. A typed key in the report 1.5 to 1.6 µs (1.3 µs before the chunk: the price of the edge rule), a toggle at a caret followed by a key 1.5 to 2.7 µs, a key at the trailing edge of a link 1.7 to 2.4 µs, a heading and back 1.6 to 2.8 µs, a code block and back 6 to 9 µs, ten items indented 4 to 8 µs, a task checked 0.9 to 1.5 µs; the five coverage reads and the link read a toolbar needs, together, 72 to 120 µs in a paragraph of 100,000 characters. Over 2,500, 5,000 and 10,000 blocks: a toggle 1.7, 3.7 and 7.7 ms, its coverage 0.14, 0.28 and 0.56 ms, to headings 1.6, 3.2 and 6.7 ms, to code 2.2, 4.6 and 9.9 ms, an indent 1.4, 3.0 and 6.4 ms, numbering 0.15, 0.30 and 0.60 ms. The bulk edits grow a little faster than their input (4.3 to 4.5 times for four times the blocks), which is the n log n of the working copy's index and not a new cost. Typing one word of 25,000, 50,000 and 100,000 keys: 25, 62 and 375 ms (the accepted copy of each touched block); undoing it 0.18, 0.46 and 1.56 ms, which the first review took apart: the merge is linear and most of the time is freeing one step per key (R1-05, P4-11). One key in a paragraph of 100,000 characters: 5.3 µs plain, 15 µs with pending bold, 19 µs at a link's edge. Through the bridge on WebAssembly a typed key costs 3.2 to 3.6 µs, and on the page, with rendering and layout, about 1.0 ms. The WebAssembly module grew from 306,934 to 620,021 bytes (73,473 to 157,627 with Brotli) because the engine is exported for the first time.
+
+**Review outcome.** Two rounds. In round 1 a fresh Neon read the requirements, the decisions and the code of a frozen copy before any report, ran the suite, the seven proofs and the playground checks, and returned `CHANGES REQUIRED` with three `Low` findings and every dimension at 9 or more. Opus fixed them with the two findings of the lead's, and a second fresh Neon reviewed the difference between the two trees, which included the fix for F-01, and returned `APPROVED`: every finding closed at its cause, no new finding, requirements, correctness, idiom and type safety at 10 and the other nine dimensions at 9.5. It confirmed that the P2-06, P2-08 and P2-09 checkboxes can be ticked and that P2-07 stays open.
+
+| Finding | Severity | Summary | Disposition |
+| --- | --- | --- | --- |
+| F-01 | Low (the lead's, before review) | A conversion between two kinds that do not own `level` dropped an opaque `level`. Caused by the lead's brief. | Fixed beside round 1, see above (`e4b1bf1`). |
+| R1-01 | Low | `selected_link` resolved a caret without the command range, so inside a cluster split across a link's edge the read gave a link that `set_link` and `remove_link` refused. | Fixed: the read and the commands share one helper and one range; `link_at` says that it does not widen. A test over five split clusters, seen to fail first. |
+| R1-02 | Low | The fixture's README carried a stray copy of one bullet of the editing script. | Removed. |
+| R1-03 | Low | Three guards no test pinned (a level read on another kind, an exact-fit selection buffer, a 43-byte ID prefix), and the seam of `code` pinned only by the fixture. | Tests, no production change; each fails against its broken guard. |
+| R1-04 | Suggestion | The page took Tab with Ctrl, Alt or Cmd as an indent, and on macOS moved one cluster on Cmd+Arrow. | Applied (`554de60`): a modified Tab is the browser's; Cmd+Left and Cmd+Right go to the ends of the visual line as Home and End do. |
+| R1-05 | Suggestion | A typing group records one inverse step per key and merges them at its first playback. | Deferred to P4-11. |
+| F-02 | (the lead's, from the campaign) | The composition property's twin did not follow selection changes. | Fixed in the test, see above; the second review judged it a gap in the model and not in the engine. |
+| L18 | (the lead's injected bug) | Nothing counted the steps of a task toggle. | A test. |
+
+**Time.** The thread started at 06:11. Design took 14 minutes to the first brief (baseline, the architectural review started at 06:17, a probe of a boxed state driven through the WebAssembly module), with the later briefs and the eleven decisions written while Astra implemented. Implementation took 86 minutes over six briefs (8 to 21 minutes each; the page half was the longest), each committed locally after the fast checks. The testing pass took 38 minutes, the full review 27, the fix for F-01 beside it 6, the fixes of round 1 12 and the second review 11. The fuzz campaign took 36 minutes twice: the first found F-02, the second ran on the final sources. On the clock the chunk took about four hours, from 06:11 to 10:10, for five items, against four hours and twenty minutes for the four items of the chunk before. Implementing first and testing once held for a chunk this size: one sweep, one full review and one delta review covered five items. What it cost beyond the ideal: one remediation caused by a sentence of the lead's own brief (rule 12 now says to read a brief against its decisions), and a second campaign because a property's model had not followed new state (rule 3). Reviewing a frozen copy while a fix ran in the checkout saved the wait the last two chunks paid (rule 2).
+
+**Outstanding issues.** `PG-03`: the page's block menu, list buttons, link dialog and task checkbox, with the link reads across the bridge. The P2-07 checkbox stays open until a host opens a link. Registered content, hooks, transactions and mappings do not cross the proof bridge (AR1-08). The WebAssembly download doubled and is measured against a budget in P4-11, with the accepted copy of each touched block and the steps a typing group holds. No generator draws an opaque `level`, `indent` or `checked` on a kind that does not own it (P3-11). The sixth architectural review is due in the design stage of the next chunk, which closes Phase 2 with P2-11 and P2-12.

@@ -24,10 +24,10 @@ Phases 1–4: MVP (`P0`) · Phase 5: Rich authoring (`P1`) · Phase 6: Publishin
 - [ ] **Selection and navigation** — Support forward/backward selection across blocks, word/line movement, and atomic object selection with carets before or after non-text blocks.
 - [x] **Basic text editing** — Support insert, replace, delete, paragraph split/join, hard line breaks, and select all; deleting everything leaves a valid caret, and empty docs never serialize placeholder text.
 - [ ] **Provisional composition state** — Model IME composition as provisional edits separate from committed text, undo history, and save events until committed or canceled.
-- [ ] **Core inline marks** — Toggle and combine bold, italic, underline, strikethrough, and inline code; clear formatting on selection only, and keep marks when replacing a uniformly formatted word.
+- [x] **Core inline marks** — Toggle and combine bold, italic, underline, strikethrough, and inline code; clear formatting on selection only, and keep marks when replacing a uniformly formatted word.
 - [ ] **Links** — Create, edit, open, and remove links independently of label text while enforcing safe URL schemes; trailing-edge typing continues emphasis but exits links and inline code by default.
-- [ ] **Core blocks** — Convert between paragraphs, headings (H1–H6), blockquotes, code blocks (preserving whitespace), and dividers; Enter at the end of a heading starts a paragraph.
-- [ ] **Lists and tasks** — Support nested bullet, numbered, and task lists with split, indent/outdent, Backspace join, task toggle, and a keyboard-only exit from empty items.
+- [x] **Core blocks** — Convert between paragraphs, headings (H1–H6), blockquotes, code blocks (preserving whitespace), and dividers; Enter at the end of a heading starts a paragraph.
+- [x] **Lists and tasks** — Support nested bullet, numbered, and task lists with split, indent/outdent, Backspace join, task toggle, and a keyboard-only exit from empty items.
 - [x] **Undo and redo** — Group consecutive typing and treat each atomic transaction as one step; restore selection on undo/redo and reset history when loading a new document.
 - [ ] **Instance lifecycle and isolation** — Support create, load, replace, controlled host updates (without moving caret or echoing saves), and dispose; instances never share state, history, or callbacks.
 - [ ] **Decoupled feature policies** — Separate UI visibility, edit permissions, rendering, and data preservation; hiding a button never strips formatting, and disabling a feature blocks shortcuts and paste.
