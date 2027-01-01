@@ -63,6 +63,10 @@ test "policy extension sets have one order and find first middle last and absent
         right.hide(feature)
     }
     assert left == right
+    for (i, name) in [(0u64, "a.x"), (1, "b.x"), (2, "c.x")] {
+        assert left.disabled.names[i].as_str() == name
+        assert left.hidden.names[i].as_str() == name
+    }
     for feature in [a.clone(), b.clone(), c.clone()] { assert !left.permits(feature) && !left.shows(feature) }
     for name in ["0.x", "a.y", "c.y"] {
         let feature = Feature.Extension(ExtensionName.from_str(name)?)

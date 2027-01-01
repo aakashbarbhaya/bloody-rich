@@ -752,6 +752,18 @@ test "random commands match a scalar model for availability selection marks and 
     let veto = watched == kind && selection.anchor.block == p
     if mode != 0 { state.select(.Some(move selection))? }
     check_cell_coverage(state, blocks, extension, registry)?
+    // Exercise every drawn feature under a refusal as well as the random
+    // policy. Keep the original case for the scalar model below.
+    if command.feature() is .Some(feature) {
+        let blocked = state.clone()
+        policy.disable(feature)
+        blocked.set_policy(move policy)
+        assert_unavailable(blocked, command, .Disabled(feature), registry)
+        if blocked.selection().is_some() {
+            blocked.begin_composition()?
+            assert_unavailable(blocked, command, .Composing, registry)
+        }
+    }
     if check_disabled(state, command, registry) { return }
     if mode == 0 {
         assert_unavailable(state, command, .NoSelection, registry)

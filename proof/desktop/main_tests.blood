@@ -352,6 +352,11 @@ test "editing script sessions require live slots and always save the first edito
     assert play(empty, "session b\nfree\nsession b") == .Err(3)
     assert play(empty, "session b\nfree\nfree") == .Err(3)
     assert play(empty, "free\nsession a") == .Err(2)
+    // Distinguish a bad command from failure to save a missing first editor at EOF.
+    assert play(empty, "session b\nfree\nfree\ngone") == .Err(3)
+    assert play(empty, "free\nsession a\ngone") == .Err(2)
+    // The second editor can still run. Only the final save needs the first.
+    assert play(empty, "free\ngone\nrevision 0 none") == .Err(3)
     assert play(empty, "free") == .Err(1)
     assert play(empty, "session b\nsession a\nfree") == .Err(3)
     for bad in ["session", "session c", "session a b", "session  b", "gone", "gone a", "free b", "saved", "saved {}"] {
@@ -359,12 +364,38 @@ test "editing script sessions require live slots and always save the first edito
     }
 }
 
+test "editing script snapshots include the selection revision origin and policy" {
+    let editor = bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())
+    script_step(mut editor, "run insert_text 0 x")?
+    script_step(mut editor, "policy 1 2")?
+    let saved = snapshot(editor.state())
+    assert saved.json == bloodyrichtext.encode(editor.state().document())
+    assert saved.selection.is_some() && saved.selection == selection_copy(editor.state())
+    assert saved.revision == 1 && saved.origin == .Some(.Command)
+    assert !saved.policy.permits(.Mark(.Bold)) && !saved.policy.shows(.Mark(.Italic))
+}
+
+test "editing script maps each numeric mask to the named feature" {
+    let cases: [(u64, bloodyrichtext.Feature); 13] = [
+        (1, .Mark(.Bold)), (2, .Mark(.Italic)), (4, .Mark(.Underline)), (8, .Mark(.Strikethrough)),
+        (16, .Mark(.Code)), (32, .Link), (64, .Heading), (128, .Quote), (256, .CodeBlock),
+        (512, .Divider), (1024, .BulletList), (2048, .NumberedList), (4096, .TaskList)
+    ]
+    for (bit, feature) in cases {
+        let disabled = script_policy(bit, 0)?
+        let hidden = script_policy(0, bit)?
+        assert !disabled.permits(feature) && disabled.shows(feature)
+        assert hidden.permits(feature) && !hidden.shows(feature)
+    }
+    assert script_origin("transaction")? == .Some(.Transaction)
+}
+
 test "editing script document and policy verbs reject malformed fields and wrong expectations at their line" {
     let empty = r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#
     let doc = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"paragraph","content":[{"text":"a b"}]}]}"#
     assert play(empty, "host 1 $doc\nhost 0 $doc\nrevision 1 host\nsaved $doc\nreplace $empty\nrevision 0 none").is_ok()
     assert play(empty, "policy 8191 0\npolicies 8191 0\nrejected host {\nrejected replace {").is_ok()
-    for bad in ["replace", "replace {", "host", "host 0", "host 2 $doc", "host 01 $doc", "host 1 {",
+    for bad in ["replace", "replace {", "host", "host 0", "host 2 $doc", "host 2 $empty", "host 01 $doc", "host 1 {",
         "host 0 $doc", "host 1 $empty", "rejected", "rejected host", "rejected replace ", "rejected load {",
         "rejected host $doc", "rejected replace $doc", "revision", "revision 0", "revision 1 none",
         "revision 0 command", "revision 0 missing", "revision 0 none extra", "revision +0 none",

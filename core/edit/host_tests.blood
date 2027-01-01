@@ -60,7 +60,8 @@ test "host transactions map across split and join and drop a lost end even on ID
         let copy = EditorState.new(checked_decode(input)?)
         copy.select(.Some(before.clone()))?
         copy.begin_composition()?
-        let replace = steps_of([Step.remove_block(id), Step.insert_paragraph(id, .None)])
+        // Even the old offset is valid again. Only the mapping knows the end was lost.
+        let replace = steps_of([Step.remove_block(id), Step.insert_paragraph(id, .None), Step.insert_text(id, 0, "xy")])
         replace.set_selection(.Some(span(id, 0, 0)))
         let _ = copy.apply_host(replace, registry)?
         assert_state_valid(copy)

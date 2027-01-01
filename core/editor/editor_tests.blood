@@ -11,6 +11,20 @@ priv fn assert_same_application(a: Applied, b: Applied) needs { std.r#test.Asser
     assert a.inverse == b.inverse && a.mapping.entries == b.mapping.entries
 }
 
+test "editor coverage uses the registered inclusion rule at a mark boundary" {
+    let name = ExtensionName.from_str("x.edge")?
+    let registry = Registry.new()
+    registry.register_mark(MarkSpec { name: name.clone(), inclusive: false })?
+    let doc = checked_decode(with_runs(r#"{"text":"ab","marks":["x.edge"]}"#))?
+    let editor = Editor.with_document(move doc, move registry)
+    let id = BlockId.from_str("b1")?
+    editor.select(.Some(span(id, 1, 1)))?
+    assert editor.extension_mark_coverage(name.as_name()) == .Active
+    editor.select(.Some(span(id, 2, 2)))?
+    assert editor.extension_mark_coverage(name.as_name()) == .Inactive
+    assert editor.state().extension_mark_coverage(name.as_name(), Registry.new()) == .Active
+}
+
 test "editor forwards every operation to its state with the bound registry" {
     let registry = editing_registry()?
     let editor = Editor.new(registry.clone())

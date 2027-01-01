@@ -36,10 +36,12 @@ priv fn assert_state_valid(state: EditorState) needs { std.r#test.Asserts } {
         assert (try state.document().check_position(value.end())).is_ok()
         assert (try state.document().position_order(value.start(), value.end())) is .Ok(order) && order != .Greater
     }
+    if state.pending_marks().is_some() {
+        // A local deletion may leave a caret beside an atomic block.
+        assert state.selection() is .Some(s) && s.is_collapsed() &&
+            state.document().block(s.head.block) is .Some(block) && block.kind() != CODE
+    }
     if state.selection() is .Some(s) {
-        if state.document().block(s.head.block) is .Some(block) && block.kind() == CODE {
-            assert state.pending_marks().is_none()
-        }
         assert (try state.document().check_position(s.anchor)).is_ok()
         assert (try state.document().check_position(s.head)).is_ok()
     }

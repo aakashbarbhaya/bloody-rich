@@ -193,6 +193,7 @@ test "history refuses a damaged group whole and forgets both stacks" {
         // Only code inside the core can swap the document under its history.
         state.document = paragraph("")?
         state.selection = .None
+        state.pending = .None
         assert (try state.undo(registry)).err() == .Some(.Refused(.Step(0, .OffsetOutOfRange)))
         assert_depths(state, 0, 0)
         assert state.document() == paragraph("")? && state.selection().is_none()

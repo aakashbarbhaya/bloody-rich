@@ -160,5 +160,56 @@ if [[ "$target" == node || "$target" == native ]]; then
             exit 1
         fi
     fi
+
+    # Change one line of the passing script. A host that silently accepts the
+    # bad expectation would still produce the expected bytes.
+    reject_step() {
+        local match=$1 bad=$2 rc=0 message line
+        BAD="$bad" awk -v match_text="$match" '
+            BEGIN { if (match_text == "") { print ENVIRON["BAD"]; found = 1 } }
+            !found && index($0, match_text) == 1 { print ENVIRON["BAD"]; found = 1; next }
+            { print }
+            END { if (!found) exit 1 }
+        ' "$script" > "$out/bad-step.script"
+        "${host[@]}" "$input" "$expected" "$clusters" "$table" "$editing" "$out/bad-step.script" "$edited" \
+            2> "$out/bad-step.txt" || rc=$?
+        if [[ "$target" == node ]]; then
+            line=$(awk -v prefix="$match" 'index($0, prefix) == 1 { print NR; exit }' "$script")
+            message="Editing script failed at line $line"
+        else
+            message="failed:"
+        fi
+        if ((rc != 1)) || ! grep -Fq "$message" "$out/bad-step.txt"; then
+            echo "Expected the host to reject '$bad' (exit $rc)" >&2
+            cat "$out/bad-step.txt" >&2
+            exit 1
+        fi
+    }
+    for bad in 'revision 1 none' 'revision 0 command' 'revision 0 transaction' 'revision 0 none extra' \
+        'policies 1 0' 'policies 0 1' 'policy 0 0 0' 'policy 4294967296 0' \
+        'session a extra' 'session c' 'gone' 'saved {}' 'nolink extra' 'link 0 0' \
+        'rejected other {' 'rejected host '; do
+        reject_step '' "$bad"
+    done
+    reject_step 'free' 'free extra'
+    reject_step 'gone' 'gone extra'
+    # Return to A immediately so that later assertions cannot mask a host
+    # that silently recreated the freed B.
+    reject_step 'gone' $'session b\nsession a'
+    reject_step 'saved ' "$(awk '/^saved / { sub(/format/, "FORMAT"); print; exit }' "$script")"
+    for bad in 'nolink' 'link 1 8 /café' 'link 2 7 /café' 'link 2 8 /caffi' 'link 2 8 /x'; do
+        reject_step 'link 2 8 /café' "$bad"
+    done
+    update=$(grep '^host 0 ' "$script")
+    reject_step 'host 0 ' "host 1 ${update#host 0 }"
+    reject_step 'host 0 ' "host 00 ${update#host 0 }"
+    # A correct script still fails if the expected final document is wrong.
+    rc=0
+    "${host[@]}" "$input" "$expected" "$clusters" "$table" "$editing" "$script" "$editing" \
+        2> "$out/wrong-save.txt" || rc=$?
+    if ((rc != 1)); then
+        echo "Wrong final bytes exited $rc" >&2
+        exit 1
+    fi
 fi
 finished=1

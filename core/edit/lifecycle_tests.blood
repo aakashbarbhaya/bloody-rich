@@ -8,7 +8,11 @@ priv fn assert_revision(state: EditorState, revision: u64, origin: Option<Origin
 test "lifecycle creates one empty paragraph ready to type" {
     let state = EditorState.blank()
     assert_revision(state, 0, .None)
-    assert encode(state.document()) == r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    let blank = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    let decoded = checked_decode(blank)?
+    assert encode(state.document()) == blank
+    assert state.document() == decoded && state.document().index == decoded.index
+    assert_valid(state.document())
     let id = BlockId.from_str("b-0")?
     assert state.selection() is .Some(s) && s == span(id, 0, 0)
     assert state.pending_marks().is_none() && state.composition().is_none()
