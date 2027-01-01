@@ -482,7 +482,89 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
       return readClip(h, lengths);
     }
 
+    function keepsClip(h, clip) {
+      const again = readClip(h, clip.parts.map(part => part.length));
+      again.parts.forEach((part, i) => sameBytes(part, clip.parts[i]));
+      expectValues(again.reports, clip.reports);
+    }
+
+    // At least two checks fail in each call here, and the one documented first must answer. An
+    // oversized offer must not change the answer for a bad handle or for the session's state.
+    function checkRefusalOrder() {
+      const text = data('{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi"}]}]}');
+      const freed = open(text);
+      equal(state.free(freed), OK);
+      input(text, (p, n) => equal(api.bloodyrichtext_load(p, n, out, offset), OK));
+      const doc = read64(out), h = open(text);
+      const large = new Uint8Array(16_777_217).fill(0x78);
+      const deep = data('<div>'.repeat(257) + 'x');
+      large[0] = deep[deep.length - 1] = 0xff;
+      const pasteText = (target, mask, size) => input(data('x'), (p, n) =>
+        state.paste(target, mask, 0, 0, 0, 0, p, n, out, losses, size));
+      try {
+        // No clip yet. The selector and the record size precede the slot, the capacity follows it.
+        reject(25, () => state.clip(h, 0, 0, 0, out));
+        reject(SHORT, () => state.clip_losses(h, losses, 51, htmlLosses, 52));
+        reject(SHORT, () => state.clip_losses(h, losses, 52, htmlLosses, 51));
+        noClip(h);
+        equal(state.select_all(h, out), OK);
+        const clip = capture(h, false, 1);
+        input(large, (p, n) => input(deep, (q, m) => {
+          // The first and the last page also fail the reader's next check.
+          const pages = [[p, n, 901], [p, 1, 902], [q, m - 1, 903], [q, m, 902]];
+          const oversized = [[2, 0, 0, p, n, 0, 0], [4, 0, 0, 0, 0, p, n]];
+          for (const bad of [0n, freed, doc]) {
+            for (const [at, size, status] of pages) {
+              reject(SHORT, () => state.import_html(bad, at, size, losses, 51));
+              reject(status, () => state.import_html(bad, at, size, losses, 52));
+            }
+            for (const offer of oversized) {
+              reject(INVALID_HANDLE, () => state.paste(bad, ...offer, out, losses, 52));
+            }
+            reject(25, () => pasteText(bad, 8, 51));
+            reject(INVALID_ARGUMENT, () => pasteText(bad, 3, 51));
+            reject(SHORT, () => pasteText(bad, 4, 51));
+            reject(25, () => state.clip(bad, 0, 0, 0, out));
+            reject(INVALID_HANDLE, () => state.clip(bad, 4, 0, 0, out));
+            reject(SHORT, () => state.clip_losses(bad, losses, 51, htmlLosses, 52));
+            reject(SHORT, () => state.clip_losses(bad, losses, 52, htmlLosses, 51));
+            reject(25, () => state.export_length(bad, 1, out));
+            reject(25, () => state.export(bad, 1, 0, 0, out, losses, 51));
+            reject(SHORT, () => state.export(bad, 2, 0, 0, out, losses, 51));
+            reject(INVALID_HANDLE, () => state.export(bad, 2, 0, 0, out, losses, 52));
+          }
+          // Each state follows from the one before. The last is read-only without a selection.
+          const states = [
+            [22, () => equal(state.set_read_only(h, 1), OK)],
+            [400, () => {
+              equal(state.set_read_only(h, 0), OK);
+              equal(state.begin_composition(h), OK);
+            }],
+            [401, () => {
+              equal(state.cancel_composition(h, out), OK);
+              equal(state.deselect(h), OK);
+            }],
+            [22, () => equal(state.set_read_only(h, 1), OK)],
+          ];
+          for (const [status, enter] of states) {
+            enter();
+            unchanged(h, () => {
+              for (const offer of oversized) reject(status, () => state.paste(h, ...offer, out, losses, 52));
+              reject(SHORT, () => pasteText(h, 4, 51));
+              reject(status, () => state.cut(h, place, offset, id));
+            });
+            flag(at => state.composing(h, at), Number(status === 400));
+            keepsClip(h, clip);
+          }
+        }));
+      } finally {
+        equal(state.free(h), OK);
+        equal(api.bloodyrichtext_free(doc), OK);
+      }
+    }
+
     function checkInterchange() {
+      checkRefusalOrder();
       const h = open(data('{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"divider"},{"id":"p","kind":"paragraph"},{"id":"b","kind":"divider"}]}'));
       try {
         noClip(h);
@@ -493,11 +575,7 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
         capture(h, false, 0);
         equal(state.select_all(h, out), OK);
         const clip = capture(h, false, 1);
-        function intact() {
-          const again = readClip(h, clip.parts.map(part => part.length));
-          again.parts.forEach((part, i) => sameBytes(part, clip.parts[i]));
-          expectValues(again.reports, clip.reports);
-        }
+        const intact = () => keepsClip(h, clip);
         equal(state.set_read_only(h, 1), OK);
         unchanged(h, () => reject(22, () => state.cut(h, place, offset, id)));
         intact();

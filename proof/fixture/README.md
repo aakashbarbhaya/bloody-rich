@@ -128,6 +128,8 @@ The short `copy` checks whether a clip exists. It and `cut` replace the host’s
 
 `run` requires success. `refused` requires a refusal for any reason (any status other than `OK` on the bridge, including `INVALID_LINK` 16, or any error including `InvalidHref` on desktop), identical saved bytes and an identical selection, including absence. The hosts also compare revision, origin, queue length and policy. An unknown command on a `refused` line fails the script. Desktop, Node and native C check that separately. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `set_link`, `insert_link`, `remove_link`, `clear_formatting`, `split_block`, `insert_break`, `set_block_type`, `insert_divider`, `insert_paragraph`, `indent`, `outdent` and `toggle_task`. `insert_text` takes text. `set_link` (6) takes a destination. `remove_link` (7) takes no argument. For `toggle_mark` use 1 for bold, 2 for italic, 3 for underline, 4 for strikethrough or 5 for code. Clear formatting is command 8 with parameter 0 and no argument. For `set_block_type` (12), use 1 for paragraph, 2 for quote, 3 for code, 4 for divider, 5 for bullet, 6 for numbered, 7 for task or 11 through 16 for headings 1 through 6. Use parameter 0 for `insert_divider` (13), `insert_paragraph` (14), `indent` (15), `outdent` (16) and `toggle_task` (17). All six block commands take no argument.
 
+In the loss reports of steps 50, 53, 56 and 57 no two kinds that occur have the same count. Keep it that way: two equal neighbours hide a pair swapped in the 52-byte record.
+
 1. Seed IDs with `web` and type a word in `p1`. In `p2` type `é` after the flag. A cluster move and Backspace cross the whole family emoji, from byte 12 to 37 and back.
 2. Check both sides of `x1`. Replace from inside `p1` to inside `p3`, removing `p2` and the entire unrecognized leaf and joining the ends.
 3. Split at byte 4, check the generated ID `web-0`, type in it and join with Backspace at its start.
@@ -177,14 +179,14 @@ The short `copy` checks whether a clip exists. It and `cut` replace the host’s
 47. Restore the stale record, conflict on its old base and resolve by rebasing.
 48. Revoke writes. Check every mutation refusal, navigate, save earlier edits and open another document. Restore write access and type.
 49. Revoke during composition, check the document and empty queue, then restore the original fixture.
-50. Copy across a heading and paragraph. Verify safe and unsafe links, a caret, provisional text and separate HTML losses.
+50. Copy across a heading and paragraph. Verify safe and unsafe links, a caret, provisional text and separate HTML losses (one unrecognized mark, two inline nodes and three blocks).
 51. Cut, check the join and event, paste the held fragment back, check the fresh ID and undo both edits.
 52. Offer each flavour alone and all together. Fall back past newer envelopes, script-only HTML and empty input.
-53. Disable bold, links and headings. Compare the downgraded HTML and fragment pastes.
+53. Disable bold, links and headings. Compare the downgraded HTML and fragment pastes, each with three bold runs, two links and one heading.
 54. Paste two marked paragraphs as two lines in code.
 55. Check exact cut and paste refusals for read-only, composition, missing selection, a caret and unusable offers.
-56. Open HTML while read-only. Check five losses, direction, language, IDs and the same reset as replacement. Refuse 257 nested elements.
-57. Export unknown content, labels and a divider. Reopen the HTML, check stable output and empty exports, then restore the original fixture for the final byte comparison.
+56. Open HTML while read-only. Check five losses, the direction and language of the first, a middle and the last paragraph, the IDs and the same reset as replacement. Refuse 257 nested elements. Paste the same HTML over a blank paragraph, where only the first paragraph loses its direction and language.
+57. Export unknown content, labels and a divider. An unrecognized mark counts on each run and an unrecognized block once with all its children. Reopen the HTML, check stable output and empty exports, then restore the original fixture for the final byte comparison.
 
 From the workspace root, `blood test -k 'core derives'` checks both expected documents. After deliberately extending the script, regenerate its output through the desktop core and inspect the change before running the proofs.
 

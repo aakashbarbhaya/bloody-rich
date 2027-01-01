@@ -875,10 +875,10 @@ clip html <h1>ing</h1><p><strong>B</strong><a href="/ok">L</a>X</p>
 clip text ing\nBLX
 composing 1
 cancel
-replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"A","marks":["x.mark"]},{"kind":"x.node","label":"Tag"}]},{"id":"d","kind":"divider"},{"id":"u","kind":"x.card","label":"Card"}]}
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"A","marks":["x.mark"]},{"kind":"x.node","label":"Tag"},{"text":" and "},{"kind":"x.node","label":"Tip"}]},{"id":"d","kind":"divider"},{"id":"u","kind":"x.card","label":"Card"},{"id":"v","kind":"x.card","label":"Cart"},{"id":"w","kind":"x.card","label":"Case"}]}
 all
 copy 1
-cliplosses - unknown_mark=1,unknown_node=1,unknown_block=1
+cliplosses - unknown_mark=1,unknown_node=2,unknown_block=3
 unclip
 
 # 51. Cut across blocks and paste back with a fresh ID, then undo both edits.
@@ -934,14 +934,14 @@ export text - next
 replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph"}]}
 policy 97 0
 all
-offer html <h1><b>A</b><a href="/ok">B</a></h1>
-paste html disabled_mark=1,disabled_link=1,disabled_block=1
-saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"paste-0","kind":"paragraph","content":[{"text":"AB"}]}]}
+offer html <h1><b>A</b><a href="/ok">B</a> <b>C</b><a href="/ok">D</a> <b>E</b></h1>
+paste html disabled_mark=3,disabled_link=2,disabled_block=1
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"paste-0","kind":"paragraph","content":[{"text":"AB CD E"}]}]}
 replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph"}]}
 all
-offer fragment {"format":"bloodyrichtext-fragment","version":1,"open_start":false,"open_end":false,"document":{"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"A","marks":["bold"]},{"text":"B","marks":[{"kind":"link","attrs":{"href":"/ok"}}]}]}]}}
-paste fragment disabled_mark=1,disabled_link=1,disabled_block=1
-saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"paste-0","kind":"paragraph","content":[{"text":"AB"}]}]}
+offer fragment {"format":"bloodyrichtext-fragment","version":1,"open_start":false,"open_end":false,"document":{"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"A","marks":["bold"]},{"text":"B","marks":[{"kind":"link","attrs":{"href":"/ok"}}]},{"text":" "},{"text":"C","marks":["bold"]},{"text":"D","marks":[{"kind":"link","attrs":{"href":"/ok"}}]},{"text":" "},{"text":"E","marks":["bold"]}]}]}}
+paste fragment disabled_mark=3,disabled_link=2,disabled_block=1
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"paste-0","kind":"paragraph","content":[{"text":"AB CD E"}]}]}
 policy 0 0
 
 # 54. Two rich paragraphs become two lines of a single code block.
@@ -982,8 +982,8 @@ unclip
 
 # 56. Opening HTML is a replacement even while read-only and preserves block attributes.
 readonly 1
-import script=1,embed=1,element=1,table=1,unsafe_url=1 <p dir="rtl" lang="he"><script>x</script><img><custom><a href="javascript:x">שלום</a></custom></p><table><tr><td>cell</td></tr></table>
-saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","content":[{"text":"cell"}]}]}
+import script=3,embed=2,element=1,table=4,unsafe_url=5 <p dir="rtl" lang="he"><script>x</script><script>y</script><style>z</style><img><img><custom><a href="javascript:x">שלום</a></custom></p><table><tr><td>one<table><tr><td>two</td></tr></table></td></tr></table><table><tr><td>three</td></tr></table><table><tr><td>four</td></tr></table><p dir="ltr" lang="fr"><a href="javascript:x">un</a> <a href="javascript:x">deux</a></p><p dir="rtl" lang="ar"><a href="javascript:x">سلام</a> <a href="javascript:x">لك</a></p>
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","content":[{"text":"one"}]},{"id":"f3","kind":"paragraph","content":[{"text":"two"}]},{"id":"f4","kind":"paragraph","content":[{"text":"three"}]},{"id":"f5","kind":"paragraph","content":[{"text":"four"}]},{"id":"f6","kind":"paragraph","attrs":{"dir":"ltr","lang":"fr"},"content":[{"text":"un deux"}]},{"id":"f7","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"سلام لك"}]}]}
 revision 0 none
 change 11 0 0
 noevent 6302
@@ -991,8 +991,8 @@ status edited none unsaved 0
 base -
 reject 22 cut
 reject 903 import <div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div>
-replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","content":[{"text":"cell"}]}]}
-saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","content":[{"text":"cell"}]}]}
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","content":[{"text":"one"}]},{"id":"f3","kind":"paragraph","content":[{"text":"two"}]},{"id":"f4","kind":"paragraph","content":[{"text":"three"}]},{"id":"f5","kind":"paragraph","content":[{"text":"four"}]},{"id":"f6","kind":"paragraph","attrs":{"dir":"ltr","lang":"fr"},"content":[{"text":"un deux"}]},{"id":"f7","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"سلام لك"}]}]}
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","content":[{"text":"one"}]},{"id":"f3","kind":"paragraph","content":[{"text":"two"}]},{"id":"f4","kind":"paragraph","content":[{"text":"three"}]},{"id":"f5","kind":"paragraph","content":[{"text":"four"}]},{"id":"f6","kind":"paragraph","attrs":{"dir":"ltr","lang":"fr"},"content":[{"text":"un deux"}]},{"id":"f7","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"سلام لك"}]}]}
 revision 0 none
 change 12 0 0
 noevent 6302
@@ -1000,13 +1000,18 @@ status edited none unsaved 0
 base -
 reject 22 cut
 readonly 0
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph"}]}
+all
+offer html <p dir="rtl" lang="he"><script>x</script><script>y</script><style>z</style><img><img><custom><a href="javascript:x">שלום</a></custom></p><table><tr><td>one<table><tr><td>two</td></tr></table></td></tr></table><table><tr><td>three</td></tr></table><table><tr><td>four</td></tr></table><p dir="ltr" lang="fr"><a href="javascript:x">un</a> <a href="javascript:x">deux</a></p><p dir="rtl" lang="ar"><a href="javascript:x">سلام</a> <a href="javascript:x">لك</a></p>
+paste html script=3,embed=2,element=1,table=4,unsafe_url=5
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"שלום"}]},{"id":"paste-0","kind":"paragraph","content":[{"text":"one"}]},{"id":"paste-1","kind":"paragraph","content":[{"text":"two"}]},{"id":"paste-2","kind":"paragraph","content":[{"text":"three"}]},{"id":"paste-3","kind":"paragraph","content":[{"text":"four"}]},{"id":"paste-4","kind":"paragraph","attrs":{"dir":"ltr","lang":"fr"},"content":[{"text":"un deux"}]},{"id":"paste-5","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"سلام لك"}]}]}
 
 # 57. HTML counts unknown content once, text keeps labels and dividers, and clean HTML is stable.
-replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"A","marks":["x.mark"]},{"kind":"x.node","label":"Tag"}]},{"id":"d","kind":"divider"},{"id":"u","kind":"x.card","label":"Card"}]}
-export html unknown_mark=1,unknown_node=1,unknown_block=1 <p>ATag</p><hr><p>Card</p>
-export text - ATag\n---\nCard
-import - <p>ATag</p><hr><p>Card</p>
-export html - <p>ATag</p><hr><p>Card</p>
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"A","marks":["x.mark"]},{"text":"B","marks":["bold","x.mark"]},{"text":" "},{"text":"C","marks":["x.mark"]},{"kind":"x.node","label":"Tag"}]},{"id":"d","kind":"divider"},{"id":"u","kind":"x.card","label":"Card"},{"id":"v","kind":"x.poll","children":[{"id":"w","kind":"x.option","label":"Yes"},{"id":"x","kind":"x.option","label":"No"}]}]}
+export html unknown_mark=3,unknown_node=1,unknown_block=2 <p>A<strong>B</strong> CTag</p><hr><p>Card</p><p>Yes</p><p>No</p>
+export text - AB CTag\n---\nCard\nYes\nNo
+import - <p>A<strong>B</strong> CTag</p><hr><p>Card</p><p>Yes</p><p>No</p>
+export html - <p>A<strong>B</strong> CTag</p><hr><p>Card</p><p>Yes</p><p>No</p>
 import -
 export html -
 export text -

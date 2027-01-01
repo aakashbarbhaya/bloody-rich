@@ -894,7 +894,99 @@ static void intact(uint64_t h, const Clip *clip) {
     release_clip(&again);
 }
 
+// At least two checks fail in each call here, and the one documented first must answer. An
+// oversized offer must not change the answer for a bad handle or for the session's state.
+static void check_refusal_order(void) {
+    Outputs out;
+    static const uint8_t text[] = "{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":"
+                                  "[{\"id\":\"p\",\"kind\":\"paragraph\",\"content\":[{\"text\":\"Hi\"}]}]}";
+    uint64_t doc = 0, offset = 72;
+    EXPECT(bloodyrichtext_load(TEXT(text), &doc, &offset), BLOODYRICHTEXT_OK);
+    const uint64_t freed = open_state(TEXT(text)), h = open_state(TEXT(text));
+    EXPECT(bloodyrichtext_state_free(freed), BLOODYRICHTEXT_OK);
+    const size_t n = 16777217;
+    uint8_t *large = malloc(n);
+    CHECK(large);
+    memset(large, 'x', n);
+    uint8_t deep[257 * 5 + 1];
+    for (size_t i = 0; i < 257; ++i) memcpy(deep + 5 * i, "<div>", 5);
+    large[0] = deep[sizeof deep - 1] = 0xff;
+    // The first and the last page also fail the reader's next check.
+    const struct { const uint8_t *p; size_t n; int32_t status; } pages[] = {
+        {large, n, BLOODYRICHTEXT_HTML_TOO_LARGE}, {large, 1, BLOODYRICHTEXT_HTML_NOT_UTF8},
+        {deep, sizeof deep - 1, BLOODYRICHTEXT_HTML_TOO_DEEP}, {deep, sizeof deep, BLOODYRICHTEXT_HTML_NOT_UTF8}
+    };
+#define PASTE_HTML(h) bloodyrichtext_state_paste(h, 2, NULL, 0, large, n, NULL, 0, &out.place, out.losses, 52)
+#define PASTE_TEXT(h) bloodyrichtext_state_paste(h, 4, NULL, 0, NULL, 0, large, n, &out.place, out.losses, 52)
+#define PASTE_SHORT(h, mask) bloodyrichtext_state_paste(h, mask, NULL, 0, NULL, 0, TEXT("x"), &out.place, out.losses, 51)
+#define REFUSE_STATUS(call, expected) do { \
+    memset(&out, 0xa5, sizeof out); \
+    EXPECT(call, expected); \
+    untouched(&out); \
+} while (0)
+    // No clip yet. The selector and the record size precede the slot, the capacity follows it.
+    REFUSE(bloodyrichtext_state_clip(h, 0, NULL, 0, &out.len), INVALID_FLAVOUR);
+    REFUSE(bloodyrichtext_state_clip_losses(h, out.losses, 51, out.html_losses, 52), BUFFER_TOO_SMALL);
+    REFUSE(bloodyrichtext_state_clip_losses(h, out.losses, 52, out.html_losses, 51), BUFFER_TOO_SMALL);
+    no_clip(h);
+    EXPECT(bloodyrichtext_state_select_all(h, &out.place), BLOODYRICHTEXT_OK);
+    Clip clip = capture(h, 0, 1);
+    const uint64_t bad[] = {0, freed, doc};
+    for (size_t i = 0; i < 3; ++i) {
+        for (size_t j = 0; j < sizeof pages / sizeof *pages; ++j) {
+            REFUSE(bloodyrichtext_state_import_html(bad[i], pages[j].p, pages[j].n, out.losses, 51), BUFFER_TOO_SMALL);
+            REFUSE_STATUS(bloodyrichtext_state_import_html(bad[i], pages[j].p, pages[j].n, out.losses, 52), pages[j].status);
+        }
+        REFUSE(PASTE_HTML(bad[i]), INVALID_HANDLE);
+        REFUSE(PASTE_TEXT(bad[i]), INVALID_HANDLE);
+        REFUSE(PASTE_SHORT(bad[i], 8), INVALID_FLAVOUR);
+        REFUSE(PASTE_SHORT(bad[i], 3), INVALID_ARGUMENT);
+        REFUSE(PASTE_SHORT(bad[i], 4), BUFFER_TOO_SMALL);
+        REFUSE(bloodyrichtext_state_clip(bad[i], 0, NULL, 0, &out.len), INVALID_FLAVOUR);
+        REFUSE(bloodyrichtext_state_clip(bad[i], 4, NULL, 0, &out.len), INVALID_HANDLE);
+        REFUSE(bloodyrichtext_state_clip_losses(bad[i], out.losses, 51, out.html_losses, 52), BUFFER_TOO_SMALL);
+        REFUSE(bloodyrichtext_state_clip_losses(bad[i], out.losses, 52, out.html_losses, 51), BUFFER_TOO_SMALL);
+        REFUSE(bloodyrichtext_state_export_length(bad[i], 1, &out.len), INVALID_FLAVOUR);
+        REFUSE(bloodyrichtext_state_export(bad[i], 1, NULL, 0, &out.len, out.losses, 51), INVALID_FLAVOUR);
+        REFUSE(bloodyrichtext_state_export(bad[i], 2, NULL, 0, &out.len, out.losses, 51), BUFFER_TOO_SMALL);
+        REFUSE(bloodyrichtext_state_export(bad[i], 2, NULL, 0, &out.len, out.losses, 52), INVALID_HANDLE);
+    }
+    // Each state follows from the one before. The last is read-only without a selection.
+    const int32_t states[] = {BLOODYRICHTEXT_READ_ONLY, BLOODYRICHTEXT_COMMAND_COMPOSING,
+                              BLOODYRICHTEXT_COMMAND_NO_SELECTION, BLOODYRICHTEXT_READ_ONLY};
+    for (size_t i = 0; i < 4; ++i) {
+        if (i == 1) {
+            EXPECT(bloodyrichtext_state_set_read_only(h, 0), BLOODYRICHTEXT_OK);
+            EXPECT(bloodyrichtext_state_begin_composition(h), BLOODYRICHTEXT_OK);
+        } else if (i == 2) {
+            EXPECT(bloodyrichtext_state_cancel_composition(h, &out.place), BLOODYRICHTEXT_OK);
+            EXPECT(bloodyrichtext_state_deselect(h), BLOODYRICHTEXT_OK);
+        } else {
+            EXPECT(bloodyrichtext_state_set_read_only(h, 1), BLOODYRICHTEXT_OK);
+        }
+        Snapshot before = snapshot(h);
+        REFUSE_STATUS(PASTE_HTML(h), states[i]);
+        REFUSE_STATUS(PASTE_TEXT(h), states[i]);
+        REFUSE(PASTE_SHORT(h, 4), BUFFER_TOO_SMALL);
+        REFUSE_STATUS(bloodyrichtext_state_cut(h, &out.len, &out.offset, &out.end), states[i]);
+        unchanged(h, before);
+        uint32_t composing = 99;
+        EXPECT(bloodyrichtext_state_composing(h, &composing), BLOODYRICHTEXT_OK);
+        CHECK(composing == (i == 1));
+        intact(h, &clip);
+    }
+#undef PASTE_HTML
+#undef PASTE_TEXT
+#undef PASTE_SHORT
+#undef REFUSE_STATUS
+    release_clip(&clip);
+    free(large);
+    EXPECT(bloodyrichtext_state_free(h), BLOODYRICHTEXT_OK);
+    EXPECT(bloodyrichtext_free(doc), BLOODYRICHTEXT_OK);
+}
+
 static void check_interchange(void) {
+    check_refusal_order();
     Outputs out;
     uint64_t h = open_state(TEXT("{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[{\"id\":\"a\",\"kind\":\"divider\"},"
                                  "{\"id\":\"p\",\"kind\":\"paragraph\"},{\"id\":\"b\",\"kind\":\"divider\"}]}"));

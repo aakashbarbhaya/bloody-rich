@@ -40,6 +40,9 @@ test "interchange checks selectors sizes and inputs before handles and never wri
     let first: [u8; 52] = [8; 52]
     let second: [u8; 52] = [9; 52]
     let out: [u8; 1] = [11]
+    let none = Vec.new<u8>()
+    let deep = "<div>".repeat(257)
+    let large = Vec.filled<u8>(bloodyrichtext.MAX_HTML_BYTES + 1, 255)
     assert state_create(mut h) == OK
     assert state_free(h) == OK
     let doc = open_sample()
@@ -52,6 +55,8 @@ test "interchange checks selectors sizes and inputs before handles and never wri
         assert state_copy(bad, mut flag, mut a, mut b, mut c) == 2
         assert state_cut(bad, mut a, mut b, mut c) == 2
         assert state_clip(bad, 4, mut out, mut a) == 2
+        assert state_clip(bad, 0, mut none, mut a) == 25
+        assert state_clip(bad, 4, mut none, mut a) == 2
         assert state_clip_losses(bad, mut first, mut small) == 5
         assert state_clip_losses(bad, mut small, mut second) == 5
         assert state_clip_losses(bad, mut first, mut second) == 2
@@ -62,13 +67,17 @@ test "interchange checks selectors sizes and inputs before handles and never wri
         assert state_paste(bad, 3, "", "", "x", mut flag, mut small) == 13
         assert state_paste(bad, 7, "", "", "", mut flag, mut small) == 5
         assert state_paste(bad, 7, "", "", "", mut flag, mut first) == 2
+        assert state_import_html(bad, large, mut small) == 5
         assert state_import_html(bad, [255], mut small) == 5
+        assert state_import_html(bad, deep, mut small) == 5
+        assert state_import_html(bad, large, mut first) == 901
         assert state_import_html(bad, [255], mut first) == 902
-        assert state_import_html(bad, "<div>".repeat(257), mut first) == 903
+        assert state_import_html(bad, deep, mut first) == 903
         assert state_import_html(bad, "", mut first) == 2
         assert state_export_length(bad, 2, mut a) == 2
         assert state_export(bad, 2, mut out, mut a, mut small) == 5
         assert state_export(bad, 2, mut out, mut a, mut first) == 2
+        assert state_export(bad, 2, mut none, mut a, mut first) == 2
         assert a == 71 && b == 72 && c == 73 && flag == 74 && out[0] == 11
         assert first == [8; 52] && second == [9; 52] && small == [7; 51]
     }
@@ -360,5 +369,110 @@ test "empty clip text and both empty exports write zero lengths" {
         losses = [7; 52]
         assert state_export(h, flavour, mut empty, mut n, mut losses) == OK && n == 0 && losses == [0; 52]
     }
+    assert state_free(h) == OK
+}
+
+test "a malformed call is answered before the slot or the state of a live session" {
+    let h: u64 = 0
+    let n: u64 = 71
+    let flag: u32 = 72
+    let small: [u8; 51] = [7; 51]
+    let full: [u8; 52] = [8; 52]
+    let other: [u8; 52] = [9; 52]
+    let none = Vec.new<u8>()
+    assert state_create(mut h) == OK
+    // No clip yet: the selector and the record size come first, the capacity after it.
+    assert state_clip(h, 0, mut none, mut n) == 25
+    assert state_clip(h, 4, mut none, mut n) == 26
+    assert state_clip_losses(h, mut small, mut full) == 5
+    assert state_clip_losses(h, mut full, mut small) == 5
+    assert state_clip_losses(h, mut full, mut other) == 26
+    // Two refusals of the engine together: read-only, then the missing selection.
+    assert state_deselect(h) == OK
+    assert state_set_read_only(h, 1) == OK
+    let before = observe(h)
+    assert state_paste(h, 8, "x", "", "", mut flag, mut small) == 25
+    assert state_paste(h, 6, "x", "", "", mut flag, mut small) == 13
+    assert state_paste(h, 7, "", "", "", mut flag, mut small) == 5
+    assert state_paste(h, 7, "", "", "", mut flag, mut full) == 22
+    let b: u64 = 73
+    let c: u64 = 74
+    assert state_cut(h, mut n, mut b, mut c) == 22
+    assert state_export(h, 1, mut none, mut n, mut small) == 25
+    assert state_import_html(h, [255], mut small) == 5
+    assert n == 71 && flag == 72 && b == 73 && c == 74 && small == [7; 51] && full == [8; 52] && other == [9; 52]
+    assert observe(h) == before && held(h).is_none()
+    assert state_free(h) == OK
+}
+
+// Each mask offers every flavour it names. One of them is in turn usable, not UTF-8, a cut-off
+// envelope or one byte over its limit, and the others are usable. The bytes are never the reason.
+test "paste answers for the handle or the state of the session whatever is offered" {
+    let fragment = bloodyrichtext.encode_fragment(bloodyrichtext.import_html("<p>F</p>")?.fragment)
+    let usable: [str; 3] = [move fragment, "<p>H</p>", "T"]
+    let limits = [bloodyrichtext.MAX_FRAGMENT_BYTES, bloodyrichtext.MAX_HTML_BYTES, bloodyrichtext.MAX_DOCUMENT_BYTES]
+    let large = Vec.filled<u8>(bloodyrichtext.MAX_FRAGMENT_BYTES + 1, 120)
+    let invalid: [u8; 1] = [255]
+    let freed: u64 = 0
+    let flag: u32 = 0
+    let n: u64 = 0
+    let b: u64 = 0
+    let c: u64 = 0
+    assert state_create(mut freed) == OK && state_free(freed) == OK
+    let doc = open_sample()
+    let sessions: Vec<u64> = []
+    for _ in 0..3 {
+        let h: u64 = 0
+        assert state_new(TYPED, mut h, mut n) == OK
+        assert state_select_all(h, mut flag) == OK
+        assert state_copy(h, mut flag, mut n, mut b, mut c) == OK && flag == 1
+        sessions.push(h)
+    }
+    assert state_set_read_only(sessions[0], 1) == OK
+    assert state_begin_composition(sessions[1]) == OK && state_update_composition(sessions[1], "x") == OK
+    assert state_deselect(sessions[2]) == OK
+    let rows: Vec<(u64, i32)> = [(0, 2), (freed, 2), (doc, 2), (sessions[0], 22), (sessions[1], 400), (sessions[2], 401)]
+    for (h, status) in rows {
+        let before = observe(h)
+        let clip = held(h)
+        assert before.is_some() == (status != 2) && clip.is_some() == (status != 2)
+        for mask in 1u32..8 {
+            for odd in 0u64..3 {
+                if (mask & (1u32 << odd.to_u32())) == 0 { continue }
+                let offers: [[u8]; 4] = [usable[odd], invalid, "{\"format\":", large.view_of()[..limits[odd] + 1]]
+                for bytes in offers {
+                    let f: [u8] = if odd == 0 { bytes } else if (mask & 1) != 0 { usable[0] } else { "" }
+                    let w: [u8] = if odd == 1 { bytes } else if (mask & 2) != 0 { usable[1] } else { "" }
+                    let t: [u8] = if odd == 2 { bytes } else if (mask & 4) != 0 { usable[2] } else { "" }
+                    let used: u32 = 91
+                    let losses: [u8; 52] = [7; 52]
+                    assert state_paste(h, mask, f, w, t, mut used, mut losses) == status
+                    assert used == 91 && losses == [7; 52]
+                }
+            }
+        }
+        assert observe(h) == before && held(h) == clip
+    }
+    assert_saved(doc, SAMPLE)
+    assert free(doc) == OK
+    // The same usable offer goes in once the state allows it.
+    let losses: [u8; 52] = [7; 52]
+    assert state_set_read_only(sessions[0], 0) == OK
+    assert state_paste(sessions[0], 7, usable[0], usable[1], usable[2], mut flag, mut losses) == OK && flag == 1
+    for h in sessions { assert state_free(h) == OK }
+}
+
+test "opening HTML keeps the direction and language of every block and pasting it drops those of the first" {
+    let h: u64 = 0
+    let used: u32 = 0
+    let losses: [u8; 52] = [7; 52]
+    let page = r#"<p dir="rtl" lang="he">שלום</p><p dir="ltr" lang="fr">salut</p><p dir="rtl" lang="ar">سلام</p>"#
+    assert state_create(mut h) == OK
+    assert state_import_html(h, page, mut losses) == OK && losses == [0; 52]
+    assert session_json(h) == .Some(blocks(r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","attrs":{"dir":"ltr","lang":"fr"},"content":[{"text":"salut"}]},{"id":"f3","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"سلام"}]}"#))
+    assert state_free(h) == OK
+    assert state_create(mut h) == OK
+    assert state_paste(h, 2, "", page, "", mut used, mut losses) == OK && used == 2 && losses == [0; 52]
+    assert session_json(h) == .Some(blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"שלום"}]},{"id":"b-1","kind":"paragraph","attrs":{"dir":"ltr","lang":"fr"},"content":[{"text":"salut"}]},{"id":"b-2","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"سلام"}]}"#))
     assert state_free(h) == OK
 }

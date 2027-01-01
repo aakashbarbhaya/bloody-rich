@@ -280,3 +280,16 @@ test "opening a fragment preserves the first paragraph attributes that paste inh
     assert empty == Document.new()
     assert_valid(empty)
 }
+
+test "opening a fragment keeps direction and language on the first, a middle and the last block" {
+    let html = r#"<p dir="rtl" lang="he">שלום</p><p dir="ltr" lang="fr">salut</p><p dir="rtl" lang="ar">سلام</p>"#
+    let read = import_html(html)?
+    assert read.report.is_empty() && read.fragment.open_start() && read.fragment.open_end()
+    let doc = read.fragment.into_document()
+    assert encode(doc) == with_blocks(r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","attrs":{"dir":"ltr","lang":"fr"},"content":[{"text":"salut"}]},{"id":"f3","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"سلام"}]}"#)
+    assert_valid(doc)
+    // The first pasted block continues the blank paragraph, which keeps its own attributes (R3b).
+    let state = EditorState.blank()
+    let _ = state.paste(.None, .Some(html), .None, Registry.new())?
+    assert encode(state.document()) == with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"שלום"}]},{"id":"b-1","kind":"paragraph","attrs":{"dir":"ltr","lang":"fr"},"content":[{"text":"salut"}]},{"id":"b-2","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"سلام"}]}"#)
+}
