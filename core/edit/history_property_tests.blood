@@ -145,7 +145,7 @@ priv fn list_turn(doc: Document, choice: u64) -> Option<(Selection, u64)> {
 }
 
 priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: HistoryModel, turn: u64)
-    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound, InvalidHref, PositionError, InvalidExtensionName, RegistryError } {
+    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound, InvalidHref, PositionError, InvalidExtensionName, RegistryError, FragmentError } {
     let target: Option<(Selection, u64)> = if t.pick(5) == 0 { list_turn(state.document(), t.pick(3)) } else { .None }
     if target is .Some((selection, _)) && state.selection != .Some(selection.clone()) {
         state.select(.Some(selection.clone()))?
@@ -171,7 +171,7 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
     let extension = ExtensionName.from_str("0.m")?
     registry.register_mark(MarkSpec { name: extension.clone() })?
     let choices = ["a", " ", "é", "は", "x", "two", "\n"]
-    let i = if target is .Some((_, index)) { index } else { t.pick(32) }
+    let i = if target is .Some((_, index)) { index } else { t.pick(34) }
     let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let mark = MODEL_MARKS[t.pick(5)]
     let command = if i < choices.len() { Command.insert_text(choices[i]) }
@@ -191,7 +191,8 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         else if i == 28 { Command.indent() }
         else if i == 29 { Command.outdent() }
         else if i == 30 { Command.toggle_task() }
-        else { Command.set_mark(extension, []) }
+        else if i == 31 { Command.set_mark(extension, []) }
+        else { Command.insert_fragment(Fragment.from_plain_text(if i == 32 { t.utf8(8) } else { "a\nb" })?) }
     if model.read_only {
         assert_unavailable(state, command, .ReadOnly, registry)
         return

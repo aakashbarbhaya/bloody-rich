@@ -1,6 +1,6 @@
 namespace bloodyrichtext
 
-/// One primitive change, addressed by block ID. Only an inverse can put back inert content.
+/// One primitive change, addressed by block ID. Inverses and sealed fragments can carry inert content.
 @derive(Eq)
 pub struct Step {
     priv data: StepData
@@ -18,6 +18,16 @@ priv enum StepData {
     Join(BlockId, BlockId)
     Remove(BlockId)
     RestoreBlock(Block, Option<BlockId>)
+}
+
+// A sealed fragment supplies the same checked data as undo. These steps
+// keep the structural checks and mapping without creating a registry owner.
+priv fn fragment_block_step(move block: Block, before: Option<BlockId>) -> Step {
+    Step { data: .RestoreBlock(move block, before.clone()) }
+}
+
+priv fn fragment_slice_step(id: BlockId, at: u64, move items: Vec<Inline>) -> Step {
+    Step { data: .Edit(id.clone(), .RestoreContent(at, move items)) }
 }
 
 // A public split copies the target. Only a join can supply a saved shell.

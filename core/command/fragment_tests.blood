@@ -1,0 +1,463 @@
+namespace bloodyrichtext
+
+priv fn paste_part(blocks: str, start: bool, end: bool) -> Fragment fails { FragmentError } {
+    decode_fragment(fragment_record(with_blocks(blocks), start, end))?.fragment
+}
+
+priv fn paste_at(id: str, offset: u64) -> Selection {
+    span(BlockId { value: id.clone() }, offset, offset)
+}
+
+priv fn paste_span(a: Position, b: Position) -> Selection {
+    Selection { anchor: a.clone(), head: b.clone() }
+}
+
+// Each row has source bytes, selection, fragment bytes and open ends,
+// then literal result bytes and caret. The names below stand for single
+// blocks, including the IDs expected from the default cursor.
+test "fragment placement at gaps in code and at both ends of every text kind" {
+    let p = BlockId.from_str("p")?
+    let u = BlockId.from_str("u")?
+    let v = BlockId.from_str("v")?
+    let d = BlockId.from_str("d")?
+    let c = BlockId.from_str("c")?
+    let p0 = paste_at("p", 0)
+    let p1 = paste_at("p", 1)
+    let p2 = paste_at("p", 2)
+    let ab = r#"{"id":"p","kind":"paragraph","content":[{"text":"ab"}]}"#
+    let a = r#"{"id":"p","kind":"paragraph","content":[{"text":"a"}]}"#
+    let b = r#"{"id":"b-0","kind":"paragraph","content":[{"text":"b"}]}"#
+    let right = r#"{"id":"b-0","kind":"paragraph","content":[{"text":"ab"}]}"#
+    let x = r#"{"id":"x","kind":"quote","content":[{"text":"X"}]}"#
+    let y = r#"{"id":"y","kind":"bullet","content":[{"text":"Y"}]}"#
+    let z = r#"{"id":"z","kind":"task","attrs":{"checked":true},"content":[{"text":"Z"}]}"#
+    let xy = "$x,$y"
+    let xyz = "$xy,$z"
+    let x0 = r#"{"id":"b-0","kind":"quote","content":[{"text":"X"}]}"#
+    let x1 = r#"{"id":"b-1","kind":"quote","content":[{"text":"X"}]}"#
+    let y0 = r#"{"id":"b-0","kind":"bullet","content":[{"text":"Y"}]}"#
+    let y1 = r#"{"id":"b-1","kind":"bullet","content":[{"text":"Y"}]}"#
+    let y2 = r#"{"id":"b-2","kind":"bullet","content":[{"text":"Y"}]}"#
+    let z1 = r#"{"id":"b-1","kind":"task","attrs":{"checked":true},"content":[{"text":"Z"}]}"#
+    let z2 = r#"{"id":"b-2","kind":"task","attrs":{"checked":true},"content":[{"text":"Z"}]}"#
+    let z3 = r#"{"id":"b-3","kind":"task","attrs":{"checked":true},"content":[{"text":"Z"}]}"#
+    let px = r#"{"id":"p","kind":"paragraph","content":[{"text":"X"}]}"#
+    let ax = r#"{"id":"p","kind":"paragraph","content":[{"text":"aX"}]}"#
+    let abx = r#"{"id":"p","kind":"paragraph","content":[{"text":"abX"}]}"#
+    let empty = r#"{"id":"p","kind":"paragraph"}"#
+    let split = r#"{"id":"b-1","kind":"paragraph","content":[{"text":"b"}]}"#
+    let x0b = r#"{"id":"b-0","kind":"quote","content":[{"text":"Xb"}]}"#
+    let y1b = r#"{"id":"b-1","kind":"bullet","content":[{"text":"Yb"}]}"#
+    let z2b = r#"{"id":"b-2","kind":"task","attrs":{"checked":true},"content":[{"text":"Zb"}]}"#
+    let xab = r#"{"id":"b-0","kind":"quote","content":[{"text":"Xab"}]}"#
+    let xb = r#"{"id":"b-1","kind":"quote","content":[{"text":"Xb"}]}"#
+    let yab = r#"{"id":"b-1","kind":"bullet","content":[{"text":"Yab"}]}"#
+    let yb = r#"{"id":"b-2","kind":"bullet","content":[{"text":"Yb"}]}"#
+    let zab = r#"{"id":"b-2","kind":"task","attrs":{"checked":true},"content":[{"text":"Zab"}]}"#
+    let zb = r#"{"id":"b-3","kind":"task","attrs":{"checked":true},"content":[{"text":"Zb"}]}"#
+    let d0 = r#"{"id":"b-0","kind":"divider"}"#
+    let d1 = r#"{"id":"b-1","kind":"divider"}"#
+    let h0 = r#"{"id":"b-0","kind":"heading","attrs":{"level":2},"content":[{"text":"ab"}]}"#
+    let code = r#"{"id":"c","kind":"code","content":[{"text":"ab"}]}"#
+    let marked = r#"{"id":"f","kind":"code","content":[{"text":"K","marks":["z.m"]},{"kind":"z.n"}]}"#
+    let rich = r#"{"id":"f","kind":"quote","content":[{"text":"K","marks":["bold","z.m"]},{"kind":"break"},{"kind":"z.n"}]}"#
+    let tree = r#"{"id":"o","kind":"opaque","children":[{"id":"r","kind":"box","label":"yes"},{"id":"s","kind":"paragraph","content":[{"text":"ok"}]}]}"#
+    let t0 = paste_at("b-0", 1)
+    let t1 = paste_at("b-1", 1)
+    let t2 = paste_at("b-2", 1)
+    let t3 = paste_at("b-3", 1)
+    let after = Selection.caret(Position.after(BlockId.from_str("b-1")?))
+    let rows: Vec<(str, Selection, str, bool, bool, str, Selection)> = [
+        (BOX_U, Selection.caret(Position.before(u)), xy.clone(), true, true, "$x0,$y1,$BOX_U", t1.clone()),
+        (BOX_U, Selection.caret(Position.after(u)), x.clone(), true, true, "$BOX_U,$x0", t0.clone()),
+        ("$BOX_U,$BOX_V", paste_span(Position.after(u), Position.before(v)), x.clone(), false, true, "$BOX_U,$x0,$BOX_V", t0.clone()),
+        (TYPE_RULE, Selection.block(d), x.clone(), false, false, x0.clone(), t0.clone()),
+        (code.clone(), paste_at("c", 1), marked, true, true,
+            r#"{"id":"c","kind":"code","content":[{"text":"a"},{"text":"K","marks":["z.m"]},{"kind":"z.n"},{"text":"b"}]}"#, paste_at("c", 5)),
+        (code.clone(), paste_at("c", 1), rich, false, true,
+            r#"{"id":"c","kind":"code","content":[{"text":"a"},{"text":"K","marks":["z.m"]},{"text":"\n"},{"kind":"z.n"},{"text":"b"}]}"#, paste_at("c", 6)),
+        (code.clone(), paste_at("c", 0), TYPE_RULE, false, false,
+            r#"{"id":"c","kind":"code","content":[{"text":"---ab"}]}"#, paste_at("c", 3)),
+        (code.clone(), paste_at("c", 2), tree.clone(), false, false,
+            r#"{"id":"c","kind":"code","content":[{"text":"abyes\nok"}]}"#, paste_at("c", 8)),
+        (code.clone(), span(c, 0, 2), "$x,$TYPE_RULE,$tree,$TYPE_CODE", false, true,
+            r#"{"id":"c","kind":"code","content":[{"text":"X\n---\nyes\nok\nx\ny"}]}"#, paste_at("c", 16)),
+        (ab.clone(), p1.clone(), TYPE_CODE, true, true,
+            r#"{"id":"p","kind":"paragraph","content":[{"text":"ax"},{"kind":"break"},{"text":"yb"}]}"#, paste_at("p", 6)),
+        (ab.clone(), p1.clone(), TYPE_CODE, false, true,
+            r#"{"id":"p","kind":"paragraph","content":[{"text":"a"}]},{"id":"b-1","kind":"code","content":[{"text":"x\nyb"}]}"#, paste_at("b-1", 3)),
+        (ab.clone(), p1.clone(), TYPE_RULE, false, false, "$a,$d1,$b", after.clone()),
+        (ab.clone(), p0.clone(), "$TYPE_RULE,$x", false, false, "$d0,$x1,$ab", t1.clone()),
+        (ab.clone(), p2.clone(), "$x,$TYPE_RULE", false, false, "$ab,$x0,$d1", after.clone()),
+        // Closed, open end, open start, both open. A split gets b-0 first.
+        (ab.clone(), p0.clone(), x.clone(), false, false, "$x0,$ab", t0.clone()),
+        (ab.clone(), p1.clone(), x.clone(), false, false, "$a,$x1,$b", t1.clone()),
+        (ab.clone(), p2.clone(), x.clone(), false, false, "$ab,$x0", t0.clone()),
+        (ab.clone(), p0.clone(), xy.clone(), false, false, "$x0,$y1,$ab", t1.clone()),
+        (ab.clone(), p1.clone(), xy.clone(), false, false, "$a,$x1,$y2,$b", t2.clone()),
+        (ab.clone(), p2.clone(), xy.clone(), false, false, "$ab,$x0,$y1", t1.clone()),
+        (ab.clone(), p0.clone(), xyz.clone(), false, false, "$x0,$y1,$z2,$ab", t2.clone()),
+        (ab.clone(), p1.clone(), xyz.clone(), false, false, "$a,$x1,$y2,$z3,$b", t3.clone()),
+        (ab.clone(), p2.clone(), xyz.clone(), false, false, "$ab,$x0,$y1,$z2", t2.clone()),
+        (ab.clone(), p0.clone(), x.clone(), false, true, xab.clone(), t0.clone()),
+        (ab.clone(), p1.clone(), x.clone(), false, true, "$a,$xb", t1.clone()),
+        (ab.clone(), p2.clone(), x.clone(), false, true, "$ab,$x0", t0.clone()),
+        (ab.clone(), p0.clone(), xy.clone(), false, true, "$x0,$yab", t1.clone()),
+        (ab.clone(), p1.clone(), xy.clone(), false, true, "$a,$x1,$yb", t2.clone()),
+        (ab.clone(), p2.clone(), xy.clone(), false, true, "$ab,$x0,$y1", t1.clone()),
+        (ab.clone(), p0.clone(), xyz.clone(), false, true, "$x0,$y1,$zab", t2.clone()),
+        (ab.clone(), p1.clone(), xyz.clone(), false, true, "$a,$x1,$y2,$zb", t3.clone()),
+        (ab.clone(), p2.clone(), xyz.clone(), false, true, "$ab,$x0,$y1,$z2", t2.clone()),
+        (ab.clone(), p0.clone(), x.clone(), true, false, "$px,$right", p1.clone()),
+        (ab.clone(), p1.clone(), x.clone(), true, false, "$ax,$b", p2.clone()),
+        (ab.clone(), p2.clone(), x.clone(), true, false, abx.clone(), paste_at("p", 3)),
+        (ab.clone(), p0.clone(), xy.clone(), true, false, "$px,$y1,$right", t1.clone()),
+        (ab.clone(), p1.clone(), xy.clone(), true, false, "$ax,$y1,$b", t1.clone()),
+        (ab.clone(), p2.clone(), xy.clone(), true, false, "$abx,$y0", t0.clone()),
+        (ab.clone(), p0.clone(), xyz.clone(), true, false, "$px,$y1,$z2,$right", t2.clone()),
+        (ab.clone(), p1.clone(), xyz.clone(), true, false, "$ax,$y1,$z2,$b", t2.clone()),
+        (ab.clone(), p2.clone(), xyz.clone(), true, false, "$abx,$y0,$z1", t1.clone()),
+        (ab.clone(), p0.clone(), xy.clone(), true, true, "$px,$yab", t1.clone()),
+        (ab.clone(), p1.clone(), xy.clone(), true, true, "$ax,$y1b", t1.clone()),
+        (ab.clone(), p2.clone(), xy.clone(), true, true, "$abx,$y0", t0.clone()),
+        (ab.clone(), p0.clone(), xyz.clone(), true, true, "$px,$y1,$zab", t2.clone()),
+        (ab.clone(), p1.clone(), xyz.clone(), true, true, "$ax,$y1,$z2b", t2.clone()),
+        (ab.clone(), p2.clone(), xyz.clone(), true, true, "$abx,$y0,$z1", t1.clone()),
+        // Empty ends are distinct from an empty inline insertion.
+        ("$empty,$BOX_V", p0.clone(), x.clone(), false, true, "$x0,$BOX_V", t0.clone()),
+        ("$empty,$BOX_V", p0.clone(), x.clone(), true, false, "$px,$BOX_V", p1.clone()),
+        ("$BOX_U,$empty,$BOX_V", Selection.block(u), "$x,$TYPE_RULE", true, false,
+            "$px,$d0,$BOX_V", Selection.caret(Position.after(BlockId.from_str("b-0")?))),
+        ("$BOX_U,$ab,$BOX_V", paste_span(Position.before(u), Position.text(p, 2)), "$x,$TYPE_RULE", true, false,
+            "$px,$d0,$BOX_V", Selection.caret(Position.after(BlockId.from_str("b-0")?))),
+        ("$ab,$BOX_V", p2.clone(), x.clone(), false, true, "$ab,$x0,$BOX_V", t0.clone()),
+        (ab.clone(), p1.clone(), "$empty,$x", true, true, "$a,$xb", t1.clone()),
+        (ab.clone(), p1.clone(), empty.clone(), true, false, "$a,$b", p1.clone()),
+        (ab.clone(), p1.clone(), empty, false, true, "$a,$split", paste_at("b-1", 0)),
+        // The range is deleted before testing either half of the target.
+        (ab.clone(), span(p, 2, 0), TYPE_HEAD, false, false, h0, paste_at("b-0", 2)),
+        ("$ab,$BOX_V", span(p, 1, 2), x.clone(), false, false, "$a,$x0,$BOX_V", t0.clone()),
+        ("$ab,$BOX_U,$code,$BOX_V", paste_span(Position.text(p, 1), Position.text(c, 2)), x.clone(), false, false, "$a,$x0,$BOX_V", t0.clone()),
+        ("$ab,$BOX_U,$BOX_V", paste_span(Position.text(p, 1), Position.before(v)), x.clone(), false, false, "$a,$x0,$BOX_V", t0.clone()),
+        ("$ab,$BOX_U,$BOX_V", paste_span(Position.text(p, 1), Position.after(u)), x.clone(), false, false, "$a,$x0,$BOX_V", t0.clone()),
+        ("$ab,$BOX_U", Selection.block(u), x.clone(), false, false, "$ab,$x0", t0.clone()),
+        ("$BOX_U,$ab,$BOX_V", Selection.block(u), x.clone(), false, true, "$xab,$BOX_V", t0.clone()),
+        ("$BOX_U,$ab,$BOX_V", paste_span(Position.before(u), Position.text(p, 1)), x.clone(), false, true, "$x0b,$BOX_V", t0.clone()),
+        ("$ab,$TYPE_CODE", paste_span(Position.text(p, 1), Position.text(c, 1)), x.clone(), false, false,
+            r#"{"id":"p","kind":"paragraph","content":[{"text":"a"}]},{"id":"b-1","kind":"quote","content":[{"text":"X"}]},{"id":"b-0","kind":"paragraph","content":[{"kind":"break"},{"text":"y"}]}"#, t1.clone())
+    ]
+    for shell in [r#"{"id":"p","kind":"paragraph""#, r#"{"id":"p","kind":"heading","attrs":{"level":4}"#,
+        r#"{"id":"p","kind":"quote""#, r#"{"id":"p","kind":"task","attrs":{"checked":true}"#,
+        r#"{"id":"p","kind":"bullet""#, r#"{"id":"p","kind":"numbered""#] {
+        let full = "$shell,\"content\":[{\"text\":\"ab\"}]}"
+        rows.push((full.clone(), p0.clone(), x.clone(), true, true, "$shell,\"content\":[{\"text\":\"Xab\"}]}", p1.clone()))
+        rows.push((full.clone(), p1.clone(), x.clone(), true, true, "$shell,\"content\":[{\"text\":\"aXb\"}]}", p2.clone()))
+        rows.push((full, p2.clone(), x.clone(), true, true, "$shell,\"content\":[{\"text\":\"abX\"}]}", paste_at("p", 3)))
+        rows.push(("$shell}", p0.clone(), x.clone(), false, false, x0.clone(), t0.clone()))
+        rows.push(("$shell}", p0.clone(), x.clone(), true, true, "$shell,\"content\":[{\"text\":\"X\"}]}", p1.clone()))
+    }
+    for (input, selection, part, start, end, expected, caret) in rows {
+        let command = Command.insert_fragment(paste_part(part, start, end)?)
+        assert command.id() == .InsertFragment && command.feature().is_none()
+        block_key(input, selection, command, expected, caret)?
+    }
+}
+
+test "fragment placement maps positions through slices splits and joins and advances even past discarded IDs" {
+    let registry = block_rules()?
+    let p = BlockId.from_str("b1")?
+    let state = EditorState.new(paragraph("ab")?)
+    state.select(.Some(span(p, 1, 1)))?
+    let _ = state.run(Command.insert_text("x"), registry)?
+    expect_change(mut state, 0, 0, .Some(.Command))
+    let _ = state.run(Command.toggle_mark(.Bold), registry)?
+    assert state.pending_marks().is_some()
+    let part = paste_part(r#"{"id":"f","kind":"paragraph","content":[{"text":"x","marks":["x.m"]},{"kind":"x.n"}]}"#, true, true)?
+    let applied = state.run(Command.insert_fragment(part), registry)?
+    assert_depths(state, 2, 0)
+    assert state.pending_marks().is_none() && state.history.group == .Isolated
+    assert_revision(state, 2, .Some(.Command))
+    expect_change(mut state, 0, 1, .Some(.Command))
+    assert applied.mapping.map(Position.text(p, 3), .Before) == .Some(Position.text(p, 7))
+    assert applied.mapping.map(Position.text(p, 2), .Before) == .Some(Position.text(p, 2))
+    assert applied.mapping.map(Position.text(p, 2), .After) == .Some(Position.text(p, 6))
+    assert state.undo(registry)?.is_some()
+    assert state.history.redo.weight == 128 + 1 + 5 + r#"{"kind":"x.n"}"#.len()
+    assert state.redo(registry)?.is_some()
+    assert state.selection == .Some(span(p, 6, 6))
+    assert_state_valid(state)
+
+    for join in [false, true] {
+        let target = EditorState.new(paragraph("ab")?)
+        target.select(.Some(span(p, 1, 1)))?
+        let cmd = Command.insert_fragment(paste_part(TYPE_HEAD, false, join)?)
+        let copy = target.clone()
+        let tx = cmd.prepare(target, registry)?
+        let _ = copy.apply(tx, registry)?
+        let result = target.run(cmd, registry)?
+        assert same_except_pending_and_origin(target, copy)
+        let right = BlockId.from_str(if join { "b-1" } else { "b-0" })?
+        let off = if join { 3u64 } else { 1u64 }
+        assert result.mapping.map(Position.text(p, 2), .After) == .Some(Position.text(right, off))
+        assert result.mapping.map(Position.text(p, 1), .Before) == .Some(Position.text(p, 1))
+        assert target.next_block_id().as_str() == "b-2"
+        let _ = target.run(Command.insert_divider(), Registry.new())?
+        assert target.next_block_id().as_str() == "b-3"
+        assert_state_valid(target)
+    }
+}
+
+test "fragment placement renames every descendant skips collisions and honors the preparing ID source" {
+    let taken = r#"{"id":"u","kind":"box","children":[{"id":"desk-1","kind":"box"}]}"#
+    let state = EditorState.new(checked_decode(with_blocks(taken))?)
+    state.seed_block_ids("desk")?
+    assert state.select_all()
+    let command = Command.insert_fragment(paste_part("$DEEP_CARD,$TYPE_RULE", false, false)?)
+    let registry = block_rules()?
+    let prepared = command.prepare(state, registry)?
+    let other = state.clone()
+    other.seed_block_ids("other")?
+    let _ = other.apply(prepared, registry)?
+    assert other.next_block_id().as_str() == "other-0"
+    let _ = state.run(command, registry)?
+    let renamed = r#"{"id":"desk-0","kind":"card","label":"card","children":[{"id":"desk-2","kind":"box","children":[{"id":"desk-3","kind":"box","children":[{"id":"desk-4","kind":"paragraph","content":[{"text":"keep"}]}]}]}]},{"id":"desk-5","kind":"divider"}"#
+    assert encode(state.document()) == with_blocks(renamed)
+    assert state.next_block_id().as_str() == "desk-6"
+    assert_state_valid(state)
+    assert state.undo(registry)?.is_some()
+    assert encode(state.document()) == with_blocks(taken)
+    assert state.next_block_id().as_str() == "desk-6"
+    assert state.redo(registry)?.is_some()
+    assert encode(state.document()) == with_blocks(renamed)
+    assert_state_valid(state)
+}
+
+test "fragment insertion refuses without disturbing bytes history pending selection or queue" {
+    let p = BlockId.from_str("b1")?
+    let empty = Command.insert_fragment(Fragment.from_plain_text("")?)
+    let open = Command.insert_fragment(paste_part(BLANK, true, true)?)
+    let rule = Command.insert_fragment(paste_part(TYPE_RULE, false, false)?)
+    let good = Command.insert_fragment(Fragment.from_plain_text("ok")?)
+    let state = EditorState.new(paragraph("ab")?)
+    expect_unavailable(EditorState.new(Document.new()), good, .NoSelection)
+    expect_unavailable(state, empty, .NoSelection)
+    state.select(.Some(span(p, 0, 0)))?
+    state.begin_composition()?
+    state.select(.None)?
+    expect_unavailable(state, empty, .Composing)
+    state.set_policy(with_read_only(Policy.new(), true))
+    expect_unavailable(state, empty, .ReadOnly)
+    let policy = Policy.new()
+    policy.disable(.Divider)
+    state.set_policy(move policy)
+    state.select(.Some(span(p, 0, 0)))?
+    let _ = state.run(Command.insert_text("z"), Registry.new())?
+    let _ = state.run(Command.toggle_mark(.Bold), Registry.new())?
+    let registry = Registry.new()
+    let hook = ExtensionName.from_str("app.veto")?
+    registry.register_hook(CommandHook { name: hook.clone(), command: .InsertFragment, check: { _, _ => .Veto } })?
+    for caret in [true, false] {
+        if !caret { assert state.select_all() }
+        for cmd in [empty.clone(), open.clone(), rule.clone()] { assert_unavailable(state, cmd, .NothingToChange, registry) }
+        assert_unavailable(state, good, .Vetoed(hook.clone()), registry)
+    }
+    state.select(.Some(span(p, 3, 3)))?
+    expect_unavailable(state, Command.insert_fragment(paste_part(BLANK, true, false)?), .NothingToChange)
+    let full = EditorState.new(paragraph("a".repeat(MAX_DOCUMENT_BYTES - with_runs(r#"{"text":""}"#).len()))?)
+    full.select(.Some(span(p, 0, 1)))?
+    expect_unavailable(full, good, .Refused(.Step(1, .DocumentTooLarge)))
+}
+
+test "fragment losses include each surviving non-code block at the site after deletion even during composition" {
+    let state = EditorState.new(checked_decode(with_blocks("$BOX_U,$TYPE_CODE"))?)
+    let part = paste_part("$TYPE_RULE,$TYPE_HEAD,$TYPE_CODE,$BOX_U", false, false)?
+    let cmd = Command.insert_fragment(part)
+    let policy = Policy.new()
+    policy.disable(.Heading)
+    policy.disable(.Divider)
+    state.set_policy(policy.clone())
+    assert cmd.losses(state).is_empty()
+    state.select(.Some(Selection.block(BlockId.from_str("u")?)))?
+    let report = cmd.losses(state)
+    assert report.count(.DisabledBlock) == 2 && report.count(.CodeTarget) == 2 && report.total() == 4
+    assert Command.delete_selection().losses(state).is_empty() && Command.insert_text("x").losses(state).is_empty()
+    state.begin_composition()?
+    state.update_composition("provisional")?
+    assert cmd.losses(state) == report
+    state.set_policy(with_read_only(policy, true))
+    assert cmd.losses(state) == report
+    state.set_policy(move policy)
+    let _ = state.run(cmd, Registry.new())?
+    assert state.document().to_plain_text() == "ab\nx\ny\nboxx\ny"
+    assert_state_valid(state)
+}
+
+test "selection fragment copies whole clusters text shells and unrecognized trees and skips bare gaps" {
+    let h = BlockId.from_str("h")?
+    let q = BlockId.from_str("q")?
+    let u = BlockId.from_str("u")?
+    let v = BlockId.from_str("v")?
+    let head = r#"{"id":"h","kind":"heading","attrs":{"dir":"rtl","lang":"fr","level":3,"x.a":2},"content":[{"text":"aé","marks":["x.m"]},{"kind":"x.n","label":"N"}]}"#
+    let tail = head.replace("aé","é")
+    let prefix = head.replace(r#",{"kind":"x.n","label":"N"}"#, "")
+    let quote = r#"{"id":"q","kind":"quote","content":[{"text":"xy"}]}"#
+    let x = quote.replace("xy","x")
+    let blank = r#"{"id":"q","kind":"quote"}"#
+    let state = EditorState.new(checked_decode(with_blocks("$head,$BOX_U,$DEEP_CARD,$BOX_V,$quote"))?)
+    assert state.selection_fragment().is_none()
+    let rows: Vec<(Position, Position, str, bool, bool)> = [
+        (Position.text(h, 2), Position.text(h, 0), prefix, true, true),
+        (Position.text(h, 2), Position.text(q, 1), "$tail,$BOX_U,$DEEP_CARD,$BOX_V,$x", true, true),
+        (Position.text(h, 1), Position.after(u), "$tail,$BOX_U", true, false),
+        (Position.text(h, 1), Position.before(u), tail, true, false),
+        (Position.before(u), Position.text(q, 1), "$BOX_U,$DEEP_CARD,$BOX_V,$x", false, true),
+        (Position.after(u), Position.before(v), DEEP_CARD, false, false),
+        (Position.before(u), Position.after(v), "$BOX_U,$DEEP_CARD,$BOX_V", false, false),
+        (Position.before(v), Position.after(v), BOX_V, false, false),
+        (Position.before(v), Position.text(q, 0), "$BOX_V,$blank", false, true),
+        (Position.after(v), Position.text(q, 1), x, false, true),
+        (Position.text(h, 2), Position.text(h, 2), "", false, false),
+        (Position.before(u), Position.before(u), "", false, false),
+        (Position.text(h, 7), Position.before(u), "", false, false),
+        (Position.after(u), Position.before(BlockId.from_str("c")?), "", false, false),
+        (Position.after(v), Position.text(q, 0), "", false, false)
+    ]
+    for (a, b, selected, start, end) in rows {
+        for s in [paste_span(a, b), paste_span(b, a)] {
+            state.select(.Some(s.clone()))?
+            let before = state.clone()
+            let result = state.selection_fragment()
+            assert_session_unchanged(state, before)
+            if selected.is_empty() { assert result.is_none() }
+            else {
+                let .Some(clean) = result else { fail NotFound {} }
+                assert clean.report.is_empty()
+                assert_valid(clean.fragment.document)
+                assert encode_fragment(clean.fragment) == fragment_record(with_blocks(selected), start, end)
+            }
+        }
+    }
+}
+
+test "selection fragment strips stored unsafe links only in the copy even while composing or read-only" {
+    let state = EditorState.new(checked_decode(with_runs(r#"{"text":"xy","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]}"#))?)
+    assert state.select_all()
+    state.begin_composition()?
+    state.update_composition("pending")?
+    for read_only in [false, true] {
+        if read_only { state.set_policy(with_read_only(Policy.new(), true)) }
+        let before = state.clone()
+        let .Some(clean) = state.selection_fragment() else { fail NotFound {} }
+        assert clean.report.total() == 1 && clean.report.count(.UnsafeUrl) == 1
+        assert encode_fragment(clean.fragment) == fragment_record(with_runs(r#"{"text":"xy"}"#), true, true)
+        assert_session_unchanged(state, before)
+    }
+}
+
+// Compare all stored fields except IDs and the byte counts those IDs affect.
+priv fn same_pasted_blocks(before: [Block], after: [Block]) -> bool {
+    if before.len() != after.len() { return false }
+    for i in 0..before.len() {
+        let a = before[i]
+        let b = after[i]
+        if a.kind != b.kind || a.label != b.label || a.attrs != b.attrs || a.lang != b.lang ||
+            a.dir != b.dir || a.content != b.content || !same_pasted_blocks(a.children, b.children) { return false }
+    }
+    true
+}
+
+test "cut and paste in place restores text and atomic boundaries across every core block kind" {
+    let p = r#"{"id":"p","kind":"paragraph","content":[{"text":"ab","marks":["bold"]}]}"#
+    let q = r#"{"id":"q","kind":"quote","attrs":{"lang":"fr"},"content":[{"text":"cd"}]}"#
+    let list = r#"{"id":"l","kind":"bullet","content":[{"text":"ef"}]},{"id":"n","kind":"numbered","attrs":{"indent":1},"content":[{"text":"gh"}]},{"id":"t","kind":"task","attrs":{"checked":true},"content":[{"text":"ij"}]}"#
+    let code = r#"{"id":"end","kind":"code","content":[{"text":"x\ny"}]}"#
+    let input = with_blocks("$p,$TYPE_HEAD,$TYPE_RULE,$DEEP_CARD,$q,$list,$code")
+    let doc = checked_decode(input)?
+    let registry = Registry.new()
+    let rows: Vec<((u64, u64), (u64, u64))> = [
+        ((0, 1), (0, 2)), ((0, 1), (1, 1)), ((1, 2), (4, 0)), ((0, 0), (8, 3)),
+        ((2, 0), (2, 1)), ((3, 0), (3, 1)), ((2, 0), (4, 1)), ((1, 1), (3, 1)),
+        ((5, 0), (7, 1)), ((7, 2), (8, 0)), ((8, 1), (8, 3)), ((1, 1), (8, 2))]
+    let model = cell_blocks(doc)
+    for (a, b) in rows {
+        let state = EditorState.new(doc.clone())
+        state.select(.Some(paste_span(cell_position(model, b), cell_position(model, a))))?
+        let .Some(clean) = state.selection_fragment() else { fail NotFound {} }
+        let _ = state.run(Command.delete_selection(), registry)?
+        let .Some(s) = state.selection() else { fail NotFound {} }
+        let code = state.document().block(s.head.block) is .Some(block) && block.kind == CODE
+        let _ = state.run(Command.insert_fragment(clean.fragment), registry)?
+        assert_state_valid(state)
+        assert state.document().to_plain_text() == doc.to_plain_text()
+        if !code { assert same_pasted_blocks(doc.blocks(), state.document().blocks()) }
+        for i in 0..a.0 { assert state.document().blocks()[i].id == doc.blocks()[i].id }
+        assert state.undo(registry)?.is_some() && state.undo(registry)?.is_some()
+        assert encode(state.document()) == input
+    }
+}
+
+test "fragment scale inserts 2000 blocks into 2000 and copies the entire result" {
+    let times: Vec<(u64, u64)> = []
+    for count in [200u64, 2000] {
+        let parts = ["{\"id\":\"k$i\",\"kind\":\"divider\"}" for i in 0..count]
+        let bytes = std.text.join(parts, ",")
+        let doc = checked_decode(with_blocks(bytes))?
+        let cmd = Command.insert_fragment(paste_part(bytes, false, false)?)
+        let registry = Registry.new()
+        let insert = std.u64.MAX
+        let copy = std.u64.MAX
+        for _ in 0..3 {
+            let state = EditorState.new(doc.clone())
+            state.select(.Some(Selection.caret(Position.before(doc.blocks()[count / 2].id))))?
+            let start = std.perf.now_ns()
+            let _ = state.run(cmd, registry)?
+            insert = std.num.min(insert, std.perf.now_ns() - start)
+            assert_state_valid(state)
+            assert state.select_all()
+            let next = std.perf.now_ns()
+            let .Some(part) = state.selection_fragment() else { fail NotFound {} }
+            copy = std.num.min(copy, std.perf.now_ns() - next)
+            assert part.fragment.blocks().len() == 2 * count && part.fragment.document == state.document()
+        }
+        times.push((insert, copy))
+    }
+    assert times[1].0 < 40 * times[0].0 && times[1].1 < 40 * times[0].1
+}
+
+test "fragment placement reports a slice conversion overflow at the first insertion step" {
+    let raw = r#"{"id":"c","kind":"code","content":[{"text":"x\ny\nz","marks":[{"kind":"x.m","attrs":{"key":"VALUE"}}]}]}"#
+    let source = paste_part(raw.replace("VALUE", "x".repeat(6_000_000)), true, true)?
+    let state = EditorState.new(paragraph("ab")?)
+    assert state.select_all()
+    expect_unavailable(state, Command.insert_fragment(source), .Refused(.Step(1, .DocumentTooLarge)))
+}
+
+test "fragment placement wraps the ID cursor and weighs every whole block on redo" {
+    let state = EditorState.new(checked_decode(with_blocks("$BOX_U,$BLANK"))?)
+    state.ids.next = std.u64.MAX
+    state.select(.Some(Selection.caret(Position.before(BlockId.from_str("u")?))))?
+    let cmd = Command.insert_fragment(paste_part("$TYPE_RULE,$TYPE_HEAD", false, true)?)
+    let registry = Registry.new()
+    let _ = state.run(cmd, registry)?
+    let one = r#"{"id":"b-18446744073709551615","kind":"divider"}"#
+    let two = r#"{"id":"b-1","kind":"heading","attrs":{"level":2},"content":[{"text":"ab"}]}"#
+    assert encode(state.document()) == with_blocks("$one,$two,$BOX_U,$BLANK")
+    assert state.next_block_id().as_str() == "b-2"
+    assert state.undo(registry)?.is_some()
+    assert state.history.redo.weight == 192 + one.len() + two.len()
+    assert state.next_block_id().as_str() == "b-2"
+}
+
+test "fragment losses follow the first text block through a join and omit code target on a gap" {
+    let state = EditorState.new(checked_decode(with_blocks("$TYPE_HEAD,$TYPE_CODE,$BOX_U"))?)
+    let h = BlockId.from_str("h")?
+    let c = BlockId.from_str("c")?
+    let u = BlockId.from_str("u")?
+    let cmd = Command.insert_fragment(paste_part("$TYPE_HEAD,$TYPE_RULE", false, false)?)
+    state.select(.Some(paste_span(Position.text(c, 1), Position.text(h, 1))))?
+    assert cmd.losses(state).is_empty()
+    state.select(.Some(Selection.caret(Position.before(u))))?
+    assert cmd.losses(state).is_empty()
+    state.select(.Some(paste_span(Position.after(u), Position.text(c, 2))))?
+    assert cmd.losses(state).count(.CodeTarget) == 2
+}

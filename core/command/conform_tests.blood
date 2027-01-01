@@ -1,0 +1,130 @@
+namespace bloodyrichtext
+
+priv fn conform_row(feature: Feature, input: str, expected: str, loss: Loss, count: u64)
+    needs { std.r#test.Asserts } fails { FragmentError, PositionError, DecodeError, CommandError } {
+    let source = paste_part(input, false, false)?
+    let saved = source.clone()
+    let policy = Policy.new()
+    policy.hide(feature)
+    policy.set_read_only(true)
+    let hidden = source.conform(policy)?
+    assert hidden.fragment == saved && hidden.report.is_empty()
+    policy.set_read_only(false)
+    policy.show(feature)
+    policy.disable(feature)
+    let result = source.conform(policy)?
+    assert_valid(result.fragment.document)
+    assert source == saved && encode_fragment(result.fragment) == fragment_record(with_blocks(expected), false, false)
+    assert result.report.count(loss) == count && result.report.total() == count
+    let twice = result.fragment.conform(policy)?
+    assert twice.fragment == result.fragment && twice.report.is_empty()
+
+    let state = EditorState.new(checked_decode(with_blocks(BOX_U))?)
+    state.select(.Some(Selection.caret(Position.after(BlockId { value: "u" }))))?
+    state.set_policy(move policy)
+    let cmd = Command.insert_fragment(source)
+    assert cmd.losses(state) == result.report
+    if expected.is_empty() { expect_unavailable(state, cmd, .NothingToChange) }
+    else {
+        let _ = state.run(cmd, Registry.new())?
+        assert_state_valid(state)
+        assert encode(state.document()) == with_blocks("$BOX_U,$expected".replace("\"id\":\"f\"", "\"id\":\"b-0\""))
+    }
+}
+
+test "conform counts each mark on text and nodes and each link extent before merging" {
+    let wrap = r#"{"id":"f","kind":"paragraph","content":[RUNS]}"#
+    let bare = wrap.replace("RUNS", r#"{"text":"ab"},{"kind":"n"}"#)
+    let marks: Vec<(Feature, str)> = [
+        (.Mark(.Bold), r#""bold""#), (.Mark(.Italic), r#""italic""#), (.Mark(.Underline), r#""underline""#),
+        (.Mark(.Strikethrough), r#""strikethrough""#), (.Mark(.Code), r#""code""#),
+        (.Extension(ExtensionName.from_str("x.m")?), r#"{"kind":"x.m","attrs":{"v":1}}"#)
+    ]
+    for (feature, mark) in marks {
+        let runs = r#"{"text":"a","marks":[M]},{"text":"b"},{"kind":"n","marks":[M]}"#.replace("M", mark)
+        conform_row(feature, wrap.replace("RUNS", runs), bare, .DisabledMark, 2)?
+    }
+    let link = r#"{"kind":"link","attrs":{"href":"/a"}}"#
+    let runs = r#"{"text":"a","marks":[L]},{"text":"b","marks":["bold",L]},{"text":"c","marks":[L]},{"kind":"n","marks":[L]},{"text":"d","marks":[L]},{"text":"e","marks":[{"kind":"link","attrs":{"extra":1,"href":"/a"}}]}"#.replace("L", link)
+    let clean = r#"{"text":"a"},{"text":"b","marks":["bold"]},{"text":"c"},{"kind":"n"},{"text":"de"}"#
+    conform_row(.Link, wrap.replace("RUNS", runs), wrap.replace("RUNS", clean), .DisabledLink, 4)?
+    let node = r#"{"text":"a"},{"kind":"x.n","label":"lost"},{"text":"b"},{"kind":"n"}"#
+    conform_row(.Extension(ExtensionName.from_str("x.n")?), wrap.replace("RUNS", node), bare, .DisabledExtension, 1)?
+}
+
+test "conform downgrades only own block attributes and keeps foreign marks through code conversion" {
+    let paragraph = r#"{"id":"f","kind":"paragraph","attrs":{"dir":"rtl","lang":"en","x.v":1},"content":[{"text":"a"}]}"#
+    let blocks: Vec<(Feature, str, str)> = [
+        (.Heading, "heading", r#""level":2,"#), (.Quote, "quote", ""),
+        (.BulletList, "bullet", r#""indent":1,"#), (.NumberedList, "numbered", r#""indent":2,"#),
+        (.TaskList, "task", r#""checked":true,"indent":2,"#)
+    ]
+    for (feature, kind, own) in blocks {
+        let input = paragraph.replace("paragraph", kind).replace("\"x.v\"", "$own\"x.v\"")
+        conform_row(feature, input, paragraph, .DisabledBlock, 1)?
+    }
+    let code = r#"{"id":"f","kind":"code","content":[{"text":"x\ny","marks":["x.m"]},{"kind":"n"}]}"#
+    let rich = r#"{"id":"f","kind":"paragraph","content":[{"text":"x","marks":["x.m"]},{"kind":"break"},{"text":"y","marks":["x.m"]},{"kind":"n"}]}"#
+    conform_row(.CodeBlock, code, rich, .DisabledBlock, 1)?
+    conform_row(.Divider, TYPE_RULE, "", .DisabledBlock, 1)?
+    conform_row(.Extension(ExtensionName.from_str("x.box")?), r#"{"id":"f","kind":"x.box","children":[{"id":"p","kind":"paragraph"}]}"#, "", .DisabledExtension, 1)?
+}
+
+test "conform under all disabled features respects inert boundaries and retains only original open ends" {
+    let policy = Policy.new()
+    for feature in CORE_FEATURES { policy.disable(feature) }
+    for name in ["x.m", "x.n", "x.box"] { policy.disable(.Extension(ExtensionName.from_str(name)?)) }
+    let inert = r#"{"id":"o","kind":"opaque","content":[{"kind":"x.n","marks":["bold"]}],"children":[{"id":"child","kind":"task","attrs":{"checked":true},"content":[{"text":"a","marks":["x.m"]}]}]}"#
+    let box = r#"{"id":"k","kind":"x.box","children":[{"id":"x","kind":"divider"}]}"#
+    let rich = r#"{"id":"r","kind":"quote","content":[{"text":"ab","marks":["bold","code","italic",{"kind":"link","attrs":{"href":"/go"}},"strikethrough","underline","x.m"]},{"kind":"x.n"},{"text":"c"}]}"#
+    let clean = r#"{"id":"r","kind":"paragraph","content":[{"text":"abc"}]}"#
+    let input = paste_part("$TYPE_RULE,$box,$rich,$inert,$TYPE_HEAD", false, true)?
+    let result = input.conform(policy)?
+    let end = r#"{"id":"h","kind":"paragraph","content":[{"text":"ab"}]}"#
+    assert encode_fragment(result.fragment) == fragment_record(with_blocks("$clean,$inert,$end"), false, true)
+    assert result.report.count(.DisabledBlock) == 3 && result.report.count(.DisabledExtension) == 2
+    assert result.report.count(.DisabledMark) == 6 && result.report.count(.DisabledLink) == 1 && result.report.total() == 12
+    let twice = result.fragment.conform(policy)?
+    assert twice.fragment == result.fragment && twice.report.is_empty()
+    let left = paste_part("$rich,$box,$TYPE_RULE", true, false)?.conform(policy)?
+    assert left.fragment == paste_part(clean, true, false)?
+    let empty = paste_part("$TYPE_RULE,$box", false, false)?.conform(policy)?
+    assert empty.fragment.is_empty() && !empty.fragment.open_start() && !empty.fragment.open_end()
+    let state = EditorState.new(checked_decode(with_blocks(BLANK))?)
+    let _ = state.select_all()
+    state.set_policy(move policy)
+    let _ = state.run(Command.insert_fragment(input), Registry.new())?
+    assert encode(state.document()) == with_blocks("$clean,$inert,$end".replace("\"r\"", "\"b-1\"").replace("\"o\"", "\"b-2\"").replace("\"child\"", "\"b-3\"").replace("\"h\"", "\"b-4\""))
+    assert_state_valid(state)
+}
+
+test "conform refuses a real limit code expansion before deleting the selected content" {
+    let template = with_blocks(r#"{"id":"f","kind":"code","content":[{"text":"X\n"}]}"#)
+    let bytes = template.replace("X", "a".repeat(16_777_217 - template.len()))
+    let source = decode_fragment(fragment_record(bytes, true, true))?.fragment
+    assert source.document.encoded_len == MAX_DOCUMENT_BYTES
+    let policy = Policy.new()
+    policy.disable(.CodeBlock)
+    assert (try source.conform(policy)).err() == .Some(.TooLarge)
+    let state = EditorState.new(paragraph("keep")?)
+    assert state.select_all()
+    state.set_policy(move policy)
+    let command = Command.insert_fragment(source)
+    assert command.losses(state).is_empty()
+    expect_unavailable(state, command, .Refused(.Step(0, .DocumentTooLarge)))
+}
+
+test "conform ends a link extent on unmarked text and refuses multiplied extension marks" {
+    let linked = r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"/go"}}]}"#
+    let input = paragraph_json("f", "$linked,{\"text\":\"!\"}")
+    conform_row(.Link, input, paragraph_json("f", r#"{"text":"a!"}"#), .DisabledLink, 1)?
+    let raw = r#"{"id":"c","kind":"code","content":[{"text":"x\ny\nz","marks":[{"kind":"x.m","attrs":{"key":"VALUE"}}]}]}"#
+    let source = paste_part(raw.replace("VALUE", "x".repeat(6_000_000)), true, true)?
+    let policy = Policy.new()
+    policy.disable(.CodeBlock)
+    assert (try source.conform(policy)).err() == .Some(.TooLarge)
+    policy.disable(.Extension(ExtensionName.from_str("x.m")?))
+    let clean = source.conform(policy)?
+    assert clean.report.count(.DisabledMark) == 1 && clean.report.count(.DisabledBlock) == 1
+    assert clean.fragment.to_plain_text() == "x\ny\nz"
+}

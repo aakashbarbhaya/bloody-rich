@@ -111,6 +111,7 @@ priv fn apply_to_state(mut state: EditorState, transaction: Transaction, registr
         state.close_history_group()
         state.pending = move next_marks
     }
+    if transaction.issued is .Some((start, next)) && state.ids == start { state.ids.next = next }
     advance_ids(mut state.ids, state.document)
     if std.mem.take(mut state.composition) is .Some(value) {
         state.composition = map_composition(state.document, applied.mapping, move value, if host { .Before } else { .After })

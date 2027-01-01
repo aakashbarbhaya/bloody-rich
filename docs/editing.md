@@ -449,7 +449,7 @@ For a toolbar, use `!state.policy().is_read_only() && state.policy().permits(fea
 | `insert_divider()` | `Divider` |
 | `toggle_task()` | `TaskList`, whether checking or reopening |
 | `set_mark`, `insert_node`, `insert_block` | [`Extension(name)`](extensions.md#disabling-a-registered-name) for the supplied mark name or kind |
-| `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `split_block`, `insert_break`, `insert_paragraph` | None |
+| `insert_text`, `insert_fragment`, `delete_selection`, `delete_backward`, `delete_forward`, `split_block`, `insert_break`, `insert_paragraph` | None |
 | `clear_formatting`, `remove_link`, `clear_mark`, `indent`, `outdent` | None |
 
 Disabling bold blocks both directions of its toggle, including on bold text and at a caret with pending marks. Use `clear_formatting` for removal. A disabled heading cannot change level, but it can become a paragraph. A numbered item can become a bullet whenever the policy permits `BulletList`, even with `NumberedList` disabled.
@@ -464,7 +464,7 @@ Continuation means an edit derives formatting or structure from existing content
 
 Setting a writable policy preserves the document, selection, pending marks, provisional input, history including the open group, next ID, revision and origin. Direct transactions, host updates, document replacement, loading, undo, redo and composition commits bypass the feature check. All keep the instance's policy.
 
-Disabling all features in a writable session still allows plain editing. P3-10 will apply the policy to incoming rich paste by dropping disabled marks, retaining link text and flattening disabled block types to paragraphs (ADR-087).
+Disabling all features in a writable session still allows plain editing. The [fragment command](interchange.md#the-one-command) applies the policy to incoming content. It drops disabled marks, keeps link text and converts disabled text block types to paragraphs (ADR-087). Use `command.losses(state)` to preview the changes.
 
 ## Read-only sessions
 
@@ -598,6 +598,7 @@ A text, break or node insertion at an atomic site first makes a paragraph with t
 | `insert_divider()` | Convert the empty text block at a collapsed caret, keeping its ID. Otherwise insert a fresh divider after the ordered range's last block, even an atomic one. Keep all selected content. | Caret at `After` on the divider. |
 | `insert_paragraph()` | Insert a fresh paragraph after the ordered range's last block without deleting anything. Use it to leave code by keyboard. | Caret at 0 in the new paragraph. |
 | `insert_text(text)` | Replace the range with text and line endings appropriate to the target. Empty input gives `NothingToChange` even over a range. | Caret after all pieces and breaks. |
+| `insert_fragment(fragment)` | Apply the policy, then replace the range with the [fragment](interchange.md#where-the-pieces-go). | Caret after the last inserted content, before any joined tail. |
 | `insert_node(kind, label, attributes)` | Replace the range with an unmarked registered node. | Caret three bytes after the insertion point. |
 | `insert_break()` (Shift+Enter) | Replace the range with LF in code or a bare hard break elsewhere. | Advance one byte in code and three elsewhere. |
 | `split_block()` (Enter) | Delete the range and use the [Enter rules](#enter-and-backspace-by-block-type). | After the LF in code, otherwise at 0 in the resulting block. |
@@ -612,7 +613,7 @@ A text, break or node insertion at an atomic site first makes a paragraph with t
 | `clear_mark(name)` | Remove a registered mark. Refuse a caret or inactive coverage. | Widened range in the original direction. |
 | `insert_block(id, kind, label, attributes)` | Insert a registered leaf after the selected top-level block, including an atomic one. | Exact original selection. |
 
-In code, typing, pasting and committed composition convert CR LF together, a lone LF or CR, U+2028 and U+2029 into one LF each. Every other byte stays intact, including tabs, repeated spaces and blank lines. No edit normalizes stored text around the insertion. Elsewhere `Command.insert_text` converts CR LF together, a lone LF or CR, U+2028 and U+2029 into one `insert_break` step each. Only nonempty pieces between them produce `insert_text` steps. Count the UTF-8 bytes of those pieces plus three per break for the caret. `Step.insert_text` itself preserves raw scalars.
+In code, typing and committed composition convert CR LF together, a lone LF or CR, U+2028 and U+2029 into one LF each. Every other byte stays intact, including tabs, repeated spaces and blank lines. No edit normalizes stored text around the insertion. Elsewhere `Command.insert_text` converts CR LF together, a lone LF or CR, U+2028 and U+2029 into one `insert_break` step each. Only nonempty pieces between them produce `insert_text` steps. Count the UTF-8 bytes of those pieces plus three per break for the caret. `Step.insert_text` itself preserves raw scalars.
 
 ```blood
 state.select(.Some(bloodyrichtext.Selection.caret(bloodyrichtext.Position.text(id, 1))))?

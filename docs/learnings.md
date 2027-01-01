@@ -172,6 +172,10 @@
 
 - Removing a required field, repeating it and adding an unknown field all missed a reader that treated every unknown key as the last field. The extra key looked like a duplicate. Replace each key in turn while keeping its value. In a scratch copy change `index < names.len()` to `index + 1 < names.len()` in `read_fragment` and run `blood test -k 'fragment envelope requires'`.
 
+- A postfix `catch` on its own line gives `unbound_name: catch` in Blood 0.0.26. In a scratch copy move `catch` to the next line after `convert_block` in `core/command/conform.blood` and run `blood check`. Keep it on the call’s line.
+- In a scratch copy change `ExtensionName.from_str(name.value)` in the command property's `model_disabled` to `ExtensionName.from_str(name.as_str())` and run `blood check`. The nested `try` gives `view_escapes`. Borrowing the owned field directly works.
+- A split followed by a join can consume an ID without leaving a block. Advancing the counter by searching only the final document then gives that ID out again. Run `blood test -k 'fragment placement maps'` with the `transaction.issued` check removed from `apply_to_state` in a scratch copy.
+
 ## How the work runs
 
 What the threads that built this learned about working in a language no model was trained on. Each entry says what to do and how it was found. Add to it before a chunk closes (working rule 23).

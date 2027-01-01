@@ -1,0 +1,87 @@
+namespace bloodyrichtext
+
+priv fn disabled_extension(policy: Policy, name: Name) -> bool {
+    name.is_extension() && !policy.permits(.Extension(ExtensionName { name: name.clone() }))
+}
+
+// Return the missing link for comparison with the next run. A node
+// interrupts an extent, even when the node itself will be dropped.
+priv fn conform_marks(mut marks: Marks, policy: Policy, mut report: LossReport) -> Option<OpaqueMark> {
+    for mark in [Mark.Bold, .Italic, .Underline, .Strikethrough, .Code] {
+        if marks.contains(mark) && !policy.permits(.Mark(mark)) {
+            set_mark(mut marks.core, mark, false)
+            note_loss(mut report, .DisabledMark, 1)
+        }
+    }
+    let removed: Option<OpaqueMark> = .None
+    let entries = std.mem.take(mut marks.opaque)
+    for mark in move entries {
+        if mark.name == LINK_NAME && !policy.permits(.Link) {
+            marks.opaque_len -= mark.encoded_len
+            removed = .Some(move mark)
+        } else if disabled_extension(policy, mark.name) {
+            marks.opaque_len -= mark.encoded_len
+            note_loss(mut report, .DisabledMark, 1)
+        } else { marks.opaque.push(move mark) }
+    }
+    removed
+}
+
+priv fn conform_content(mut block: Block, policy: Policy, mut report: LossReport) {
+    let previous: Option<OpaqueMark> = .None
+    let items = std.mem.take(mut block.content)
+    for item in move items {
+        match move item.data {
+            .Text(run) => {
+                let lost = conform_marks(mut run.marks, policy, mut report)
+                if lost.is_some() && lost != previous { note_loss(mut report, .DisabledLink, 1) }
+                previous = move lost
+                append_run(mut block.content, move run)
+            }
+            .Node(node) => {
+                previous = .None
+                if conform_marks(mut node.marks, policy, mut report).is_some() {
+                    note_loss(mut report, .DisabledLink, 1)
+                }
+                if disabled_extension(policy, node.kind) {
+                    note_loss(mut report, .DisabledExtension, 1)
+                } else {
+                    node.encoded_len = node_bytes(node.kind, node.label, node.attrs, node.marks)
+                    block.content.push(Inline { data: .Node(move node) })
+                }
+            }
+        }
+    }
+}
+
+/// Drop or downgrade the features the policy disables, reporting each loss.
+/// The source is unchanged. Applying the same policy twice loses nothing more.
+pub fn Fragment.conform(fragment: Fragment, policy: Policy) -> Sanitized fails { FragmentError } {
+    let report = LossReport.new()
+    let blocks: Vec<Block> = []
+    let size = empty_document_bytes()
+    for source in fragment.blocks() {
+        let block = source.clone()
+        if block.block_type() is .Some(kind) {
+            conform_content(mut block, policy, mut report)
+            if block_feature(kind) is .Some(feature) && !policy.permits(feature) {
+                note_loss(mut report, .DisabledBlock, 1)
+                if kind == .Divider { continue }
+                // Drop disabled marks before splitting a code run at each LF.
+                let total = block.encoded_len
+                let mapping = Mapping {}
+                let _ = convert_block(mut block, mut total, .Paragraph, .None, mut mapping, MAX_DOCUMENT_BYTES) catch { _ => fail FragmentError.TooLarge }
+            }
+        } else if disabled_extension(policy, block.kind.name()) {
+            note_loss(mut report, .DisabledExtension, 1)
+            continue
+        }
+        // Bound the sum of expanded code blocks before building the next.
+        size += measure_block(block)
+        if size > MAX_DOCUMENT_BYTES { fail .TooLarge }
+        blocks.push(move block)
+    }
+    // Only text ends can be open, and no text kind is ever dropped.
+    let result = fragment_of(move blocks, fragment.open_start, fragment.open_end, mut report)?
+    Sanitized { fragment: move result, report }
+}

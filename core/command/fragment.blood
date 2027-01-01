@@ -1,0 +1,172 @@
+namespace bloodyrichtext
+
+/// The selection as a fragment, open wherever an end is a text offset.
+/// None when the selection covers nothing.
+pub fn EditorState.selection_fragment(state: EditorState) -> Option<Sanitized> {
+    let doc = state.document()
+    let range = cluster_range(doc, state.selection()?)?
+    if range.start == range.end { return .None }
+    let start = range.start.at is .Offset(_)
+    let end = range.end.at is .Offset(_)
+    let blocks: Vec<Block> = []
+    for block in blocks_between(doc, range.start.block, range.end.block, true) {
+        if block.id == range.start.block && range.start.at == .After { continue }
+        if block.id == range.end.block && range.end.at == .Before { continue }
+        if block.id == range.start.block && start || block.id == range.end.block && end {
+            let (a, b) = local_offsets(block, range)
+            let part = text_shell(block, block.id)
+            append_slice(mut part.content, block.content, a, b)
+            blocks.push(move part)
+        } else { blocks.push(block.clone()) }
+    }
+    // A lone empty head or tail at an atomic boundary covers nothing.
+    // Two empty text ends, in contrast, cover a paragraph boundary.
+    if blocks.is_empty() || blocks.len() == 1 && (start || end) && blocks[0].content.is_empty() { return .None }
+    let report = LossReport.new()
+    let fragment = fragment_of(move blocks, start, end, mut report) catch {
+        _ => {
+            // Slices retain their IDs and can only remove bytes from a valid document.
+            assert false
+            return .None
+        }
+    }
+    .Some(Sanitized { fragment, report })
+}
+
+priv fn fragment_losses(fragment: Fragment, state: EditorState, selection: Selection) -> Option<LossReport> {
+    let clean = (try fragment.conform(state.policy())).ok()?
+    let doc = state.document()
+    let range = cluster_range(doc, selection)?
+    let tx = Transaction.new()
+    let site = (try delete_range(doc, range, mut tx)).ok()?
+    if site.caret is .Some(pos) && doc.block(pos.block) is .Some(target) && target.kind == CODE {
+        for block in clean.fragment.blocks() {
+            if block.kind != CODE { note_loss(mut clean.report, .CodeTarget, 1) }
+        }
+    }
+    .Some(clean.report)
+}
+
+priv fn fragment_id(state: EditorState, mut cursor: u64) -> BlockId {
+    let (n, id) = free_id(state.document(), state.ids, cursor)
+    // The document limit bounds one traversal far below a full u64 cycle.
+    cursor = n.wrapping_add(1)
+    id
+}
+
+priv fn reidentify(mut block: Block, state: EditorState, mut cursor: u64) {
+    block.id = fragment_id(state, mut cursor)
+    for child in mut block.children { reidentify(mut child, state, mut cursor) }
+    block.encoded_len = measure_block(block)
+}
+
+priv fn place_whole(state: EditorState, blocks: [Block], before: Option<BlockId>,
+    mut cursor: u64, mut tx: Transaction) -> Position {
+    let last = blocks.len() - 1
+    for source in blocks[..last] {
+        let block = source.clone()
+        reidentify(mut block, state, mut cursor)
+        tx.push(fragment_block_step(move block, before))
+    }
+    let block = blocks[last].clone()
+    reidentify(mut block, state, mut cursor)
+    let end = block_edge(block, .Forward)
+    tx.push(fragment_block_step(move block, before))
+    end
+}
+
+priv fn code_slice(blocks: [Block]) -> Vec<Inline> {
+    let out: Vec<Inline> = []
+    for i in 0..blocks.len() {
+        if i > 0 { append_run(mut out, Run { text: "\n" }) }
+        let block = blocks[i]
+        if block.kind == CODE { append_slice(mut out, block.content, 0, block.text_len()) }
+        else if is_text_block(block) {
+            let converted = to_code(block.content)
+            append_slice(mut out, converted, 0, slice_len(converted))
+        } else {
+            let text = ""
+            let started = false
+            append_lines(mut text, mut started, blocks[i..i + 1], .None)
+            if !text.is_empty() { append_run(mut out, Run { text }) }
+        }
+    }
+    out
+}
+
+priv fn place_slice(id: BlockId, at: u64, move content: Vec<Inline>, mut tx: Transaction) -> u64 {
+    let size = slice_len(content)
+    if size > 0 { tx.push(fragment_slice_step(id, at, move content)) }
+    at + size
+}
+
+// The successor after deletion may differ from the original neighbour.
+// A gap filled from the left has no successor. One filled from the right
+// leaves the untouched neighbour and its original successor.
+priv fn after_target(doc: Document, range: SelectionRange, site: EditSite, target: Block) -> Option<BlockId> {
+    if target.id != range.start.block && target.id != range.end.block {
+        return following_id(doc, site.before?)
+    }
+    if range.end.at == .Before { return .Some(range.end.block.clone()) }
+    following_id(doc, range.end.block)
+}
+
+priv fn place_fragment(state: EditorState, range: SelectionRange, site: EditSite, fragment: Fragment,
+    mut cursor: u64, mut tx: Transaction) -> Position fails { CommandError } {
+    let blocks = fragment.blocks()
+    let doc = state.document()
+    let .Some(pos) = site.caret else { return place_whole(state, blocks, site.before, mut cursor, mut tx) }
+    let .Offset(at) = pos.at else { return place_whole(state, blocks, site.before, mut cursor, mut tx) }
+    let .Some(target) = doc.block(pos.block) else { fail .NotText }
+    if target.kind == CODE { return Position.text(pos.block, place_slice(pos.block, at, code_slice(blocks), mut tx)) }
+
+    let head_empty = at == 0
+    let tail_empty = at_end_after(doc, range, target, at)
+    if head_empty && tail_empty && !fragment.open_start {
+        let last = place_whole(state, blocks, .Some(pos.block.clone()), mut cursor, mut tx)
+        tx.push(Step.remove_block(pos.block))
+        return last
+    }
+    let first: u64 = 0
+    let offset = at
+    if fragment.open_start {
+        let content = if blocks[0].kind == CODE {
+            from_code(blocks[0].content, MAX_DOCUMENT_BYTES) catch { e => fail CommandError.Refused(.Step(tx.len(), e)) }
+        } else { blocks[0].content.clone() }
+        offset = place_slice(pos.block, at, move content, mut tx)
+        if blocks.len() == 1 && fragment.open_end { return Position.text(pos.block, offset) }
+        first = 1
+    }
+    let before: Option<BlockId> = if tail_empty {
+        after_target(doc, range, site, target)
+    } else if head_empty && !fragment.open_start {
+        .Some(pos.block.clone())
+    } else {
+        let right = fragment_id(state, mut cursor)
+        tx.push(Step.split_block(pos.block, offset, right))
+        .Some(move right)
+    }
+    if first == blocks.len() { return Position.text(pos.block, offset) }
+    // The open last block takes the tail and keeps its own type. Measure
+    // its caret before joining, so it stays on the near side of the tail.
+    let last = place_whole(state, blocks[first..], before, mut cursor, mut tx)
+    if fragment.open_end && !tail_empty && before is .Some(right) {
+        if blocks[blocks.len() - 1].kind == CODE { tx.push(Step.set_block_type(right, .Code)) }
+        tx.push(Step.join_block(last.block, right))
+    }
+    last
+}
+
+priv fn build_fragment(fragment: Fragment, state: EditorState, range: SelectionRange,
+    mut tx: Transaction) -> Selection fails { CommandError } {
+    let clean = fragment.conform(state.policy()) catch { _ => fail CommandError.Refused(.Step(0, .DocumentTooLarge)) }
+    let part = clean.fragment
+    if part.is_empty() || part.blocks().len() == 1 && part.open_start && part.open_end &&
+        part.blocks()[0].content.is_empty() { fail .NothingToChange }
+    let site = delete_range(state.document(), range, mut tx)?
+    let cursor = state.ids.next
+    let last = place_fragment(state, range, site, part, mut cursor, mut tx)?
+    if tx.is_empty() { fail .NothingToChange }
+    if cursor != state.ids.next { tx.issued = .Some((state.ids.clone(), cursor)) }
+    Selection.caret(last)
+}

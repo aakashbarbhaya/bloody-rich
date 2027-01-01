@@ -5,7 +5,7 @@ namespace bloodyrichtext
 pub enum Command.Id {
     InsertText, DeleteSelection, DeleteBackward, DeleteForward, ToggleMark, SetMark, ClearMark, ClearFormatting,
     InsertNode, InsertBlock, SplitBlock, InsertBreak, SetLink, InsertLink, RemoveLink,
-    SetBlockType, InsertDivider, InsertParagraph, Indent, Outdent, ToggleTask
+    SetBlockType, InsertDivider, InsertParagraph, Indent, Outdent, ToggleTask, InsertFragment
 }
 
 /// An editing request with typed arguments, evaluated against an editor state.
@@ -25,6 +25,7 @@ priv enum CommandData {
 @derive(Eq)
 priv enum EditCommand {
     InsertText(str)
+    InsertFragment(Fragment)
     InsertLink(Href, str)
     DeleteSelection
     DeleteBackward
@@ -67,6 +68,18 @@ pub fn Command.insert_break() -> Command { edit_command(.InsertBreak) }
 
 /// Replace the selection with nonempty text, converting line terminators to LF in code and breaks elsewhere.
 pub fn Command.insert_text(text: str) -> Command { edit_command(.InsertText(text.clone())) }
+
+/// Replace the selection with a fragment, conformed to the state's policy first.
+pub fn Command.insert_fragment(fragment: Fragment) -> Command { edit_command(.InsertFragment(fragment.clone())) }
+
+/// What insertion would lose under this policy and at this destination.
+/// Other commands have no fragment losses.
+pub fn Command.losses(command: Command, state: EditorState) -> LossReport {
+    if command.data is .Edit(.InsertFragment(fragment)) && state.selection() is .Some(s) {
+        return fragment_losses(fragment, state, s) ?? LossReport.new()
+    }
+    LossReport.new()
+}
 
 /// Delete a nonempty selection.
 pub fn Command.delete_selection() -> Command { edit_command(.DeleteSelection) }
@@ -133,6 +146,7 @@ pub fn Command.id(command: Command) -> Command.Id {
         }
         .Edit(data) => match data {
             .InsertText(_) => .InsertText
+            .InsertFragment(_) => .InsertFragment
             .InsertLink(_, _) => .InsertLink
             .InsertNode(_, _, _) => .InsertNode
             .SplitBlock => .SplitBlock

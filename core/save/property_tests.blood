@@ -538,8 +538,19 @@ test "random saves never report a confirmed document that differs from what the 
     h.snapshots.push(h.editor.snapshot())
     for turn in 0..(40 + t.pick(41)) {
         h.now += t.pick(15)
-        let action = t.pick(48)
-        if action < 6 { save_host_change(mut h, turn, if action < 4 { 0 } else { 1 })? }
+        let action = t.pick(50)
+        if action >= 48 {
+            let _ = h.editor.select_all()
+            let cmd = Command.insert_fragment(Fragment.from_plain_text("local $turn\n${t.utf8(6)}")?)
+            if h.read_only { expect_unavailable(h.editor, cmd, .ReadOnly) }
+            else if h.editor.selection().is_none() { expect_unavailable(h.editor, cmd, .NoSelection) }
+            else {
+                let revision = h.editor.revision()
+                let _ = h.editor.run(cmd, Registry.new())?
+                assert_revision(h.editor, revision + 1, .Some(.Command))
+                h.snapshots.push(h.editor.snapshot())
+            }
+        } else if action < 6 { save_host_change(mut h, turn, if action < 4 { 0 } else { 1 })? }
         else if action < 10 { drain_save_events(mut h, [0u64, 1, MAX_QUEUED_CHANGES, MAX_QUEUED_CHANGES][action - 6]) }
         else if action < 14 { start_host_write(mut h)? }
         else if action < 17 { finish_host_write(mut h, mut t)? }

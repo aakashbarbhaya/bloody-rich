@@ -609,3 +609,19 @@ test "fragment and report reads preserve their sources and canonical bytes" {
     assert report == result.report && f == saved && f == result.fragment
     assert text == source && bytes == original && encode_fragment(f) == bytes
 }
+
+test "selection fragment policy and command loss reads leave the entire session alone" {
+    let state = EditorState.new(checked_decode(with_blocks(TYPE_HEAD))?)
+    assert state.select_all()
+    let policy = Policy.new()
+    policy.disable(.Heading)
+    state.set_policy(policy.clone())
+    let saved = state.clone()
+    let .Some(part) = EditorState.selection_fragment(state) else { fail NotFound {} }
+    let original = part.fragment.clone()
+    let clean = Fragment.conform(part.fragment, policy)?
+    let command = Command.insert_fragment(part.fragment)
+    assert Command.losses(command, state) == clean.report && clean.report.count(.DisabledBlock) == 1
+    assert part.fragment == original && part.report.is_empty() && policy == state.policy()
+    assert_session_unchanged(state, saved)
+}

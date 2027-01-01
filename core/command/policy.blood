@@ -71,6 +71,19 @@ pub fn Policy.permits(policy: Policy, feature: Feature) -> bool { !has_feature(p
 /// Whether the host should offer this control.
 pub fn Policy.shows(policy: Policy, feature: Feature) -> bool { !has_feature(policy.hidden, feature) }
 
+priv fn block_feature(to: BlockType) -> Option<Feature> {
+    match to {
+        .Paragraph => .None
+        .Heading(_) => .Some(.Heading)
+        .Quote => .Some(.Quote)
+        .Code => .Some(.CodeBlock)
+        .Divider => .Some(.Divider)
+        .Bullet => .Some(.BulletList)
+        .Numbered => .Some(.NumberedList)
+        .Task => .Some(.TaskList)
+    }
+}
+
 /// Only explicit requests name features. Continuation and removal name none.
 pub fn Command.feature(command: Command) -> Option<Feature> {
     match command.data {
@@ -83,18 +96,9 @@ pub fn Command.feature(command: Command) -> Option<Feature> {
         .Edit(data) => match data {
             .InsertLink(_, _) => .Some(.Link)
             .InsertNode(kind, _, _) => .Some(.Extension(kind.clone()))
-            .InsertText(_) | .DeleteSelection | .DeleteBackward | .DeleteForward | .SplitBlock | .InsertBreak => .None
+            .InsertText(_) | .InsertFragment(_) | .DeleteSelection | .DeleteBackward | .DeleteForward | .SplitBlock | .InsertBreak => .None
         }
-        .SetBlockType(to) => match to {
-            .Paragraph => .None
-            .Heading(_) => .Some(.Heading)
-            .Quote => .Some(.Quote)
-            .Code => .Some(.CodeBlock)
-            .Divider => .Some(.Divider)
-            .Bullet => .Some(.BulletList)
-            .Numbered => .Some(.NumberedList)
-            .Task => .Some(.TaskList)
-        }
+        .SetBlockType(to) => block_feature(to)
         .List(action) => match action {
             .ToggleTask => .Some(.TaskList)
             .Indent | .Outdent => .None

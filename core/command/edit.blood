@@ -2,6 +2,7 @@ namespace bloodyrichtext
 
 priv fn build_edit(data: EditCommand, state: EditorState, range: SelectionRange, registry: Registry,
     mut tx: Transaction, mut pending: PendingChange) -> Selection fails { CommandError } {
+    if data is .InsertFragment(fragment) { return build_fragment(fragment, state, range, mut tx)? }
     let doc = state.document()
     let site = delete_range(doc, range, mut tx)?
     let code = site.caret is .Some(pos) && doc.block(pos.block) is .Some(target) && target.kind() == CODE
@@ -76,7 +77,7 @@ priv fn insert_at(data: EditCommand, id: BlockId, at: u64, marks: Marks, explici
             at + INLINE_OBJECT.len()
         }
         // Creating a paragraph already completed Enter or deletion.
-        .SplitBlock | .DeleteBackward | .DeleteForward | .DeleteSelection => at
+        .InsertFragment(_) | .SplitBlock | .DeleteBackward | .DeleteForward | .DeleteSelection => at
     }
     Selection.caret(Position.text(id, end))
 }

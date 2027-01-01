@@ -110,7 +110,7 @@ test "random composition keeps bytes in step with outside edits and one command 
             }
         }
         assert state.policy().is_read_only() == read_only && state.policy() == twin.policy()
-        let action = t.pick(10)
+        let action = t.pick(11)
         if read_only && action != 1 && action != 2 {
             let saved = state.clone()
             match action {
@@ -122,6 +122,7 @@ test "random composition keeps bytes in step with outside edits and one command 
                 }
                 5 | 6 => assert (try state.update_composition(t.utf8(8))).err() == .Some(.NotComposing)
                 7 => assert !state.cancel_composition()
+                10 => assert_unavailable(state, Command.insert_fragment(Fragment.from_plain_text(t.utf8(8))?), .ReadOnly, registry)
                 _ => assert (try state.commit_composition(registry)).err() == .Some(.NotComposing)
             }
             assert_session_unchanged(state, saved)
@@ -158,6 +159,8 @@ test "random composition keeps bytes in step with outside edits and one command 
         } else if action == 7 {
             assert state.cancel_composition()
             place = .None
+        } else if action == 10 {
+            assert_unavailable(state, Command.insert_fragment(Fragment.from_plain_text(t.utf8(8))?), .Composing, registry)
         } else if place is .Some(target) {
             check_composition_commit(mut state, mut twin, target, text, registry)?
             if twin.revision() != revision { change = .Some(.Composition) }

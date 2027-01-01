@@ -269,8 +269,9 @@ test "read-only refuses all command IDs before feature and selection checks" {
         (.SetLink, Command.set_link(href)), (.InsertLink, Command.insert_link(href, "x")), (.RemoveLink, Command.remove_link()),
         (.SetBlockType, Command.set_block_type(.Quote)), (.InsertDivider, Command.insert_divider()),
         (.InsertParagraph, Command.insert_paragraph()), (.Indent, Command.indent()),
-        (.Outdent, Command.outdent()), (.ToggleTask, Command.toggle_task())]
-    assert commands.len() == 21
+        (.Outdent, Command.outdent()), (.ToggleTask, Command.toggle_task()),
+        (.InsertFragment, Command.insert_fragment(Fragment.from_plain_text("paste")?))]
+    assert commands.len() == 22
     for disabled in [false, true] {
         let editor = Editor.with_document(paragraph("ab")?, Registry.new())
         let policy = Policy.new()

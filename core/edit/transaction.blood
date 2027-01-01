@@ -4,6 +4,9 @@ namespace bloodyrichtext
 @derive(Eq)
 pub struct Transaction {
     priv steps: Vec<Step> = []
+    // A fragment can issue an ID to a split and join it away in this same
+    // transaction. Keep the cursor even when that ID leaves no block.
+    priv issued: Option<(IdSource, u64)> = .None
     priv selection: Option<Selection> = .None
     // A state inverse must distinguish restoring no selection from mapping it.
     priv clear_selection: bool = false
