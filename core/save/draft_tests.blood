@@ -1,0 +1,232 @@
+namespace bloodyrichtext
+
+priv const EMPTY_DRAFT: str = r#"{"format":"bloodyrichtext-draft","version":1,"account":null,"document_id":null,"base":null,"document":{"format":"bloodyrichtext","version":1,"blocks":[]}}"#
+
+priv fn expect_draft_error(bytes: [u8], expected: DraftError) needs { std.r#test.Asserts } {
+    match try decode_draft(bytes) {
+        .Err(error) => assert error == expected
+        .Ok(_) => assert false
+    }
+}
+
+test "draft records embed snapshot bytes unchanged and escape only the scope" {
+    let state = EditorState.new(Document.new())
+    let empty = state.snapshot()
+    assert encode_draft(empty, .None, .None) == EMPTY_DRAFT
+    let unnamed = decode_draft(EMPTY_DRAFT)?
+    assert unnamed.scope == DraftScope { account: .None, document: .None, base: .None }
+    assert unnamed.source_version == 1 && unnamed.document == load(empty.bytes)?.document
+    let owner = AccountId.from_str("a\n\"")?
+    let revision = HostRevision.from_str("v\t1")?
+    state.set_document_id(.Some(DocumentId.from_str("n\\é")?))
+    let snapshot = state.snapshot()
+    let bytes = encode_draft(snapshot, .Some(owner), .Some(revision))
+    assert bytes == r#"{"format":"bloodyrichtext-draft","version":1,"account":"a\n\"","document_id":"n\\é","base":"v\t1","document":{"format":"bloodyrichtext","version":1,"blocks":[]}}"#
+    let draft = decode_draft(bytes)?
+    assert draft.scope == DraftScope { account: .Some(owner), document: .Some(DocumentId.from_str("n\\é")?), base: .Some(revision) }
+    assert draft.source_version == 1 && draft.document == load(snapshot.bytes)?.document
+    assert (try load(bytes)) == .Err(.Decode(DecodeError { kind: .WrongFormat, offset: 10 }))
+    expect_draft_error(snapshot.bytes, .NotADraft)
+    let unusual = Snapshot { bytes: r#"{"version": 1, "format":"bloodyrichtext", "blocks": []}"#, ..empty }
+    assert encode_draft(unusual, .None, .None).ends_with(r#""document":{"version": 1, "format":"bloodyrichtext", "blocks": []}}"#)
+}
+
+test "draft checks syntax before format then unsigned version before members and document" {
+    let cases: Vec<(str, DraftError)> = [
+        ("", .Malformed), ("[", .Malformed), ("null", .NotADraft), ("[]", .NotADraft), ("{}", .NotADraft),
+        (r#"{"version":2}"#, .NotADraft), (r#"{"format":false}"#, .NotADraft),
+        (r#"{"version":"1","format":"other"}"#, .NotADraft),
+        (r#"{"version":2,"format":"other","x":}"#, .Malformed),
+        (r#"{"format":"other","x":"\ud800"}"#, .Malformed),
+        (r#"{"version":2,"extra":[],"format":"bloodyrichtext-draft"}"#, .UnsupportedVersion(2)),
+        (r#"{"version":0,"version":1,"format":"bloodyrichtext-draft"}"#, .UnsupportedVersion(0)),
+        (r#"{"version":18446744073709551615,"format":"bloodyrichtext-draft"}"#, .UnsupportedVersion(std.u64.MAX)),
+        (EMPTY_DRAFT.replace(r#""version":1,"account""#, r#""version":2,"account""#), .UnsupportedVersion(2)),
+        (EMPTY_DRAFT.replace("[]", r#"["\udc00"]"#), .Malformed),
+        (EMPTY_DRAFT.replace("null", r#""\uD800""#), .Malformed),
+        (EMPTY_DRAFT.replace(r#""base""#, r#""ba\uDFFFse""#), .Malformed),
+        ("$EMPTY_DRAFT true", .Malformed), ("$EMPTY_DRAFT}", .Malformed),
+        (EMPTY_DRAFT.replace(r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#, "{}"),
+            .Document(.Decode(DecodeError { kind: .MissingMember, offset: 1 })))
+    ]
+    for (input, error) in cases { expect_draft_error(input, error) }
+    for invalid in ["-1", "-0", "1e0", "1.0", "18446744073709551616", "null", "true", "[]", "{}", r#""1""#] {
+        expect_draft_error(EMPTY_DRAFT.replace(r#""version":1,"account""#, "\"version\":$invalid,\"account\""), .Malformed)
+    }
+    expect_draft_error([255u8], .Malformed)
+}
+
+test "draft requires each member exactly once in any order including escaped names" {
+    let reversed = r#" {
+        "docum\u0065nt" : {"blocks":[],"version":1,"format":"bloodyrichtext"},
+        "b\u0061se": "r\u0031", "document_id":null, "account":"\ud83d\ude00",
+        "vers\u0069on": 1, "f\u006frmat": "bloodyrichtext-\u0064raft"
+    } "#
+    let record = decode_draft(reversed)?
+    assert record.scope == DraftScope { account: .Some(AccountId.from_str("😀")?), document: .None, base: .Some(save_revision(1)?) }
+    assert record.document == Document.new() && record.source_version == 1
+    let rows: Vec<(str, str, str, str)> = [
+        ("format", r#"\u0066ormat"#, r#""bloodyrichtext-draft""#, "false"),
+        ("version", r#"\u0076ersion"#, "1", "false"),
+        ("account", r#"\u0061ccount"#, "null", "1"),
+        ("document_id", r#"\u0064ocument_id"#, "null", "[]"),
+        ("base", r#"\u0062ase"#, "null", "{}"),
+        ("document", r#"\u0064ocument"#, r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#, "null")
+    ]
+    let fields: Vec<str> = []
+    for (name, _, value, _) in rows { fields.push("\"$name\":$value") }
+    for i in 0..rows.len() {
+        let (name, escaped, value, wrong) = rows[i]
+        let others = fields.clone()
+        let _ = others.remove(i)?
+        let rest = std.text.join(others, ",")
+        let absent: DraftError = if name == "format" { .NotADraft } else { .Malformed }
+        expect_draft_error("{$rest}", absent)
+        expect_draft_error("{$rest,\"$name\":$wrong}", absent)
+        expect_draft_error("{$rest,\"$name\":$value,\"$name\":$value}", .Malformed)
+        expect_draft_error("{$rest,\"$name\":$value,\"$escaped\":$value}", .Malformed)
+        expect_draft_error("{$rest,\"$name\":$value,\"x-$name\":$value}", .Malformed)
+    }
+}
+
+test "draft scope bounds count decoded UTF-8 bytes for all three identifiers" {
+    assert MAX_ACCOUNT_ID_BYTES == 256 && MAX_DOCUMENT_ID_BYTES == 256 && MAX_HOST_REVISION_BYTES == 256
+    let full = "é".repeat(128)
+    let over = "${full}x"
+    assert full.len() == 256 && over.len() == 257
+    for bad in ["", over.clone()] {
+        assert (try AccountId.from_str(bad)) == .Err(InvalidAccountId {})
+        assert (try HostRevision.from_str(bad)) == .Err(InvalidHostRevision {})
+        assert (try DocumentId.from_str(bad)) == .Err(InvalidDocumentId {})
+    }
+    let state = EditorState.new(Document.new())
+    state.set_document_id(.Some(DocumentId.from_str(full)?))
+    let owner = AccountId.from_str(full)?
+    let revision = HostRevision.from_str(full)?
+    let point = state.snapshot()
+    let before = std.perf.heap_allocs()
+    let bytes = encode_draft(point, .Some(owner), .Some(revision))
+    assert std.perf.heap_allocs() - before == 1
+    let record = decode_draft(bytes)?
+    assert record.scope.verdict(.Some(owner), state.document_id(), .Some(revision)) == .Current
+    for name in ["account", "document_id", "base"] {
+        let member = "\"$name\":null"
+        for invalid in ["", over.clone(), r#"\u0000"#.repeat(257)] {
+            expect_draft_error(EMPTY_DRAFT.replace(member, "\"$name\":\"$invalid\""), .Malformed)
+        }
+        for valid in ["a", full.clone(), r#"\u0000"#.repeat(256)] {
+            let _ = decode_draft(EMPTY_DRAFT.replace(member, "\"$name\":\"$valid\""))?
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reject_large_header(bytes: [u8]) needs { std.r#test.Asserts } {
+    expect_draft_error(bytes, .Malformed)
+}
+
+test "draft enforces the real byte limit before parsing and bounds untrusted headers" {
+    assert MAX_DRAFT_BYTES == 16_785_408
+    let exact = EMPTY_DRAFT.clone()
+    exact.push(" ".repeat(16_785_408 - exact.len()))
+    assert decode_draft(exact)?.document == Document.new()
+    exact.push("!")
+    expect_draft_error(exact, .TooLarge)
+    let huge = "x".repeat(1_000_000)
+    reject_large_header(EMPTY_DRAFT.replace("null", "\"$huge\""))
+    reject_large_header(EMPTY_DRAFT.replace(r#""base""#, "\"$huge\""))
+}
+
+test "draft verdict compares account and document before the base with absence on either side" {
+    // Index 2 is absent in each two-item list.
+    let owners = Vec.new<AccountId>()
+    let names = Vec.new<DocumentId>()
+    let versions = Vec.new<HostRevision>()
+    for text in ["first", "second"] {
+        owners.push(AccountId.from_str(text)?)
+        names.push(DocumentId.from_str(text)?)
+        versions.push(HostRevision.from_str(text)?)
+    }
+    let rows: Vec<((u64, u64, u64), (u64, u64, u64), DraftVerdict)> = [
+        ((0, 0, 0), (0, 0, 0), .Current),
+        ((1, 0, 1), (1, 0, 1), .Current),
+        ((2, 2, 2), (2, 2, 2), .Current),
+        ((2, 0, 0), (2, 0, 0), .Current),
+        ((0, 2, 0), (0, 2, 0), .Current),
+        ((0, 0, 2), (0, 0, 2), .Current),
+        ((0, 0, 0), (1, 0, 0), .Foreign),
+        ((0, 0, 0), (2, 0, 0), .Foreign),
+        ((2, 0, 0), (0, 0, 0), .Foreign),
+        ((0, 0, 0), (0, 1, 0), .Foreign),
+        ((0, 0, 0), (0, 2, 0), .Foreign),
+        ((0, 2, 0), (0, 0, 0), .Foreign),
+        ((0, 0, 0), (1, 0, 1), .Foreign),
+        ((0, 0, 0), (0, 1, 1), .Foreign),
+        ((0, 0, 0), (0, 0, 1), .Stale),
+        ((0, 0, 0), (0, 0, 2), .Stale),
+        ((0, 0, 2), (0, 0, 0), .Stale),
+        ((2, 2, 2), (2, 2, 1), .Stale)
+    ]
+    for ((a, d, b), (owner, name, version), expected) in rows {
+        let scope = DraftScope { account: owners.get_cloned(a), document: names.get_cloned(d), base: versions.get_cloned(b) }
+        assert scope.verdict(owners.get_view(owner), names.get_view(name), versions.get_view(version)) == expected
+    }
+}
+
+// The process ends here. Only the host's record and the expected document bytes leave it.
+priv fn draft_after_timeout(owner: AccountId) -> (str, str) needs { std.r#test.Asserts }
+    fails { InvalidDocumentId, InvalidHostRevision, CommandError, NotFound, SaveError } {
+    let state = EditorState.blank()
+    state.set_document_id(.Some(DocumentId.from_str("notes")?))
+    let controller = SaveController.new(state.change_id(), save_revision(1)?)
+    save_key(mut state, mut controller, "local edit")?
+    let attempt = controller.begin(state.change_id())?
+    assert controller.finish(attempt, .Failed(.Timeout), state.change_id())
+    let snapshot = state.snapshot()
+    let record = encode_draft(snapshot, .Some(owner), controller.base())
+    (move record, move snapshot.bytes)
+}
+
+test "draft restart restores the old base and saves or offers all three conflict exits" {
+    let owner = AccountId.from_str("owner")?
+    let name = DocumentId.from_str("notes")?
+    let (bytes, local) = draft_after_timeout(owner)?
+    let theirs = encode(paragraph("remote edit")?)
+    for (number, verdict) in [(1u64, DraftVerdict.Current), (2, .Stale)] {
+        let latest = save_revision(number)?
+        let draft = decode_draft(bytes)?
+        assert draft.scope.verdict(.Some(owner), .Some(name), .Some(latest)) == verdict
+        let state = EditorState.blank()
+        let _ = state.replace_document(move draft.document)
+        state.set_document_id(move draft.scope.document)
+        let at = state.change_id()
+        let c = SaveController.unsaved(at, move draft.scope.base, 100)
+        assert c.draft_stored(at)
+        assert c.status() == .LocalDraft && c.close_warning(at) == .DraftOnly
+        assert state.snapshot().bytes == local && has_save_base(c, .Some(1))
+        assert state.document_id() is .Some(id) && id == name
+        let attempt = c.begin(at)?
+        assert attempt.id() == 1 && attempt.key() == 1
+        if verdict == .Current {
+            assert c.finish(attempt, .Confirmed(save_revision(2)?), at)
+            c.draft_discarded()
+            assert c.status() == .Confirmed && c.close_warning(at) == .None && c.draft().is_none()
+            continue
+        }
+        assert c.finish(attempt, .Conflicted, at) && c.status() == .Conflicted
+        assert state.snapshot().bytes == local && c.close_warning(at) == .DraftOnly
+        let copy = c.clone()
+        assert copy.saved_as_copy(at, at, save_revision(3)?)
+        assert copy.status() == .Confirmed && has_save_base(copy, .Some(3)) && copy.draft().is_none()
+        let resolved = c.clone()
+        assert resolved.rebase(save_revision(2)?) && resolved.status() == .LocalDraft
+        let retry = resolved.begin(at)?
+        assert retry.id() == 2 && retry.key() == 2 && has_save_base(resolved, .Some(2))
+        assert state.snapshot().bytes == local && resolved.finish(retry, .Confirmed(save_revision(4)?), at)
+        let _ = state.load(theirs)?
+        state.set_document_id(.Some(name.clone()))
+        c.restart(state.change_id(), save_revision(2)?)
+        assert c.status() == .Confirmed && has_save_base(c, .Some(2)) && state.snapshot().bytes == theirs
+        assert encode(decode_draft(bytes)?.document) == local
+    }
+}

@@ -7,25 +7,35 @@ priv const S3: ChangeId = ChangeId { epoch: 5, revision: 3 }
 priv const OTHER_DOC: ChangeId = ChangeId { epoch: 6, revision: 0 }
 priv const SAVE_TIMING: SaveTiming = SaveTiming { quiet_ms: 10, max_ms: .Some(50) }
 
+priv fn save_revision(number: u64) -> HostRevision fails { InvalidHostRevision } { HostRevision.from_str("r$number")? }
+
+priv fn has_save_base(c: SaveController, expected: Option<u64>) -> bool {
+    match c.base() {
+        .Some(revision) => expected is .Some(n) && revision.as_str() == "r$n"
+        .None => expected.is_none()
+    }
+}
+
 priv fn save_event(base: u64, id: ChangeId, origin: Origin) -> ChangeEvent {
     ChangeEvent { id, base_revision: base, origin, count: 1 }
 }
 
 // All setups reach S2. The columns are the reads after a single independent input.
-// The default baseline is S0. A flight is (attempt number, captured state).
+// The default baseline is S0 on r1. A flight is (attempt number, key, captured state).
 @derive(Eq, Show)
 priv struct SaveReads {
     status: SaveStatus
     current: ChangeId = S2
     confirmed: Option<ChangeId> = .Some(S0)
     draft: Option<ChangeId> = .None
-    flight: Option<(u64, ChangeId)> = .None
+    base: Option<u64> = .Some(1)
+    flight: Option<(u64, u64, ChangeId)> = .None
     failure: Option<SaveFailure> = .None
     due: Option<u64> = .None
 }
 
 @derive(Copy, Eq, Show)
-priv enum SaveStep { Unsaved, Edit, Host, Begin, Finish(SaveOutcome), Draft, CopyOlder }
+priv enum SaveStep { Unsaved, Edit, Host, Begin, Confirm, Fail(SaveFailure), Conflict, Draft, CopyOlder }
 
 priv struct SaveRow {
     name: str
@@ -47,66 +57,72 @@ priv fn assert_save_reads(c: SaveController, expected: SaveReads, timing: Option
     assert c.confirmed() == expected.confirmed
     assert c.draft() == expected.draft
     assert c.failure() == expected.failure
-    if expected.flight is .Some((id, change)) {
-        assert c.in_flight() is .Some(a) && a.id() == id && a.change() == change
+    assert has_save_base(c, expected.base)
+    if expected.flight is .Some((id, key, change)) {
+        assert c.in_flight() is .Some(a) && a.id() == id && a.key() == key && a.change() == change
     } else { assert c.in_flight().is_none() }
     assert c.timing() == timing
     assert c.due_at() == expected.due
     assert c.due(std.u64.MAX) == expected.due.is_some()
 }
 
-priv fn prepare_save_row(steps: [SaveStep]) -> SaveController needs { std.r#test.Asserts } fails { SaveError, NotFound } {
-    let c = SaveController.new(S0)
+priv fn prepare_save_row(steps: [SaveStep]) -> SaveController needs { std.r#test.Asserts } fails { SaveError, NotFound, InvalidHostRevision } {
+    let c = SaveController.new(S0, save_revision(1)?)
     for step in steps {
         let at = c.current()
         match step {
-            .Unsaved => c = SaveController.unsaved(S2, 20)
+            .Unsaved => c = SaveController.unsaved(S2, .Some(save_revision(1)?), 20)
             .Edit | .Host => {
                 let next = if at == S0 { S1 } else { S2 }
                 let event = save_event(at.revision, next, if step == .Edit { .Command } else { .Host })
                 assert c.record(event, if next == S1 { 10 } else { 20 })
             }
             .Begin => { let _ = c.begin(at)? }
-            .Finish(outcome) => {
+            .Confirm | .Fail(_) | .Conflict => {
+                let outcome: SaveOutcome = match step {
+                    .Confirm => .Confirmed(save_revision(1)?)
+                    .Fail(reason) => .Failed(reason)
+                    _ => .Conflicted
+                }
                 let .Some(a) = c.in_flight() else { fail NotFound {} }
-                assert c.finish(a, outcome, at)
+                assert c.finish(a, move outcome, at)
             }
             .Draft => assert c.draft_stored(at)
-            .CopyOlder => assert c.saved_as_copy(S0, at)
+            .CopyOlder => assert c.saved_as_copy(S0, at, save_revision(1)?)
         }
     }
     c.set_timing(.Some(SAVE_TIMING))
     c
 }
 
-priv fn check_save_finishes(base: SaveController, row: SaveRow) needs { std.r#test.Asserts } fails { SaveError } {
+priv fn check_save_finishes(base: SaveController, row: SaveRow) needs { std.r#test.Asserts } fails { SaveError, InvalidHostRevision } {
     // A real attempt with the same number but a different change is also stale.
-    let other = SaveController.unsaved(S3, 0)
+    let other = SaveController.unsaved(S3, .None, 0)
     let stale = other.begin(S3)?
     let attempt = base.in_flight() ?? stale
-    for outcome in [SaveOutcome.Confirmed, .Failed(.Error), .Failed(.Timeout), .Failed(.Interrupted), .Conflicted] {
+    for outcome in [SaveOutcome.Confirmed(save_revision(2)?), .Failed(.Error), .Failed(.Timeout), .Failed(.Interrupted), .Conflicted] {
         let c = base.clone()
-        assert !c.finish(stale, outcome, S2) && c == base
-        assert !c.finish(attempt, outcome, OTHER_DOC) && c == base
+        assert !c.finish(stale, outcome.clone(), S2) && c == base
+        assert !c.finish(attempt, outcome.clone(), OTHER_DOC) && c == base
         if row.confirmation is .Some(confirmed) {
-            assert c.finish(attempt, outcome, S2)
+            assert c.finish(attempt, outcome.clone(), S2)
             let expected = match outcome {
-                .Confirmed => confirmed.clone()
+                .Confirmed(_) => SaveReads { base: .Some(2), ..confirmed }
                 .Failed(reason) => SaveReads { status: .Failed, failure: .Some(reason), draft: row.before.draft }
                 .Conflicted => SaveReads { status: .Conflicted, draft: row.before.draft }
             }
             assert_save_reads(c, expected, .Some(SAVE_TIMING))
             let finished = c.clone()
-            assert !c.finish(attempt, .Confirmed, S2) && c == finished
+            assert !c.finish(attempt, .Confirmed(save_revision(1)?), S2) && c == finished
         } else {
-            assert !c.finish(attempt, outcome, S2) && c == base
+            assert !c.finish(attempt, outcome.clone(), S2) && c == base
             assert_save_reads(c, row.before, .Some(SAVE_TIMING))
         }
     }
 }
 
 @budget(max_heap_allocs: 0)
-priv fn check_save_inputs(row: SaveRow) needs { std.r#test.Asserts } fails { SaveError, NotFound } {
+priv fn check_save_inputs(row: SaveRow) needs { std.r#test.Asserts } fails { SaveError, NotFound, InvalidHostRevision } {
     let base = prepare_save_row(row.setup)?
     assert_save_reads(base, row.before, .Some(SAVE_TIMING))
     let c = base.clone()
@@ -142,43 +158,63 @@ priv fn check_save_inputs(row: SaveRow) needs { std.r#test.Asserts } fails { Sav
     }
     check_save_finishes(base, row)?
     c = base.clone()
-    assert !c.saved_as_copy(OTHER_DOC, S2) && c == base
-    assert !c.saved_as_copy(S2, OTHER_DOC) && c == base
-    assert !c.saved_as_copy(S3, S2) && c == base
-    assert c.saved_as_copy(S2, S2)
-    assert_save_reads(c, SaveReads { status: .Confirmed, confirmed: .Some(S2) }, .Some(SAVE_TIMING))
+    assert !c.saved_as_copy(OTHER_DOC, S2, save_revision(5)?) && c == base
+    assert !c.saved_as_copy(S2, OTHER_DOC, save_revision(5)?) && c == base
+    assert !c.saved_as_copy(S3, S2, save_revision(5)?) && c == base
+    assert c.saved_as_copy(S2, S2, save_revision(5)?)
+    assert_save_reads(c, SaveReads { base: .Some(5), status: .Confirmed, confirmed: .Some(S2) }, .Some(SAVE_TIMING))
     assert c.close_warning(S2) == .None
     c = base.clone()
-    assert c.saved_as_copy(S1, S2)
-    assert_save_reads(c, SaveReads { status: .Edited, confirmed: .Some(S1), due: .Some(row.copy_due) }, .Some(SAVE_TIMING))
+    assert c.saved_as_copy(S1, S2, save_revision(5)?)
+    assert_save_reads(c, SaveReads { base: .Some(5), status: .Edited, confirmed: .Some(S1), due: .Some(row.copy_due) }, .Some(SAVE_TIMING))
+    c = base.clone()
+    c.draft_discarded()
+    let cleared: SaveStatus = if row.before.status == .LocalDraft { .Edited } else { row.before.status }
+    assert_save_reads(c, SaveReads { draft: .None, status: cleared, ..row.before }, .Some(SAVE_TIMING))
+    c = base.clone()
+    let rebased = c.rebase(save_revision(4)?)
+    match row.before.status {
+        .Pending => assert !rebased && c == base
+        .Conflicted => {
+            let resolved: SaveStatus = if row.before.draft.is_some() { .LocalDraft } else { .Edited }
+            assert rebased
+            assert_save_reads(c, SaveReads { base: .Some(4), status: resolved, due: .Some(30), ..row.before }, .Some(SAVE_TIMING))
+            let next = c.begin(S2)?
+            assert next.id() == 2 && next.key() == 2 && has_save_base(c, .Some(4))
+        }
+        _ => {
+            assert rebased
+            assert_save_reads(c, SaveReads { base: .Some(4), ..row.before }, .Some(SAVE_TIMING))
+        }
+    }
     c = base.clone()
     c.set_timing(.None)
     assert_save_reads(c, SaveReads { due: .None, ..row.before }, .None)
     c.set_timing(.Some(SAVE_TIMING))
     assert c == base
-    c.restart(OTHER_DOC)
-    assert_save_reads(c, SaveReads { status: .Confirmed, current: OTHER_DOC, confirmed: .Some(OTHER_DOC) }, .Some(SAVE_TIMING))
+    c.restart(OTHER_DOC, save_revision(3)?)
+    assert_save_reads(c, SaveReads { status: .Confirmed, base: .Some(3), current: OTHER_DOC, confirmed: .Some(OTHER_DOC) }, .Some(SAVE_TIMING))
     c = base.clone()
-    c.restart_unsaved(OTHER_DOC, 70)
-    assert_save_reads(c, SaveReads { status: .Edited, current: OTHER_DOC, confirmed: .None, due: .Some(80) }, .Some(SAVE_TIMING))
+    c.restart_unsaved(OTHER_DOC, .None, 70)
+    assert_save_reads(c, SaveReads { status: .Edited, base: .None, current: OTHER_DOC, confirmed: .None, due: .Some(80) }, .Some(SAVE_TIMING))
 }
 
 test "save controller transition table checks every input and read without allocating" {
     let confirmed = SaveReads { status: .Confirmed, confirmed: .Some(S2) }
     let edited = SaveReads { status: .Edited, due: .Some(30) }
     let draft = SaveReads { status: .LocalDraft, draft: .Some(S2), due: .Some(30) }
-    let pending = SaveReads { status: .Pending, flight: .Some((1, S2)) }
-    let retry = SaveReads { status: .Pending, flight: .Some((2, S2)) }
-    let later = SaveReads { status: .Pending, flight: .Some((1, S1)) }
+    let pending = SaveReads { status: .Pending, flight: .Some((1, 1, S2)) }
+    let retry = SaveReads { status: .Pending, flight: .Some((2, 1, S2)) }
+    let later = SaveReads { status: .Pending, flight: .Some((1, 1, S1)) }
     let next = SaveReads { status: .Edited, current: S3, due: .Some(40) }
     let outside = SaveReads { status: .Edited, current: S3, due: .Some(30) }
     let uncovered = SaveReads { confirmed: .Some(S1), ..edited }
     let conflict = SaveReads { status: .Conflicted }
     let rows: Vec<SaveRow> = [
-        SaveRow { name: "confirmed", setup: [.Edit, .Edit, .Begin, .Finish(.Confirmed)], before: confirmed.clone(),
+        SaveRow { name: "confirmed", setup: [.Edit, .Edit, .Begin, .Confirm], before: confirmed.clone(),
             edit: SaveReads { confirmed: .Some(S2), ..next }, host: SaveReads { status: .Confirmed, current: S3, confirmed: .Some(S3) },
             begin: .Err(.NothingToSave), draft: SaveReads { draft: .Some(S2), ..confirmed } },
-        SaveRow { name: "confirmed with draft", setup: [.Edit, .Edit, .Draft, .Begin, .Finish(.Confirmed)],
+        SaveRow { name: "confirmed with draft", setup: [.Edit, .Edit, .Draft, .Begin, .Confirm],
             before: SaveReads { draft: .Some(S2), ..confirmed },
             edit: SaveReads { confirmed: .Some(S2), draft: .Some(S2), ..next },
             host: SaveReads { status: .Confirmed, current: S3, confirmed: .Some(S3), draft: .Some(S2) },
@@ -205,14 +241,14 @@ test "save controller transition table checks every input and read without alloc
             edit: SaveReads { current: S3, draft: .Some(S2), ..later }, host: SaveReads { current: S3, draft: .Some(S2), ..later },
             begin: .Err(.Pending), draft: SaveReads { draft: .Some(S2), ..later },
             confirmation: .Some(SaveReads { confirmed: .Some(S1), ..draft }) },
-        SaveRow { name: "conflict", setup: [.Edit, .Edit, .Begin, .Finish(.Conflicted)], before: conflict.clone(),
+        SaveRow { name: "conflict", setup: [.Edit, .Edit, .Begin, .Conflict], before: conflict.clone(),
             edit: SaveReads { current: S3, ..conflict }, host: SaveReads { current: S3, ..conflict },
             begin: .Err(.Conflicted), draft: SaveReads { draft: .Some(S2), ..conflict } },
-        SaveRow { name: "conflict and draft", setup: [.Edit, .Edit, .Draft, .Begin, .Finish(.Conflicted)],
+        SaveRow { name: "conflict and draft", setup: [.Edit, .Edit, .Draft, .Begin, .Conflict],
             before: SaveReads { draft: .Some(S2), ..conflict }, edit: SaveReads { current: S3, draft: .Some(S2), ..conflict },
             host: SaveReads { current: S3, draft: .Some(S2), ..conflict }, begin: .Err(.Conflicted),
             draft: SaveReads { draft: .Some(S2), ..conflict } },
-        SaveRow { name: "edit clears error", setup: [.Edit, .Begin, .Finish(.Failed(.Error)), .Edit], before: edited.clone(),
+        SaveRow { name: "edit clears error", setup: [.Edit, .Begin, .Fail(.Error), .Edit], before: edited.clone(),
             edit: next.clone(), host: outside.clone(), begin: .Ok(retry.clone()), draft: draft.clone() },
         SaveRow { name: "older copy", setup: [.Edit, .Edit, .CopyOlder], before: edited.clone(),
             edit: next.clone(), host: outside.clone(), begin: .Ok(pending.clone()), draft: draft.clone() },
@@ -227,18 +263,18 @@ test "save controller transition table checks every input and read without alloc
     for reason in [SaveFailure.Error, .Timeout, .Interrupted] {
         let failed = SaveReads { status: .Failed, failure: .Some(reason) }
         let both = SaveReads { draft: .Some(S2), ..failed }
-        rows.push(SaveRow { name: "failed", setup: [.Edit, .Edit, .Begin, .Finish(.Failed(reason))], before: failed.clone(),
+        rows.push(SaveRow { name: "failed", setup: [.Edit, .Edit, .Begin, .Fail(reason)], before: failed.clone(),
             edit: next.clone(), host: SaveReads { current: S3, ..failed }, begin: .Ok(retry.clone()), draft: both.clone() })
-        rows.push(SaveRow { name: "failed and draft", setup: [.Edit, .Edit, .Draft, .Begin, .Finish(.Failed(reason))], before: both.clone(),
+        rows.push(SaveRow { name: "failed and draft", setup: [.Edit, .Edit, .Draft, .Begin, .Fail(reason)], before: both.clone(),
             edit: SaveReads { draft: .Some(S2), ..next }, host: SaveReads { current: S3, ..both },
             begin: .Ok(SaveReads { draft: .Some(S2), ..retry }), draft: both })
     }
     for change in [SaveStep.Edit, .Host] {
         let due: u64 = if change == .Edit { 30 } else { 20 }
-        rows.push(SaveRow { name: "confirmation missed a change", copy_due: due, setup: [.Edit, .Begin, change, .Finish(.Confirmed)],
+        rows.push(SaveRow { name: "confirmation missed a change", copy_due: due, setup: [.Edit, .Begin, change, .Confirm],
             before: SaveReads { due: .Some(due), ..uncovered }, edit: SaveReads { confirmed: .Some(S1), ..next },
             host: SaveReads { confirmed: .Some(S1), due: .Some(due), ..outside },
-            begin: .Ok(SaveReads { confirmed: .Some(S1), ..retry }), draft: SaveReads { confirmed: .Some(S1), due: .Some(due), ..draft } })
+            begin: .Ok(SaveReads { confirmed: .Some(S1), flight: .Some((2, 2, S2)), ..pending }), draft: SaveReads { confirmed: .Some(S1), due: .Some(due), ..draft } })
     }
     for row in rows {
         assert !row.name.is_empty()
@@ -248,11 +284,11 @@ test "save controller transition table checks every input and read without alloc
 
 test "save controller keeps the same confirmation whether the host change drains before or after the report" {
     for drain_first in [true, false] {
-        let c = SaveController.unsaved(S1, 10)
+        let c = SaveController.unsaved(S1, .None, 10)
         let a = c.begin(S1)?
         let host = save_event(1, S2, .Host)
         if drain_first { assert c.record(host, 20) }
-        assert c.finish(a, .Confirmed, S2)
+        assert c.finish(a, .Confirmed(save_revision(1)?), S2)
         assert c.close_warning(S2) == .Unsaved
         if !drain_first {
             assert_save_reads(c, SaveReads { status: .Confirmed, current: S1, confirmed: .Some(S1) }, .None)
@@ -263,9 +299,9 @@ test "save controller keeps the same confirmation whether the host change drains
 }
 
 test "save controller leaves both host changes queued at confirmation uncovered" {
-    let c = SaveController.unsaved(S1, 10)
+    let c = SaveController.unsaved(S1, .None, 10)
     let a = c.begin(S1)?
-    assert c.finish(a, .Confirmed, S3)
+    assert c.finish(a, .Confirmed(save_revision(1)?), S3)
     assert c.record(save_event(1, S2, .Host), 20)
     assert_save_reads(c, SaveReads { status: .Edited, confirmed: .Some(S1) }, .None)
     assert c.record(save_event(2, S3, .Host), 30)
@@ -273,17 +309,17 @@ test "save controller leaves both host changes queued at confirmation uncovered"
 }
 
 test "save controller checks the base of a folded host change spanning confirmation" {
-    let c = SaveController.unsaved(S1, 10)
+    let c = SaveController.unsaved(S1, .None, 10)
     let a = c.begin(S1)?
-    assert c.finish(a, .Confirmed, S2)
+    assert c.finish(a, .Confirmed(save_revision(1)?), S2)
     assert c.record(ChangeEvent { id: S3, base_revision: 1, origin: .Host, count: 2 }, 30)
     assert_save_reads(c, SaveReads { status: .Edited, current: S3, confirmed: .Some(S1) }, .None)
 }
 
 test "save controller keeps queued local edits uncovered across a later host change" {
-    let c = SaveController.unsaved(S0, 0)
+    let c = SaveController.unsaved(S0, .None, 0)
     let a = c.begin(S0)?
-    assert c.finish(a, .Confirmed, S2)
+    assert c.finish(a, .Confirmed(save_revision(1)?), S2)
     assert c.record(save_event(0, S1, .Command), 10)
     assert c.record(save_event(1, S2, .Transaction), 20)
     assert_save_reads(c, SaveReads { status: .Edited }, .None)
@@ -292,10 +328,10 @@ test "save controller keeps queued local edits uncovered across a later host cha
 }
 
 test "save controller carries a confirmation through host changes made after it" {
-    let c = SaveController.new(S1)
-    let written = SaveController.unsaved(S1, 10)
+    let c = SaveController.new(S1, save_revision(1)?)
+    let written = SaveController.unsaved(S1, .None, 10)
     let a = written.begin(S1)?
-    assert written.finish(a, .Confirmed, S1)
+    assert written.finish(a, .Confirmed(save_revision(1)?), S1)
     for controller in [c, written] {
         let saved = controller.clone()
         assert saved.record(save_event(1, S2, .Host), 20)
@@ -304,8 +340,8 @@ test "save controller carries a confirmation through host changes made after it"
 }
 
 test "save controller leaves a host change queued at the switch to a copy uncovered" {
-    let c = SaveController.unsaved(S1, 10)
-    assert c.saved_as_copy(S1, S2)
+    let c = SaveController.unsaved(S1, .None, 10)
+    assert c.saved_as_copy(S1, S2, save_revision(1)?)
     assert_save_reads(c, SaveReads { status: .Confirmed, current: S1, confirmed: .Some(S1) }, .None)
     assert c.close_warning(S2) == .Unsaved
     assert c.record(save_event(1, S2, .Host), 20)
@@ -313,7 +349,7 @@ test "save controller leaves a host change queued at the switch to a copy uncove
 }
 
 test "save controller carries only confirmation across host changes and takes folded events in order" {
-    let c = SaveController.new(S0)
+    let c = SaveController.new(S0, save_revision(1)?)
     assert c.draft_stored(S0) && c.close_warning(S0) == .None
     c.set_timing(.Some(SAVE_TIMING))
     let host = ChangeEvent { id: S2, base_revision: 0, origin: .Host, count: 2 }
@@ -328,32 +364,32 @@ test "save controller carries only confirmation across host changes and takes fo
 }
 
 test "save controller rejects late reports across retry and both restarts without recycling attempts" {
-    let c = SaveController.new(S0)
+    let c = SaveController.new(S0, save_revision(1)?)
     assert c.timing().is_none() && (try c.begin(S0)) == .Err(.NothingToSave)
-    c.restart_unsaved(S1, 12)
+    c.restart_unsaved(S1, .None, 12)
     assert c.due_at().is_none() && !c.due(std.u64.MAX)
     let first = c.begin(S1)?
     assert first.id() == 1 && c.finish(first, .Failed(.Timeout), S1)
     let retry = c.begin(S1)?
     let pending = c.clone()
-    assert retry.id() == 2 && !c.finish(first, .Confirmed, S1) && c == pending
+    assert retry.id() == 2 && !c.finish(first, .Confirmed(save_revision(1)?), S1) && c == pending
     c.set_timing(.Some(SAVE_TIMING))
     assert c.draft_stored(S1)
     assert c.record(save_event(1, S2, .Transaction), 50)
-    c.restart(OTHER_DOC)
+    c.restart(OTHER_DOC, save_revision(1)?)
     let saved = c.clone()
-    assert !c.finish(retry, .Confirmed, OTHER_DOC) && c == saved
+    assert !c.finish(retry, .Confirmed(save_revision(1)?), OTHER_DOC) && c == saved
     assert c.status() == .Confirmed && c.timing() == .Some(SAVE_TIMING)
     let next = ChangeId { epoch: 6, revision: 1 }
     assert c.record(save_event(0, next, .Command), 70)
     let third = c.begin(next)?
     assert third.id() == 3 && third.change() == next
-    c.restart_unsaved(next, 80)
+    c.restart_unsaved(next, .None, 80)
     assert c.due_at() == .Some(90) && c.timing() == .Some(SAVE_TIMING)
     let fourth = c.begin(next)?
     let active = c.clone()
     assert fourth.id() == 4 && !c.finish(third, .Conflicted, next) && c == active
-    assert c.finish(fourth, .Confirmed, next) && c.status() == .Confirmed
+    assert c.finish(fourth, .Confirmed(save_revision(1)?), next) && c.status() == .Confirmed
 }
 
 priv fn assert_deadline(c: SaveController, deadline: u64) needs { std.r#test.Asserts } {
@@ -364,7 +400,7 @@ priv fn assert_deadline(c: SaveController, deadline: u64) needs { std.r#test.Ass
 }
 
 test "save controller debounce uses quiet and maximum deadlines even at saturation and backwards times" {
-    let c = SaveController.unsaved(S0, 10)
+    let c = SaveController.unsaved(S0, .None, 10)
     assert c.timing().is_none() && c.due_at().is_none() && !c.due(std.u64.MAX)
     c.set_timing(.Some(SaveTiming { quiet_ms: 12, max_ms: .None }))
     assert_deadline(c, 22)
@@ -378,7 +414,7 @@ test "save controller debounce uses quiet and maximum deadlines even at saturati
     assert_deadline(c, 80)
     c.set_timing(.Some(SaveTiming { quiet_ms: 90, max_ms: .Some(0) }))
     assert_deadline(c, 10)
-    c.restart_unsaved(S1, std.u64.MAX - 2)
+    c.restart_unsaved(S1, .None, std.u64.MAX - 2)
     c.set_timing(.Some(SaveTiming { quiet_ms: std.u64.MAX, max_ms: .Some(std.u64.MAX) }))
     assert_deadline(c, std.u64.MAX)
     c.set_timing(.Some(SAVE_TIMING))
@@ -387,30 +423,30 @@ test "save controller debounce uses quiet and maximum deadlines even at saturati
     assert_deadline(c, 12)
     c.set_timing(.None)
     assert c.due_at().is_none() && !c.due(std.u64.MAX)
-    c.restart(S0)
+    c.restart(S0, save_revision(1)?)
     c.set_timing(.Some(SaveTiming { quiet_ms: std.u64.MAX, max_ms: .Some(15) }))
     assert c.record(save_event(0, S1, .Transaction), 100)
     assert_deadline(c, 115)
     assert c.record(save_event(1, S2, .Transaction), 104)
     assert_deadline(c, 115)
-    assert c.saved_as_copy(S1, S2)
+    assert c.saved_as_copy(S1, S2, save_revision(1)?)
     assert_deadline(c, 115)
 }
 
 test "save controller counts the maximum from the first uncovered edit and rearms both clocks on recovery" {
-    let c = SaveController.unsaved(S0, 1)
+    let c = SaveController.unsaved(S0, .None, 1)
     c.set_timing(.Some(SaveTiming { quiet_ms: 40, max_ms: .Some(60) }))
     let a = c.begin(S0)?
     assert c.record(save_event(0, S1, .Host), 5)
     assert c.record(save_event(1, S2, .Command), 30)
     assert c.record(save_event(2, S3, .Undo), 80)
-    assert c.finish(a, .Confirmed, S3)
+    assert c.finish(a, .Confirmed(save_revision(1)?), S3)
     assert c.confirmed() == .Some(S0) && c.status() == .Edited
     assert_deadline(c, 90)
     let b = c.begin(S3)?
     let four = ChangeId { epoch: 5, revision: 4 }
     assert c.record(save_event(3, four, .Host), 130)
-    assert c.finish(b, .Confirmed, four) && c.status() == .Edited && c.due(130)
+    assert c.finish(b, .Confirmed(save_revision(1)?), four) && c.status() == .Edited && c.due(130)
     assert_deadline(c, 90)
     let retry = c.begin(four)?
     assert c.finish(retry, .Failed(.Interrupted), four) && c.due_at().is_none()
@@ -424,18 +460,18 @@ test "save controller counts the maximum from the first uncovered edit and rearm
 test "save controller keeps the start of the maximum across a confirmation that missed only a host change" {
     let rows: Vec<(Option<u64>, u64, u64, u64)> = [(.Some(60), 70, 70, 560), (.None, 90, 580, 580)]
     for (max_ms, kept, after_edit, restarted) in rows {
-        let c = SaveController.unsaved(S0, 10)
+        let c = SaveController.unsaved(S0, .None, 10)
         c.set_timing(.Some(SaveTiming { quiet_ms: 80, max_ms }))
         let a = c.begin(S0)?
         let alone = c.clone()
         assert c.record(save_event(0, S1, .Host), 20)
-        assert c.finish(a, .Confirmed, S1)
+        assert c.finish(a, .Confirmed(save_revision(1)?), S1)
         assert c.status() == .Edited
         assert_deadline(c, kept)
         assert c.record(save_event(1, S2, .Command), 500)
         assert_deadline(c, after_edit)
         // Without the host change the confirmation leaves nothing unsaved, so the edit starts a new interval.
-        assert alone.finish(a, .Confirmed, S0)
+        assert alone.finish(a, .Confirmed(save_revision(1)?), S0)
         assert alone.status() == .Confirmed && alone.due_at().is_none()
         assert alone.record(save_event(0, S1, .Command), 500)
         assert_deadline(alone, restarted)
@@ -443,72 +479,168 @@ test "save controller keeps the start of the maximum across a confirmation that 
 }
 
 test "save controller starts fresh on restart except for the timing and the attempt number" {
-    let switched = SaveController.unsaved(S2, 0)
-    assert switched.saved_as_copy(S2, S2) && SaveController.new(S2) == switched
+    let switched = SaveController.unsaved(S2, .None, 0)
+    assert switched.saved_as_copy(S2, S2, save_revision(1)?) && SaveController.new(S2, save_revision(1)?) == switched
     for starts_saved in [false, true] {
-        let c = SaveController.unsaved(S0, 10)
+        let c = SaveController.unsaved(S0, .None, 10)
         c.set_timing(.Some(SAVE_TIMING))
         let first = c.begin(S0)?
         assert c.record(save_event(0, S1, .Command), 20)
-        assert c.finish(first, .Confirmed, S1)
+        assert c.finish(first, .Confirmed(save_revision(1)?), S1)
         let second = c.begin(S1)?
         assert c.record(save_event(1, S2, .Undo), 25)
         assert c.draft_stored(S2)
         // Reach the same state with two attempts and no restart.
-        let expected = SaveController.unsaved(if starts_saved { S2 } else { S1 }, 0)
+        let expected = SaveController.unsaved(if starts_saved { S2 } else { S1 }, .None, 0)
         expected.set_timing(.Some(SAVE_TIMING))
         for last in [false, true] {
             let at = expected.current()
             let a = expected.begin(at)?
-            assert expected.finish(a, if last && starts_saved { .Confirmed } else { .Failed(.Error) }, at)
+            assert expected.finish(a, if last && starts_saved { .Confirmed(save_revision(1)?) } else { .Failed(.Error) }, at)
         }
-        if !starts_saved { assert expected.record(save_event(1, S2, .Command), 40) }
-        if starts_saved { c.restart(S2) } else { c.restart_unsaved(S2, 40) }
+        if !starts_saved {
+            assert expected.record(save_event(1, S2, .Command), 40)
+            assert expected.rebase(save_revision(2)?)
+        }
+        if starts_saved { c.restart(S2, save_revision(1)?) } else { c.restart_unsaved(S2, .Some(save_revision(2)?), 40) }
         assert c == expected
-        assert !c.finish(second, .Confirmed, S2) && c == expected
+        assert !c.finish(second, .Confirmed(save_revision(1)?), S2) && c == expected
     }
 }
 
 test "save controller treats a report from behind its own state as one from that state" {
-    let c = SaveController.unsaved(S2, 10)
+    let c = SaveController.unsaved(S2, .None, 10)
     let a = c.begin(S2)?
     let level = c.clone()
-    assert c.finish(a, .Confirmed, S1) && level.finish(a, .Confirmed, S2) && c == level
+    assert c.finish(a, .Confirmed(save_revision(1)?), S1) && level.finish(a, .Confirmed(save_revision(1)?), S2) && c == level
     assert c.record(save_event(2, S3, .Host), 20)
     assert c.status() == .Confirmed && c.close_warning(S3) == .None
     level = c.clone()
-    assert c.saved_as_copy(S1, S2) && level.saved_as_copy(S1, S3) && c == level
+    assert c.saved_as_copy(S1, S2, save_revision(1)?) && level.saved_as_copy(S1, S3, save_revision(1)?) && c == level
     assert c.status() == .Edited && c.close_warning(S3) == .Unsaved
 }
 
 test "save controller forgets the first edit during a write once the write ends" {
     // The same edit drained before the write, or after a confirmation, leaves nothing to remember.
-    let during = SaveController.unsaved(S0, 10)
+    let during = SaveController.unsaved(S0, .None, 10)
     let a = during.begin(S0)?
     let after = during.clone()
     assert during.record(save_event(0, S1, .Command), 20)
-    let before = SaveController.unsaved(S0, 10)
+    let before = SaveController.unsaved(S0, .None, 10)
     assert before.record(save_event(0, S1, .Command), 20)
     let b = before.begin(S1)?
     for outcome in [SaveOutcome.Failed(.Timeout), .Conflicted] {
         let c = during.clone()
         let expected = before.clone()
-        assert c.finish(a, outcome, S1) && expected.finish(b, outcome, S1) && c == expected
+        assert c.finish(a, outcome.clone(), S1) && expected.finish(b, outcome.clone(), S1) && c == expected
     }
     let c = during.clone()
-    assert c.saved_as_copy(S1, S1) && before.saved_as_copy(S1, S1) && c == before
-    assert during.finish(a, .Confirmed, S1) && after.finish(a, .Confirmed, S1)
+    assert c.saved_as_copy(S1, S1, save_revision(1)?) && before.saved_as_copy(S1, S1, save_revision(1)?) && c == before
+    assert during.finish(a, .Confirmed(save_revision(1)?), S1) && after.finish(a, .Confirmed(save_revision(1)?), S1)
     assert after.record(save_event(0, S1, .Command), 20) && during == after
 }
 
 test "save controller skips zero when the attempt number wraps" {
-    let c = SaveController.unsaved(S1, 0)
+    let c = SaveController.unsaved(S1, .None, 0)
     // The one private field a test sets: public calls would need 2^64 saves to get here.
     c.next_attempt = std.u64.MAX
     let last = c.begin(S1)?
     assert last.id() == std.u64.MAX && c.finish(last, .Failed(.Timeout), S1)
     let next = c.begin(S1)?
     let pending = c.clone()
-    assert next.id() == 1 && !c.finish(last, .Confirmed, S1) && c == pending
-    assert c.finish(next, .Confirmed, S1) && c.status() == .Confirmed
+    assert next.id() == 1 && !c.finish(last, .Confirmed(save_revision(1)?), S1) && c == pending
+    assert c.finish(next, .Confirmed(save_revision(1)?), S1) && c.status() == .Confirmed
+}
+
+test "save retries keep one key across all failures until confirmation even with intervening edits" {
+    for edit in [false, true] {
+        let c = SaveController.unsaved(S0, .Some(save_revision(7)?), 2)
+        c.set_timing(.Some(SAVE_TIMING))
+        let a = c.begin(S0)?
+        assert a.id() == 1 && a.key() == 1
+        for (reason, next, number) in [(SaveFailure.Error, S1, 2u64), (.Timeout, S2, 3), (.Interrupted, S3, 4)] {
+            assert c.finish(a, .Failed(reason), c.current())
+            let failed = c.clone()
+            assert c.rebase(save_revision(7)?) && c == failed
+            assert c.failure() == .Some(reason) && !c.due(std.u64.MAX)
+            assert (try c.begin(OTHER_DOC)) == .Err(.NotCurrent) && c == failed
+            if edit { assert c.record(save_event(next.revision - 1, next, .Command), 10) }
+            a = c.begin(c.current())?
+            assert a.id() == number && a.key() == 1 && has_save_base(c, .Some(7))
+            assert a.change() == (if edit { next } else { S0 })
+        }
+        assert c.finish(a, .Confirmed(save_revision(8)?), c.current())
+        assert has_save_base(c, .Some(8))
+        let at = c.current()
+        let next = ChangeId { epoch: 5, revision: at.revision + 1 }
+        assert c.record(save_event(at.revision, next, .Command), 30)
+        let fresh = c.begin(next)?
+        assert fresh.id() == 5 && fresh.key() == 5
+    }
+}
+
+test "save keys reset on both restarts a copy and confirmation even when the token repeats" {
+    let failed = SaveController.unsaved(S0, .Some(save_revision(1)?), 0)
+    let a = failed.begin(S0)?
+    assert failed.finish(a, .Failed(.Timeout), S0)
+    for action in 0..4 {
+        let c = failed.clone()
+        match action {
+            0 => c.restart(S0, save_revision(1)?)
+            1 => c.restart_unsaved(S0, .Some(save_revision(1)?), 0)
+            2 => assert c.saved_as_copy(S0, S0, save_revision(1)?)
+            _ => {
+                let retry = c.begin(S0)?
+                assert retry.key() == 1 && c.finish(retry, .Confirmed(save_revision(1)?), S0)
+            }
+        }
+        assert c.record(save_event(0, S1, .Command), 10)
+        let next = c.begin(S1)?
+        assert next.id() == (if action == 3 { 3 } else { 2 }) && next.key() == next.id()
+    }
+    assert failed.rebase(save_revision(2)?) && failed.status() == .Failed
+    let fresh = failed.begin(S0)?
+    assert fresh.id() == 2 && fresh.key() == 2 && has_save_base(failed, .Some(2))
+}
+
+test "resolving a conflict reveals a current confirmation even after revision wrap" {
+    // Without a wrap, a write can only start on a state newer than the confirmation.
+    let c = SaveController.new(S0, save_revision(1)?)
+    assert c.record(save_event(0, S1, .Command), 10)
+    let a = c.begin(S1)?
+    assert c.record(ChangeEvent { id: S0, base_revision: 1, origin: .Command, count: std.u64.MAX }, 20)
+    assert c.finish(a, .Conflicted, S0) && c.status() == .Conflicted
+    assert c.rebase(save_revision(2)?) && c.status() == .Confirmed
+    assert c.confirmed() == .Some(S0) && c.due_at().is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn save_with_long_tokens(move initial: HostRevision, move next: HostRevision)
+    needs { std.r#test.Asserts } fails { SaveError } {
+    let c = SaveController.new(S0, move initial)
+    c.set_timing(.Some(SAVE_TIMING))
+    assert c.record(save_event(0, S1, .Command), 5)
+    assert c.status() == .Edited && c.due_at() == .Some(15) && c.close_warning(S1) == .Unsaved
+    let a = c.begin(S1)?
+    assert c.base() is .Some(token) && token.as_str().len() == 256
+    assert c.finish(a, .Confirmed(move next), S1) && c.status() == .Confirmed
+    assert c.base() is .Some(token) && token.as_str().len() == 255
+}
+
+test "save controller moves heap backed revisions through begin and finish without allocating" {
+    save_with_long_tokens(HostRevision.from_str("a".repeat(256))?, HostRevision.from_str("b".repeat(255))?)?
+}
+
+test "rebase on the same revision ends a conflict and keeps the key and both deadlines" {
+    let c = SaveController.unsaved(S0, .Some(save_revision(1)?), 10)
+    c.set_timing(.Some(SAVE_TIMING))
+    let first = c.begin(S0)?
+    assert c.record(save_event(0, S1, .Transaction), 80)
+    assert c.finish(first, .Conflicted, S1)
+    assert c.rebase(save_revision(1)?) && c.status() == .Edited
+    assert_deadline(c, 60)
+    c.set_timing(.Some(SaveTiming { quiet_ms: 10, max_ms: .None }))
+    assert_deadline(c, 90)
+    let retry = c.begin(S1)?
+    assert retry.id() == 2 && retry.key() == 1
 }

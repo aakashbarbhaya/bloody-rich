@@ -552,14 +552,23 @@ test "change reads preserve a named state and its waiting events" {
 
 test "save reads preserve the controller and its outstanding attempt" {
     let at = ChangeId { epoch: 2, revision: 7 }
-    let saved = SaveController.new(at)
+    let saved = SaveController.new(at, HostRevision.from_str("v1")?)
     assert SaveController.confirmed(saved) == .Some(at)
-    let c = SaveController.unsaved(at, 10)
+    let c = SaveController.unsaved(at, .Some(HostRevision.from_str("v1")?), 10)
     let timing = SaveTiming { quiet_ms: 12, max_ms: .Some(30) }
     c.set_timing(.Some(timing))
     assert c.draft_stored(at)
     let attempt = c.begin(at)?
     let before = c.clone()
+    let account = AccountId.from_str("owner")?
+    let snapshot = EditorState.blank().snapshot()
+    let bytes = bloodyrichtext.encode_draft(snapshot, .Some(account), c.base())
+    let record = decode_draft(bytes)?
+    let scope = record.scope.clone()
+    assert DraftScope.verdict(record.scope, .Some(account), .None, c.base()) == .Current
+    assert record.scope == scope && snapshot.bytes == encode(record.document)
+    assert SaveController.base(c) is .Some(base) && HostRevision.as_str(base) == "v1"
+    assert AccountId.as_str(account) == "owner" && SaveAttempt.key(attempt) == 1
     assert SaveAttempt.id(attempt) == 1 && SaveAttempt.change(attempt) == at
     assert SaveController.current(c) == at && SaveController.confirmed(c).is_none()
     assert SaveController.draft(c) == .Some(at) && SaveController.in_flight(c) == .Some(attempt)
@@ -570,8 +579,8 @@ test "save reads preserve the controller and its outstanding attempt" {
     let queued = ChangeId { epoch: 2, revision: 8 }
     for copy in [false, true] {
         let reported = before.clone()
-        if copy { assert reported.saved_as_copy(at, queued) }
-        else { assert reported.finish(attempt, .Confirmed, queued) }
+        if copy { assert reported.saved_as_copy(at, queued, HostRevision.from_str("copy")?) }
+        else { assert reported.finish(attempt, .Confirmed(HostRevision.from_str("v2")?), queued) }
         let after = reported.clone()
         assert reported.confirmed() == .Some(at) && reported.status() == .Confirmed
         assert reported.close_warning(queued) == .Unsaved && reported == after

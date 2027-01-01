@@ -366,7 +366,7 @@ test "editing script sessions require live slots and always save the first edito
 
 test "editing script snapshots include the selection revision origin and policy" {
     let editor = bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())
-    let saver = bloodyrichtext.SaveController.new(editor.state().change_id())
+    let saver = bloodyrichtext.SaveController.new(editor.state().change_id(), proof_revision()?)
     script_step(mut editor, mut saver, "run insert_text 0 x")?
     script_step(mut editor, mut saver, "policy 1 2")?
     let saved = snapshot(editor.state())

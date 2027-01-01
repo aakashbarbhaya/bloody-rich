@@ -8,9 +8,9 @@ pub enum SaveStatus { Confirmed, Edited, Pending, LocalDraft, Failed, Conflicted
 @derive(Copy, Eq, Show)
 pub enum SaveFailure { Error, Timeout, Interrupted }
 
-/// The host's report about one attempt.
-@derive(Copy, Eq, Show)
-pub enum SaveOutcome { Confirmed, Failed(SaveFailure), Conflicted }
+/// The host's report about one attempt. A confirmation names the revision the write produced.
+@derive(Eq)
+pub enum SaveOutcome { Confirmed(HostRevision), Failed(SaveFailure), Conflicted }
 
 /// Why a save cannot start.
 @derive(Copy, Eq, Show)
@@ -22,8 +22,12 @@ pub enum CloseWarning { None, DraftOnly, Unsaved }
 
 /// A save started by begin. Keep this with the bytes until the write finishes.
 @derive(Copy, Eq, Show)
-pub struct SaveAttempt { priv id: u64, priv change: ChangeId }
+pub struct SaveAttempt { priv id: u64, priv change: ChangeId, priv key: u64 }
 
+/// Pair this retry key with a fresh session value for each controller.
+pub fn SaveAttempt.key(attempt: SaveAttempt) -> u64 { attempt.key }
+
+/// Send this number with the key so the store can reject a late write.
 pub fn SaveAttempt.id(attempt: SaveAttempt) -> u64 { attempt.id }
 
 pub fn SaveAttempt.change(attempt: SaveAttempt) -> ChangeId { attempt.change }
@@ -41,6 +45,8 @@ pub struct SaveController {
     priv current: ChangeId
     priv confirmed: Option<ChangeId>
     priv confirmed_at: u64 = 0
+    priv base: Option<HostRevision> = .None
+    priv chain: Option<u64> = .None
     priv draft: Option<ChangeId> = .None
     priv flight: Option<SaveAttempt> = .None
     priv trouble: Option<SaveTrouble> = .None
@@ -51,14 +57,14 @@ pub struct SaveController {
     priv first_after_flight: Option<u64> = .None
 }
 
-/// Start with a document the host has saved.
-pub fn SaveController.new(at: ChangeId) -> SaveController {
-    SaveController { current: at, confirmed: .Some(at), confirmed_at: at.revision }
+/// Start at the revision the host loaded or saved.
+pub fn SaveController.new(at: ChangeId, move base: HostRevision) -> SaveController {
+    SaveController { current: at, confirmed: .Some(at), confirmed_at: at.revision, base: .Some(move base) }
 }
 
-/// Start with a document that needs saving even before the first edit.
-pub fn SaveController.unsaved(at: ChangeId, now: u64) -> SaveController {
-    SaveController { current: at, confirmed: .None, last_edit: now, first_unsaved: now }
+/// Use a restored draft's original base, or None to create a new document.
+pub fn SaveController.unsaved(at: ChangeId, move base: Option<HostRevision>, now: u64) -> SaveController {
+    SaveController { current: at, confirmed: .None, base: move base, last_edit: now, first_unsaved: now }
 }
 
 priv fn restart_saving(mut c: SaveController, move fresh: SaveController) {
@@ -68,14 +74,36 @@ priv fn restart_saving(mut c: SaveController, move fresh: SaveController) {
 }
 
 /// Switch to a saved document, retaining the timing and attempt sequence.
-pub fn SaveController.restart(mut c: SaveController, at: ChangeId) {
-    restart_saving(mut c, SaveController.new(at))
+pub fn SaveController.restart(mut c: SaveController, at: ChangeId, move base: HostRevision) {
+    restart_saving(mut c, SaveController.new(at, move base))
 }
 
 /// Switch to an unsaved document, retaining the timing and attempt sequence.
-pub fn SaveController.restart_unsaved(mut c: SaveController, at: ChangeId, now: u64) {
-    restart_saving(mut c, SaveController.unsaved(at, now))
+pub fn SaveController.restart_unsaved(mut c: SaveController, at: ChangeId, move base: Option<HostRevision>, now: u64) {
+    restart_saving(mut c, SaveController.unsaved(at, move base, now))
 }
+
+/// Check this revision atomically with the write. None means create only if absent.
+pub fn SaveController.base(c: SaveController) -> Option<view HostRevision> from { c } {
+    match c.base {
+        .Some(revision) => .Some(revision)
+        .None => .None
+    }
+}
+
+/// Call after incorporating this revision or choosing to replace it. Ends a conflict.
+/// Returns false during a write. A failed save still needs a retry or an edit.
+pub fn SaveController.rebase(mut c: SaveController, move revision: HostRevision) -> bool {
+    if c.flight.is_some() { return false }
+    if c.trouble == .Some(.Conflicted) { c.trouble = .None }
+    let next = Option.Some(move revision)
+    if c.base != next { c.chain = .None }
+    c.base = move next
+    true
+}
+
+/// Call after deleting the stored draft, even during a write.
+pub fn SaveController.draft_discarded(mut c: SaveController) { c.draft = .None }
 
 /// None leaves all saves explicit.
 pub fn SaveController.set_timing(mut c: SaveController, timing: Option<SaveTiming>) { c.timing = timing }
@@ -132,7 +160,9 @@ pub fn SaveController.begin(mut c: SaveController, change: ChangeId) -> SaveAtte
     if c.trouble == .Some(.Conflicted) { fail .Conflicted }
     if change != c.current { fail .NotCurrent }
     if c.confirmed == .Some(c.current) { fail .NothingToSave }
-    let attempt = SaveAttempt { id: c.next_attempt, change }
+    let key = c.chain ?? c.next_attempt
+    let attempt = SaveAttempt { id: c.next_attempt, change, key }
+    c.chain = .Some(key)
     c.next_attempt = std.num.max(1, c.next_attempt.wrapping_add(1))
     c.flight = .Some(attempt)
     c.trouble = .None
@@ -141,14 +171,16 @@ pub fn SaveController.begin(mut c: SaveController, change: ChangeId) -> SaveAtte
 }
 
 /// Pass the editor's change ID at report time. Only the attempt's captured state is saved.
-pub fn SaveController.finish(mut c: SaveController, attempt: SaveAttempt, outcome: SaveOutcome, at: ChangeId) -> bool {
+pub fn SaveController.finish(mut c: SaveController, attempt: SaveAttempt, move outcome: SaveOutcome, at: ChangeId) -> bool {
     if c.flight != .Some(attempt) || at.epoch != c.current.epoch { return false }
     c.flight = .None
-    match outcome {
-        .Confirmed => {
+    match move outcome {
+        .Confirmed(revision) => {
             c.confirmed = .Some(attempt.change())
             c.confirmed_at = std.num.max(at.revision, c.current.revision)
             if c.first_after_flight is .Some(first) { c.first_unsaved = first }
+            c.base = .Some(move revision)
+            c.chain = .None
         }
         .Failed(reason) => c.trouble = .Some(.Failed(reason))
         .Conflicted => c.trouble = .Some(.Conflicted)
@@ -166,10 +198,12 @@ pub fn SaveController.draft_stored(mut c: SaveController, change: ChangeId) -> b
 
 /// The host stored this state under another identity and continues as that copy.
 /// Pass the copied ID and the editor's change ID at report time.
-pub fn SaveController.saved_as_copy(mut c: SaveController, change: ChangeId, at: ChangeId) -> bool {
+pub fn SaveController.saved_as_copy(mut c: SaveController, change: ChangeId, at: ChangeId, move revision: HostRevision) -> bool {
     if change.epoch != c.current.epoch || at.epoch != c.current.epoch || change.revision > c.current.revision {
         return false
     }
+    c.base = .Some(move revision)
+    c.chain = .None
     c.confirmed = .Some(change)
     c.confirmed_at = std.num.max(at.revision, c.current.revision)
     c.flight = .None

@@ -3,26 +3,109 @@ namespace bloodyrichtext
 @derive(Copy)
 priv struct LocalEdit { revision: u64, time: u64 }
 
+// One version in the host's store. Session 0 is another device.
+priv struct StoreRevision { number: u64, bytes: str, session: u64, key: u64, id: u64 }
+
+// A write as it left the host, kept for late and repeated deliveries.
+priv struct SentWrite { session: u64, attempt: SaveAttempt, base: Option<u64>, bytes: str }
+
+@derive(Copy, Eq)
+priv enum ModelTrouble { Failed(SaveFailure), Conflicted }
+
 // Keep the bytes the host actually saw, independently of the controller's IDs.
-// A delayed response can refer to any previous write, even across a reload.
 // Every expected read below comes from this record, never from the controller.
 priv struct SaveHost {
     editor: EditorState
     controller: SaveController
-    server: Option<str>
+    // The document's versions in the store, oldest first. Empty: the store holds no document.
+    store: Vec<StoreRevision> = []
+    numbers: u64 = 0
+    session: u64 = 1
+    // The model's own base and retry key.
+    base: Option<u64> = .None
+    chain: Option<u64> = .None
+    // The store holds content the editor never had: another device's write, or an old write that arrived late.
+    diverged: bool = false
+    sent: Vec<SentWrite> = []
+    sending: bool = false
     draft: Option<str> = .None
+    draft_base: Option<u64> = .None
+    draft_at: Option<ChangeId> = .None
     // The last revision drained into the controller.
     recorded: u64 = 0
     // The revision a report confirmed and the host changes made on top of it since.
     stored: Vec<u64> = [0]
-    trouble: Option<SaveOutcome> = .None
+    trouble: Option<ModelTrouble> = .None
     timing: Option<SaveTiming> = .None
     // Drained local edits since the last save, the first one starting the maximum delay.
     edits: Vec<LocalEdit> = [LocalEdit { revision: 0, time: 0 }]
     snapshots: Vec<Snapshot> = []
     writes: Vec<SaveAttempt> = []
-    sending: Option<str> = .None
     now: u64 = 0
+}
+
+priv fn store_index(h: SaveHost, number: u64) -> Option<u64> {
+    for i in 0..h.store.len() {
+        if h.store[i].number == number { return .Some(i) }
+    }
+    .None
+}
+
+priv fn push_revision(mut h: SaveHost, move bytes: str, session: u64, key: u64, id: u64) -> u64 {
+    h.numbers += 1
+    h.store.push(StoreRevision { number: h.numbers, bytes: move bytes, session, key, id })
+    h.numbers
+}
+
+// Some version at or after the model's base holds these bytes.
+priv fn held_since_base(h: SaveHost, bytes: str) -> bool {
+    let .Some(number) = h.base else { return false }
+    let .Some(start) = store_index(h, number) else { return false }
+    for i in start..h.store.len() {
+        if h.store[i].bytes == bytes { return true }
+    }
+    false
+}
+
+// Every version after the write's base is this session's own earlier write of the same chain.
+priv fn only_own_since(h: SaveHost, base: Option<u64>, a: SaveAttempt) -> bool {
+    let start: u64 = 0
+    if base is .Some(number) {
+        let .Some(i) = store_index(h, number) else { return false }
+        start = i + 1
+    }
+    for i in start..h.store.len() {
+        if h.store[i].session != h.session || h.store[i].key != a.key() || h.store[i].id >= a.id() { return false }
+    }
+    true
+}
+
+// The store's atomic check. Some is the revision answered, None a refusal as stale.
+priv fn deliver(mut h: SaveHost, index: u64) -> Option<u64> needs { std.r#test.Asserts } {
+    let session = h.sent[index].session
+    let a = h.sent[index].attempt
+    let base = h.sent[index].base
+    let bytes = h.sent[index].bytes.clone()
+    let n = h.store.len()
+    if n == 0 {
+        if base.is_some() { return .None }
+        return .Some(push_revision(mut h, move bytes, session, a.key(), a.id()))
+    }
+    let number = h.store[n - 1].number
+    let foreign = h.store[n - 1].session != session
+    let own = !foreign && h.store[n - 1].key == a.key()
+    let id = h.store[n - 1].id
+    if base == .Some(number) {
+        // Another device's version is replaced only when the editor has all of it, or the user chose to.
+        if foreign && session == h.session { assert !h.diverged }
+        return .Some(push_revision(mut h, move bytes, session, a.key(), a.id()))
+    }
+    if own && id < a.id() { return .Some(push_revision(mut h, move bytes, session, a.key(), a.id())) }
+    if own && id == a.id() {
+        assert h.store[n - 1].bytes == bytes
+        return .Some(number)
+    }
+    .None
 }
 
 priv fn recorded_bytes(h: SaveHost) -> Option<view str> from { h } {
@@ -34,14 +117,14 @@ priv fn recorded_bytes(h: SaveHost) -> Option<view str> from { h } {
 }
 
 priv fn host_status(h: SaveHost) -> SaveStatus {
-    if h.sending.is_some() { return .Pending }
+    if h.sending { return .Pending }
     match h.trouble {
         .Some(.Conflicted) => return .Conflicted
         .Some(.Failed(_)) => return .Failed
         _ => ()
     }
     if h.stored.contains(h.recorded) { return .Confirmed }
-    if h.draft is .Some(held) && recorded_bytes(h) is .Some(bytes) && held == bytes { return .LocalDraft }
+    if h.draft_at == .Some(ChangeId { epoch: h.editor.change_id().epoch, revision: h.recorded }) { return .LocalDraft }
     .Edited
 }
 
@@ -53,34 +136,49 @@ priv fn host_deadline(h: SaveHost) -> Option<u64> {
     .Some(quiet)
 }
 
-priv fn check_save_host(h: SaveHost) needs { std.r#test.Asserts } {
+// current: last drained ID. confirmed and confirmed_at: stored revisions, including host
+// changes on top of the last report. draft: reported ID and decoded bytes. trouble: status
+// and failure. flight: latest outstanding write. next_attempt: count within this session.
+// base: store token. chain: key on each successful begin and throughout the flight.
+// timing: host policy. last_edit, first_unsaved and first_after_flight: deadline from the
+// edit list before and after each report. Rejected inputs also compare the whole value.
+priv fn check_save_host(h: SaveHost) needs { std.r#test.Asserts } fails { DraftError, NotFound } {
     let c = h.controller
     let at = h.editor.change_id()
     let bytes = h.editor.snapshot().bytes
     let caught_up = h.editor.queued_changes() == 0
     assert c.current() == ChangeId { epoch: at.epoch, revision: h.recorded }
     if caught_up { assert c.current() == at }
+    assert has_save_base(c, h.base)
     if (caught_up && c.status() == .Confirmed) || c.close_warning(at) == .None {
-        assert h.server is .Some(held) && held == bytes
+        assert held_since_base(h, bytes)
     }
-    // A draft shown, or relied on when closing, holds the editor's bytes (the status with the editor's queue empty).
-    if (caught_up && c.status() == .LocalDraft) || c.close_warning(at) == .DraftOnly {
-        assert h.draft is .Some(held) && held == bytes
+    if c.status() == .LocalDraft || c.close_warning(at) == .DraftOnly {
+        let .Some(held) = h.draft else { fail NotFound {} }
+        let draft = decode_draft(held)?
+        if c.status() == .LocalDraft {
+            assert recorded_bytes(h) is .Some(point) && encode(draft.document) == point
+        }
+        if caught_up || c.close_warning(at) == .DraftOnly { assert draft.document == h.editor.document() }
     }
     assert c.draft().is_some() == h.draft.is_some()
+    assert c.draft() == h.draft_at
     assert c.status() == host_status(h)
     let stored: Option<ChangeId> = .None
     for revision in h.stored {
         if revision <= h.recorded { stored = .Some(ChangeId { epoch: at.epoch, revision }) }
     }
     assert c.confirmed() == stored
+    let warning: CloseWarning = if stored == .Some(at) { .None } else if h.draft_at == .Some(at) { .DraftOnly } else { .Unsaved }
+    assert c.close_warning(at) == warning
     let failure: Option<SaveFailure> = .None
-    if h.sending.is_none() && h.trouble is .Some(.Failed(reason)) { failure = .Some(reason) }
+    if !h.sending && h.trouble is .Some(.Failed(reason)) { failure = .Some(reason) }
     assert c.failure() == failure
-    assert c.in_flight().is_some() == h.sending.is_some()
+    assert c.in_flight().is_some() == h.sending
     if c.in_flight() is .Some(a) {
         assert !h.writes.is_empty() && h.writes[h.writes.len() - 1] == a
         assert a.id() == h.writes.len()
+        assert h.chain == .Some(a.key())
     }
     assert c.timing() == h.timing
     assert c.due_at() == host_deadline(h)
@@ -118,45 +216,70 @@ priv fn start_host_write(mut h: SaveHost) needs { std.r#test.Asserts } {
         .Err(reason) => {
             assert h.controller == before
             match reason {
-                .Pending => assert h.sending.is_some()
+                .Pending => assert h.sending
                 .Conflicted => assert before.status() == .Conflicted
                 .NotCurrent => assert h.editor.queued_changes() > 0
                 .NothingToSave => assert before.confirmed() == .Some(h.editor.change_id())
             }
         }
         .Ok(a) => {
-            assert h.sending.is_none() && h.editor.queued_changes() == 0
+            assert !h.sending && h.editor.queued_changes() == 0
             assert a.id() == h.writes.len() + 1
+            // A retry keeps the key until the base changes.
+            assert a.key() == (h.chain ?? a.id())
+            h.chain = .Some(a.key())
             let snapshot = h.editor.snapshot()
             assert a.change() == snapshot.change
-            h.sending = .Some(move snapshot.bytes)
+            h.sent.push(SentWrite { session: h.session, attempt: a, base: h.base, bytes: move snapshot.bytes })
+            h.sending = true
             h.writes.push(a)
             h.trouble = .None
         }
     }
 }
 
-priv fn draw_save_outcome(mut t: std.Tape) -> SaveOutcome {
-    let choices = [SaveOutcome.Confirmed, .Confirmed, .Failed(.Error), .Failed(.Timeout), .Failed(.Interrupted), .Conflicted]
-    choices[t.pick(choices.len())]
+priv fn move_model_base(mut h: SaveHost, number: u64) {
+    if h.base != .Some(number) { h.chain = .None }
+    h.base = .Some(number)
 }
 
-priv fn finish_host_write(mut h: SaveHost, outcome: SaveOutcome, timeout_wrote: bool)
-    needs { std.r#test.Asserts } {
+priv fn finish_host_write(mut h: SaveHost, mut t: std.Tape) needs { std.r#test.Asserts } fails { InvalidHostRevision } {
     let .Some(a) = h.controller.in_flight() else { return }
-    if outcome == .Confirmed || (outcome == .Failed(.Timeout) && timeout_wrote) {
-        h.server = std.mem.take(mut h.sending)
-    } else { h.sending = .None }
+    let last = h.sent.len() - 1
+    // None: the write has not arrived. Some(None): the store refused it.
+    let answer: Option<Option<u64>> = .None
+    if t.bool() {
+        let must_accept = only_own_since(h, h.sent[last].base, a)
+        let result = deliver(mut h, last)
+        // A write never conflicts with this session's own earlier writes.
+        if must_accept { assert result.is_some() }
+        if result.is_some() { h.diverged = false }
+        answer = .Some(result)
+    }
+    let lost = t.pick(4)
+    let trouble: Option<ModelTrouble> = if lost == 2 { .Some(.Failed(.Timeout)) } else if lost == 3 { .Some(.Failed(.Interrupted)) }
+        else if answer is .Some(result) { if result.is_some() { .None } else { .Some(.Conflicted) } }
+        else { .Some(.Failed(.Error)) }
+    let outcome: SaveOutcome = match trouble {
+        .None => {
+            let .Some(.Some(number)) = answer else { return }
+            .Confirmed(save_revision(number)?)
+        }
+        .Some(.Failed(reason)) => .Failed(reason)
+        .Some(.Conflicted) => .Conflicted
+    }
     let before = h.controller.clone()
-    let accepted = h.controller.finish(a, outcome, h.editor.change_id())
+    let accepted = h.controller.finish(a, move outcome, h.editor.change_id())
     if !accepted { assert h.controller == before }
     assert accepted && h.controller.in_flight().is_none()
-    h.trouble = if outcome == .Confirmed { .None } else { .Some(outcome) }
-    if outcome == .Confirmed {
+    h.sending = false
+    h.trouble = trouble
+    if trouble.is_none() && answer is .Some(.Some(number)) {
+        h.base = .Some(number)
+        h.chain = .None
         let saved = a.change().revision
         h.stored = [saved]
-        // The maximum delay now counts from the first local edit the write missed. With none missed it
-        // keeps its start: if a host change leaves the document unsaved, it was not current since.
+        // Keep the maximum interval when this write missed only a host change.
         for i in 0..h.edits.len() {
             if h.edits[i].revision > saved {
                 h.edits = h.edits.slice(i, h.edits.len())
@@ -168,99 +291,215 @@ priv fn finish_host_write(mut h: SaveHost, outcome: SaveOutcome, timeout_wrote: 
     }
 }
 
-priv fn late_host_report(mut h: SaveHost, mut t: std.Tape) needs { std.r#test.Asserts } {
+// Any earlier write can still arrive, or arrive again.
+priv fn late_delivery(mut h: SaveHost, mut t: std.Tape) needs { std.r#test.Asserts } {
+    let count = h.sent.len()
+    if h.sending { count -= 1 }
+    if count == 0 { return }
+    let size = h.store.len()
+    let _ = deliver(mut h, t.pick(count))
+    if h.store.len() != size { h.diverged = true }
+}
+
+priv fn late_host_report(mut h: SaveHost, mut t: std.Tape) needs { std.r#test.Asserts } fails { InvalidHostRevision } {
     let count = h.writes.len()
-    if h.sending.is_some() { count -= 1 }
+    if h.sending { count -= 1 }
     if count == 0 { return }
     let old = h.writes[t.pick(count)]
     let before = h.controller.clone()
-    assert !h.controller.finish(old, draw_save_outcome(mut t), h.editor.change_id()) && h.controller == before
+    let outcome: SaveOutcome = match t.pick(3) {
+        0 => .Confirmed(save_revision(h.numbers + 1)?)
+        1 => .Failed(.Timeout)
+        _ => .Conflicted
+    }
+    assert !h.controller.finish(old, move outcome, h.editor.change_id()) && h.controller == before
 }
 
-priv fn store_host_snapshot(mut h: SaveHost, mut t: std.Tape, copy: bool) needs { std.r#test.Asserts } {
+// follow: the editor has everything the store has. resolve: the user keeps the local document.
+priv fn rebase_host(mut h: SaveHost, way: u64) needs { std.r#test.Asserts } fails { InvalidHostRevision } {
+    let resolving = host_status(h) == .Conflicted
+    let target: Option<u64> = if way == 0 { h.base }
+        else if h.store.is_empty() || (h.diverged && !resolving) { .None }
+        else { .Some(h.store[h.store.len() - 1].number) }
+    let .Some(number) = target else { return }
+    let before = h.controller.clone()
+    let accepted = h.controller.rebase(save_revision(number)?)
+    assert accepted == !h.sending
+    if !accepted {
+        assert h.controller == before
+        return
+    }
+    if h.trouble == .Some(.Conflicted) { h.trouble = .None }
+    move_model_base(mut h, number)
+    if way != 0 { h.diverged = false }
+}
+
+priv fn store_host_snapshot(mut h: SaveHost, mut t: std.Tape, copy: bool)
+    needs { std.r#test.Asserts } fails { InvalidHostRevision, InvalidAccountId } {
     let index = if t.bool() { h.snapshots.len() - 1 } else { t.pick(h.snapshots.len()) }
     let point = h.snapshots[index]
     let before = h.controller.clone()
     if copy {
         let current = before.current()
-        let accepted = h.controller.saved_as_copy(point.change, h.editor.change_id())
+        let accepted = h.controller.saved_as_copy(point.change, h.editor.change_id(), save_revision(h.numbers + 1)?)
         assert accepted == (point.change.epoch == current.epoch && point.change.revision <= current.revision)
         if accepted {
-            h.server = .Some(point.bytes.clone())
-            h.sending = .None
+            // The copy is another document in the store: nothing sent to the old one can reach it.
+            h.store = []
+            h.sent = []
+            let number = push_revision(mut h, point.bytes.clone(), h.session, 0, 0)
+            h.base = .Some(number)
+            h.chain = .None
+            h.diverged = false
+            h.sending = false
             h.draft = .None
+            h.draft_at = .None
             h.trouble = .None
             h.stored = [point.change.revision]
         } else { assert h.controller == before }
     } else {
         let accepted = h.controller.draft_stored(point.change)
-        if accepted { h.draft = .Some(point.bytes.clone()) } else { assert h.controller == before }
+        if accepted {
+            let owner = AccountId.from_str("owner")?
+            h.draft = .Some(encode_draft(point, .Some(owner), h.controller.base()))
+            h.draft_base = h.base
+            h.draft_at = .Some(point.change)
+        } else { assert h.controller == before }
         assert accepted == (point.change == before.current())
     }
 }
 
-priv fn save_host_change(mut h: SaveHost, turn: u64, local: bool) fails { InvalidBlockId, TransactionError, LoadError, EditError } {
-    let id = BlockId.from_str(if local { "local-$turn" } else { "remote-$turn" })?
+priv fn append_paragraph(bytes: str, id: BlockId) -> str fails { LoadError, EditError } {
+    let loaded = load(bytes)?
+    let end = loaded.document.block_count()
+    loaded.document.insert_paragraph(end, id)?
+    encode(loaded.document)
+}
+
+// kind 0: a local edit. 1: another device wrote and the host mirrored it. 2: another device wrote unseen.
+priv fn save_host_change(mut h: SaveHost, turn: u64, kind: u64) fails { InvalidBlockId, TransactionError, LoadError, EditError } {
+    if kind != 0 && (h.store.is_empty() || (kind == 1 && h.diverged)) { return }
+    let id = BlockId.from_str(if kind == 0 { "local-$turn" } else { "remote-$turn" })?
+    if kind != 0 {
+        let next = append_paragraph(h.store[h.store.len() - 1].bytes, id)?
+        let _ = push_revision(mut h, move next, 0, 0, 0)
+    }
+    if kind == 2 {
+        h.diverged = true
+        return
+    }
     let tx = single_step(Step.insert_paragraph(id, .None))
-    if local {
+    if kind == 0 {
         let _ = h.editor.apply(tx, Registry.new())?
     } else {
         let base = h.editor.change_id().revision
         let _ = h.editor.apply_host(tx, Registry.new())?
         if h.stored.contains(base) { h.stored.push(base + 1) }
-        if h.server is .Some(bytes) {
-            let loaded = load(bytes)?
-            let end = loaded.document.block_count()
-            loaded.document.insert_paragraph(end, id)?
-            h.server = .Some(encode(loaded.document))
-        }
     }
     h.snapshots.push(h.editor.snapshot())
 }
 
-priv fn restart_save_host(mut h: SaveHost, saved: bool) fails { LoadError } {
-    if saved && h.server is .Some(bytes) {
-        let loaded = load(bytes)?
+priv fn restart_save_host(mut h: SaveHost, saved: bool) fails { LoadError, InvalidHostRevision, InvalidDocumentId } {
+    if saved && !h.store.is_empty() {
+        let number = h.store[h.store.len() - 1].number
+        let loaded = load(h.store[h.store.len() - 1].bytes)?
         let _ = h.editor.replace_document(move loaded.document)
-        h.controller.restart(h.editor.change_id())
+        h.controller.restart(h.editor.change_id(), save_revision(number)?)
+        h.base = .Some(number)
         h.stored = [0]
         h.edits = [LocalEdit { revision: 0, time: 0 }]
     } else {
         let _ = h.editor.replace_document(Document.new())
-        h.controller.restart_unsaved(h.editor.change_id(), h.now)
-        h.server = .None
+        h.controller.restart_unsaved(h.editor.change_id(), .None, h.now)
+        h.store = []
+        h.sent = []
+        h.base = .None
         h.stored = []
         h.edits = [LocalEdit { revision: 0, time: h.now }]
     }
-    h.sending = .None
+    h.chain = .None
+    h.diverged = false
+    h.sending = false
     h.draft = .None
+    h.draft_at = .None
     h.trouble = .None
     h.recorded = 0
+    h.editor.set_document_id(.Some(DocumentId.from_str("notes")?))
     h.snapshots.push(h.editor.snapshot())
+}
+
+// Only the stored record, the store and the network survive a process restart.
+// draft_base belongs to the oracle. The new controller gets its base from the record.
+priv fn reopen_draft(mut h: SaveHost) needs { std.r#test.Asserts }
+    fails { DraftError, InvalidHostRevision, InvalidDocumentId, InvalidAccountId } {
+    let .Some(bytes) = h.draft else { return }
+    let record = decode_draft(bytes)?
+    let owner = AccountId.from_str("owner")?
+    let name = DocumentId.from_str("notes")?
+    let latest: Option<u64> = if h.store.is_empty() { .None } else { .Some(h.store[h.store.len() - 1].number) }
+    let expected: DraftVerdict = if latest == h.draft_base { .Current } else { .Stale }
+    let verdict = if latest is .Some(n) {
+        let revision = save_revision(n)?
+        record.scope.verdict(.Some(owner), .Some(name), .Some(revision))
+    } else { record.scope.verdict(.Some(owner), .Some(name), .None) }
+    assert verdict == expected
+    let editor = EditorState.blank()
+    let _ = editor.replace_document(move record.document)
+    editor.set_document_id(move record.scope.document)
+    let at = editor.change_id()
+    let controller = SaveController.unsaved(at, move record.scope.base, h.now)
+    assert controller.draft_stored(at)
+    h.editor = move editor
+    h.controller = move controller
+    h.session += 1
+    h.base = h.draft_base
+    h.chain = .None
+    h.diverged = expected == .Stale
+    h.sending = false
+    h.draft_at = .Some(at)
+    h.recorded = 0
+    h.stored = []
+    h.trouble = .None
+    h.timing = .None
+    h.edits = [LocalEdit { revision: 0, time: h.now }]
+    h.snapshots = [h.editor.snapshot()]
+    h.writes = []
 }
 
 test "random saves never report a confirmed document that differs from what the host stored" (seed: u64, mut t: std.Tape) {
     let editor = EditorState.blank()
-    let controller = SaveController.new(editor.change_id())
-    let server = Option.Some(editor.snapshot().bytes)
-    let h = SaveHost { editor, controller, server }
+    editor.set_document_id(.Some(DocumentId.from_str("notes")?))
+    let first = editor.snapshot().bytes
+    let controller = SaveController.new(editor.change_id(), save_revision(1)?)
+    let h = SaveHost { editor, controller }
+    let _ = push_revision(mut h, move first, 0, 0, 0)
+    h.base = .Some(1)
     h.snapshots.push(h.editor.snapshot())
     for turn in 0..(40 + t.pick(41)) {
         h.now += t.pick(15)
-        let action = t.pick(24)
-        if action < 6 { save_host_change(mut h, turn, action < 4)? }
+        let action = t.pick(35)
+        if action < 6 { save_host_change(mut h, turn, if action < 4 { 0 } else { 1 })? }
         else if action < 10 { drain_save_events(mut h, [0u64, 1, MAX_QUEUED_CHANGES, MAX_QUEUED_CHANGES][action - 6]) }
         else if action < 14 { start_host_write(mut h) }
-        else if action < 17 { finish_host_write(mut h, draw_save_outcome(mut t), t.bool()) }
-        else if action == 17 { late_host_report(mut h, mut t) }
-        else if action < 21 { store_host_snapshot(mut h, mut t, action == 20) }
+        else if action < 17 { finish_host_write(mut h, mut t)? }
+        else if action == 17 { late_host_report(mut h, mut t)? }
+        else if action < 21 { store_host_snapshot(mut h, mut t, action == 20)? }
         else if action == 21 { restart_save_host(mut h, t.bool())? }
-        else {
+        else if action == 22 {
             let limit: Option<u64> = if t.bool() { .Some(t.pick(70)) } else { .None }
             let timing = SaveTiming { quiet_ms: t.pick(40), max_ms: limit }
             h.timing = if t.bool() { .Some(timing) } else { .None }
             h.controller.set_timing(h.timing)
         }
-        check_save_host(h)
+        else if action < 25 { save_host_change(mut h, turn, 2)? }
+        else if action < 28 { late_delivery(mut h, mut t) }
+        else if action < 31 { rebase_host(mut h, action - 28)? }
+        else if action < 34 { reopen_draft(mut h)? }
+        else {
+            h.controller.draft_discarded()
+            h.draft = .None
+            h.draft_at = .None
+        }
+        check_save_host(h)?
     }
 }

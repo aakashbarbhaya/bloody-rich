@@ -350,7 +350,7 @@ priv fn warning_code(warning: bloodyrichtext.CloseWarning) -> u32 {
 
 priv fn save_outcome(code: u32) -> Option<bloodyrichtext.SaveOutcome> {
     match code {
-        OUTCOME_CONFIRMED => .Some(.Confirmed)
+        OUTCOME_CONFIRMED => .Some(.Confirmed(proof_revision()?))
         OUTCOME_ERROR => .Some(.Failed(.Error))
         OUTCOME_TIMEOUT => .Some(.Failed(.Timeout))
         OUTCOME_INTERRUPTED => .Some(.Failed(.Interrupted))

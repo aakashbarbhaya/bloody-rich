@@ -62,7 +62,7 @@ pub fn state_new(json: [u8], mut handle: u64, mut offset: u64) -> i32 {
         .Ok(value) => move value
         .Err(status) => return status
     }
-    let session = new_session(bloodyrichtext.EditorState.new(move doc))
+    let .Some(session) = new_session(bloodyrichtext.EditorState.new(move doc)) else { return INVALID_ARGUMENT }
     publish(std.hot.try_box_new_shared(move session), mut handle)
 }
 
@@ -249,7 +249,7 @@ pub fn state_seed_block_ids(handle: u64, prefix: [u8]) -> i32 {
 
 @export("bloodyrichtext_state_create")
 pub fn state_create(mut handle: u64) -> i32 {
-    let session = new_session(bloodyrichtext.EditorState.blank())
+    let .Some(session) = new_session(bloodyrichtext.EditorState.blank()) else { return INVALID_ARGUMENT }
     publish(std.hot.try_box_new_shared(move session), mut handle)
 }
 
@@ -381,7 +381,7 @@ pub fn state_take_change(handle: u64, now: u64, mut present: u32, mut epoch: u64
         let event = s.state.take_change()
         if event is .Some(next) && !s.saver.record(next, now) {
             // A broken sequence would make the previous confirmation unreliable.
-            s.saver.restart_unsaved(s.state.change_id(), now)
+            s.saver.restart_unsaved(s.state.change_id(), proof_revision(), now)
         }
         event
     }
@@ -461,7 +461,7 @@ pub fn state_save_finish(handle: u64, attempt: u64, outcome: u32, mut applied: u
     change(handle, mut applied) { mut s =>
         let .Some(active) = s.saver.in_flight() else { return .Ok(false) }
         if active.id() != attempt { return .Ok(false) }
-        .Ok(s.saver.finish(active, report, s.state.change_id()))
+        .Ok(s.saver.finish(active, report.clone(), s.state.change_id()))
     }
 }
 
@@ -475,6 +475,7 @@ pub fn state_save_draft(handle: u64, epoch: u64, revision: u64, mut applied: u32
 @export("bloodyrichtext_state_save_copy")
 pub fn state_save_copy(handle: u64, epoch: u64, revision: u64, mut applied: u32) -> i32 {
     change(handle, mut applied) { mut s =>
-        .Ok(s.saver.saved_as_copy(bloodyrichtext.ChangeId { epoch, revision }, s.state.change_id()))
+        let .Some(base) = proof_revision() else { return .Err(INVALID_ARGUMENT) }
+        .Ok(s.saver.saved_as_copy(bloodyrichtext.ChangeId { epoch, revision }, s.state.change_id(), move base))
     }
 }

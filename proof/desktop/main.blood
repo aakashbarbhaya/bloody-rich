@@ -249,8 +249,13 @@ priv struct Session {
     saver: bloodyrichtext.SaveController
 }
 
-priv fn Session.new(move editor: bloodyrichtext.Editor) -> Session {
-    let saver = bloodyrichtext.SaveController.new(editor.state().change_id())
+// The ABI 5 fixture carries no store revisions.
+priv fn proof_revision() -> bloodyrichtext.HostRevision fails { BadScript } {
+    bloodyrichtext.HostRevision.from_str("0") catch { bloodyrichtext.InvalidHostRevision {} => fail BadScript {} }
+}
+
+priv fn Session.new(move editor: bloodyrichtext.Editor) -> Session fails { BadScript } {
+    let saver = bloodyrichtext.SaveController.new(editor.state().change_id(), proof_revision()?)
     Session { editor, saver }
 }
 
@@ -357,19 +362,19 @@ priv fn save_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.S
         "finish" if f.len() == 4 => {
             let number = decimal(f[1])?
             let outcome: bloodyrichtext.SaveOutcome = match f[2] {
-                "confirmed" => .Confirmed
+                "confirmed" => .Confirmed(proof_revision()?)
                 "error" => .Failed(.Error)
                 "timeout" => .Failed(.Timeout)
                 "interrupted" => .Failed(.Interrupted)
                 "conflicted" => .Conflicted
                 _ => fail BadScript {}
             }
-            let applied = saver.in_flight() is .Some(active) && active.id() == number && saver.finish(active, outcome, at)
+            let applied = saver.in_flight() is .Some(active) && active.id() == number && saver.finish(active, move outcome, at)
             if applied != script_flag(f[3])? { fail BadScript {} }
         }
         "draft" | "copy" if f.len() == 4 => {
             let id = bloodyrichtext.ChangeId { epoch: decimal(f[1])?, revision: decimal(f[2])? }
-            let applied = if op == "draft" { saver.draft_stored(id) } else { saver.saved_as_copy(id, at) }
+            let applied = if op == "draft" { saver.draft_stored(id) } else { saver.saved_as_copy(id, at, proof_revision()?) }
             if applied != script_flag(f[3])? { fail BadScript {} }
         }
         _ => fail BadScript {}
@@ -412,7 +417,7 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext
         }
         "replace" if f.len() >= 2 => {
             if (try editor.load(argument(line, op.len() + 1))).is_err() { fail BadScript {} }
-            saver.restart(editor.state().change_id())
+            saver.restart(editor.state().change_id(), proof_revision()?)
         }
         "host" if f.len() >= 3 => {
             if f[1] != "0" && f[1] != "1" { fail BadScript {} }
@@ -471,7 +476,7 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext
 
 priv fn play(input: [u8], script: str) -> Result<str, u64> {
     let doc = bloodyrichtext.decode(input) catch { bloodyrichtext.DecodeError { .. } => return .Err(0) }
-    let a: Option<Session> = .Some(Session.new(bloodyrichtext.Editor.with_document(move doc, bloodyrichtext.Registry.new())))
+    let a: Option<Session> = .Some(Session.new(bloodyrichtext.Editor.with_document(move doc, bloodyrichtext.Registry.new())) catch { BadScript {} => return .Err(0) })
     let b: Option<Session> = .None
     let second = false
     let freed: Option<bool> = .None
@@ -485,7 +490,7 @@ priv fn play(input: [u8], script: str) -> Result<str, u64> {
         } else if line == "create b" {
             if freed != .Some(true) { return .Err(i + 1) }
             freed = .None
-            b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())))
+            b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())) catch { BadScript {} => return .Err(0) })
             second = true
         } else if line == "session a" || line == "session b" || line == "free" {
             if line == "free" {
@@ -499,7 +504,7 @@ priv fn play(input: [u8], script: str) -> Result<str, u64> {
             if !second && a.is_none() { return .Err(i + 1) }
             if second && b.is_none() {
                 if freed == .Some(true) { return .Err(i + 1) }
-                b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())))
+                b = .Some(Session.new(bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())) catch { BadScript {} => return .Err(0) })
             }
         } else if second {
             let .Some(session) = move b else { return .Err(i + 1) }

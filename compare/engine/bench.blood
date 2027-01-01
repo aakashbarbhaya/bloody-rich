@@ -1086,7 +1086,8 @@ priv fn save_action(mut b: std.perf.Bencher, words: u64, count: u64, action: Sav
         assert (try changed.apply_host(tx, registry)).is_ok()
     } else { run_edit(mut changed, registry, key) }
     let .Some(event) = changed.take_change() else { return 0 }
-    let controller = SaveController.new(at)
+    let .Ok(revision) = try HostRevision.from_str("0") else { return 0 }
+    let controller = SaveController.new(at, revision.clone())
     controller.set_timing(.Some(SaveTiming { quiet_ms: 500, max_ms: .Some(5000) }))
     if action is .Write | .Status | .Warning { assert controller.record(event, 1) }
     let bytes = encode(base.document())
@@ -1141,7 +1142,7 @@ priv fn save_action(mut b: std.perf.Bencher, words: u64, count: u64, action: Sav
                     }
                     .Write => for c in mut controllers {
                         let .Ok(a) = try c.begin(event.id) else { return 0 }
-                        if c.finish(a, .Confirmed, event.id) { checked += 1 }
+                        if c.finish(a, .Confirmed(revision.clone()), event.id) { checked += 1 }
                     }
                     .Status => for c in controllers {
                         if c.status() == .Edited { checked += 1 }

@@ -1,0 +1,34 @@
+namespace bloodyrichtext
+
+pub const MAX_HOST_REVISION_BYTES: u64 = 256
+pub const MAX_ACCOUNT_ID_BYTES: u64 = 256
+
+/// The version the host's store gave a document, such as a database version or an ETag. Never interpreted.
+@derive(Eq)
+pub struct HostRevision { priv value: str }
+
+@derive(Copy, Eq, Show)
+pub struct InvalidHostRevision {}
+
+/// Accept any nonempty UTF-8 text of at most 256 bytes.
+pub fn HostRevision.from_str(text: str) -> HostRevision fails { InvalidHostRevision } {
+    if text.is_empty() || text.len() > MAX_HOST_REVISION_BYTES { fail InvalidHostRevision {} }
+    HostRevision { value: text.clone() }
+}
+
+pub fn HostRevision.as_str(revision: HostRevision) -> view str { revision.value }
+
+/// The host's own name for whose drafts these are. Never interpreted.
+@derive(Eq)
+pub struct AccountId { priv value: str }
+
+@derive(Copy, Eq, Show)
+pub struct InvalidAccountId {}
+
+/// Accept any nonempty UTF-8 text of at most 256 bytes.
+pub fn AccountId.from_str(text: str) -> AccountId fails { InvalidAccountId } {
+    if text.is_empty() || text.len() > MAX_ACCOUNT_ID_BYTES { fail InvalidAccountId {} }
+    AccountId { value: text.clone() }
+}
+
+pub fn AccountId.as_str(id: AccountId) -> view str { id.value }

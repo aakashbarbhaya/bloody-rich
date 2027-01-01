@@ -18,7 +18,9 @@ The state owns the epoch, revision, latest origin, optional host document ID and
 
 A [host transaction](editing.md#host-updates) orders the selection before applying, then maps it and the composition through the result. A changed whole value swaps documents and checks positions instead. Both clear history because its inverses refer to the preceding document. An equal whole value takes one structural comparison after length and block count checks and preserves all session state (ADR-084).
 
-The [save controller](../core/save/) sits beside `core/editor/` and above `core/edit/` (ADR-096 to ADR-098). It uses only `ChangeEvent` and `ChangeId` from the engine. The host keeps one controller per editor, drains events into it and supplies the time and write results. [Save status, deadlines and close warnings](persistence.md#save-states) follow from those facts. The controller never reads the document or owns a timer. Each operation takes constant time and allocates nothing.
+The [save controller](../core/save/controller.blood) sits beside `core/editor/` and above `core/edit/` (ADR-096 to ADR-098, ADR-101 to ADR-103). It uses only `ChangeEvent` and `ChangeId` from the engine. The host keeps one controller per editor, drains events into it and supplies time, [store revisions](../core/save/revision.blood) and write results. [Save status, deadlines and close warnings](persistence.md#save-states) follow from those facts. The controller never reads the document or owns a timer. Its operations take constant time and allocate nothing.
+
+The [draft codec](../core/save/draft.blood) wraps a snapshot with its account, document ID and base revision (ADR-104). It validates the record before passing the embedded bytes to `load`. The host stores the record and chooses how to [recover the draft](persistence.md#drafts).
 
 ## Document boundary
 

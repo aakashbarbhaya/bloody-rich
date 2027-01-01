@@ -1,0 +1,130 @@
+namespace bloodyrichtext
+
+pub const DRAFT_FORMAT_NAME: str = "bloodyrichtext-draft"
+pub const DRAFT_VERSION: u64 = 1
+// Three 256-byte strings can each expand sixfold in JSON, plus the fixed fields.
+pub const MAX_DRAFT_BYTES: u64 = MAX_DOCUMENT_BYTES + 8192
+
+/// Whose draft it is, of which document, made from which revision of the store.
+@derive(Eq)
+pub struct DraftScope {
+    pub account: Option<AccountId>
+    pub document: Option<DocumentId>
+    pub base: Option<HostRevision>
+}
+
+/// A stored draft. source_version is the version its document was written in.
+pub struct DraftRecord {
+    pub scope: DraftScope
+    pub document: Document
+    pub source_version: u64
+}
+
+/// Document errors refer to the embedded document's bytes.
+@derive(Copy, Eq, Show)
+pub enum DraftError { TooLarge, NotADraft, UnsupportedVersion(u64), Malformed, Document(LoadError) }
+
+@derive(Copy, Eq, Show)
+pub enum DraftVerdict { Current, Stale, Foreign }
+
+priv fn same_scope_value<T: std.Eq>(stored: Option<T>, requested: Option<view T>) -> bool {
+    if stored is .Some(value) { return requested is .Some(other) && value == other }
+    requested.is_none()
+}
+
+/// Compare with the account, document and current store revision before offering a draft.
+/// Leave a foreign record alone. A stale one needs a choice from the user.
+pub fn DraftScope.verdict(scope: DraftScope, account: Option<view AccountId>,
+    document: Option<view DocumentId>, store: Option<view HostRevision>) -> DraftVerdict {
+    if !same_scope_value(scope.account, account) || !same_scope_value(scope.document, document) { return .Foreign }
+    if same_scope_value(scope.base, store) { .Current } else { .Stale }
+}
+
+/// The record to store for this snapshot. Pass controller.base() when taking the snapshot.
+pub fn encode_draft(snapshot: Snapshot, account: Option<view AccountId>, base: Option<view HostRevision>) -> str {
+    // Leave room for punctuation, field names, format, version and nulls.
+    let size = snapshot.bytes.len() + 128
+    if account is .Some(id) { size += std.json.str_encoded_len(id.as_str()) }
+    if snapshot.document_id is .Some(id) { size += std.json.str_encoded_len(id.as_str()) }
+    if base is .Some(revision) { size += std.json.str_encoded_len(revision.as_str()) }
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_str(r#"{"format":"#)
+    std.json.push_str(mut out, DRAFT_FORMAT_NAME)
+    out.push_str(r#","version":"#)
+    out.push_u64(DRAFT_VERSION)
+    out.push_str(r#","account":"#)
+    if account is .Some(id) { std.json.push_str(mut out, id.as_str()) } else { out.push_str("null") }
+    out.push_str(r#","document_id":"#)
+    if snapshot.document_id is .Some(id) { std.json.push_str(mut out, id.as_str()) } else { out.push_str("null") }
+    out.push_str(r#","base":"#)
+    if base is .Some(revision) { std.json.push_str(mut out, revision.as_str()) } else { out.push_str("null") }
+    out.push_str(r#","document":"#)
+    out.push_str(snapshot.bytes)
+    out.push_str("}")
+    std.json.Writer.from_bytes(move out).finish()
+}
+
+/// Validate one complete record, then load its document with the usual migrations.
+pub fn decode_draft(bytes: [u8]) -> DraftRecord fails { DraftError } {
+    if bytes.len() > MAX_DRAFT_BYTES { fail .TooLarge }
+    check_syntax(bytes) catch { DecodeError { .. } => fail DraftError.Malformed }
+    read_draft(bytes) catch {
+        std.json.Bad { .. } => fail DraftError.Malformed
+        _ => ?
+    }
+}
+
+// Even a fully escaped string needs at most six input bytes per decoded byte.
+// Bound the raw span before unescaping, then let the type check the decoded length.
+priv fn draft_text(bytes: [u8], limit: u64) -> Option<str> fails { DraftError, std.json.Bad } {
+    let p = std.json.Pull.with_surrogates(bytes, .Reject)
+    if p.peek_kind()? == .Null { return .None }
+    let raw = p.read_str_raw()?
+    if raw.len() > 6 * limit { fail .Malformed }
+    .Some(std.json.key_str(raw)?)
+}
+
+priv fn read_draft(bytes: [u8]) -> DraftRecord fails { DraftError, std.json.Bad } {
+    let p = std.json.Pull.with_surrogates(bytes, .Reject)
+    if p.next_doc()? != .Some(.Object) { fail .NotADraft }
+    p.enter_object()?
+    // Save the first occurrence of each value. Check format and version before the schema,
+    // even when the document or an unknown member comes first.
+    let names = ["format", "version", "account", "document_id", "base", "document"]
+    let fields: [Option<(u64, u64)>; 6] = [.None; 6]
+    let malformed = false
+    while p.next_field_key()? is .Some(key) {
+        let index: u64 = 0
+        while index < names.len() && !std.json.key_eq(key, names[index]) { index += 1 }
+        let start = p.offset()
+        let end = start + p.read_raw()?.len()
+        if index == names.len() || fields[index].is_some() { malformed = true }
+        else { fields[index] = .Some((start, end)) }
+    }
+    let .Some((format_start, format_end)) = fields[0] else { fail .NotADraft }
+    let format = std.json.Pull.with_surrogates(bytes[format_start..format_end], .Reject)
+    if format.peek_kind()? != .Str || !std.json.key_eq(format.read_str_raw()?, DRAFT_FORMAT_NAME) { fail .NotADraft }
+    let .Some((version_start, version_end)) = fields[1] else { fail .Malformed }
+    let version = std.json.Pull.new(bytes[version_start..version_end])
+    let found = version.read_u64()?
+    if found != DRAFT_VERSION { fail .UnsupportedVersion(found) }
+    if malformed { fail .Malformed }
+    let .Some((account_start, account_end)) = fields[2] else { fail .Malformed }
+    let .Some((name_start, name_end)) = fields[3] else { fail .Malformed }
+    let .Some((base_start, base_end)) = fields[4] else { fail .Malformed }
+    let .Some((start, end)) = fields[5] else { fail .Malformed }
+    let scope = DraftScope { account: .None, document: .None, base: .None }
+    if draft_text(bytes[account_start..account_end], MAX_ACCOUNT_ID_BYTES)? is .Some(text) {
+        scope.account = .Some(AccountId.from_str(text) catch { InvalidAccountId {} => fail DraftError.Malformed })
+    }
+    if draft_text(bytes[name_start..name_end], MAX_DOCUMENT_ID_BYTES)? is .Some(text) {
+        scope.document = .Some(DocumentId.from_str(text) catch { InvalidDocumentId {} => fail DraftError.Malformed })
+    }
+    if draft_text(bytes[base_start..base_end], MAX_HOST_REVISION_BYTES)? is .Some(text) {
+        scope.base = .Some(HostRevision.from_str(text) catch { InvalidHostRevision {} => fail DraftError.Malformed })
+    }
+    let document = bytes[start..end]
+    if std.json.Pull.new(document).peek_kind()? != .Object { fail .Malformed }
+    let loaded = load(document) catch { e => fail DraftError.Document(e) }
+    DraftRecord { scope, document: move loaded.document, source_version: loaded.source_version }
+}
