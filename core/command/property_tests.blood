@@ -728,7 +728,11 @@ priv fn model_insertion(state: EditorState, blocks: [CellBlock], a: (u64, u64), 
     let start = (i, rounded_point(blocks[i], lo, a == h))
     let end = (j, rounded_point(blocks[j], hi, true))
     let at = if a == h { start } else { splice_cells(mut survivors, start, end, br) }
-    if !survivors.is_empty() && survivors[at.0].kind == "code" {
+    // Count a flattened block only when something changes. Inserting nothing over
+    // a selection still deletes, unless the fragment is an empty open block.
+    let empty = expected.is_empty() || expected.len() == 1 && part.open_start() && part.open_end() && expected[0].cells.is_empty()
+    if !empty && !survivors.is_empty() && survivors[at.0].kind == "code" &&
+        (survivors != blocks || !model_code_cells(clean.fragment, expected, br).is_empty()) {
         for block in expected { if block.kind != "code" { note_loss(mut report, .CodeTarget, 1) } }
     }
     assert Command.insert_fragment(part).losses(state) == report
@@ -816,7 +820,7 @@ priv fn model_paste(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), pa
         if code || inline {
             target.cells.append_move(move tail)
             blocks.insert(k, move target)?
-            if blocks == before && a == h && at == byte { return .None }
+            if blocks == before && at == byte { return .None }
             return .Some(span(blocks[k].id, byte, byte))
         }
         if os || cut > 0 {
@@ -864,16 +868,17 @@ priv fn draw_paste(mut t: std.Tape, state: EditorState, blocks: [CellBlock], tex
 
 // The generator stores /go and unsafe destinations on runs and nodes.
 // The latter lose only their link, and only inside the copied interval.
-priv fn model_copy_marks(mut cell: ScalarCell) {
-    let lost = false
+// Return the lost link so that a caller can count extents.
+priv fn model_copy_marks(mut cell: ScalarCell) -> Option<OpaqueMark> {
+    let lost: Option<OpaqueMark> = .None
     for m in cell.marks.opaque {
         if m.name.value == "link" {
             for (key, value) in m.attrs.opaque {
-                if key.value == "href" && value.view() is .String(href) && href != "/go" { lost = true }
+                if key.value == "href" && value.view() is .String(href) && href != "/go" { lost = .Some(m.clone()) }
             }
         }
     }
-    if !lost { return }
+    if lost.is_none() { return .None }
     cell.marks.opaque.retain { m => m.name.value != "link" }
     cell.marks.opaque_len = 0
     for m in cell.marks.opaque { cell.marks.opaque_len += m.encoded_len }
@@ -882,6 +887,41 @@ priv fn model_copy_marks(mut cell: ScalarCell) {
         node.encoded_len = node_bytes(node.kind, node.label, node.attrs, node.marks)
         cell.node = .Some(Inline { data: .Node(move node) })
     }
+    lost
+}
+
+// One loss per extent of the same link. A node stands alone.
+priv fn model_copy_cells(mut cells: Vec<ScalarCell>, mut report: LossReport) {
+    let previous: Option<OpaqueMark> = .None
+    for cell in mut cells {
+        let lost = model_copy_marks(mut cell)
+        if lost.is_some() && (cell.node.is_some() || lost != previous) { note_loss(mut report, .UnsafeUrl, 1) }
+        previous = if cell.node.is_some() { .None } else { move lost }
+    }
+}
+
+priv fn model_copy_tree(block: Block, mut report: LossReport) {
+    let cells = cells_of(block)
+    model_copy_cells(mut cells, mut report)
+    for child in block.children { model_copy_tree(child, mut report) }
+}
+
+// HTML has no place for an unrecognized block, mark or node. Marks count once per run.
+priv fn model_html_losses(blocks: [CellBlock]) -> LossReport {
+    let report = LossReport.new()
+    for block in blocks {
+        if !model_text(block.kind) {
+            if block.kind != "divider" { note_loss(mut report, .UnknownBlock, 1) }
+            continue
+        }
+        for i in 0..block.cells.len() {
+            let cell = block.cells[i]
+            if cell.node is .Some(item) && item.view() is .Node(n) { if !n.is_break() { note_loss(mut report, .UnknownNode, 1) } }
+            else if i > 0 && block.cells[i - 1].node.is_none() && block.cells[i - 1].marks == cell.marks { continue }
+            for m in cell.marks.opaque { if m.name.value != "link" { note_loss(mut report, .UnknownMark, 1) } }
+        }
+    }
+    report
 }
 
 // Include cuts beside whole objects and across an unmarked code tail.
@@ -901,6 +941,9 @@ priv fn model_cut_paste(mut t: std.Tape, original: EditorState, blocks: [CellBlo
     if points.is_empty() {
         a = (t.pick(blocks.len()), 0)
         b = (a.0 + t.pick(blocks.len() - a.0), 1)
+    } else if points.len() == 1 {
+        a = (0, t.pick(2))
+        b = (2, t.pick(2))
     } else if blocks.len() == 3 && blocks[1].kind == "divider" {
         a = (1, 0)
         b = (1, 1)
@@ -936,7 +979,7 @@ priv fn model_cut_paste(mut t: std.Tape, original: EditorState, blocks: [CellBlo
                 if i > a.0 || !model_text(expected.kind) { expected.id = restored[i].id.clone() }
                 let byte: u64 = 0
                 for cell in mut expected.cells {
-                    if (i, byte) >= a && (i, byte) < b { model_copy_marks(mut cell) }
+                    if (i, byte) >= a && (i, byte) < b { let _ = model_copy_marks(mut cell) }
                     byte += cell.text.len()
                 }
             }
@@ -1024,27 +1067,35 @@ priv fn model_copy(state: EditorState, blocks: [CellBlock], a: (u64, u64), h: (u
     let (j, hi) = std.num.max(a, h)
     let expected: Vec<CellBlock> = []
     let lines: Vec<str> = []
+    let report = LossReport.new()
+    // A whole block, a scalar or the boundary between two text ends is
+    // something to copy. An empty half at the edge of an object is not.
+    let covered = i != j && model_text(blocks[i].kind) && model_text(blocks[j].kind)
     for k in i..=j {
         let block = blocks[k].clone()
+        if k > i && k < j { covered = true }
         if !model_text(block.kind) {
             if k == i && lo == 1 || k == j && hi == 0 { continue }
+            covered = true
             model_plain_lines(state.document().blocks()[k], mut lines)
+            model_copy_tree(state.document().blocks()[k], mut report)
         } else {
             let start = if k == i { rounded_point(block, lo, false) } else { 0 }
             let end = if k == j { rounded_point(block, hi, true) } else { cell_end(block) }
             block.cells = block.cells.slice(cell_index(block.cells, start), cell_index(block.cells, end))
             let text = ""
-            for cell in mut block.cells {
+            for cell in block.cells {
+                covered = true
                 if cell.node is .Some(item) && item.view() is .Node(n) {
                     if n.is_break() { text.push("\n") } else { text.push(n.fallback_label()) }
                 } else { text.push(cell.text) }
-                model_copy_marks(mut cell)
             }
+            model_copy_cells(mut block.cells, mut report)
             lines.push(move text)
         }
         expected.push(move block)
     }
-    if expected.is_empty() || expected.len() == 1 && model_text(expected[0].kind) && expected[0].cells.is_empty() {
+    if !covered {
         assert result.is_none()
         return .None
     }
@@ -1055,6 +1106,8 @@ priv fn model_copy(state: EditorState, blocks: [CellBlock], a: (u64, u64), h: (u
     assert decoded.fragment.open_end() == model_text(blocks[j].kind)
     let text = std.text.join(lines, "\n")
     assert clip.text == text
+    assert clip.report == report
+    assert clip.html_report == model_html_losses(expected)
     let web = import_html(clip.html)?
     assert web.report.is_empty() && web.fragment.to_plain_text() == text.replace("\0", "�")
     .Some(move clip)
@@ -1179,6 +1232,12 @@ test "random commands match a scalar model for availability selection marks and 
         let left = r#"{"id":"a","kind":"paragraph","content":[{"text":"ab","marks":["bold","italic"]}]}"#
         let right = r#"{"id":"r","kind":"paragraph","content":[{"text":"cd"}]}"#
         raw = if special == 1 { with_blocks("$left,$TYPE_RULE,$right") } else { with_blocks("$left,$right,$TYPE_CODE") }
+    }
+    // An empty text block between two objects can be selected whole from gap to gap.
+    if special == 3 {
+        let kinds = ["paragraph", "quote", "code", "bullet"]
+        let empty = "{\"id\":\"e\",\"kind\":\"${kinds[t.pick(kinds.len())]}\"}"
+        raw = if t.bool() { with_blocks("$TYPE_RULE,$empty,$BOX_V") } else { with_blocks("$BOX_U,$empty,$TYPE_RULE") }
     }
     let doc = checked_decode(raw)?
     let fixture = checked_decode(with_runs(r#"{"kind":"x.n"},{"text":"a","marks":["0.m"]},{"kind":"break"}"#))?

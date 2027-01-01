@@ -38,6 +38,16 @@ priv fn has_insertion(part: Fragment) -> bool {
         part.blocks()[0].content.is_empty())
 }
 
+// A single block can hold no text at all. Several add at least the LF between them.
+priv fn adds_to_code(blocks: [Block]) -> bool {
+    if blocks.len() != 1 { return !blocks.is_empty() }
+    if is_text_block(blocks[0]) { return !blocks[0].content.is_empty() }
+    let text = ""
+    let started = false
+    append_lines(mut text, mut started, blocks, .None)
+    !text.is_empty()
+}
+
 // Preview and execution use the same policy and the same site after deletion.
 // Only execution continues to placement, hooks and application.
 priv fn plan_fragment(fragment: Fragment, state: EditorState, range: SelectionRange,
@@ -45,7 +55,9 @@ priv fn plan_fragment(fragment: Fragment, state: EditorState, range: SelectionRa
     let clean = fragment.conform(state.policy()) catch { _ => fail CommandError.Refused(.Step(0, .DocumentTooLarge)) }
     let doc = state.document()
     let site = delete_range(doc, range, mut tx)?
-    if site.caret is .Some(pos) && doc.block(pos.block) is .Some(target) && target.kind == CODE {
+    // Without an edit there is no code conversion to report, only what the policy removed.
+    if site.caret is .Some(pos) && doc.block(pos.block) is .Some(target) && target.kind == CODE &&
+        has_insertion(clean.fragment) && (!tx.is_empty() || adds_to_code(clean.fragment.blocks())) {
         for block in clean.fragment.blocks() {
             if block.kind != CODE { note_loss(mut clean.report, .CodeTarget, 1) }
         }

@@ -36,28 +36,57 @@ pub fn EditorState.cut(mut state: EditorState, registry: Registry) -> Cut fails 
     Cut { clip, applied }
 }
 
-priv fn clipboard_content(fragment: Option<[u8]>, html: Option<[u8]>, text: Option<[u8]>) -> Option<(Flavour, Sanitized)> {
-    if fragment is .Some(bytes) && (try decode_fragment(bytes)) is .Ok(part) && has_insertion(part.fragment) {
-        return .Some((.Fragment, move part))
+// A document over the limit inside an envelope that fits is refused for its size too.
+priv fn fragment_too_large(error: FragmentError) -> bool {
+    match error {
+        .TooLarge => true
+        .Document(.Decode(e)) => e.kind == .DocumentTooLarge
+        .Document(.Migration(e)) => e.cause == .ResultTooLarge
+        _ => false
     }
-    if html is .Some(bytes) && (try import_html(bytes)) is .Ok(part) && has_insertion(part.fragment) {
-        return .Some((.Html, move part))
+}
+
+// Skip whatever cannot be used. Remember a refusal for size, since the host
+// can tell the user about it when there is nothing else to paste.
+priv fn clipboard_content(fragment: Option<[u8]>, html: Option<[u8]>, text: Option<[u8]>) -> (Flavour, Sanitized) fails { CommandError } {
+    let too_large = false
+    if fragment is .Some(bytes) {
+        match try decode_fragment(bytes) {
+            .Ok(part) => if has_insertion(part.fragment) { return (.Fragment, move part) }
+            .Err(e) => if fragment_too_large(e) { too_large = true }
+        }
     }
-    let bytes = text?
-    if bytes.len() > MAX_DOCUMENT_BYTES { return .None }
-    let value = (try std.text.from_utf8_slice(bytes)).ok()?
-    let plain = (try Fragment.from_plain_text(value)).ok()?
-    if !has_insertion(plain) { return .None }
-    .Some((.Text, Sanitized { fragment: move plain, report: LossReport.new() }))
+    if html is .Some(bytes) {
+        match try import_html(bytes) {
+            .Ok(part) => if has_insertion(part.fragment) { return (.Html, move part) }
+            .Err(e) => if e == .TooLarge { too_large = true }
+        }
+    }
+    if text is .Some(bytes) {
+        // Check the size before validating a byte of it.
+        if bytes.len() > MAX_DOCUMENT_BYTES { too_large = true }
+        else if (try std.text.from_utf8_slice(bytes)) is .Ok(value) {
+            match try Fragment.from_plain_text(value) {
+                .Ok(part) => if has_insertion(part) { return (.Text, Sanitized { fragment: move part, report: LossReport.new() }) }
+                .Err(e) => if e == .TooLarge { too_large = true }
+            }
+        }
+    }
+    if too_large { fail CommandError.Refused(.Step(0, .DocumentTooLarge)) }
+    fail .NothingToChange
 }
 
 /// Insert the first usable flavour, preferring the envelope, then HTML, then text.
 /// Once chosen, a command refusal is final. Supply only text for a plain-text paste.
+/// With none usable, fail with Refused(Step(0, DocumentTooLarge)) if the size of one
+/// was the reason, otherwise NothingToChange.
 pub fn EditorState.paste(mut state: EditorState, fragment: Option<[u8]>, html: Option<[u8]>, text: Option<[u8]>,
     registry: Registry) -> Pasted fails { CommandError } {
     let _ = command_selection(state, .None)?
-    let .Some((flavour, part)) = clipboard_content(fragment, html, text) else { fail .NothingToChange }
-    let (applied, report) = run_command(mut state, Command.insert_fragment(part.fragment), registry)?
-    report.merge(part.report)
+    let (flavour, part) = clipboard_content(fragment, html, text)?
+    let read = part.report
+    // Move the decoded blocks. Conforming them to the policy copies them anyway.
+    let (applied, report) = run_command(mut state, edit_command(.InsertFragment(move part.fragment)), registry)?
+    report.merge(read)
     Pasted { applied, flavour, report }
 }

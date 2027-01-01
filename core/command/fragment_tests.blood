@@ -292,6 +292,92 @@ test "fragment losses include each surviving non-code block at the site after de
     assert_state_valid(state)
 }
 
+test "fragment losses count no code target for an insertion that does not happen" {
+    let code = Position.text(BlockId.from_str("c")?, 0)
+    let divider = Position.after(BlockId.from_str("d")?)
+    let node = r#"{"id":"p","kind":"paragraph","content":[{"kind":"x.n"}]}"#
+    let hollow = r#"{"id":"u","kind":"box","children":[{"id":"p","kind":"paragraph"}]}"#
+    let doc = checked_decode(with_blocks("$TYPE_RULE,$TYPE_CODE"))?
+    let registry = Registry.new()
+    // Blocks, open ends, whether the policy disables x.n and how often it drops one.
+    let rows: Vec<(str, bool, bool, bool, u64)> = [
+        (node.clone(), true, true, true, 1), (node.clone(), false, false, true, 1), (node, true, false, true, 1),
+        (BLANK.clone(), true, true, false, 0), (BLANK.clone(), false, false, false, 0), (BLANK.clone(), false, true, false, 0),
+        (TYPE_EMPTY.clone(), false, false, false, 0), (hollow, false, false, false, 0)]
+    for (blocks, start, end, disabled, dropped) in rows {
+        let cmd = Command.insert_fragment(paste_part(blocks, start, end)?)
+        // Between the divider and the code there is nothing to delete.
+        for s in [Selection.caret(code), paste_span(divider, code)] {
+            let state = EditorState.new(doc.clone())
+            if disabled {
+                let policy = Policy.new()
+                policy.disable(.Extension(ExtensionName.from_str("x.n")?))
+                state.set_policy(move policy)
+            }
+            state.select(.Some(s.clone()))?
+            expect_unavailable(state, cmd, .NothingToChange)
+            let report = cmd.losses(state)
+            assert report.count(.CodeTarget) == 0
+            assert report.count(.DisabledExtension) == dropped && report.total() == dropped
+        }
+    }
+    // A closed empty block over selected code still deletes. Two empty blocks add an LF.
+    let state = EditorState.new(move doc)
+    state.select(.Some(paste_span(code, Position.text(code.block, 1))))?
+    let over = Command.insert_fragment(paste_part(BLANK, false, false)?)
+    assert over.losses(state).count(.CodeTarget) == 1 && over.is_available(state, registry)
+    let none = Command.insert_fragment(paste_part(BLANK, true, true)?)
+    assert none.losses(state).is_empty() && !none.is_available(state, registry)
+    state.select(.Some(Selection.caret(code)))?
+    let two = Command.insert_fragment(paste_part("$BLANK,$TYPE_EMPTY", true, true)?)
+    assert two.losses(state).count(.CodeTarget) == 2 && two.is_available(state, registry)
+}
+
+// Every range over objects, empty text and code against the scalar model, with
+// fragments that hold nothing, little or only what the policy drops.
+test "fragment losses and refusals agree with the model on every pair of ends" {
+    let empty_code = r#"{"id":"k","kind":"code"}"#
+    let one = r#"{"id":"p","kind":"paragraph","content":[{"text":"a"}]}"#
+    let node = r#"{"id":"n","kind":"heading","attrs":{"level":1},"content":[{"kind":"x.n"}]}"#
+    let hollow = r#"{"id":"w","kind":"box","children":[{"id":"z","kind":"paragraph"}]}"#
+    let doc = checked_decode(with_blocks("$TYPE_RULE,$empty_code,$BOX_U,$TYPE_CODE,$TYPE_EMPTY,$BOX_V,$one"))?
+    let fixture = checked_decode(with_runs(r#"{"kind":"break"}"#))?
+    let br = fixture.blocks()[0].content()[0].clone()
+    let parts: Vec<Fragment> = [Fragment.from_plain_text("")?, paste_part(BLANK, true, true)?, paste_part(BLANK, false, false)?,
+        paste_part(BLANK, true, false)?, paste_part(node, true, true)?, paste_part(node, false, true)?,
+        paste_part(hollow, false, false)?, paste_part("$BLANK,$TYPE_EMPTY", true, true)?, paste_part("$TYPE_RULE,$node", false, true)?,
+        Fragment.from_plain_text("x")?]
+    let policy = Policy.new()
+    policy.disable(.Divider)
+    policy.disable(.Extension(ExtensionName.from_str("x.n")?))
+    let registry = Registry.new()
+    let source = cell_blocks(doc)
+    let points: Vec<(u64, u64)> = []
+    for i in 0..source.len() { for at in 0..=cell_end(source[i]) { points.push((i, at)) } }
+    let refused: u64 = 0
+    for a in points {
+        for h in points {
+            let state = EditorState.new(doc.clone())
+            state.set_policy(policy.clone())
+            state.select(.Some(paste_span(cell_position(source, a), cell_position(source, h))))?
+            for part in parts {
+                let clean = model_insertion(state, source, a, h, part, br)?
+                let blocks = [b.clone() for b in source]
+                let expected = model_paste(mut blocks, a, h, clean.fragment, br)?
+                let next = state.clone()
+                let result = try next.run(Command.insert_fragment(part), registry)
+                if expected.is_some() {
+                    assert result.is_ok() && next.selection == expected && cell_blocks(next.document()) == blocks
+                } else {
+                    refused += 1
+                    assert result.err() == .Some(.NothingToChange) && clean.report.count(.CodeTarget) == 0
+                }
+            }
+        }
+    }
+    assert refused > points.len() * points.len()
+}
+
 test "selection fragment copies whole clusters text shells and unrecognized trees and skips bare gaps" {
     let h = BlockId.from_str("h")?
     let q = BlockId.from_str("q")?

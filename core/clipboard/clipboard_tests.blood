@@ -5,6 +5,8 @@ priv fn same_clip(a: Clip, b: Clip) -> bool {
         a.report == b.report && a.html_report == b.html_report
 }
 
+priv const TOO_LARGE_PASTE: CommandError = .Refused(.Step(0, .DocumentTooLarge))
+
 // Let the composition, history and save models compare either edit with a command.
 priv fn clipboard_edit(mut state: EditorState, cut: bool, text: str, registry: Registry) -> Applied fails { CommandError } {
     if cut { return state.cut(registry)?.applied }
@@ -82,6 +84,43 @@ test "clipboard empty ranges give no clip and refuse deletion" {
     }
 }
 
+test "clipboard copies an empty text block between two objects whole" {
+    let row = r#"{"id":"e","kind":"KIND"}"#
+    let second = TYPE_RULE.replace("\"d\"", "\"d2\"")
+    let registry = Registry.new()
+    for kind in ["paragraph", "quote", "code", "bullet"] {
+        let empty = row.replace("KIND", kind)
+        let state = EditorState.new(checked_decode(with_blocks("$TYPE_RULE,$empty,$second"))?)
+        state.select(.Some(paste_span(Position.after(BlockId.from_str("d")?), Position.before(BlockId.from_str("d2")?))))?
+        let .Some(clip) = state.copy_selection() else { fail NotFound {} }
+        assert clip.fragment == fragment_record(with_blocks(empty), false, false)
+        assert clip.text == "" && clip.report.is_empty() && clip.html_report.is_empty()
+        let cut = state.cut(registry)?
+        assert same_clip(cut.clip, clip) && encode(state.document()) == with_blocks("$TYPE_RULE,$second")
+        let _ = state.paste(.Some(clip.fragment), .None, .None, registry)?
+        assert encode(state.document()) == with_blocks("$TYPE_RULE,${empty.replace("\"e\"", "\"b-0\"")},$second")
+    }
+}
+
+// Offsets, gaps before and gaps after, with up to five blocks between them,
+// including empty text on either side of an object and next to other text.
+test "clipboard copy and cut cover the same ranges as the model for every pair of ends" {
+    let text = r#"{"id":"p","kind":"paragraph","content":[{"text":"a","marks":["x.m"]}]}"#
+    let code = r#"{"id":"k","kind":"code"}"#
+    let doc = checked_decode(with_blocks("$TYPE_RULE,$code,$BOX_U,$BOX_V,$TYPE_EMPTY,$text,$DEEP_CARD"))?
+    let source = cell_blocks(doc)
+    let points: Vec<(u64, u64)> = []
+    for i in 0..source.len() { for at in 0..=cell_end(source[i]) { points.push((i, at)) } }
+    for a in points {
+        for h in points {
+            let state = EditorState.new(doc.clone())
+            state.select(.Some(paste_span(cell_position(source, a), cell_position(source, h))))?
+            let copy = model_copy(state, source, a, h)?
+            assert (try state.cut(Registry.new())).is_ok() == copy.is_some()
+        }
+    }
+}
+
 // Any attempt to build a clip or parse the valid HTML first would allocate.
 @budget(max_heap_allocs: 0)
 priv fn clipboard_early(mut state: EditorState, registry: Registry, error: CommandError) needs { std.r#test.Asserts } {
@@ -130,9 +169,10 @@ test "clipboard cut drops a successful copy on a veto or a required replacement 
     assert_session_unchanged(state, saved)
 }
 
-// In each row the last fixture is the usable one. Index the eight expected
-// outcomes by its presence bits (fragment 4, HTML 2, text 1).
-test "clipboard paste chooses among absent invalid empty and usable flavours in all 64 combinations" {
+// Choice 3 is the usable fixture and choice 4 is over every size limit. Index the
+// eight expected outcomes by the usable bits (fragment 4, HTML 2, text 1).
+// With none usable, one oversized flavour decides the refusal.
+test "clipboard paste chooses among absent invalid empty usable and oversized flavours in all 125 combinations" {
     let registry = Registry.new()
     let record = encode_fragment(Fragment.from_plain_text("rich")?)
     let draft = encode_draft(EditorState.blank().snapshot(), .None, .None)
@@ -141,34 +181,39 @@ test "clipboard paste chooses among absent invalid empty and usable flavours in 
     let void_html = ["<!--comment-->", " \t\r\n ", "<script>gone</script>", "<p><br></p>"]
     let deep = "<i>".repeat(MAX_HTML_DEPTH + 1)
     let bad: [u8; 1] = [255]
+    let large = "x".repeat(MAX_FRAGMENT_BYTES + 1)
     let answers: Vec<Option<(Flavour, str)>> = [.None, .Some((.Text, "plain")), .Some((.Html, "web")), .Some((.Html, "web")),
         .Some((.Fragment, "rich")), .Some((.Fragment, "rich")), .Some((.Fragment, "rich")), .Some((.Fragment, "rich"))]
     let count: u64 = 0
-    for i in 0..4 {
-        for j in 0..4 {
-            for k in 0..4 {
+    for i in 0..5 {
+        for j in 0..5 {
+            for k in 0..5 {
                 let f: Option<[u8]> = match i {
                     0 => .None
                     1 => .Some(invalid[k % 3])
                     2 => .Some(empty[k % 2])
-                    _ => .Some(record)
+                    3 => .Some(record)
+                    _ => .Some(large)
                 }
                 let h: Option<[u8]> = match j {
                     0 => .None
                     1 => if k % 2 == 0 { .Some(bad) } else { .Some(deep) }
-                    2 => .Some(void_html[k])
-                    _ => .Some("<p>web</p>")
+                    2 => .Some(void_html[k % 4])
+                    3 => .Some("<p>web</p>")
+                    _ => .Some(large)
                 }
                 let t: Option<[u8]> = match k {
                     0 => .None
                     1 => .Some(bad)
                     2 => .Some("")
-                    _ => .Some("plain")
+                    3 => .Some("plain")
+                    _ => .Some(large)
                 }
                 let state = EditorState.new(paragraph("old")?)
                 assert state.select_all()
                 let before = state.clone()
-                let expect = answers[4 * (i / 3) + 2 * (j / 3) + k / 3]
+                let expect = answers[(if i == 3 { 4u64 } else { 0 }) + (if j == 3 { 2u64 } else { 0 }) + (if k == 3 { 1u64 } else { 0 })]
+                let error = if i == 4 || j == 4 || k == 4 { TOO_LARGE_PASTE } else { CommandError.NothingToChange }
                 let result = try state.paste(f, h, t, registry)
                 if expect is .Some((flavour, word)) {
                     let .Ok(pasted) = result else { fail NotFound {} }
@@ -176,38 +221,84 @@ test "clipboard paste chooses among absent invalid empty and usable flavours in 
                     assert state.snapshot().bytes == with_runs("{\"text\":\"$word\"}")
                     assert_state_valid(state)
                 } else {
-                    assert result.err() == .Some(.NothingToChange)
+                    assert result.err() == .Some(move error)
                     assert_session_unchanged(state, before)
                 }
                 count += 1
             }
         }
     }
-    assert count == 64
+    assert count == 125
     let state = EditorState.blank()
     let fallback = state.paste(.None, .Some("<meta><script>gone</script>"), .Some("plain"), registry)?
     assert fallback.flavour == .Text && fallback.report.is_empty()
 }
 
 @budget(max_heap_allocs: 0)
-priv fn refuse_clip_text(mut state: EditorState, text: str, registry: Registry) needs { std.r#test.Asserts } {
-    assert (try state.paste(.None, .None, .Some(text), registry)).err() == .Some(.NothingToChange)
+priv fn refuse_clip(mut state: EditorState, fragment: Option<[u8]>, html: Option<[u8]>, text: Option<[u8]>,
+    registry: Registry, error: CommandError) needs { std.r#test.Asserts } {
+    assert (try state.paste(fragment, html, text, registry)).err() == .Some(error.clone())
 }
 
-test "clipboard paste skips oversized input and text whose paragraphs would exceed the limit" {
+test "clipboard paste names the size when an oversized flavour leaves nothing usable" {
     let registry = Registry.new()
-    let state = EditorState.blank()
-    let large = "x".repeat(MAX_FRAGMENT_BYTES + 1)
-    let ok = state.paste(.Some(large), .Some(large), .Some("ok"), registry)?
-    assert ok.flavour == .Text && state.document().to_plain_text() == "ok"
+    let state = EditorState.new(paragraph("old")?)
     assert state.select_all()
     let before = state.clone()
-    refuse_clip_text(mut state, large, registry)
-    refuse_clip_text(mut state, "", registry)
+    let bad: [u8; 1] = [255]
+    let over = "x".repeat(MAX_FRAGMENT_BYTES + 1)
+    let past = over[..MAX_DOCUMENT_BYTES + 1]
+    // One byte past each flavour's own limit, without copying or reading it.
+    for other in [Option<[u8]>.None, .Some(bad), .Some("")] {
+        refuse_clip(mut state, .Some(over), .None, other, registry, TOO_LARGE_PASTE)
+        refuse_clip(mut state, .None, .Some(past), other, registry, TOO_LARGE_PASTE)
+        refuse_clip(mut state, .None, other, .Some(past), registry, TOO_LARGE_PASTE)
+    }
+    let binary = Vec.filled(MAX_DOCUMENT_BYTES + 1, 255u8)
+    refuse_clip(mut state, .None, .None, .Some(binary), registry, TOO_LARGE_PASTE)
     assert_session_unchanged(state, before)
-    let expanded = "\u{1}".repeat(3_000_000)
-    assert (try state.paste(.None, .None, .Some(expanded), registry)).err() == .Some(.NothingToChange)
+    refuse_clip(mut state, .None, .Some(bad), .Some(""), registry, .NothingToChange)
+    // At the limits these bytes are only invalid, or make a document that is too large.
+    let full = over[..MAX_FRAGMENT_BYTES]
+    assert (try state.paste(.Some(full), .None, .None, registry)).err() == .Some(.NothingToChange)
+    assert (try state.paste(.None, .None, .Some(over[..MAX_DOCUMENT_BYTES]), registry)).err() == .Some(TOO_LARGE_PASTE)
+    // Short input whose result is too large: control characters take six bytes each.
+    let controls = "\u{1}".repeat(3_000_000)
+    assert (try state.paste(.None, .Some(controls), .None, registry)).err() == .Some(TOO_LARGE_PASTE)
+    assert (try state.paste(.None, .None, .Some(controls), registry)).err() == .Some(TOO_LARGE_PASTE)
+    // The envelope fits its limit and the document inside does not.
+    let inner = with_runs("{\"text\":\"${over[..MAX_DOCUMENT_BYTES + 1 - with_runs("{\"text\":\"\"}").len()]}\"}")
+    let record = fragment_record(inner, true, true)
+    assert inner.len() == MAX_DOCUMENT_BYTES + 1 && record.len() <= MAX_FRAGMENT_BYTES
+    assert (try state.paste(.Some(record), .None, .Some(""), registry)).err() == .Some(TOO_LARGE_PASTE)
     assert_session_unchanged(state, before)
+}
+
+test "clipboard paste skips an oversized flavour when another one is usable" {
+    let registry = Registry.new()
+    let record = encode_fragment(Fragment.from_plain_text("rich")?)
+    let large = "x".repeat(MAX_FRAGMENT_BYTES + 1)
+    let rows: Vec<(Option<[u8]>, Option<[u8]>, Option<[u8]>, Flavour, str)> = [
+        (.Some(large), .Some(large), .Some("ok"), .Text, "ok"), (.Some(large), .Some("<p>web</p>"), .Some(large), .Html, "web"),
+        (.Some(record), .Some(large), .Some(large), .Fragment, "rich"), (.Some(large), .None, .Some("ok"), .Text, "ok"),
+        (.None, .Some("<p>web</p>"), .Some(large), .Html, "web")]
+    for (fragment, html, text, flavour, word) in rows {
+        let state = EditorState.blank()
+        let pasted = state.paste(fragment, html, text, registry)?
+        assert pasted.flavour == flavour && pasted.report.is_empty() && state.document().to_plain_text() == word
+    }
+}
+
+test "clipboard tells a document refused for its size from any other load error" {
+    let at = DecodeError { kind: .DocumentTooLarge, offset: 1 }
+    let other = DecodeError { kind: .MalformedJson, offset: 1 }
+    let rows: Vec<(FragmentError, bool)> = [
+        (.TooLarge, true), (.Malformed, false), (.NotAFragment, false), (.UnsupportedVersion(2), false),
+        (.Document(.Decode(at)), true), (.Document(.Decode(other)), false),
+        (.Document(.Migration(MigrationError { from: 1, cause: .ResultTooLarge })), true),
+        (.Document(.Migration(MigrationError { from: 1, cause: .Input(other) })), false),
+        (.Document(.Migration(MigrationError { from: 1, cause: .Result(other) })), false)]
+    for (error, large) in rows { assert fragment_too_large(error) == large }
 }
 
 test "clipboard paste combines only the chosen reader losses with the command losses" {
@@ -413,6 +504,25 @@ test "clipboard round trips in place through each flavour with compatible ends" 
     assert pasted.report.count(.CodeTarget) == 1 && state.document().to_plain_text() == "---x\ny"
 }
 
+// Reading the envelope and running the command is all a paste allocates. Another
+// copy of the decoded fragment would cost at least one allocation per block.
+priv fn assert_paste_moves(bytes: str, registry: Registry) needs { std.r#test.Asserts } fails { FragmentError, CommandError } {
+    let direct = EditorState.blank()
+    let pasted = EditorState.blank()
+    let start = std.perf.heap_allocs()
+    let part = decode_fragment(bytes)?
+    let read = std.perf.heap_allocs() - start
+    let command = Command.insert_fragment(part.fragment)
+    let run = std.perf.heap_allocs()
+    let _ = direct.run(command, registry)?
+    let budget = read + std.perf.heap_allocs() - run
+    let paste = std.perf.heap_allocs()
+    let _ = pasted.paste(.Some(bytes), .None, .None, registry)?
+    let cost = std.perf.heap_allocs() - paste
+    assert cost <= budget
+    assert same_content(direct, pasted)
+}
+
 test "clipboard scale copies thousands of blocks and pastes hundreds of KiB of HTML" {
     let times: Vec<(u64, u64)> = []
     let registry = Registry.new()
@@ -425,11 +535,12 @@ test "clipboard scale copies thousands of blocks and pastes hundreds of KiB of H
         let html = "<b>$word</b>"
         let copy = std.u64.MAX
         let paste = std.u64.MAX
-        for _ in 0..5 {
+        for round in 0..5 {
             let start = std.perf.now_ns()
             let .Some(clip) = source.copy_selection() else { fail NotFound {} }
             copy = std.num.min(copy, std.perf.now_ns() - start)
             assert clip.text.len() == blocks.len() * 2 - 1
+            if round == 0 { assert_paste_moves(clip.fragment, registry)? }
             let state = EditorState.blank()
             let at = std.perf.now_ns()
             let result = state.paste(.None, .Some(html), .None, registry)?

@@ -90,7 +90,7 @@ The command starts by calling `fragment.conform(state.policy())`. The result hol
 
 The mark rules also apply to inline nodes. Each node ends a link extent and counts separately. Equal neighbouring runs merge. An unrecognized block that stays keeps its entire contents. Only text blocks can have open ends, so dropping an outer divider or extension leaves that end closed.
 
-`command.losses(state)` previews the policy report and adds one `CodeTarget` per remaining non-code block when inserting into code. It works during composition and in a read-only session. It returns an empty report for other commands, a missing selection or a failed `conform`.
+`command.losses(state)` previews the policy report and adds one `CodeTarget` per remaining non-code block when inserting into code. If nothing would change, for example when a lone empty paragraph goes to a caret in code, it counts only what the policy removed. It works during composition and in a read-only session. It returns an empty report for other commands, a missing selection or a failed `conform`.
 
 ### Where the pieces go
 
@@ -229,7 +229,9 @@ The host owns the system clipboard. An `Editor` uses its own registry for these 
 - `cut()` copies first, then runs `delete_selection` as one command. On success, write `Cut.clip` to the clipboard. `Cut.applied` holds the inverse and mapping. A refusal returns no clip and leaves the source intact.
 - `paste(fragment, html, text)` takes each available flavour as optional bytes. Pass `None` for each missing flavour. For plain-text paste, supply only the text. The result holds `applied`, the chosen `flavour` and a `report` combining losses from reading that flavour with the [command's policy and code conversion losses](#applying-the-policy).
 
-Cut and paste check for `ReadOnly`, `Composing` and `NoSelection` in that order before making or reading a clip. Paste tries the fragment envelope first, then HTML, then UTF-8 text. It skips invalid input, an empty fragment and a single empty text block open at both ends. For example, if the envelope is from a newer version and the HTML contains only `<meta><script>discard()</script>`, the editor pastes the text. Skipped flavours contribute no losses. With nothing usable, paste returns `NothingToChange`.
+Cut and paste check for `ReadOnly`, `Composing` and `NoSelection` in that order before making or reading a clip. Paste tries the fragment envelope first, then HTML, then UTF-8 text. It skips invalid input, an empty fragment and a single empty text block open at both ends. For example, if the envelope is from a newer version and the HTML contains only `<meta><script>discard()</script>`, the editor pastes the text. Skipped flavours contribute no losses.
+
+With nothing usable, paste returns `NothingToChange`, unless the size of a flavour was the reason. Then it returns `Refused(Step(0, DocumentTooLarge))`, so the host can tell the user that the content is too large. This covers input over the flavour's own limit and shorter input whose document would exceed the [format limit](format.md#limits). The other flavours do not matter as long as none is usable. For example, 20 MiB of text beside HTML holding only a comment gives the size refusal. An oversized envelope beside a short text pastes the text.
 
 The first usable flavour goes to `insert_fragment` once. Any command refusal is final, including a veto, a policy that removes everything or a full document. Retrying a smaller text flavour could silently discard formatting when the requested edit did not fit. Undo restores the original bytes and selection after either edit.
 
