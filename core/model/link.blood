@@ -55,3 +55,13 @@ priv fn link_mark(href: Href) -> OpaqueMark {
     let encoded_len = opaque_mark_bytes(LINK_NAME, attrs)
     OpaqueMark { name: LINK_NAME, attrs, encoded_len }
 }
+
+// The one test of a stored link, for reads and fragments alike. Only the
+// checked spelling passes: text that needed trimming gives no destination.
+priv fn destination(mark: OpaqueMark) -> Option<Href> {
+    let value = mark.attribute(HREF_NAME)?
+    let .String(text) = value.view() else { return .None }
+    let href = (try Href.from_str(text)).ok()?
+    if href.as_str() != text { return .None }
+    .Some(move href)
+}

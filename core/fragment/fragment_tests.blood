@@ -13,15 +13,68 @@ priv fn check_fragment_links(raw: str, clean: str, count: u64)
     assert again.report.is_empty() && again.fragment == result.fragment
 }
 
+// The editor's own read must give a destination for every link a fragment keeps.
+priv fn assert_links_open(doc: Document) -> u64
+    needs { std.r#test.Asserts } fails { PositionError, NotFound } {
+    let links: u64 = 0
+    for block in doc.blocks() {
+        let at: u64 = 0
+        for item in block.content() {
+            let .Text(run) = item.view() else { fail NotFound {} }
+            at += run.text().len()
+            if named_mark(run.marks(), LINK_NAME).is_none() { continue }
+            let .Some(link) = doc.link_at(Position.text(block.id(), at))? else { fail NotFound {} }
+            assert link.end == at && link.destination.is_some()
+            links += 1
+        }
+    }
+    links
+}
+
+test "fragment keeps a link exactly when the editor's read gives its stored destination" {
+    let raw = with_runs(r#"{"text":"label","marks":["bold",{"kind":"link","attrs":{"extra":1,"href":URL}},"x.keep"]}"#)
+    let clean = with_runs(r#"{"text":"label","marks":["bold","x.keep"]}"#)
+    let rows = [(text.clone(), expected is .Ok(value) && value == text) for (text, expected) in href_cases()]
+    for text in [" /a ", "\nhttps://example.org\r", "\t/a\t", "/a ", " /a", "\u{c}#here", "mailto:x\n"] { rows.push((text.clone(), false)) }
+    let kept: u64 = 0
+    for (text, keep) in rows {
+        let input = raw.replace("URL", std.json.encode(text))
+        let output: view str = if keep { input } else { clean }
+        let count: u64 = if keep { 0 } else { 1 }
+        check_fragment_links(input, output, count)?
+        let decoded = decode_fragment(fragment_record(input, false, false))?
+        let doc = checked_decode(input)?
+        let report = LossReport.new()
+        let sealed = fragment_of(move doc.blocks, false, false, mut report)?
+        assert sealed == decoded.fragment && report == decoded.report
+        assert encode(sealed.document) == output
+        assert assert_links_open(sealed.document)? == 1 - count
+        kept += 1 - count
+    }
+    assert kept > 0 && kept < rows.len()
+    let good = r#"{"text":"x","marks":[{"kind":"link","attrs":{"href":"/a"}}]}"#
+    let mixed = "$good,${good.replace("/a", " /a")}"
+    for block in TEXT_BLOCKS {
+        // The format allows no marks in code.
+        if block.contains("code") { continue }
+        let input = with_blocks(block.replace("CONTENT", mixed))
+        let output = with_blocks(block.replace("CONTENT", "$good,{\"text\":\"x\"}"))
+        check_fragment_links(input, output, 1)?
+        assert assert_links_open(decode_fragment(fragment_record(input, false, false))?.fragment.document)? == 1
+    }
+}
+
 test "fragment removes unsafe destinations and leaves stored safe spelling and other marks intact" {
     let raw = with_runs(r#"{"text":"label","marks":["bold",{"kind":"link","attrs":{"extra":1,"href":"URL"}},"x.keep"]}"#)
     let clean = with_runs(r#"{"text":"label","marks":["bold","x.keep"]}"#)
-    for href in ["javascript:", "data:x", "vbscript:x", "JAVASCRIPT:x", "  javascript:x  ", "", "a b", "//x", "https://", "bare"] {
+    for href in ["javascript:", "data:x", "vbscript:x", "JAVASCRIPT:x", "  javascript:x  ", "", "a b", "//x", "https://", "bare",
+        " /a ", r"\nhttps://example.org\r", r"\t/a\t", "/a "] {
         check_fragment_links(raw.replace("URL", href), clean, 1)?
     }
     let node = with_runs(r#"{"kind":"x.n","marks":[{"kind":"link","attrs":{"extra":1,"href":"/a"}}]}"#)
     check_fragment_links(node, node, 0)?
-    for href in ["https://example.org/a", " /a ", "MAILTO:x", "#here"] {
+    check_fragment_links(node.replace("/a", " /a"), with_runs(r#"{"kind":"x.n"}"#), 1)?
+    for href in ["https://example.org/a", "/a", "MAILTO:x", "#here"] {
         let doc = raw.replace("URL", href)
         check_fragment_links(doc, doc, 0)?
     }
@@ -75,6 +128,7 @@ test "fragment plain text lines preserve every scalar except the five line termi
     let rows: Vec<(str, str, u64)> = [
         ("", "", 0), ("a", "a", 1), ("# **é**\t漢😀", "# **é**\t漢😀", 1),
         ("a\rb", "a\nb", 2), ("a\nb", "a\nb", 2), ("a\r\nb", "a\nb", 2),
+        ("a\n\rb", "a\n\nb", 3), ("\r\n\n\r", "\n\n\n", 4),
         ("a\u{2028}b", "a\nb", 2), ("a\u{2029}b", "a\nb", 2),
         ("a\r\nb\rc\nd\u{2028}e\u{2029}f", "a\nb\nc\nd\ne\nf", 6),
         ("a\r", "a\n", 2), ("\n\n", "\n\n", 3), ("\r\n\r\u{2029}\u{2028}", "\n\n\n\n", 5),
@@ -100,6 +154,23 @@ test "fragment plain text lines preserve every scalar except the five line termi
         assert_valid(f.document)
         assert decode_fragment(encode_fragment(f))?.fragment == f
     }
+}
+
+test "fragment plain text pairs only CR with LF and ends lines at no other control or space" {
+    let ends = ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"]
+    for first in ends {
+        for second in ends {
+            let f = Fragment.from_plain_text("a$first${second}b")?
+            let paired = first == "\r" && second == "\n"
+            let expected = if paired { "a\nb" } else { "a\n\nb" }
+            assert f.to_plain_text() == expected
+            assert f.blocks().len() == if paired { 2 } else { 3 }
+        }
+    }
+    let line = "a\u{0}b\tc\u{b}d\u{c}e\u{1c}f\u{1d}g\u{1e}h\u{85}i\u{a0}j\u{2027}k\u{202a}l"
+    let f = Fragment.from_plain_text(line)?
+    assert f.blocks().len() == 1 && f.to_plain_text() == line
+    assert decode_fragment(encode_fragment(f))?.fragment == f
 }
 
 @budget(max_heap_allocs: 0)

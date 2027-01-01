@@ -9,14 +9,6 @@ pub struct LinkSpan {
     pub destination: Option<Href>
 }
 
-priv fn destination(mark: OpaqueMark) -> Option<Href> {
-    let value = mark.attribute(HREF_NAME)?
-    let .String(text) = value.view() else { return .None }
-    let href = (try Href.from_str(text)).ok()?
-    if href.as_str() != text { return .None }
-    .Some(move href)
-}
-
 priv fn linked_run(block: Block, index: u64) -> Option<(u64, view OpaqueMark)> from { block } {
     let item = block.content.get_view(index)?
     let .Text(run) = item.view() else { return .None }

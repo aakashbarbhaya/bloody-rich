@@ -35,7 +35,7 @@ Members can arrive in any order. Escaped names count as the same name. Document 
 
 ## Links
 
-A fragment keeps a core link only when its destination passes [Href.from_str](editing.md#links). The stored spelling and every extra attribute stay unchanged. The document format already requires a string `href`, so a missing or non-string value fails during the document load.
+A fragment keeps a core link only when its destination passes [Href.from_str](editing.md#links) in its checked spelling, without trimming. White space around a stored destination fails the check. `link_at` uses the same test, so it gives a destination for every text link a fragment keeps. The stored spelling and every extra attribute of a kept link stay unchanged. The document format already requires a string `href`, so a missing or non-string value fails during the document load.
 
 When a destination fails the check, the link mark goes and the text and all other marks stay. Adjacent text runs with equal remaining marks join. One extent counts as one `UnsafeUrl`. An extent covers adjacent runs of one block with the same entire link mark, even across changes in emphasis. An inline node ends the extent and counts separately if it carries a rejected link. The check reaches all children of unrecognized blocks.
 

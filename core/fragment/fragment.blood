@@ -41,8 +41,7 @@ priv fn take_unsafe_link(mut marks: Marks) -> Option<OpaqueMark> {
     let i = marks.opaque.view_of().partition_point { mark => mark.name < LINK_NAME }
     let mark = marks.opaque.get_view(i)?
     if mark.name != LINK_NAME { return .None }
-    if mark.attribute(HREF_NAME) is .Some(value) && value.view() is .String(text)
-        && (try Href.from_str(text)).is_ok() { return .None }
+    if destination(mark).is_some() { return .None }
     marks.opaque_len -= mark.encoded_len
     marks.opaque.try_remove(i)
 }

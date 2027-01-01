@@ -2,6 +2,17 @@ namespace bloodyrichtext
 
 priv const EMPTY_FRAGMENT: str = r#"{"format":"bloodyrichtext-fragment","version":1,"open_start":false,"open_end":false,"document":{"format":"bloodyrichtext","version":1,"blocks":[]}}"#
 
+// Every core block that holds text, in the order of BlockType.
+priv const TEXT_BLOCKS: [str; 7] = [
+    r#"{"id":"p","kind":"paragraph","content":[CONTENT]}"#,
+    r#"{"id":"h","kind":"heading","attrs":{"level":2},"content":[CONTENT]}"#,
+    r#"{"id":"q","kind":"quote","content":[CONTENT]}"#,
+    r#"{"id":"c","kind":"code","content":[CONTENT]}"#,
+    r#"{"id":"b","kind":"bullet","content":[CONTENT]}"#,
+    r#"{"id":"n","kind":"numbered","content":[CONTENT]}"#,
+    r#"{"id":"t","kind":"task","content":[CONTENT]}"#
+]
+
 priv fn fragment_record(doc: str, start: bool, end: bool) -> str {
     "{\"format\":\"bloodyrichtext-fragment\",\"version\":1,\"open_start\":$start,\"open_end\":$end,\"document\":$doc}"
 }
@@ -40,7 +51,8 @@ test "fragment envelope checks syntax then format then unsigned version before t
     let rows: Vec<(str, FragmentError)> = [
         ("", .Malformed), ("{", .Malformed), ("$EMPTY_FRAGMENT null", .Malformed),
         (r#"{"format":"other","version":2,"extra":"\ud800"}"#, .Malformed),
-        ("null", .NotAFragment), ("[]", .NotAFragment), ("{}", .NotAFragment),
+        ("null", .NotAFragment), ("true", .NotAFragment), ("1", .NotAFragment),
+        (r#""bloodyrichtext-fragment""#, .NotAFragment), ("[]", .NotAFragment), ("{}", .NotAFragment),
         (with_blocks(""), .NotAFragment),
         (r#"{"format":"bloodyrichtext-draft","version":1,"account":null,"document_id":null,"base":null,"document":{"format":"bloodyrichtext","version":1,"blocks":[]}}"#, .NotAFragment),
         (r#"{"extra":1,"version":2,"format":"other","document":false}"#, .NotAFragment),
@@ -69,15 +81,17 @@ test "fragment envelope requires five unique members in any order with escaped k
     assert result.fragment.open_start() && !result.fragment.open_end()
     assert encode_fragment(result.fragment) == fragment_record(with_blocks(r#"{"id":"z","kind":"paragraph"}"#), true, false)
     let rows: Vec<(str, str, str, str)> = [
-        ("format", r#"\u0066ormat"#, r#""bloodyrichtext-fragment""#, "false"),
-        ("version", r#"\u0076ersion"#, "1", "true"),
-        ("open_start", r#"\u006fpen_start"#, "false", "0"),
-        ("open_end", r#"\u006fpen_end"#, "false", r#""false""#),
-        ("document", r#"\u0064ocument"#, with_blocks(""), "[]")
+        ("format", r#"\u0066ormat"#, r#""bloodyrichtext-fragment""#, r#""x""#),
+        ("version", r#"\u0076ersion"#, "1", "0"),
+        ("open_start", r#"\u006fpen_start"#, "false", "true"),
+        ("open_end", r#"\u006fpen_end"#, "false", "true"),
+        ("document", r#"\u0064ocument"#, with_blocks(""), "{}")
     ]
+    // One value of every JSON kind, and a flag spelled as a string.
+    let values = ["null", "true", "0", r#""x""#, "[]", "{}", r#""false""#]
     let fields = ["\"$name\":$value" for (name, _, value, _) in rows]
     for i in 0..rows.len() {
-        let (name, escaped, value, wrong) = rows[i]
+        let (name, escaped, value, right_kind) = rows[i]
         let others = fields.clone()
         let _ = others.remove(i)?
         let rest = std.text.join(others, ",")
@@ -85,7 +99,9 @@ test "fragment envelope requires five unique members in any order with escaped k
         fragment_error("{$rest}", expected)
         // A renamed field must not stand in for a missing one, even in the last slot.
         fragment_error("{$rest,\"other\":$value}", expected)
-        fragment_error("{$rest,\"$name\":$wrong}", expected)
+        for wrong in values {
+            if wrong != right_kind { fragment_error("{$rest,\"$name\":$wrong}", expected) }
+        }
         fragment_error("{$rest,\"$name\":$value,\"$name\":$value}", .Malformed)
         fragment_error("{$rest,\"$name\":$value,\"$escaped\":$value}", .Malformed)
         fragment_error("{$rest,\"$name\":$value,\"extra\":1}", .Malformed)
@@ -116,6 +132,45 @@ test "fragment ends must be text blocks even when the other end takes text" {
             assert f.open_start() == input.starts_with(text) && f.open_end() == input.ends_with(text)
             assert report.is_empty()
             assert_valid(f.document)
+        }
+    }
+}
+
+test "fragment ends open on every core text block and on no divider or unrecognized block" {
+    let rule = r#"{"id":"d","kind":"divider"}"#
+    let flags = [(false, false), (false, true), (true, false), (true, true)]
+    for block in TEXT_BLOCKS {
+        for content in ["", r#"{"text":"x"}"#] {
+            let text = block.replace("CONTENT", content)
+            if content.is_empty() { text = text.replace(r#","content":[]"#, "") }
+            // Alone, then as only the first or only the last block.
+            for (blocks, first, last) in [(text.clone(), true, true), ("$text,$rule", true, false), ("$rule,$text", false, true)] {
+                for (start, end) in flags {
+                    let bytes = fragment_record(with_blocks(blocks), start, end)
+                    if (start && !first) || (end && !last) {
+                        fragment_error(bytes, .Malformed)
+                        continue
+                    }
+                    let result = decode_fragment(bytes)?
+                    assert result.report.is_empty()
+                    assert result.fragment.open_start() == start && result.fragment.open_end() == end
+                    assert encode_fragment(result.fragment) == bytes
+                    assert decode_fragment(encode_fragment(result.fragment))?.fragment == result.fragment
+                }
+            }
+        }
+    }
+    let unknown = r#"{"id":"u","kind":"future"}"#
+    let filled = r#"{"id":"u","kind":"future","content":[{"text":"x"}]}"#
+    for block in [rule, unknown, filled] {
+        for (start, end) in flags {
+            let bytes = fragment_record(with_blocks(block), start, end)
+            if start || end { fragment_error(bytes, .Malformed) }
+            else { assert encode_fragment(decode_fragment(bytes)?.fragment) == bytes }
+            let doc = checked_decode(with_blocks(block))?
+            let report = LossReport.new()
+            let f = fragment_of(move doc.blocks, start, end, mut report)?
+            assert !f.open_start() && !f.open_end() && report.is_empty()
         }
     }
 }
