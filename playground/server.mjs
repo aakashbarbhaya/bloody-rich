@@ -73,7 +73,8 @@ export function simulatedHost(bridge, handle, clock, report) {
 
   function name(value) {
     const result = bridge.setDocumentId(handle, value);
-    report(`state_set_document_id(${JSON.stringify(value)})`, result);
+    const length = new TextEncoder().encode(value ?? '').length;
+    report(`state_set_document_id(${Number(value !== null)}, ${length} bytes)`, result);
     return result;
   }
 

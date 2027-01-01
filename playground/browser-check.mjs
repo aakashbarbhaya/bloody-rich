@@ -1144,7 +1144,10 @@ async function saving() {
   await saved('CONFIRMED', first);
   await tap('#calls-title');
   const log = await text('#log');
-  for (const call of ['state_set_document_id("note") → OK (1)', 'state_save_begin() → OK (1)',
+  equal(log.includes('café'), false);
+  equal(log.includes('é'.repeat(129)), false);
+  for (const call of ['state_set_document_id(1, 4 bytes) → OK (1)', 'state_set_document_id(0, 0 bytes) → OK (1)',
+    'state_set_document_id(1, 258 bytes) → INVALID_DOCUMENT_ID (20)', 'state_save_begin() → OK (1)',
     'state_save_finish(1, 1) → OK (1)', 'Refused · state_save_begin() → SAVE_NOTHING_TO_SAVE (703)']) {
     equal(log.includes(call), true, call);
   }

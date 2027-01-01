@@ -735,6 +735,19 @@ function simulation() {
   };
 }
 
+{
+  const { host, fake, log } = simulation();
+  host.name('café');
+  host.name(null);
+  fake.setDocumentId = () => codes.INVALID_DOCUMENT_ID;
+  host.name('private'.repeat(40));
+  equal(log, [
+    ['state_set_document_id(1, 5 bytes)', OK],
+    ['state_set_document_id(0, 0 bytes)', OK],
+    ['state_set_document_id(1, 280 bytes)', codes.INVALID_DOCUMENT_ID],
+  ]);
+}
+
 for (const [plan, outcome, stored] of [
   ['succeeds', codes.OUTCOME_CONFIRMED, remote], ['fails', codes.OUTCOME_ERROR, undefined],
   ['times out', codes.OUTCOME_TIMEOUT, remote], ['conflicts', codes.OUTCOME_CONFLICTED, remote],
