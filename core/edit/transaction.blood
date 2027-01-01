@@ -15,7 +15,7 @@ pub struct Applied {
     pub mapping: Mapping
 }
 
-/// The zero-based failing step and its cause, or an invalid final selection.
+/// The zero-based failing step and its cause, an invalid final selection, or a read-only session.
 @derive(Copy, Eq, Show)
 pub enum TransactionError { Step(u64, StepError), Selection(PositionError), ReadOnly }
 

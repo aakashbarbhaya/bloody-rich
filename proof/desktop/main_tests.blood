@@ -483,6 +483,29 @@ test "editing script checks restart times, keys, draft scope and read-only refus
     assert play(blank, "readonly 1\nreject 22 redo extra") == .Err(2)
 }
 
+test "editing script restarts only a drained editor and keeps a later host change from reading as a local edit" {
+    let blank = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    let full = "session b\ntiming 50 -\n${std.text.repeat("run insert_text 0 a\n", 64)}"
+    let refused = "reject 702 restart unsaved v1 100\nreject 702 restart saved v1 100\nreject 702 restart unsaved - 100\nreject 13 restart saved - 100\nreject 23 restart saved \"\" 100\nchange 0 64 64"
+    let host = "host 1 $blank\nevent 200 0 65 64 host 1"
+    let failed = "restart unsaved v1 100\ndue 100 0 150\nsave 1 1 0 64\nfinish 1 error 1\n$host\nstatus failed error unsaved 0\ndue 9999 0 -"
+    let confirmed = "restart saved v1 100\n$host\nstatus confirmed none none 0\ndue 9999 0 -"
+    for rest in [failed, confirmed] {
+        assert play(blank, "$full$refused\ndrain 64 90\n$rest").is_ok()
+    }
+    for bad in ["restart unsaved v1 100", "restart saved v1 100", "restart unsaved - 100",
+        "reject 700 restart saved v1 100", "drain 63 90\nrestart saved v1 100"] {
+        assert play(blank, "$full$bad") == .Err(if bad.starts_with("drain") { 68 } else { 67 })
+    }
+    assert play(blank, "session b\nrun insert_text 0 a\ndraftwrite local -\nrun insert_text 0 b\ndraftrestore local 1\nchange 1 0 0\nrestart saved v1 2\nstatus confirmed none none 0").is_ok()
+}
+
+test "editing script counts the first deadline of each session start from time zero" {
+    let blank = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    let due = "timing 10 -\ndue 9 0 10"
+    assert play(blank, "$due\nsession b\n$due\nrun insert_text 0 x\ndrain 1 500\nreplace $blank\ndue 9 0 10").is_ok()
+}
+
 test "desktop restart refuses missing, malformed and foreign records before printing" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         assert run(["read-draft", "missing"]) == 1

@@ -351,3 +351,27 @@ test "read-only keeps committed edits available for a host authorized save" {
     assert save_waiting_changes(mut state)? == save_waiting_changes(mut writer)?
     assert state.queued_changes() == 0 && state.policy().is_read_only()
 }
+
+// A stored hook cannot capture a counter. Fail here if the engine calls a hook
+// in a read-only session, even if it discards the verdict afterwards.
+priv fn veto_writable_insert(state: EditorState, command: Command) -> CommandHook.Verdict {
+    assert !state.policy().is_read_only()
+    .Veto
+}
+
+test "read-only refuses a command before its hooks run" {
+    let name = ExtensionName.from_str("app.veto")?
+    let registry = Registry.new()
+    registry.register_hook(CommandHook { name: name.clone(), command: .InsertText, check: veto_writable_insert })?
+    let command = Command.insert_text("x")
+    let state = EditorState.new(paragraph("ab")?)
+    assert state.select_all()
+    state.set_policy(with_read_only(state.policy(), true))
+    let before = state.clone()
+    assert_unavailable(state, command, .ReadOnly, registry)
+    assert (try command.prepare(state, registry)).err() == .Some(.ReadOnly)
+    assert (try state.run(command, registry)).err() == .Some(.ReadOnly)
+    assert_session_unchanged(state, before)
+    state.set_policy(with_read_only(state.policy(), false))
+    assert_unavailable(state, command, .Vetoed(name), registry)
+}

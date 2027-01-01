@@ -262,6 +262,15 @@ if [[ "$target" == desktop || "$target" == node || "$target" == native ]]; then
     reject_step 'reject 24 draftcheck ' 'reject 23 draftcheck local "" notes copy1'
     reject_step 'reject 801 draftrestore ' 'reject 803 draftrestore plain 6208'
     reject_step 'reject 22 undo' 'reject 22 undo extra'
+    # A restart waits for the event that precedes it.
+    reject_step 'reject 702 restart ' 'reject 700 restart unsaved v1 6201'
+    reject_step 'reject 702 restart ' 'restart unsaved v1 6201'
+    # Each call is refused here for another reason than a read-only session.
+    reject_step 'refused toggle_mark 1' 'reject 22 run toggle_mark 1'
+    for bad in begin undo redo; do
+        reject_step 'update k' "reject 22 $bad"
+    done
+    reject_step 'rejected host ' 'reject 22 host {'
 fi
 if [[ "$target" == node || "$target" == native ]]; then
     for bad in 'revision 1 none' 'revision 0 command' 'revision 0 transaction' 'revision 0 none extra' \

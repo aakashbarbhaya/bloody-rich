@@ -123,3 +123,27 @@ test "draft refusals leave committed bytes, name, base, controller and queued ed
     }
     assert state_free(h) == OK
 }
+
+test "draft restore empties a full queue, so the restored session restarts without a drain" {
+    let h: u64 = 0
+    let a: u32 = 0
+    let b: u32 = 0
+    let c: u32 = 0
+    let n: u64 = 0
+    let e: u64 = 0
+    let r: u64 = 0
+    let k: u64 = 0
+    assert state_create(mut h) == OK
+    for _ in 0..65 { assert state_run(h, 1, 0, "a") == OK }
+    assert state_change(h, mut e, mut r, mut n) == OK && (e, r, n) == (0, 65, 64)
+    assert state_save_restart(h, 0, 0, "", 1) == SAVE_NOT_CURRENT
+    assert state_draft_restore(h, EMPTY_DRAFT, 2) == OK
+    assert state_change(h, mut e, mut r, mut n) == OK && (e, r, n) == (1, 0, 0)
+    assert state_save_status(h, mut a, mut b, mut c, mut n) == OK
+    assert (a, b, c, n) == (STATUS_LOCAL_DRAFT, FAILURE_NONE, WARNING_DRAFT_ONLY, 0)
+    assert state_take_change(h, 3, mut a, mut e, mut r, mut k, mut b, mut n) == OK && a == 0
+    assert state_save_restart(h, 1, 1, "r1", 4) == OK
+    assert state_save_status(h, mut a, mut b, mut c, mut n) == OK
+    assert (a, b, c, n) == (STATUS_CONFIRMED, FAILURE_NONE, WARNING_NONE, 0)
+    assert state_free(h) == OK
+}

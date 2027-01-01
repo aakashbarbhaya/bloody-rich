@@ -6,7 +6,7 @@ priv const DEFAULT_HISTORY_BYTES: u64 = 2 * MAX_DOCUMENT_BYTES
 @derive(Copy, Eq, Show)
 pub struct HistoryLimits { pub depth: u64 = 100, pub bytes: u64 = DEFAULT_HISTORY_BYTES }
 
-/// A composition blocks playback. A refused stored edit clears both stacks.
+/// A composition or a read-only session blocks playback. A refused stored edit clears both stacks.
 @derive(Copy, Eq, Show)
 pub enum HistoryError { Composing, Refused(TransactionError), ReadOnly }
 

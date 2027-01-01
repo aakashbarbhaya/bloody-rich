@@ -506,6 +506,8 @@ pub fn state_save_restart(handle: u64, saved: u32, has_base: u32, base: [u8], no
         .Ok(value) => move value
     }
     with_session(handle) { mut s =>
+        // A later host change can fold into a waiting local entry and take its origin.
+        if s.state.queued_changes() > 0 { return SAVE_NOT_CURRENT }
         let at = s.state.change_id()
         if saved == 1 && revision is .Some(value) { s.saver.restart(at, value.clone()) }
         else { s.saver.restart_unsaved(at, revision.clone(), now) }

@@ -684,7 +684,9 @@ reject 23 rebase ""
 reject 23 copy 1 0 -
 select p o 1 p o 1
 run insert_text 0 B
+reject 702 restart unsaved v1 6201
 event 6201 1 1 0 command 1
+restart unsaved v1 6201
 save 13 13 1 1
 rebase v2 0
 base v1

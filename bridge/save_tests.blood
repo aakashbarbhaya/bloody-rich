@@ -310,6 +310,7 @@ test "session drain treats an internal gap as unsaved and rearms timing at the s
     assert state_save_timing(h, 1, 10, 0, 0) == OK
     assert state_run(h, 1, 0, "a") == OK
     assert state_run(h, 1, 0, "b") == OK
+    assert state_run(h, 1, 0, "c") == OK
     // Only the test can consume an event without recording it.
     let skipped = with_session(h) { mut s =>
         if s.state.take_change().is_some() { OK } else { INVALID_ARGUMENT }
@@ -317,11 +318,15 @@ test "session drain treats an internal gap as unsaved and rearms timing at the s
     assert skipped == OK
     assert state_take_change(h, 40, mut flag, mut epoch, mut revision, mut base, mut origin, mut count) == OK
     assert flag == 1 && base == 1 && revision == 2
+    // The controller now stands at revision 3, yet an event still waits.
+    assert state_save_restart(h, 0, 0, "", 41) == SAVE_NOT_CURRENT
+    assert state_take_change(h, 45, mut flag, mut epoch, mut revision, mut base, mut origin, mut count) == OK
+    assert flag == 1 && base == 2 && revision == 3
     assert state_save_status(h, mut flag, mut origin, mut warning, mut count) == OK
     assert flag == STATUS_EDITED && warning == WARNING_UNSAVED && count == 0
-    assert state_save_due(h, 49, mut flag, mut origin, mut count) == OK
-    assert flag == 0 && origin == 1 && count == 50
-    assert state_save_begin(h, mut count, mut key, mut epoch, mut revision) == OK && revision == 2
+    assert state_save_due(h, 54, mut flag, mut origin, mut count) == OK
+    assert flag == 0 && origin == 1 && count == 55
+    assert state_save_begin(h, mut count, mut key, mut epoch, mut revision) == OK && revision == 3
     assert state_free(h) == OK
 }
 
@@ -386,13 +391,14 @@ test "three session starts are unsaved without a base and restarts preserve timi
     assert state_save_base(h, mut bytes.view_of_mut(), mut n, mut a) == OK && n == 256 && a == 1
     assert bytes == std.bytes.of_str(large)
     assert state_save_timing(h, 1, 5, 0, 0) == OK
+    assert state_take_change(h, 9, mut a, mut e, mut r, mut k, mut b, mut n) == OK && a == 1
     assert state_save_restart(h, 0, 0, "", 10) == OK
     assert state_save_base(h, mut bytes.view_of_mut(), mut n, mut a) == OK && a == 0
     assert state_save_due(h, 15, mut a, mut b, mut n) == OK && (a, b, n) == (1, 1, 15)
     assert state_save_begin(h, mut n, mut k, mut e, mut r) == OK && (n, k, e, r) == (1, 1, 1, 1)
     assert state_save_restart(h, 1, 1, "a", 20) == OK
     assert state_save_finish(h, 1, 1, "b", mut a) == OK && a == 0
-    assert state_take_change(h, 21, mut a, mut e, mut r, mut k, mut b, mut n) == OK && a == 1
+    assert state_take_change(h, 21, mut a, mut e, mut r, mut k, mut b, mut n) == OK && a == 0
     assert state_save_status(h, mut a, mut b, mut c, mut n) == OK && (a, b, c, n) == (1, 0, 0, 0)
     assert state_save_restart(h, 0, 1, "a", 25) == OK
     assert state_save_begin(h, mut n, mut k, mut e, mut r) == OK && (n, k) == (2, 2)
@@ -434,6 +440,9 @@ test "session read-only preserves masks, survives replacement and refuses every 
     let warning: u32 = 0
     let attempt: u64 = 0
     let offset: u64 = 97
+    // A single waiting event is enough to refuse.
+    assert state_save_restart(h, 1, 1, "rev", 20) == SAVE_NOT_CURRENT
+    assert state_take_change(h, 19, mut a, mut e, mut r, mut n, mut b, mut attempt) == OK && a == 1
     assert state_save_restart(h, 1, 1, "rev", 20) == OK
     for call in 0..7 {
         a = 91
@@ -449,7 +458,7 @@ test "session read-only preserves masks, survives replacement and refuses every 
         assert result == 22 && a == 91 && offset == 97
         assert session_json(h) == .Some(TYPED)
         expect_caret(h, 2)
-        assert state_change(h, mut e, mut r, mut n) == OK && (e, r, n) == (0, 1, 1)
+        assert state_change(h, mut e, mut r, mut n) == OK && (e, r, n) == (0, 1, 0)
         assert state_save_status(h, mut a, mut b, mut warning, mut attempt) == OK
         assert (a, b, warning, attempt) == (1, 0, 0, 0)
     }
@@ -460,7 +469,7 @@ test "session read-only preserves masks, survives replacement and refuses every 
     assert state_free(h) == OK
 }
 
-test "restart keeps earlier events readable and records only the new suffix of a fold" {
+test "a refused restart keeps every waiting event readable and the drained session restarts" {
     let h: u64 = 0
     let present: u32 = 0
     let origin: u32 = 0
@@ -471,17 +480,88 @@ test "restart keeps earlier events readable and records only the new suffix of a
     let count: u64 = 0
     assert state_create(mut h) == OK
     for _ in 0..64 { assert state_run(h, 1, 0, "a") == OK }
-    assert state_save_restart(h, 1, 1, "saved", 1) == OK
+    assert state_save_restart(h, 1, 1, "saved", 1) == SAVE_NOT_CURRENT
     assert state_run(h, 1, 0, "b") == OK
     for i in 0..63 {
         assert state_take_change(h, 2, mut present, mut epoch, mut revision, mut base, mut origin, mut count) == OK
         assert present == 1 && revision == i + 1 && base == i && count == 1
     }
-    assert state_save_status(h, mut present, mut origin, mut warning, mut count) == OK && present == 1 && warning == 2
+    assert state_save_status(h, mut present, mut origin, mut warning, mut count) == OK && present == 2 && warning == 2
+    // One folded entry still waits.
+    assert state_save_restart(h, 1, 1, "saved", 3) == SAVE_NOT_CURRENT
     assert state_take_change(h, 3, mut present, mut epoch, mut revision, mut base, mut origin, mut count) == OK
     assert present == 1 && revision == 65 && base == 63 && count == 2
-    assert state_save_status(h, mut present, mut origin, mut warning, mut count) == OK && present == 2 && warning == 2
+    assert state_save_restart(h, 1, 1, "saved", 4) == OK
+    assert state_save_status(h, mut present, mut origin, mut warning, mut count) == OK && present == 1 && warning == 0
     let bytes: [u8; 5] = [7; 5]
     assert state_save_base(h, mut bytes, mut count, mut present) == OK && count == 5 && present == 1
+    assert state_take_change(h, 5, mut present, mut epoch, mut revision, mut base, mut origin, mut count) == OK && present == 0
+    assert state_free(h) == OK
+}
+
+test "a host change after a restart never reads as a local edit, even when the queue was full before it" {
+    for saved in [0u32, 1] {
+        let h: u64 = 0
+        let a: u32 = 0
+        let b: u32 = 0
+        let c: u32 = 0
+        let n: u64 = 0
+        let k: u64 = 0
+        let e: u64 = 0
+        let r: u64 = 0
+        assert state_create(mut h) == OK
+        assert state_save_timing(h, 1, 50, 0, 0) == OK
+        for _ in 0..64 { assert state_run(h, 1, 0, "a") == OK }
+        let before = std.hot.try_with_box<Session, bloodyrichtext.SaveController>(h) { s => s.saver.clone() }
+        assert state_save_restart(h, saved, 1, "v1", 100) == SAVE_NOT_CURRENT
+        // Bad arguments are named before the waiting events, and the handle too.
+        assert state_save_restart(h, 1, 0, "", 100) == INVALID_ARGUMENT
+        assert state_save_restart(h, saved, 1, "", 100) == INVALID_HOST_REVISION
+        assert state_save_restart(h, saved, 1, b"\xff", 100) == INVALID_UTF8
+        assert state_save_restart(0, saved, 1, "v1", 100) == INVALID_HANDLE
+        let after = std.hot.try_with_box<Session, bloodyrichtext.SaveController>(h) { s => s.saver.clone() }
+        assert before == after
+        assert state_change(h, mut e, mut r, mut n) == OK && (e, r, n) == (0, 64, 64)
+        assert state_save_begin(h, mut n, mut k, mut e, mut r) == SAVE_NOT_CURRENT
+        for _ in 0..64 { assert state_take_change(h, 90, mut a, mut e, mut r, mut k, mut b, mut n) == OK && a == 1 }
+        assert state_save_restart(h, saved, 1, "v1", 100) == OK
+        if saved == 0 {
+            assert state_save_due(h, 100, mut a, mut b, mut n) == OK && (a, b, n) == (0, 1, 150)
+            assert state_save_begin(h, mut n, mut k, mut e, mut r) == OK && (n, k, e, r) == (1, 1, 0, 64)
+            assert state_save_finish(h, 1, OUTCOME_ERROR, "", mut a) == OK && a == 1
+        }
+        assert state_update(h, BLANK, mut n, mut a) == OK && a == 1
+        assert state_take_change(h, 200, mut a, mut e, mut r, mut k, mut b, mut n) == OK
+        assert a == 1 && e == 0 && r == 65 && k == 64 && b == ORIGIN_HOST && n == 1
+        let status = if saved == 1 { STATUS_CONFIRMED } else { STATUS_FAILED }
+        let failure = if saved == 1 { FAILURE_NONE } else { FAILURE_ERROR }
+        let warning = if saved == 1 { WARNING_NONE } else { WARNING_UNSAVED }
+        assert state_save_status(h, mut a, mut b, mut c, mut n) == OK && (a, b, c, n) == (status, failure, warning, 0)
+        assert state_save_due(h, 9999, mut a, mut b, mut n) == OK && (a, b, n) == (0, 0, 0)
+        assert state_free(h) == OK
+    }
+}
+
+test "three session starts count the first deadline from time zero" {
+    let h: u64 = 0
+    let a: u32 = 0
+    let b: u32 = 0
+    let n: u64 = 0
+    let e: u64 = 0
+    let r: u64 = 0
+    let k: u64 = 0
+    for start in 0..3 {
+        if start == 0 { assert state_new(TYPED, mut h, mut n) == OK }
+        if start == 1 { assert state_create(mut h) == OK }
+        if start == 2 {
+            // The earlier document's edit times must not carry over.
+            assert state_run(h, 1, 0, "x") == OK
+            assert state_take_change(h, 500, mut a, mut e, mut r, mut k, mut b, mut n) == OK && a == 1
+            assert state_replace(h, BLANK, mut n) == OK
+        }
+        assert state_save_timing(h, 1, 10, 0, 0) == OK
+        assert state_save_due(h, 9, mut a, mut b, mut n) == OK && (a, b, n) == (0, 1, 10)
+        if start == 0 { assert state_free(h) == OK }
+    }
     assert state_free(h) == OK
 }

@@ -271,14 +271,7 @@ priv fn optional_time(field: str) -> Option<u64> fails { BadScript } {
 priv fn take_event(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController, now: u64)
     -> Option<bloodyrichtext.ChangeEvent> fails { BadScript } {
     let event = editor.take_change()
-    if event is .Some(next) && next.id.revision > saver.current().revision {
-        let suffix = next
-        if suffix.base_revision < saver.current().revision {
-            suffix.base_revision = saver.current().revision
-            suffix.count = suffix.id.revision - suffix.base_revision
-        }
-        if !saver.record(suffix, now) { fail BadScript {} }
-    }
+    if event is .Some(next) && !saver.record(next, now) { fail BadScript {} }
     event
 }
 
@@ -649,9 +642,11 @@ priv fn persistence_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyric
             if f[1] != "saved" && f[1] != "unsaved" { fail BadScript {} }
             if f[2] == "-" {
                 if f[1] == "saved" { return 13 }
+                if editor.state().queued_changes() > 0 { return 702 }
                 saver.restart_unsaved(at, .None, now)
             } else {
                 let .Ok(base) = try bloodyrichtext.HostRevision.from_str(token(f[2])?) else { return 23 }
+                if editor.state().queued_changes() > 0 { return 702 }
                 if f[1] == "saved" { saver.restart(at, move base) }
                 else { saver.restart_unsaved(at, .Some(move base), now) }
             }

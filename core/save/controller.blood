@@ -73,12 +73,12 @@ priv fn restart_saving(mut c: SaveController, move fresh: SaveController) {
     c = move fresh
 }
 
-/// Switch to a saved document, retaining the timing and attempt sequence.
+/// Drain changes first. Switch to a saved document, retaining the timing and attempt sequence.
 pub fn SaveController.restart(mut c: SaveController, at: ChangeId, move base: HostRevision) {
     restart_saving(mut c, SaveController.new(at, move base))
 }
 
-/// Switch to an unsaved document, retaining the timing and attempt sequence.
+/// Drain changes first. Switch to an unsaved document, retaining the timing and attempt sequence.
 pub fn SaveController.restart_unsaved(mut c: SaveController, at: ChangeId, move base: Option<HostRevision>, now: u64) {
     restart_saving(mut c, SaveController.unsaved(at, move base, now))
 }

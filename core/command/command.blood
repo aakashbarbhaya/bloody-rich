@@ -44,7 +44,7 @@ priv enum MarkCommand {
     RemoveLink
 }
 
-/// The first reason a command cannot run. Refused includes the transaction error.
+/// The first reason a command cannot run. Refused includes the transaction error. ReadOnly precedes every other check.
 @derive(Eq)
 pub enum CommandError { Composing, Disabled(Feature), NoSelection, SelectionSpansBlocks, NotText, NotAllowed, NothingToChange, Vetoed(ExtensionName), Refused(TransactionError), ReadOnly }
 

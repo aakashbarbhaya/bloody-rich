@@ -54,17 +54,9 @@ priv fn save_outcome(code: u32, revision: [u8]) -> Result<bloodyrichtext.SaveOut
     .Ok(move outcome)
 }
 
-// A restart covers all changes up to its ID, even those still queued.
-// A full queue can fold a later change into the last covered entry.
+// A broken sequence would make the previous confirmation unreliable.
 priv fn record_change(mut session: Session, event: bloodyrichtext.ChangeEvent, now: u64) {
-    let current = session.saver.current()
-    if event.id.epoch == current.epoch && event.id.revision <= current.revision { return }
-    let next = event
-    if next.id.epoch == current.epoch && next.base_revision < current.revision {
-        next.base_revision = current.revision
-        next.count = next.id.revision - current.revision
-    }
-    if !session.saver.record(next, now) {
+    if !session.saver.record(event, now) {
         let base = session.saver.base().cloned()
         session.saver.restart_unsaved(session.state.change_id(), move base, now)
     }

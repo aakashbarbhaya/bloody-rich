@@ -34,7 +34,7 @@ controller.restart(state.change_id(), move revision)
 
 ## Across the bridge
 
-[Proof ABI 6](bridge.md#change-events-and-saving) gives every session a controller. Opening, creating or replacing a document leaves it unsaved with no base. Name it with `state_set_document_id`. For bytes loaded from a store, call `state_save_restart` with both flags set and the revision fetched with those bytes. For a new document, restart unsaved at the host's clock time so debounce starts then.
+[Proof ABI 6](bridge.md#change-events-and-saving) gives every session a controller. Opening, creating or replacing a document leaves it unsaved with no base. Name it with `state_set_document_id`. For bytes loaded from a store, call `state_save_restart` with both flags set and the revision fetched with those bytes. For a new document, restart unsaved at the host's clock time so debounce starts then. The call refuses with `SAVE_NOT_CURRENT` while change events wait.
 
 `state_take_change` removes and records one event. Drain before `state_save_begin`. Keep its attempt, key and change ID together. Before more editing, read the base with `state_save_base`, the name with `state_document_id` and the committed bytes with `state_save_length` and `state_save`. The same snapshot outside a write gets its change ID from `state_change`. Serialize all these reads with editing.
 
@@ -66,6 +66,8 @@ Use the editor's `state.change_id()` for `at`.
 | Created a document | `SaveController.unsaved(at, .None, now)` |
 | Restored a draft | `SaveController.unsaved(at, draft_base, now)` |
 | Replaced the document in an existing editor | `controller.restart(at, revision)` or `controller.restart_unsaved(at, base, now)` |
+
+**Drain changes first.** Take and record every waiting event before calling `restart` or `restart_unsaved` on a living document. After `load`, `replace_document` or a restored draft the queue is already empty. At a full queue a later host change can fold into a waiting local event and take its origin. A controller restarted before the drain would read that event as a new local edit or refuse it as a gap.
 
 A new controller starts with explicit saves. An unsaved start sets both edit times to `now`. Both restarts keep the timing policy and the next attempt number. They retire any outstanding attempt and clear the retry key, draft and trouble. A confirmed write sets the base to the revision the store returned. A switch to a saved copy sets it to the copy's revision.
 

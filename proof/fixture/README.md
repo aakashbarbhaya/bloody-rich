@@ -106,7 +106,7 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 
 `save` begins a write and checks its number, retry key and change ID. `nosave` requires the named refusal and unchanged status. `finish` reports an attempt's outcome. `draft` reports a stored local draft and `copy` a switch to a saved copy. The last field on each report checks whether the controller accepted it.
 
-See [the ABI 6 script fields](../../docs/bridge.md#editing-script-fields) for scope tokens, slots and exact rejection checks. `restart` states how the document stands in the store. `base` checks its revision and `rebase` reports a reviewed revision. `draftwrite` stores bytes independently of the controller. `draftcheck` compares their scope and `draftrestore` opens the stored document. `undraft` reports deletion. `readonly` sets and reads the switch and `composing` checks the current composition flag.
+See [the ABI 6 script fields](../../docs/bridge.md#editing-script-fields) for scope tokens, slots and exact rejection checks. `restart` states how the document stands in the store and needs an empty event queue (702 otherwise). `base` checks its revision and `rebase` reports a reviewed revision. `draftwrite` stores bytes independently of the controller. `draftcheck` compares their scope and `draftrestore` opens the stored document. `undraft` reports deletion. `readonly` sets and reads the switch and `composing` checks the current composition flag.
 
 `link` checks a whole extent in UTF-8 bytes. Supply the exact checked destination or omit it to require an extent without one. Both bridge hosts check that a buffer one byte short leaves the destination bytes and count untouched, then read with exactly enough space. `nolink` requires no extent. For `run insert_link <n> <destination><label>` (command 18), count the destination's UTF-8 bytes in `n`. The label starts at that byte with no separator.
 
@@ -154,7 +154,7 @@ See [the ABI 6 script fields](../../docs/bridge.md#editing-script-fields) for sc
 38. A conflict blocks saving and survives another key. Continue as a copy of the older revision, name the copy and save the newer edit.
 39. With timing off require no deadline. Enable a quiet period and maximum, check both deadlines just before and at expiry, then disable timing.
 40. Interleave two sessions with separate events, names, deadlines and attempts. Store a draft in `a`, free `b` during the two saves and confirm `a` at revision 133.
-41. Keep the original fixture in a slot. On a short document, restart saved, reject a rebase while writing, confirm with another revision and check the next key.
+41. Keep the original fixture in a slot. On a short document, restart saved. Type, refuse a restart while the event waits, drain and restart unsaved on the same base. Reject a rebase while writing, confirm with another revision and check the next key.
 42. Fail three attempts with an error, a timeout and an interruption. Edit between retries and check the key and base.
 43. Keep both versions during a conflict. Rebase on the reviewed revision and confirm under a new key.
 44. Resolve another conflict by reloading and naming the server revision.
