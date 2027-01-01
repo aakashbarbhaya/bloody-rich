@@ -106,18 +106,20 @@ priv fn html_closes(s: str, at: u64, name: str) -> bool {
 // Raw text is never scanned as tags or references and ends at its own end tag.
 // In a script, "<!--" up to "-->" can hold a nested script with its end tag.
 priv fn html_raw(s: str, start: u64, name: str) -> u64 {
-    let escape = start
+    let escaped = false
     let nested = false
     let i = start
     while i < s.len() {
         let at = std.text.find_byte_in(s, i, s.len(), '<')
-        i = at + 1
-        if at >= escape {
+        if at == s.len() { break }
+        // Search only the bytes since the last '<'. A script can end before
+        // '-->', so looking ahead to that terminator could rescan the page.
+        if escaped && std.text.find_sub_in(s, i, at, "-->").is_some() {
+            escaped = false
             nested = false
-            if name == "script" && s[at..].starts_with("<!--") {
-                escape = std.text.find_sub_in(s, at + 2, s.len(), "-->") ?? s.len()
-            }
         }
+        i = at + 1
+        if name == "script" && s[at..].starts_with("<!--") { escaped = true }
         if html_closes(s, at, name) {
             if !nested {
                 i = at + 2
@@ -125,7 +127,7 @@ priv fn html_raw(s: str, start: u64, name: str) -> u64 {
                 return i
             }
             nested = false
-        } else if html_named(s, at + 1, name) { nested = true }
+        } else if escaped && html_named(s, at + 1, name) { nested = true }
     }
     s.len()
 }

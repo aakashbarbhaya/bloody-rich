@@ -18,7 +18,11 @@ test "HTML scale for mixed markup, repeated deep trees and unmatched tags" {
     let unit = "<p>one &amp; two <b>three</b><br><i>four</i></p>"
     let mixed = "$unit${" ".repeat(128 - unit.len())}"
     let deep = "${"<b>".repeat(256)}x${"</b>".repeat(256)}<div></div>"
-    let rows: Vec<(str, u64, u64)> = [(mixed, 8192, 8192), (deep, 128, 128), ("<p>", 50000, 0), ("</z>", 50000, 0)]
+    let rows: Vec<(str, u64, u64)> = [
+        (mixed, 8192, 8192), (deep, 128, 128), ("<p>", 50000, 0), ("</z>", 50000, 0),
+        // Each script ends before its comment does. Do not search the rest of the page for '-->'.
+        ("<script><!--</script>", 16000, 0),
+    ]
     for (pattern, n, blocks) in rows {
         let small = html_scale(pattern.repeat(n), blocks)?
         let large = html_scale(pattern.repeat(n * 4), blocks * 4)?
