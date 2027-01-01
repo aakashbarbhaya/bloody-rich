@@ -240,6 +240,19 @@ if [[ "$target" == desktop || "$target" == node || "$target" == native ]]; then
         reject_step 'save 1 ' "$bad"
     done
     reject_step 'finish 1 ' 'finish 1 confirmed r1 01'
+    # An absent token is a dash. A blank field is a malformed script,
+    # even when the empty value would give exactly the requested status.
+    for bad in 'restart unknown rev 0' 'reject 23 restart saved  0' 'base other' 'base ""' 'base - extra' \
+        'reject 1 draftwrite local -' 'draftwrite unknown -' 'reject 803 draftrestore local 1' \
+        'readonly 1 extra' 'composing 0 extra' 'reject 22 unknown'; do
+        reject_step '' "$bad"
+    done
+    reject_step 'base v1' 'base -'
+    reject_step 'draftcheck local ' 'reject 24 draftcheck local  notes copy1'
+    reject_step 'draftcheck local ' 'reject 20 draftcheck local café  copy1'
+    reject_step 'draftcheck local ' 'reject 23 draftcheck local café notes '
+    reject_step 'reject 22 redo' 'reject 22 unknown'
+    reject_step 'reject 22 run insert_text 0' 'reject 22 run insert_text 1 x'
     reject_step 'restart saved v1 ' 'restart saved - 6200'
     reject_step 'restart saved v1 ' $'restart unsaved v1 6200\ndue 7200 1 7201' 1
     reject_step 'base v1' 'base v2'

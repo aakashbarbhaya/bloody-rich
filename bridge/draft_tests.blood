@@ -86,6 +86,12 @@ test "draft encoding omits provisional text and restore replaces the document, s
     assert state_free(h) == OK
 }
 
+// Version 1 has no migration steps yet, so a real record cannot reach this arm.
+test "draft refusals map a failed document migration to the older version status" {
+    let failure = bloodyrichtext.MigrationError { from: 1, cause: .ResultTooLarge }
+    assert draft_status(.Document(.Migration(failure))) == DECODE_OLDER_VERSION
+}
+
 test "draft refusals leave committed bytes, name, base, controller and queued edits intact" {
     let h: u64 = 0
     let verdict: u32 = 91

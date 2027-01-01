@@ -1,0 +1,45 @@
+namespace bloodyrichtext_desktop
+
+test "editing script checks restart and draft refusals only on well formed inputs" {
+    let blank = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    let start = "timing 20 -\nrestart unsaved rev 100\ndue 119 0 120\ndocid book\ndraftwrite local café"
+    assert play(blank, "readonly 1\nhost 0 $blank") == .Err(2)
+    for bad in ["reject 23 restart saved  0", "reject 24 draftcheck local  book rev",
+        "reject 20 draftcheck local café  rev", "reject 23 draftcheck local café book ",
+        "reject 24 draftcheck local \"\"  rev", "reject 23 draftcheck local café book rev",
+        "reject 23 rebase rev", "reject 23 copy 0 0 rev",
+        "reject 1 draftwrite local café", "reject 1 restart saved rev 0", "reject 1 draftcheck local café book rev",
+        "reject 1 finish 1 error -", "reject 1 rebase rev", "reject 1 copy 0 0 rev",
+        "reject 1 base rev", "reject 22 unknown", "composing 0 extra"] {
+        assert play(blank, "$start\n$bad") == .Err(6)
+    }
+    for bad in ["finish 1", "reject 22", "reject 23", "reject 22 run insert_text", "reject 22 host",
+        "base rev", "base \"\"", "reject 803 draftrestore local 1", "reject 803 draftrestore original 1",
+        "reject 803 draftrestore missing 1", "reject 22 run unknown 0", "reject 22 run toggle_mark 1", "reject 22 redo"] {
+        assert play(blank, bad) == .Err(1)
+    }
+}
+
+test "editing script checks restart and draft parser errors before reporting a rejection" {
+    let editor = bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())
+    let saver = bloodyrichtext.SaveController.unsaved(editor.state().change_id(), .None, 0)
+    let slots = Slots {}
+    // A complete object missing its members would give the same status.
+    assert !draft_bytes(slots, "truncated")?.ends_with("}")
+    let write = ["draftwrite", "local", "-"]
+    assert draft_step(mut editor, mut saver, mut slots, write, false)? == 1
+    // A well-formed operation that should succeed cannot be used as a refusal.
+    let restore = ["draftrestore", "local", "0"]
+    let before = saver.clone()
+    assert (try draft_step(mut editor, mut saver, mut slots, restore, true)).is_err()
+    assert saver == before
+    let rebase = ["rebase", "rev"]
+    assert (try persistence_step(mut editor, mut saver, mut slots, rebase, true)).is_err()
+    let copy = ["copy", "0", "0", "rev"]
+    assert (try persistence_step(mut editor, mut saver, mut slots, copy, true)).is_err()
+    let finish = ["finish", "1", "confirmed", "0"]
+    assert (try persistence_step(mut editor, mut saver, mut slots, finish, true)).is_err()
+    // Broken embedded bytes are distinct from malformed envelope syntax.
+    slots.local = slots.local.replace("\"blocks\"", "\"unknown\"")
+    assert (try draft_step(mut editor, mut saver, mut slots, restore, true)).is_err()
+}

@@ -27,6 +27,8 @@ priv struct SaveHost {
     chain: Option<u64> = .None
     // The store holds content the editor never had: another device's write, or an old write that arrived late.
     diverged: bool = false
+    // The model's own switch. Another document keeps it, a new process starts writable.
+    read_only: bool = false
     sent: Vec<SentWrite> = []
     sending: bool = false
     // The store's answer to the write in flight. None: it has not arrived. Some(None): refused.
@@ -147,11 +149,14 @@ priv fn host_deadline(h: SaveHost) -> Option<u64> {
 // base: store token. chain: key on each successful begin and throughout the flight.
 // timing: host policy. last_edit, first_unsaved and first_after_flight: deadline from the
 // edit list before and after each report. Rejected inputs also compare the whole value.
+// The controller has no field for read-only. The editor's whole policy is compared with the
+// model's switch, a refused change with the whole session before it, and a switch with the queue.
 priv fn check_save_host(h: SaveHost) needs { std.r#test.Asserts } fails { DraftError, NotFound } {
     let c = h.controller
     let at = h.editor.change_id()
     let bytes = h.editor.snapshot().bytes
     let caught_up = h.editor.queued_changes() == 0
+    assert h.editor.policy() == with_read_only(Policy.new(), h.read_only)
     assert c.current() == ChangeId { epoch: at.epoch, revision: h.recorded }
     if caught_up { assert c.current() == at }
     assert has_save_base(c, h.base)
@@ -403,7 +408,9 @@ priv fn append_paragraph(bytes: str, id: BlockId) -> str fails { LoadError, Edit
 }
 
 // kind 0: a local edit. 1: another device wrote and the host mirrored it. 2: another device wrote unseen.
-priv fn save_host_change(mut h: SaveHost, turn: u64, kind: u64) fails { InvalidBlockId, TransactionError, LoadError, EditError } {
+// A read-only session refuses 0 and the mirroring of 1. The other device still wrote.
+priv fn save_host_change(mut h: SaveHost, turn: u64, kind: u64) needs { std.r#test.Asserts }
+    fails { InvalidBlockId, TransactionError, LoadError, EditError } {
     if kind != 0 && (h.store.is_empty() || (kind == 1 && h.diverged)) { return }
     let id = BlockId.from_str(if kind == 0 { "local-$turn" } else { "remote-$turn" })?
     if kind != 0 {
@@ -415,6 +422,18 @@ priv fn save_host_change(mut h: SaveHost, turn: u64, kind: u64) fails { InvalidB
         return
     }
     let tx = single_step(Step.insert_paragraph(id, .None))
+    if h.read_only {
+        let editor = h.editor.clone()
+        let controller = h.controller.clone()
+        let result = if kind == 0 { try h.editor.apply(tx, Registry.new()) } else { try h.editor.apply_host(tx, Registry.new()) }
+        assert result.err() == .Some(.ReadOnly)
+        // The bytes, the change ID and every queued event, with the rest of the session.
+        assert_session_unchanged(h.editor, editor)
+        assert h.controller == controller
+        // The other device's version is in the store and the editor does not have it.
+        if kind == 1 { h.diverged = true }
+        return
+    }
     if kind == 0 {
         let _ = h.editor.apply(tx, Registry.new())?
     } else {
@@ -423,6 +442,16 @@ priv fn save_host_change(mut h: SaveHost, turn: u64, kind: u64) fails { InvalidB
         if h.stored.contains(base) { h.stored.push(base + 1) }
     }
     h.snapshots.push(h.editor.snapshot())
+}
+
+// Only the policy moves. Every event still waiting stays, with its origin.
+priv fn switch_read_only(mut h: SaveHost, read_only: bool) needs { std.r#test.Asserts } {
+    let before = h.editor.clone()
+    h.editor.set_policy(with_read_only(before.policy(), read_only))
+    h.read_only = read_only
+    assert h.editor.snapshot() == before.snapshot() && h.editor.queued_changes() == before.queued_changes()
+    let after = h.editor.clone()
+    for _ in 0..before.queued_changes() { assert after.take_change() == before.take_change() }
 }
 
 priv fn restart_save_host(mut h: SaveHost, saved: bool) fails { LoadError, InvalidHostRevision, InvalidDocumentId } {
@@ -470,7 +499,10 @@ priv fn reopen_draft(mut h: SaveHost, new_process: bool) needs { std.r#test.Asse
         record.scope.verdict(.Some(owner), .Some(name), .Some(revision))
     } else { record.scope.verdict(.Some(owner), .Some(name), .None) }
     assert verdict == expected
-    if new_process { h.editor = EditorState.blank() }
+    if new_process {
+        h.editor = EditorState.blank()
+        h.read_only = false
+    }
     let _ = h.editor.replace_document(move record.document)
     h.editor.set_document_id(move record.scope.document)
     let at = h.editor.change_id()
@@ -506,7 +538,7 @@ test "random saves never report a confirmed document that differs from what the 
     h.snapshots.push(h.editor.snapshot())
     for turn in 0..(40 + t.pick(41)) {
         h.now += t.pick(15)
-        let action = t.pick(45)
+        let action = t.pick(48)
         if action < 6 { save_host_change(mut h, turn, if action < 4 { 0 } else { 1 })? }
         else if action < 10 { drain_save_events(mut h, [0u64, 1, MAX_QUEUED_CHANGES, MAX_QUEUED_CHANGES][action - 6]) }
         else if action < 14 { start_host_write(mut h)? }
@@ -541,11 +573,13 @@ test "random saves never report a confirmed document that differs from what the 
             drain_save_events(mut h, MAX_QUEUED_CHANGES)
             start_host_write(mut h)?
         }
-        else {
+        else if action == 44 {
             h.controller.draft_discarded()
             h.draft = .None
             h.draft_at = .None
         }
+        // Off twice as often as on, so that most runs stay writable for long.
+        else { switch_read_only(mut h, action == 45) }
         check_save_host(h)?
     }
 }

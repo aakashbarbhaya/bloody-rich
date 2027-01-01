@@ -197,7 +197,14 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
   const record = checkSessions(api, { bytes, view, read64, write64, scratch, input },
     { documentBytes, editing, script, edited });
   const fresh = new WebAssembly.Instance(module);
-  checkSessions(fresh.exports, memory(fresh.exports), {}, record);
+  equal(fresh.exports.memory === api.memory, false);
+  const reader = memory(fresh.exports);
+  const restore = expected => checkSessions(fresh.exports, reader, {}, { ...record, expected });
+  equal(restore(record.expected), true);
+  // The same record must fail comparison if even one expected byte differs.
+  const wrong = record.expected.slice();
+  wrong[0] ^= 1;
+  expectThrow(Error, () => restore(wrong));
 }
 
 function checkSessions(api, { bytes, view, read64, write64, scratch, input },
@@ -607,7 +614,7 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
       } finally {
         equal(state.free(h), OK);
       }
-      return;
+      return true;
     }
 
     const h = open(documentBytes);

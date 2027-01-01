@@ -307,6 +307,7 @@ test "session drain treats an internal gap as unsaved and rearms timing at the s
     let base: u64 = 99
     let count: u64 = 99
     assert state_create(mut h) == OK
+    assert state_save_restart(h, 1, 1, "rev", 0) == OK
     assert state_save_timing(h, 1, 10, 0, 0) == OK
     assert state_run(h, 1, 0, "a") == OK
     assert state_run(h, 1, 0, "b") == OK
@@ -324,6 +325,9 @@ test "session drain treats an internal gap as unsaved and rearms timing at the s
     assert flag == 1 && base == 2 && revision == 3
     assert state_save_status(h, mut flag, mut origin, mut warning, mut count) == OK
     assert flag == STATUS_EDITED && warning == WARNING_UNSAVED && count == 0
+    let bytes: [u8; 3] = [0; 3]
+    assert state_save_base(h, mut bytes, mut count, mut flag) == OK && count == 3 && flag == 1
+    assert bytes == ['r', 'e', 'v']
     assert state_save_due(h, 54, mut flag, mut origin, mut count) == OK
     assert flag == 0 && origin == 1 && count == 55
     assert state_save_begin(h, mut count, mut key, mut epoch, mut revision) == OK && revision == 3
