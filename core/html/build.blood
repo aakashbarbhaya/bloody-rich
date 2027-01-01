@@ -15,6 +15,14 @@ priv struct HtmlBuilder {
     report: LossReport
     stack: Vec<HtmlFrame> = []
     links: Vec<OpaqueMark> = []
+    // At least as many tables as a browser has open. Each start tag of a table
+    // adds one. Skipped content adds what its own stack still holds when it ends,
+    // which is never fewer than a browser has. Only the end tag of a table takes
+    // one away, and it closes one in a browser too. `stack` can have fewer.
+    tables: u64 = 0
+    // Text has been read that a browser counts as content for certain. Without
+    // it, a frameset can still replace the whole body.
+    content: bool = false
     code: bool = false
     active: bool = false
     space: Option<HtmlFormat> = .None
@@ -194,7 +202,26 @@ priv fn html_word(mut b: HtmlBuilder, format: HtmlFormat, text: str) fails { Htm
     html_append(mut b, format, text)?
 }
 
+// Whether the text holds more than white space, U+FFFD (a NUL too) and U+FEFF.
+// After an '&' comes what may be a reference that only a browser knows, such as
+// "&Tab;" or "&#9", so its name does not count either.
+priv fn html_certain(text: str) -> bool {
+    let name = false
+    for c in text.chars() {
+        if c == '&' {
+            name = true
+            continue
+        }
+        let ascii: u8 = if c < 128 { c.to_u8() } else { 0 }
+        if name && (c == '#' || std.text.is_ascii_alnum(ascii)) { continue }
+        if !(name && c == ';') && !std.text.is_ascii_space(ascii) && c != 0xFFFD && c != 0xFEFF { return true }
+        name = false
+    }
+    false
+}
+
 priv fn html_text(mut b: HtmlBuilder, text: str) fails { HtmlError } {
+    if !b.content { b.content = html_certain(text) }
     let format = html_format(b.stack)
     if format.keep { return html_word(mut b, format, text)? }
     let i: u64 = 0

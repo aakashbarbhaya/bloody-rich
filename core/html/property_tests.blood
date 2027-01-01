@@ -54,7 +54,8 @@ priv fn html_draw_soup(mut t: std.Tape) -> str {
     let tokens = ["<", "&", "\0", "😀", "é", "x", " ", "\r\n", "&amp;", "&#13;", "&#xD800;", "&bad;",
         "&#x", "&nbsp", "<!--", "-->", "<!--x-->", "<b>", "<br>", "<p>", "<a href='/'>", "<a href='data:x'>",
         "<template>x</template>", "<svg/>", "<ul><ul><ol><li>x", "<li><input type=checkbox>x", "<pre> x\n", "</pre>",
-        "<!doctype html>", "<![CDATA[", "]]>", "<?", "<!-->", "--!>", "<a href='&#106;avascript:x'>", "<a href='java&Tab;script:x'>"]
+        "<!doctype html>", "<![CDATA[", "]]>", "<?", "<!-->", "--!>", "<a href='&#106;avascript:x'>", "<a href='java&Tab;script:x'>",
+        "<noscript><!--</noscript>-->", "<i title='</noscript>'>"]
     let attrs = ["", " onclick='/HOSTILE'", " href='javascript:HOSTILE'", " href='&#47;'", " dir=rtl lang=AR",
         " style='font-weight:bold'", " type=checkbox checked", " style='white-space:pre'", "/", " href='"]
     let s = ""
@@ -68,6 +69,73 @@ priv fn html_draw_soup(mut t: std.Tape) -> str {
         }
     }
     s
+}
+
+priv const HTML_LEAK: str = "<a href='/HOSTILE'><b>HOSTILE</b></a>"
+
+// Content that no browser shows, by the HTML standard and not by the reader:
+// raw text, a template, or the inside of a dropped element that an end tag
+// seems to close. Every shape ends, so a browser shows what follows it. In a
+// noscript the leak shows with scripting on or off, never with both, and then
+// `unsure` says that the reader may drop what follows.
+priv fn html_draw_hidden(mut t: std.Tape, level: u64, mut unsure: bool) -> str {
+    let leak = HTML_LEAK
+    let inner = if level < 3 && t.bool() { html_draw_hidden(mut t, level + 1, mut unsure) } else { leak.clone() }
+    let embeds = ["video", "object", "canvas", "map", "audio", "picture"]
+    let embed = embeds[t.pick(embeds.len())]
+    let raws = ["script", "style", "textarea", "iframe", "xmp"]
+    let raw = raws[t.pick(raws.len())]
+    let points = [("svg", "title"), ("svg", "desc"), ("svg", "foreignObject"), ("math", "mi"), ("math", "mtext")]
+    let (root, point) = points[t.pick(points.len())]
+    let end = if t.bool() { "<body>" } else { "</head>" }
+    match t.pick(8) {
+        5 => {
+            let outer = ["video", "object", "head"][t.pick(3)]
+            "<$outer><noscript></$outer>$leak</noscript></$outer>"
+        }
+        6 => {
+            unsure = true
+            "<template><noscript></template>$leak</noscript></template>"
+        }
+        7 => {
+            unsure = true
+            let (open, close) = [("<!--", "-->"), ("<i title='", "'>"), ("<i title=\"", "\">")][t.pick(3)]
+            "<noscript>$open</noscript><$raw>$close</noscript>$leak</$raw>"
+        }
+        0 => "<head><template></head>$inner</template>$end"
+        1 => "<head><$embed>$end$inner</$embed>"
+        2 => "<$root><$point><$raw></$point></$root>$leak</$raw></$point></$root>"
+        3 => "<$embed><$raw></$embed>$leak</$raw>$inner</$embed>"
+        _ => {
+            let inside = if t.bool() { "object" } else { "template" }
+            "<$embed><$inside></$embed>$inner</$inside></$embed>"
+        }
+    }
+}
+
+// The pieces of a page with hidden content between them, and the least and the
+// most Vs the reader may show of it.
+priv fn html_draw_page(mut t: std.Tape) -> (str, u64, u64) {
+    // For a browser none of these is content, so a frameset still replaces the body.
+    let blanks = ["", "\0", "&#0;", "\u{fffd}", "&#xFFFD;", "<div style='white-space:pre'> </div>", "<span style='white-space:pre-wrap'>\n</span>"]
+    let s = blanks[t.pick(blanks.len())].clone()
+    if t.pick(4) == 0 {
+        if t.bool() { s.push("<a href='/HOSTILE'>&#0;&Tab;</a>") }
+        s.push("<frameset></frameset>$HTML_LEAK")
+        return (s, 0, 0)
+    }
+    let least: u64 = 0
+    let most: u64 = 0
+    let unsure = false
+    for _ in 0..1 + t.pick(8) {
+        if t.bool() { s.push(html_draw_hidden(mut t, 0, mut unsure)) }
+        else {
+            s.push(["V", "<p>V</p>", "<b>V</b>", "<a href='/'>V</a>"][t.pick(4)])
+            most += 1
+            if !unsure { least += 1 }
+        }
+    }
+    (s, least, most)
 }
 
 priv fn html_core_marks(marks: Marks) needs { std.r#test.Asserts } fails { InvalidHref } {
@@ -85,11 +153,15 @@ test "HTML random core fragments round trip and arbitrary tag soup stays in the 
         let f = html_draw_fragment(mut t)?
         Sanitized { fragment: move f, report: LossReport.new() }
     } else {
-        let soup = html_draw_soup(mut t)
-        import_html(soup) catch {
+        let page = t.bool()
+        let (soup, least, most): (str, u64, u64) = if page { html_draw_page(mut t) } else { (html_draw_soup(mut t), 0, 0) }
+        let read = import_html(soup) catch {
             HtmlError.TooDeep => return
             _ => ?
         }
+        let shown = read.fragment.to_plain_text().split("V").len() - 1
+        assert !page || shown >= least && shown <= most
+        read
     }
     let f = sample.fragment
     assert_valid(f.document)

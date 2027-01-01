@@ -118,18 +118,23 @@ priv fn html_role(name: str) -> HtmlRole {
     .Unknown
 }
 
-// Whether content is still certainly foreign after this tag. When in doubt it
-// is not: a script's slash is then ignored, which can only skip more.
-priv fn html_stays_foreign(stack: [HtmlFrame], tag: HtmlTag) -> bool {
-    if tag.closing && stack.any({ frame => frame.name == tag.name }) { return false }
-    match tag.role {
-        .Foreign | .Link | .Script | .Raw | .Plain => true
-        // These hold HTML inside SVG or MathML, or end it.
-        .Unknown => match tag.name {
-            "annotation-xml" | "big" | "desc" | "foreignobject" | "listing" | "menu" | "mi" | "mn" | "mo"
-                | "ms" | "mtext" | "nobr" | "ruby" | "small" | "sub" | "sup" | "var" => false
-            _ => true
-        }
+// Start tags that end SVG or MathML around them.
+priv fn html_breaks_out(tag: HtmlTag) -> bool {
+    match tag.name {
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt" | "em"
+            | "embed" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing"
+            | "menu" | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small" | "span" | "strike"
+            | "strong" | "sub" | "sup" | "table" | "tt" | "u" | "ul" | "var" => true
+        "font" => tag.sized
+        _ => false
+    }
+}
+
+// Elements that the end tag of an inline element around them cannot close.
+priv fn html_special(tag: HtmlTag) -> bool {
+    if html_boundary(tag.role) { return true }
+    match tag.name {
+        "button" | "dir" | "hgroup" | "listing" | "marquee" | "menu" | "search" => true
         _ => false
     }
 }

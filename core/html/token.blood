@@ -1,6 +1,6 @@
 namespace bloodyrichtext
 
-// Only these six attributes enter the builder. None and an empty value differ.
+// Only these attributes are kept. None and an empty value differ.
 priv struct HtmlTag {
     name: str
     role: HtmlRole
@@ -12,6 +12,10 @@ priv struct HtmlTag {
     checked: bool = false
     dir: Option<str> = .None
     lang: Option<str> = .None
+    // What skipped foreign content asks of a tag: a font element with one of its
+    // own attributes ends it, and an encoding can make an annotation-xml hold HTML.
+    sized: bool = false
+    encoding: Option<str> = .None
 }
 
 priv fn html_attribute(mut tag: HtmlTag, name: str, value: str) {
@@ -21,6 +25,13 @@ priv fn html_attribute(mut tag: HtmlTag, name: str, value: str) {
     else if name.eq_ignore_ascii_case("type") && tag.input.is_none() { tag.input = .Some(html_decode(value)) }
     else if name.eq_ignore_ascii_case("dir") && tag.dir.is_none() { tag.dir = .Some(html_decode(value)) }
     else if name.eq_ignore_ascii_case("lang") && tag.lang.is_none() { tag.lang = .Some(html_decode(value)) }
+    else if name.eq_ignore_ascii_case("encoding") && tag.encoding.is_none() { tag.encoding = .Some(html_decode(value)) }
+    else if name.eq_ignore_ascii_case("color") || name.eq_ignore_ascii_case("face") || name.eq_ignore_ascii_case("size") { tag.sized = true }
+}
+
+priv fn html_encoding(tag: HtmlTag) -> bool {
+    let .Some(value) = tag.encoding else { return false }
+    value.eq_ignore_ascii_case("text/html") || value.eq_ignore_ascii_case("application/xhtml+xml")
 }
 
 priv fn html_delimiter(b: u8) -> bool { b == '>' || b == '/' || std.text.is_ascii_space(b) }
@@ -101,6 +112,16 @@ priv fn html_named(s: str, start: u64, name: str) -> bool {
 
 priv fn html_closes(s: str, at: u64, name: str) -> bool {
     at + 1 < s.len() && s.byte(at + 1) == '/' && html_named(s, at + 2, name)
+}
+
+// The first end tag of that name, wherever it stands.
+priv fn html_end_tag(s: str, start: u64, name: str) -> Option<u64> {
+    let at = std.text.find_byte_in(s, start, s.len(), '<')
+    while at < s.len() {
+        if html_closes(s, at, name) { return .Some(at) }
+        at = std.text.find_byte_in(s, at + 1, s.len(), '<')
+    }
+    .None
 }
 
 // Raw text is never scanned as tags or references and ends at its own end tag.

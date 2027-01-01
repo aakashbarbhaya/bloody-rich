@@ -172,3 +172,13 @@ test "conform merges runs before charging a code conversion at the exact documen
     assert clean.fragment.blocks()[0].content().len() == 4
     assert clean.report.count(.DisabledBlock) == 1 && clean.report.count(.DisabledMark) == 1
 }
+
+test "conform drops a disabled link on either side of a kept extension mark" {
+    let link = r#"{"kind":"link","attrs":{"href":"/a"}}"#
+    for (marks, name) in [("\"a.m\",$link", "a.m"), ("$link,\"x.m\"", "x.m")] {
+        let item = "{\"text\":\"a\",\"marks\":[MARKS]}"
+        let source = paragraph_json("f", item.replace("MARKS", marks))
+        conform_row(.Link, source, paragraph_json("f", item.replace("MARKS", "\"$name\"")), .DisabledLink, 1)?
+        conform_row(.Extension(ExtensionName.from_str(name)?), source, paragraph_json("f", item.replace("MARKS", link)), .DisabledMark, 1)?
+    }
+}

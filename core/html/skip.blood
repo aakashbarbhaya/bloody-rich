@@ -1,0 +1,314 @@
+namespace bloodyrichtext
+
+// Where an element stands for a browser. Html and Dropped elements are in the
+// HTML namespace. Inside a Point or a MathPoint, start tags are HTML again.
+@derive(Copy, Eq)
+priv enum HtmlSpace { Html, Dropped, Svg, Math, Point, MathPoint }
+
+// Equal neighbours share one entry.
+priv struct HtmlOpen { name: str, space: HtmlSpace, count: u64 = 1 }
+
+// What a browser has open inside the content the reader skips. In HTML, `open`
+// can hold elements the browser has already closed, never the reverse: an end
+// tag closes only the innermost one, or one around elements with an optional
+// end tag while `exact` holds. Foreign content must match exactly, since it
+// decides whether a tag starts raw text. Where it cannot, the rest is lost.
+priv struct HtmlSkip {
+    head: bool = false
+    // The svg or math whose end tag the reader waits for, even after HTML broke out of it.
+    root: str = ""
+    // A script or style directly in that root. The reader waits for its end tag too.
+    source: str = ""
+    // An end tag may have closed an HTML element around the foreign content.
+    unsure: bool = false
+    // No tag so far can have closed an element that is still in `open`.
+    exact: bool = true
+    // Where the end tag starts that closes the outermost open noscript. With
+    // scripting on, a browser reads everything before it as text.
+    noscript: Option<u64> = .None
+    open: Vec<HtmlOpen> = []
+}
+
+@derive(Copy, Eq)
+priv enum HtmlStep { Read, Skip, Raw, Unsure, Lost }
+
+priv fn html_plain_foreign(space: HtmlSpace) -> bool { space is .Svg | .Math }
+priv fn html_point(space: HtmlSpace) -> bool { space is .Point | .MathPoint }
+priv fn html_is_foreign(space: HtmlSpace) -> bool { html_plain_foreign(space) || html_point(space) }
+
+priv fn html_hidden(skip: HtmlSkip) -> bool {
+    !skip.root.is_empty() || skip.open.any({ e => e.space != .Html })
+}
+
+priv fn html_skipping(skip: HtmlSkip) -> bool { skip.head || html_hidden(skip) }
+
+// A head, an svg or a math can end with a table still open, because its start
+// tag breaks out of them. A later stretch has to know of it.
+priv fn html_leave_skip(mut skip: HtmlSkip, mut b: HtmlBuilder) {
+    for e in skip.open {
+        if e.name == "table" { b.tables += e.count }
+    }
+    skip = HtmlSkip {}
+}
+
+priv fn html_top(skip: HtmlSkip) -> HtmlSpace {
+    if skip.open.is_empty() { return .Html }
+    skip.open[skip.open.len() - 1].space
+}
+
+priv fn html_inside(skip: HtmlSkip, name: str) -> bool {
+    skip.open.any({ e => e.name == name })
+}
+
+// Where a comment, a declaration or a CDATA section ends. None when the reader
+// cannot know whether a browser sees CDATA or a comment.
+priv fn html_skip_comment(skip: HtmlSkip, s: str, i: u64) -> Option<u64> {
+    let foreign = html_is_foreign(html_top(skip))
+    if foreign && skip.unsure && s[i..].starts_with("<![CDATA[") { return .None }
+    .Some(html_comment(s, i, foreign))
+}
+
+// Close one element of the entry and everything inside it.
+priv fn html_pop(mut skip: HtmlSkip, i: u64) {
+    skip.open.truncate(i + 1)
+    if skip.open[i].count > 1 { skip.open[i].count -= 1 } else { skip.open.truncate(i) }
+}
+
+priv fn html_push_open(mut skip: HtmlSkip, name: str, space: HtmlSpace) fails { HtmlError } {
+    let n = skip.open.len()
+    if n > 0 && skip.open[n - 1].space == space && skip.open[n - 1].name == name {
+        skip.open[n - 1].count += 1
+        return
+    }
+    if n >= MAX_HTML_DEPTH { fail .TooDeep }
+    skip.open.push(HtmlOpen { name: name.clone(), space })
+}
+
+priv fn html_leave_foreign(mut skip: HtmlSkip) {
+    while html_plain_foreign(html_top(skip)) { skip.open.truncate(skip.open.len() - 1) }
+}
+
+priv fn html_table_name(name: str) -> bool {
+    match name {
+        "caption" | "col" | "colgroup" | "table" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" => true
+        _ => false
+    }
+}
+
+// Inside a Point a table tag can close a table around the foreign content,
+// unless a table of its own stands between. `tables` says whether one can be
+// open around all the skipped content. A template has cells without one.
+priv fn html_table_escapes(skip: HtmlSkip, tables: bool) -> bool {
+    let i = skip.open.len()
+    while i > 0 && !html_point(skip.open[i - 1].space) {
+        i -= 1
+        if skip.open[i].name == "table" { return false }
+    }
+    tables || skip.open.any({ e => e.name == "template" || html_table_name(e.name) })
+}
+
+// Elements whose end tag may be missing. Like lists and headings they are never foreign.
+priv fn html_optional(name: str) -> bool {
+    match name {
+        "dd" | "dt" | "li" | "p" => true
+        _ => false
+    }
+}
+
+priv fn html_top_is(skip: HtmlSkip, name: str) -> bool {
+    let n = skip.open.len()
+    n > 0 && skip.open[n - 1].name == name
+}
+
+priv fn html_close_top(mut skip: HtmlSkip, name: str) {
+    if html_top_is(skip, name) { html_pop(mut skip, skip.open.len() - 1) }
+}
+
+priv fn html_heading_open(skip: HtmlSkip) -> bool {
+    ["h1", "h2", "h3", "h4", "h5", "h6"].any({ name => html_top_is(skip, name) })
+}
+
+// Close what the start tag closes for certain: a p before a block, an item
+// before the next one. When it can close more, `open` is no longer exact.
+priv fn html_close_implied(mut skip: HtmlSkip, tag: HtmlTag) {
+    let name = tag.name
+    let other = html_table_name(name)
+    match name {
+        "button" | "form" | "marquee" | "select" => other = true
+        _ => {}
+    }
+    if other { skip.exact = false }
+    if other || !html_special(tag) { return }
+    html_close_top(mut skip, "p")
+    let item = true
+    match name {
+        "li" => html_close_top(mut skip, "li")
+        "dd" | "dt" => {
+            html_close_top(mut skip, "dd")
+            html_close_top(mut skip, "dt")
+        }
+        _ => item = false
+    }
+    let list = html_top_is(skip, "ul") || html_top_is(skip, "ol") || html_top_is(skip, "dl")
+    if item && !list && skip.open.any({ e => html_optional(e.name) }) { skip.exact = false }
+    if tag.role is .Heading(_) && html_heading_open(skip) { skip.exact = false }
+}
+
+priv fn html_foreign_space(top: HtmlSpace, tag: HtmlTag) -> HtmlSpace {
+    if top == .Svg {
+        return match tag.name {
+            "desc" | "foreignobject" | "title" => .Point
+            _ => .Svg
+        }
+    }
+    match tag.name {
+        "mi" | "mn" | "mo" | "ms" | "mtext" => .MathPoint
+        "annotation-xml" => if html_encoding(tag) { .Point } else { .Math }
+        _ => .Math
+    }
+}
+
+priv fn html_foreign_start(mut skip: HtmlSkip, tag: HtmlTag) -> HtmlStep fails { HtmlError } {
+    // A browser resolves more character references than html_decode does.
+    if tag.name == "annotation-xml" && tag.encoding is .Some(value) && value.contains("&") { return .Lost }
+    let space = html_foreign_space(html_top(skip), tag)
+    if skip.unsure {
+        // Go on only with a tag that leaves HTML as it was too.
+        if html_point(space) || html_special(tag) || tag.role is .Skip | .Foreign | .Plain { return .Lost }
+        if tag.role is .Raw | .Script { return .Unsure }
+    }
+    if tag.slash { return .Skip }
+    if tag.role == .Script && !skip.root.is_empty() { skip.source = tag.name.clone() }
+    html_push_open(mut skip, tag.name, space)?
+    .Skip
+}
+
+// `i` is the end of the tag in `s`.
+priv fn html_skip_start(mut skip: HtmlSkip, mut b: HtmlBuilder, tag: HtmlTag, s: str, i: u64) -> HtmlStep fails { HtmlError } {
+    let top = html_top(skip)
+    let name = tag.name
+    // It can replace the whole body. Whether it does depends on all that came before.
+    if name == "frameset" {
+        if !html_hidden(skip) { note_loss(mut b.report, .Embed, 1) }
+        return .Lost
+    }
+    if top == .MathPoint && (name == "mglyph" || name == "malignmark") { return html_foreign_start(mut skip, tag)? }
+    if html_plain_foreign(top) {
+        let embedded = name == "svg" && skip.open[skip.open.len() - 1].name == "annotation-xml"
+        if !embedded && !html_breaks_out(tag) { return html_foreign_start(mut skip, tag)? }
+        if !embedded { html_leave_foreign(mut skip) }
+        else if skip.unsure { return .Lost }
+    }
+    // After a col directly in a template a browser ignores most tags, raw ones too.
+    if html_top_is(skip, "col") && name != "col" && name != "template" { return .Lost }
+    if tag.role == .Head {
+        if !html_skipping(skip) { skip.head = true }
+        return .Skip
+    }
+    if name == "html" { return .Skip }
+    if name == "body" {
+        if !html_inside(skip, "template") { skip.head = false }
+        return if html_skipping(skip) { .Skip } else { .Read }
+    }
+    let inside = skip.open.any({ e => html_point(e.space) })
+    if inside && html_table_name(name) && html_table_escapes(skip, b.tables > 0) { return .Lost }
+    match name {
+        "dialog" | "hr" | "xmp" => html_close_top(mut skip, "p")
+        _ => {}
+    }
+    match tag.role {
+        .Plain => return .Lost
+        .Raw | .Script => return .Raw
+        .Void | .Input | .Embed | .Break | .Divider => {
+            if name == "col" && html_top_is(skip, "template") { html_push_open(mut skip, name, .Html)? }
+            return .Skip
+        }
+        .Skip | .Foreign => if !html_hidden(skip) && !(skip.head && name == "template") {
+            note_loss(mut b.report, .Embed, 1)
+            if tag.role == .Foreign && !tag.slash { skip.root = name.clone() }
+        }
+        _ => if !inside && !html_special(tag) { return .Skip }
+    }
+    if tag.role == .Foreign {
+        if tag.slash { return .Skip }
+        skip.unsure = false
+        html_push_open(mut skip, name, if name == "svg" { .Svg } else { .Math })?
+        return .Skip
+    }
+    // A browser ignores a form in a form, and then the end tag closes the wrong one.
+    if name == "form" && html_inside(skip, name) { return .Lost }
+    // Its end tag could close the foreign element of the same name instead.
+    if inside && skip.open.any({ e => html_is_foreign(e.space) && e.name == name }) { return .Lost }
+    html_close_implied(mut skip, tag)
+    html_push_open(mut skip, name, if tag.role == .Skip { .Dropped } else { .Html })?
+    // Look ahead once, not again for each noscript inside.
+    if name == "noscript" && skip.noscript.is_none() {
+        skip.noscript = html_end_tag(s, i, name)
+        if skip.noscript.is_none() { return .Lost }
+    }
+    .Skip
+}
+
+// Whether the reader still knows what is open after the end tag.
+priv fn html_close_skipped(mut skip: HtmlSkip, tag: HtmlTag) -> bool {
+    let name = tag.name
+    let n = skip.open.len()
+    let i = n
+    while i > 0 && html_is_foreign(skip.open[i - 1].space) {
+        i -= 1
+        if skip.open[i].name == name {
+            // Inside MathML, Chrome does not know the end tags that SVG spells with capitals.
+            if skip.open[i + 1..].any({ e => e.space == .Math && e.name == "math" }) { return false }
+            html_pop(mut skip, i)
+            return true
+        }
+    }
+    if name == "template" {
+        i = n
+        while i > 0 {
+            i -= 1
+            if skip.open[i].space == .Dropped && skip.open[i].name == name {
+                html_pop(mut skip, i)
+                break
+            }
+        }
+        return true
+    }
+    if html_top_is(skip, "col") { return false }
+    if html_top_is(skip, name) {
+        html_pop(mut skip, n - 1)
+        return true
+    }
+    i = n
+    while i > 0 && html_optional(skip.open[i - 1].name) && skip.open[i - 1].name != name { i -= 1 }
+    let scoped = html_special(tag) || name == "object" || name == "applet"
+    if skip.exact && scoped && i > 0 && skip.open[i - 1].name == name {
+        html_pop(mut skip, i - 1)
+        return true
+    }
+    let around = html_inside(skip, name)
+    // A form whose end tag came too early can stay open for good.
+    if around && name == "form" { return false }
+    if around || tag.role is .Heading(_) { skip.exact = false }
+    // What was open around the foreign content may be closed now, or not. Without
+    // a Point the reader can go on with what means the same either way.
+    if skip.open.any({ e => html_is_foreign(e.space) }) { skip.unsure = true }
+    !skip.open.any({ e => html_point(e.space) })
+}
+
+// `at` is where the tag starts.
+priv fn html_skip_end(mut skip: HtmlSkip, tag: HtmlTag, at: u64) -> bool {
+    let name = tag.name
+    if name == "head" && !html_inside(skip, "template") { skip.head = false }
+    if !html_close_skipped(mut skip, tag) { return false }
+    // With scripting on and off alike, only this one tag closes the noscript.
+    // It means nothing in a comment, an attribute or raw text, or while an
+    // element inside is open. Then a later tag would close it, and that is too late.
+    if skip.noscript is .Some(end) && !html_inside(skip, "noscript") {
+        if at != end { return false }
+        skip.noscript = .None
+    }
+    if skip.source == name { skip.source = "" }
+    if skip.root == name && skip.source.is_empty() && !html_inside(skip, name) { skip.root = "" }
+    true
+}

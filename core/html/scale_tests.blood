@@ -14,20 +14,73 @@ priv fn html_scale(source: str, blocks: u64) -> u64 needs { std.r#test.Asserts }
     best
 }
 
-test "HTML scale for mixed markup, repeated deep trees and unmatched tags" {
-    let unit = "<p>one &amp; two <b>three</b><br><i>four</i></p>"
-    let mixed = "$unit${" ".repeat(128 - unit.len())}"
-    let deep = "${"<b>".repeat(256)}x${"</b>".repeat(256)}<div></div>"
-    let rows: Vec<(str, u64, u64)> = [
-        (mixed, 8192, 8192), (deep, 128, 128), ("<p>", 50000, 0), ("</z>", 50000, 0),
-        // Each script ends before its comment does. Do not search the rest of the page for '-->'.
-        ("<script><!--</script>", 16000, 0),
-    ]
+// Four times the input must cost less than twelve times the time.
+priv fn html_scale_rows(rows: Vec<(str, u64, u64)>) needs { std.r#test.Asserts } fails { HtmlError } {
     for (pattern, n, blocks) in rows {
         let small = html_scale(pattern.repeat(n), blocks)?
         let large = html_scale(pattern.repeat(n * 4), blocks * 4)?
         assert small > 0 && large < small * 12
     }
+}
+
+// In debug mode a test may take 30 seconds and these rows take about 50 together,
+// so each test holds the rows that fit in half of that on a busy machine.
+test "HTML scale for mixed markup and repeated deep trees" {
+    let unit = "<p>one &amp; two <b>three</b><br><i>four</i></p>"
+    let mixed = "$unit${" ".repeat(128 - unit.len())}"
+    let deep = "${"<b>".repeat(256)}x${"</b>".repeat(256)}<div></div>"
+    html_scale_rows([(mixed, 8192, 8192), (deep, 128, 128)])?
+}
+
+test "HTML scale for unmatched tags and unfinished script comments" {
+    html_scale_rows([
+        ("<p>", 50000, 0), ("</z>", 50000, 0),
+        // Each script ends before its comment does. Do not search the rest of the page for '-->'.
+        ("<script><!--</script>", 16000, 0),
+    ])?
+}
+
+// Skipped content keeps a stack of its own. Search it, never the page.
+test "HTML scale for skipped elements and foreign content" {
+    html_scale_rows([
+        ("<video><p>x<ul><li>x</ul></p></video><p>x</p>", 8192, 8192),
+        ("<svg><g><title><b>x</b></title></g></x><path/></svg><p>x</p>", 8192, 8192),
+    ])?
+}
+
+test "HTML scale for skipped content nested deeply, in a head and around a script" {
+    html_scale_rows([
+        ("${"<svg><title>".repeat(120)}</template></template><p></p><br>${"</title></svg>".repeat(120)}<p>x</p>", 64, 64),
+        ("<head><noscript><p></p></noscript></head><p>x</p>", 8192, 8192),
+        ("<svg></x><script></svg></script></svg><p>x</p>", 8192, 8192),
+    ])?
+}
+
+// Each noscript looks ahead for its end tag once, and without one the read ends.
+test "HTML scale for the end tags of noscript" {
+    html_scale_rows([
+        ("<noscript>", 200000, 0),
+        ("<noscript></noscripts><!-- </noscripts --></noscript><p>x</p>", 8192, 8192),
+        ("<noscript><!-- </noscript> ", 50000, 0),
+    ])?
+}
+
+// Where skipped content ends, the reader counts the tables still open in it.
+test "HTML scale for skipped content that leaves tables open" {
+    html_scale_rows([
+        ("<svg><table></svg><p>x</p>", 8192, 8192), ("<head>${"<table><td>".repeat(100)}</head><p>x</p>", 256, 256),
+    ])?
+}
+
+// Each text is searched for content once, until there is some.
+test "HTML scale for blanks that are not content" {
+    html_scale_rows([("<p>\0 &Tab; \u{feff}</p>", 16384, 16384), ("<p>${"&a".repeat(200)}</p>", 2048, 2048)])?
+}
+
+test "HTML scale for a noscript inside many others" {
+    let small = html_scale("${"<noscript>".repeat(50000)}</noscript>", 0)?
+    let large = html_scale("${"<noscript>".repeat(200000)}</noscript>", 0)?
+    assert small > 0 && large < small * 12
 }
 
 test "HTML scale writing forty thousand blocks" {
@@ -45,4 +98,32 @@ test "HTML scale writing forty thousand blocks" {
         best.push(time)
     }
     assert best[0] > 0 && best[1] < best[0] * 12
+}
+
+// Every mark, list kind and global attribute, so that reading and writing
+// look up frames, runs and indents as a real page makes them.
+test "HTML scale reading and writing marked nested content" {
+    let unit = std.text.join([
+        "<h2 dir='rtl' lang='ar'>a <b>b</b></h2><p>c <b>d <i>e <u>f</u></i></b> <s>g</s> <code>h</code> ",
+        "<a href='https://ok/a?b&amp;c'>i <b>j</b></a><br>k</p><blockquote><p lang='fr'>l</p></blockquote>",
+        "<ul><li>m<ul><li>n</li></ul></li><li><input type='checkbox' checked>o</li></ul>",
+        "<ol><li>p<ol><li>q</li></ol></li></ol><pre>r\ns</pre><hr>"
+    ], "")
+    let reading: Vec<u64> = []
+    let writing: Vec<u64> = []
+    for n in [2000u64, 8000] {
+        let source = unit.repeat(n)
+        reading.push(html_scale(source, n * 10)?)
+        let fragment = import_html(source)?.fragment
+        let best = std.u64.MAX
+        for _ in 0..5 {
+            let start = std.perf.now_ns()
+            let written = export_html(fragment)
+            best = std.num.min(best, std.perf.now_ns() - start)
+            assert written.report.is_empty() && written.html.len() > n * 300
+        }
+        writing.push(best)
+    }
+    assert reading[0] > 0 && reading[1] < reading[0] * 10
+    assert writing[0] > 0 && writing[1] < writing[0] * 10
 }

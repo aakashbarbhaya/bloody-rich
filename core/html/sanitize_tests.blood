@@ -1,7 +1,7 @@
 namespace bloodyrichtext
 
 test "HTML suppresses entire subtrees even with nested names and plausible links" {
-    for name in ["applet", "audio", "canvas", "datalist", "frameset", "map", "math", "noscript", "object",
+    for name in ["applet", "audio", "canvas", "datalist", "map", "math", "object",
         "picture", "select", "svg", "template", "video"] {
         let body = "<$name>HOSTILE</$name><script></$name></script><a href='https://ok'>HOSTILE</a>"
         html_plain("a<$name>$body</$name>b", "ab", .Embed, 1)?
@@ -11,6 +11,8 @@ test "HTML suppresses entire subtrees even with nested names and plausible links
         html_plain("a<$name/>b", "ab", .Embed, 1)?
         html_plain("a<$name><$name/><a href='javascript:HOSTILE'>HOSTILE</a></$name>b", "ab", .Embed, 1)?
     }
+    html_plain("a<noscript><noscript>HOSTILE</noscript>HOSTILE</noscript>HOSTILE", "a", .Embed, 1)?
+    html_plain("a<noscript>HOSTILE", "a", .Embed, 1)?
     html_plain("<template/>HOSTILE</template>x", "x", .Embed, 1)?
     html_plain("<head><title>HOSTILE</title><style>HOSTILE</style><script>HOSTILE</script><xml>HOSTILE</xml></head>x", "x", .Embed, 0)?
     html_plain("<!-- <a href='https://HOSTILE'>HOSTILE</a> -->x", "x", .Embed, 0)?
@@ -61,12 +63,17 @@ test "HTML plaintext cannot be closed, even inside a skipped subtree" {
 
 test "HTML script source stays raw where foreign content holds HTML again" {
     // These elements end foreign parsing, so the slash on the script means nothing.
-    for name in ["foreignObject", "desc", "annotation-xml", "mi", "mn", "mo", "ms", "mtext",
-        "big", "listing", "menu", "nobr", "ruby", "small", "sub", "sup", "var", "p", "span", "b", "img", "br"] {
+    for name in ["big", "blockquote", "center", "code", "dd", "div", "dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i",
+        "li", "listing", "menu", "meta", "nobr", "ol", "pre", "ruby", "s", "small", "strike", "strong", "sub", "sup",
+        "table", "tt", "u", "ul", "var", "p", "span", "b", "img", "br"] {
         for root in ["svg", "math"] {
             html_plain("<$root><$name><script/></$root>HOSTILE</script></$name></$root>AFTER", "AFTER", .Embed, 1)?
         }
     }
+    for attr in ["color", "FACE=x", "size=1"] {
+        html_plain("<svg><font $attr><script/></svg>HOSTILE</script></font></svg>AFTER", "AFTER", .Embed, 1)?
+    }
+    html_plain("<svg><font x=1><script/></font></svg>AFTER", "AFTER", .Embed, 1)?
     for end in ["</p>", "</br>", "<style><p></style>"] {
         html_plain("<svg>$end<script/></svg>HOSTILE</script></svg>AFTER", "AFTER", .Embed, 1)?
     }
@@ -90,7 +97,10 @@ test "HTML CDATA in a skipped foreign subtree holds its end tag" {
     html_plain("<svg><![CDATA[ > </svg>HOSTILE", "", .Embed, 1)?
     // In HTML it is a comment up to the first '>', as in any other declaration.
     html_plain("<template><![CDATA[ > </template>AFTER", "AFTER", .Embed, 1)?
-    html_plain("<svg><desc><![CDATA[ > </desc></svg>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<svg><desc><p><![CDATA[ > </p></desc></svg>AFTER", "AFTER", .Embed, 1)?
+    // Directly in one of these the current element is still foreign.
+    html_plain("<svg><desc><![CDATA[ > </desc></svg>HOSTILE]]></desc></svg>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<math><mi><![CDATA[ > </mi></math>HOSTILE]]></mi></math>AFTER", "AFTER", .Embed, 1)?
     html_plain("<svg></svg><![CDATA[ > AFTER", "AFTER", .Embed, 1)?
 }
 
@@ -111,17 +121,318 @@ test "HTML body start tag ends a head that was never closed" {
     for source in ["<head><title>t</title><body><p>AFTER</p>", "<head><style>x</style><BODY class=a>AFTER",
         "<html><head><xml>HOSTILE</xml><head><body>AFTER</body></html>", "<head><script><body>HOSTILE</script><body>AFTER",
         "<head><template><body>HOSTILE<template></template>HOSTILE</template></template><body>AFTER",
-        "<head><template></head><head><body>AFTER",
+        "<head><template></head></template><p>HOSTILE</p><body>AFTER",
         "<head><template><template></template><body>HOSTILE</template><body>AFTER"] {
         html_plain(source, "AFTER", .Embed, 0)?
     }
     html_case("<head><body dir=rtl>AFTER", r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl"},"content":[{"text":"AFTER"}]}"#, true, true, .Embed, 0)?
     // Word puts other elements in the head, so nothing else ends it.
-    for source in ["<head><title>t</title><p>x", "<head></body>x", "<head><template><body>x"] { html_plain(source, "", .Embed, 0)? }
+    for source in ["<head><title>t</title><p>x", "<head></body>x", "<head><template><body>x",
+        "<head><template></head><head><body>x", "<head><template></head>x", "<head></template>x"] { html_plain(source, "", .Embed, 0)? }
     html_plain("<svg><body>HOSTILE</svg>AFTER", "AFTER", .Embed, 1)?
 }
 
-test "HTML source text can follow raw text in skipped foreign content but never as markup" {
-    // Known limit: the reader does not follow a browser's integration points.
-    html_plain("<svg><title><script></title></svg>&lt;b>SRC</script>", "<b>SRC", .Embed, 1)?
+test "HTML end of a head inside a template is not the end of the head" {
+    html_plain("<head><template></head>$HOSTILE_LINK</template><body>AFTER</body>", "AFTER", .Embed, 0)?
+    html_plain("<head><template><svg></head></svg></template>$HOSTILE_LINK</head>AFTER", "AFTER", .Embed, 0)?
+    for tag in ["</head>", "<body>"] {
+        html_plain("<head><template>$tag</template><title>HOSTILE</title></head>AFTER", "AFTER", .Embed, 0)?
+    }
+}
+
+priv const HOSTILE_LINK: str = "<a href='https://ok'><b>HOSTILE</b></a>"
+
+test "HTML dropped elements outlive the head they start in" {
+    for name in ["applet", "audio", "canvas", "datalist", "map", "math", "noscript", "object", "picture", "select", "svg", "video"] {
+        for end in ["<body>", "</head>", "</head><body>"] {
+            html_plain("<head><$name>$end$HOSTILE_LINK</$name>AFTER", "AFTER", .Embed, 1)?
+        }
+        html_plain("<head><$name><body>$HOSTILE_LINK</$name></head>", "", .Embed, 1)?
+        html_plain("<head><$name></$name>$HOSTILE_LINK</head>AFTER", "AFTER", .Embed, 1)?
+    }
+    html_plain("<head><svg/><math/></head>AFTER", "AFTER", .Embed, 2)?
+    html_plain("<head><object><svg><script></svg></object><svg></svg></head>AFTER", "AFTER", .Embed, 2)?
+    html_plain("<head><noscript><style>x</style></noscript><title>HOSTILE</title></head>AFTER", "AFTER", .Embed, 1)?
+}
+
+test "HTML inside an integration point raw text runs to its own end tag" {
+    for (point, root) in [("title", "svg"), ("desc", "svg"), ("foreignObject", "svg"), ("mi", "math"), ("mn", "math"), ("mo", "math"),
+        ("ms", "math"), ("mtext", "math"), ("annotation-xml encoding=text/html", "math"), ("annotation-xml encoding='Application/XHTML+xml'", "math")] {
+        let end = if point.starts_with("annotation-xml") { "annotation-xml" } else { point }
+        for raw in ["script", "style", "textarea", "title", "iframe", "xmp", "noembed", "noframes"] {
+            // A title in a title ends at the first end tag, and so does the outer one.
+            if raw == end { continue }
+            for slash in ["", "/"] {
+                let open = "<$root><$point><$raw$slash></$end></$root>$HOSTILE_LINK"
+                html_plain(open, "", .Embed, 1)?
+                html_plain("$open</$raw></$end></$root>AFTER", "AFTER", .Embed, 1)?
+            }
+        }
+    }
+    for (point, root) in [("title", "math"), ("desc", "math"), ("foreignObject", "math"), ("mi", "svg"), ("annotation-xml", "svg"),
+        ("annotation-xml", "math"), ("annotation-xml encoding=x", "math")] {
+        let end = if point.starts_with("annotation-xml") { "annotation-xml" } else { point }
+        html_plain("<$root><$point><textarea/></$end></$root>AFTER", "AFTER", .Embed, 1)?
+    }
+    for name in ["mglyph", "malignmark"] {
+        html_plain("<math><mi><$name><textarea/></$name></mi></math>AFTER", "AFTER", .Embed, 1)?
+    }
+    html_plain("<template><mglyph><style/></template>$HOSTILE_LINK", "", .Embed, 1)?
+    for value in ["text&sol;html", "text&#47html", "text&#x2fhtml"] {
+        html_plain("<math><annotation-xml encoding=$value><textarea></annotation-xml></math>$HOSTILE_LINK", "", .Embed, 1)?
+    }
+    html_plain("<math><annotation-xml encoding=text&#47;html><textarea></annotation-xml></math>$HOSTILE_LINK", "", .Embed, 1)?
+    html_plain("<math><annotation-xml encoding=text&#47;html><p>x</p></annotation-xml></math>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<math><annotation-xml encoding=text/html encoding=x><textarea></annotation-xml></math>$HOSTILE_LINK", "", .Embed, 1)?
+    html_plain("<math><annotation-xml><annotation-xml encoding=text/html><textarea></annotation-xml></annotation-xml></math>$HOSTILE_LINK", "", .Embed, 1)?
+    html_plain("<math><annotation-xml encoding=text/html></p><g/></math>$HOSTILE_LINK", "", .Embed, 1)?
+    // An svg in math is real only inside annotation-xml.
+    html_plain("<math><annotation-xml><svg><title><textarea></title></svg></annotation-xml></math>$HOSTILE_LINK</textarea>", "", .Embed, 1)?
+    html_plain("<math><annotation-xml><svg><title><script></title></svg></annotation-xml></math>$HOSTILE_LINK</script>", "", .Embed, 1)?
+    html_plain("<math><svg><title><textarea/></title></svg></math>AFTER", "AFTER", .Embed, 1)?
+}
+
+test "HTML nested skipped content ends where a browser ends it" {
+    for source in [
+        // An open element inside keeps the outer one open.
+        "<video><object></video>$HOSTILE_LINK</object></video>AFTER",
+        "<object><template></object>$HOSTILE_LINK</template></object>AFTER",
+        "<video><svg></video>$HOSTILE_LINK</svg></video>AFTER",
+        "<svg><foreignObject><video></foreignObject></svg>$HOSTILE_LINK",
+        "<svg><title><video></title></svg>$HOSTILE_LINK",
+        "<svg><p><video></svg>$HOSTILE_LINK</video>AFTER",
+        "<svg><svg><p></svg>AFTER", "<video><head></video>AFTER", "<video><html></video>AFTER", "<video>1 < 2</video>AFTER",
+        "<object><table><colgroup><col></colgroup></table></object>AFTER", "<video><svg></b></svg><svg><title>x</title></svg></video>AFTER",
+        // A template closes everything inside it, foreign content too.
+        "<template><svg><title><p></template>AFTER", "<template><template><svg></template>HOSTILE</template>AFTER",
+        "<template><svg><template></template>$HOSTILE_LINK</svg></template>AFTER",
+        // A script in foreign content is markup to a browser. Its text still ends nothing here.
+        "<svg><script>'</svg>HOSTILE'</script>HOSTILE</svg>AFTER", "<svg><style></svg>HOSTILE</style></svg>AFTER",
+        "<svg><g><math></g></svg>AFTER", "<svg></template><desc></desc></svg>AFTER",
+        "<svg><annotation-xml><svg></svg>$HOSTILE_LINK</annotation-xml></svg>AFTER", "<math><mi><svg><div></div></mi><![CDATA[></math>$HOSTILE_LINK]]></math>AFTER"] {
+        html_plain(source, if source.ends_with("AFTER") { "AFTER" } else { "" }, .Embed, 1)?
+    }
+    // The HTML template is the one that closes, over the svg element of that name.
+    let read = import_html("<template><svg><template><title><p></template><script/></svg></template>$HOSTILE_LINK</script>")?
+    assert read.fragment.is_empty() && read.report.count(.Embed) == 1 && read.report.count(.Script) == 1
+    for name in ["address", "article", "button", "center", "details", "dir", "div", "fieldset", "form", "h1", "hgroup", "li", "listing",
+        "marquee", "menu", "ol", "p", "pre", "search", "section", "table", "td"] {
+        html_plain("x<video><$name></video>$HOSTILE_LINK</$name></video>AFTER", "xAFTER", .Embed, 1)?
+        html_plain("x<video><$name>a</$name></video>AFTER", "xAFTER", .Embed, 1)?
+    }
+    // None of these closes the p, which then keeps the video open.
+    for name in ["button", "caption", "colgroup", "marquee", "table", "tbody", "td", "tfoot", "th", "thead", "tr"] {
+        html_plain("<video><p><$name></$name></video>$HOSTILE_LINK", "", .Embed, 1)?
+    }
+    html_plain("a<svg><body></svg>b", "ab", .Embed, 1)?
+    html_plain("<svg><h1><h2></svg><object><p>x</object>AFTER", "AFTER", .Embed, 2)?
+    for name in ["a", "b", "label", "option", "span", "x"] { html_plain("<video><$name></video>AFTER", "AFTER", .Embed, 1)? }
+}
+
+test "HTML skipped content accepts end tags that valid HTML leaves out" {
+    for body in ["<p>a", "<p>a<p>b", "<ul><li>a<li>b</ul>", "<ul><li><p>a<li><p>b</ul>", "<dl><dt>a<dd>b<dd>c<dt>d</dl>", "<dl><dt>a<dd>b</dl>", "<div><p>a</div>",
+        "<p>a<ul><li>b</ul>", "<h1>a</h1><ul><li>b</ul>", "<ul><li>a<ul><li>b</ul><li>c</ul>"] {
+        html_plain("<object>$body</object>AFTER", "AFTER", .Embed, 1)?
+        html_plain("<svg><foreignObject><div>$body</div></foreignObject></svg>AFTER", "AFTER", .Embed, 1)?
+    }
+    html_plain("<select><optgroup><option>a<option>b</select>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<applet><p>a</applet>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<object></div><p>a</object>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<object><p>a<object><ul><li>b</ul></object></object>AFTER", "AFTER", .Embed, 1)?
+    for name in ["video", "canvas", "noscript", "object"] {
+        html_plain("<$name><p>a<hr>b</$name>AFTER", "AFTER", .Embed, 1)?
+        html_plain("<$name><p>a<hr><p>b</p></$name>AFTER", "AFTER", .Embed, 1)?
+    }
+    html_plain("<svg><foreignObject><p>a<hr></foreignObject></svg>AFTER", "AFTER", .Embed, 1)?
+    // Only the rule closes it, and only the p next to it.
+    html_plain("<video><p>a<br>b</video>$HOSTILE_LINK", "", .Embed, 1)?
+    html_plain("<object><p><template><hr></object>$HOSTILE_LINK</template></p></object>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<svg><foreignObject><table><tr><td>a</td></tr></table></foreignObject></svg>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<svg><path/></path></svg>AFTER", "AFTER", .Embed, 1)?
+    // Only p and lists are followed that far. Anything else hides more, never less.
+    html_plain("<object><table><tr><td>a</table></object>HOSTILE", "", .Embed, 1)?
+}
+
+test "HTML a closed list or block cannot end skipped content early" {
+    for body in ["<ul><li><div></ul><p></div></ul>", "<button><ul><button></button><li></ul></button>", "<table><ul><table></table><li></ul></table>",
+        "<select><ul><input><li></ul></select>", "<h1><ul></h2><li></ul></h1>", "<dd><div><dt></div></dd>", "<form><table></form></table></form>",
+        "<form><table><form></form></table></form>"] {
+        html_plain("x<video>$body</video>$HOSTILE_LINK", "x", .Embed, 1)?
+    }
+    for n in 1u64..7 { html_plain("x<video><h$n><h2></h2><p></h$n></video>$HOSTILE_LINK", "x", .Embed, 1)? }
+    // Neither a canvas nor a form the browser ignores closes the p that keeps the video open.
+    html_plain("<video><p><canvas></canvas></video>$HOSTILE_LINK</video>", "", .Embed, 1)?
+    let read = import_html("<form><table><tr><td><video><p><form></form></video>$HOSTILE_LINK</video></td></tr></table></form>")?
+    assert read.fragment.is_empty()
+}
+
+test "HTML uncertain foreign content hides what follows a tag that could decide it" {
+    for source in ["<p><b></p><svg></b><script/></svg>$HOSTILE_LINK</script>", "<svg></b><title><script></title></svg>$HOSTILE_LINK",
+        "<svg></b><button></svg>$HOSTILE_LINK", "<svg></b><video></svg>$HOSTILE_LINK", "<svg></b><math></svg>$HOSTILE_LINK",
+        "<svg></b><plaintext></svg>$HOSTILE_LINK", "<b><svg></b><![CDATA[><video>]]></svg>$HOSTILE_LINK</video>",
+        "<svg></b><script/><title><style></script></title></svg>$HOSTILE_LINK", "<math><annotation-xml></b><svg></svg></math>$HOSTILE_LINK",
+        "<svg><foreignObject><p><b></p></foreignObject></svg>$HOSTILE_LINK", "<svg><foreignObject><svg></b></svg></foreignObject></svg>$HOSTILE_LINK",
+        "<svg><title></td></title><script/></svg>$HOSTILE_LINK", "<template><td></td><svg><title><td></td></title><script/></svg></template>$HOSTILE_LINK</script>", "<table><td><svg><title><td></td></title><script/></svg>$HOSTILE_LINK</script>",
+        "<table><td><svg><title><col></title><script/></svg>$HOSTILE_LINK</script>",
+        "<template><td><svg><title><td></td></title><script/></svg></template>$HOSTILE_LINK</script></template>",
+        "<video><table><td><svg><title><td></td></title><script/></svg></td></table></video>$HOSTILE_LINK</script>",
+        "<b><svg></b><desc><svg></svg></desc><script/></svg>$HOSTILE_LINK</script>", "<svg></b><script><", "<svg><a><foreignObject><a></a></foreignObject></a></svg>$HOSTILE_LINK",
+        "<svg><foreignObject><math><mi></foreignObject><video></svg>$HOSTILE_LINK</video>", "<template><col><iframe></template><script></iframe></template>$HOSTILE_LINK"] {
+        let loss: Loss = if source.starts_with("<table") { .Table } else { .Embed }
+        let read = import_html(source)?
+        assert read.fragment.is_empty() && read.report.count(.Embed) == 1 && read.report.count(loss) == 1
+    }
+    for source in ["<svg></b><!-- x --></svg>AFTER", "<svg></b><p></p><![CDATA[x></svg>AFTER", "<svg></b><g></g><path/><a></a><link></svg>AFTER", "<svg></b><p></p></svg>AFTER", "<svg></b></p><script></svg>HOSTILE</script></svg>AFTER",
+        "<svg><linearGradient><stop></linearGradient><title>x</title></svg>AFTER", "<svg><desc><svg></desc><title>x</title></svg>AFTER", "<svg></b><script/></svg></script></svg>AFTER"] {
+        html_plain(source, "AFTER", .Embed, 1)?
+    }
+}
+
+test "HTML skipped content has a depth limit of its own" {
+    let pair = "<svg><title>"
+    assert import_html("${pair.repeat(128)}${"</title></svg>".repeat(128)}x")?.fragment.to_plain_text() == "x"
+    assert (try import_html("${pair.repeat(128)}<svg>")).err() == .Some(.TooDeep)
+    assert import_html("<object>${"<p>a".repeat(1000)}</object>x")?.fragment.to_plain_text() == "x"
+}
+
+// A browser lets a frameset replace the body until it has seen content. Most of
+// these are text in our document, but none is content, so nothing is kept.
+test "HTML a frameset ends the read wherever it stands" {
+    for (before, text) in [("", ""), ("\0", ""), ("&#0;", ""), ("\u{fffd}", ""), ("&#xFFFD;", ""), ("<p>\u{feff}</p>", ""),
+        ("<div style='white-space:pre'> </div>", ""), ("<span style='white-space:pre-wrap'>\n</span>", ""), ("<div style='white-space:pre'>&#32;</div>", ""),
+        ("<a href='/HOSTILE'>\0</a>", ""), ("<div style='white-space:pre'><a href='/HOSTILE'> </a></div>", ""), ("<p><a href='/HOSTILE'>&#0;</a></p><hr>", ""),
+        // A browser resolves these references to white space or U+FFFD. They stay literal here.
+        ("<a href='/HOSTILE'>&Tab;</a>", ""), ("<a href='/HOSTILE'>&NewLine;&#9</a>", ""), ("<a href='/HOSTILE'>&#x20 &#0 </a>", ""),
+        // A browser keeps the divider and the break. Less is shown here.
+        ("<hr>", ""), ("<b>\0</b><br>\0", ""),
+        ("a", "a"), ("<p>a</p>", "a"), ("<head>", ""), ("&#0;<b></b>a", "\u{fffd}a"), ("&amp; b", "& b"), ("&Tab;.", "&Tab;."), ("&x y", "&x y"),
+        ("\u{a0}", "\u{a0}"), ("<p>a</p> ", "a"), (";", ";"), ("&lt;", "<"), ("<", "<"), ("\u{b}", "\u{b}"), ("é", "é")] {
+        html_plain("$before<frameset></frameset>$HOSTILE_LINK", text, .Embed, 1)?
+        html_plain("$before<FRAMESET/>$HOSTILE_LINK", text, .Embed, 1)?
+    }
+    html_plain("<frameset><frame></frameset>HOSTILE", "", .Embed, 1)?
+    for name in ["video", "template", "noscript", "svg", "math"] {
+        html_plain("a<$name><frameset></frameset></$name>$HOSTILE_LINK", "a", .Embed, 1)?
+    }
+    html_plain("<head><video><frameset></video></head>$HOSTILE_LINK", "", .Embed, 1)?
+    html_plain("a<frame></frameset>b", "ab", .Embed, 1)?
+}
+
+// With scripting on, a browser reads a noscript as raw text up to the first end
+// tag of that name. With scripting off it reads tags. Only what both show is kept.
+test "HTML noscript ends only where it ends with scripting on and off" {
+    for source in ["<template><noscript></template>$HOSTILE_LINK</noscript>", "<noscript><!--</noscript><script>--></noscript>$HOSTILE_LINK</script>",
+        "<noscript><div title='</noscript><script>'></div></noscript>$HOSTILE_LINK</script>",
+        "<head><noscript><meta content='</noscript><script>'></noscript></head>$HOSTILE_LINK</script>",
+        "<video><template><noscript></template></video>$HOSTILE_LINK</noscript>", "<noscript><img alt='</noscript><textarea>'></noscript>$HOSTILE_LINK</textarea>",
+        // Without an end tag, and with one that only looks like it.
+        "<template><noscript></template>$HOSTILE_LINK", "<template><noscript></template>$HOSTILE_LINK</noscripts>",
+        "<template><noscript></template></noscript>$HOSTILE_LINK", "<template><noscript/></template>$HOSTILE_LINK</noscript>",
+        "<svg><desc><template><noscript></template></desc></svg>$HOSTILE_LINK</noscript>",
+        // Any spelling of the end tag counts, in raw text, CDATA and an unquoted value too.
+        "<noscript><!--</NOSCRIPT/><script>--></noscript>$HOSTILE_LINK</script>", "<noscript><i title=</noscript\t><script></noscript>$HOSTILE_LINK</script>",
+        "<noscript><style></noscript><script></style></noscript>$HOSTILE_LINK</script>",
+        "<noscript><svg><![CDATA[</noscript><script>]]></svg></noscript>$HOSTILE_LINK</script>",
+        // A noscript in a noscript is text, and so is the end tag in its attribute.
+        "<noscript><noscript title='</noscript><script>'></noscript></noscript>$HOSTILE_LINK</script>",
+        "<noscript><p></noscript><noscript><!--</noscript><script>--></p></noscript></noscript>$HOSTILE_LINK</script>"] {
+        html_plain(source, "", .Embed, 1)?
+    }
+    for source in ["<noscript><img src='/p.gif'></noscript>AFTER", "<noscript><p>Enable JS</p></noscript>AFTER",
+        "<head><noscript><link rel='stylesheet' href='a.css'></noscript></head><body>AFTER", "<noscript></noscripts></><!-- </noscripts> --></noscript>AFTER", "<noscript><template><noscript></template></noscript>AFTER",
+        "<noscript><iframe src='https://x'></iframe></noscript>AFTER", "<video><noscript><p>a</p></noscript><p>b</p></video>AFTER",
+        "<noscript title='</noscript>'></noscript >AFTER", "<noscript><ul><li>a<li>b</ul></noscript x='>'>AFTER",
+        // In SVG it is an element like any other, and HTML again inside a desc.
+        "<svg><noscript><!--</noscript>--></noscript></svg>AFTER", "<noscript><svg><noscript></svg></noscript>AFTER"] {
+        html_plain(source, "AFTER", .Embed, 1)?
+    }
+    html_plain("<noscript></noscript>a<noscript><!-- x --></noscript>b", "ab", .Embed, 2)?
+    html_plain("<noscript></noscript>a<template><noscript></template>$HOSTILE_LINK</noscript>", "a", .Embed, 2)?
+}
+
+// A browser ignores the end tag of an element around a table, so the table
+// stays open where the reader has closed it.
+test "HTML a table around skipped content is open until its own end tag" {
+    let escape = "<svg><title><td></td></title><script/></svg>$HOSTILE_LINK</script>"
+    for before in ["<table><td>", "<div><table><td></div>", "<table></table><table><td>", "<table><td><table></table>", "</table><table><td>",
+        "<table><td><video></table></video>"] {
+        let read = import_html("$before$escape")?
+        assert read.fragment.is_empty()
+    }
+    let inside = "<svg><foreignObject><table><tr><td>T2</td></tr></table></foreignObject></svg>AFTER"
+    for (source, text) in [("<table><tr><td>T1</td></tr></table>$inside", "T1\nAFTER"), ("<table><td>a<table></table></table>$inside", "a\nAFTER"),
+        ("$inside<table><td>T1</table>", "AFTER\nT1")] {
+        assert import_html(source)?.fragment.to_plain_text() == text
+    }
+}
+
+// A table, a head, an svg or a math opens inside can outlive it. The next
+// svg or math is then inside that table.
+test "HTML a table left open in skipped content is open for what follows" {
+    let escape = "<svg><title><td></td></title><script/></svg>$HOSTILE_LINK</script>"
+    for before in ["<head><table></head>", "<head><table><td></head>", "<head><table><td><body><video></video>", "<svg><table><td></svg>",
+        "<math><table><td></math>", "<svg><script><table><td></script></svg>", "<head><table></head><p></p><svg></svg>", "<table></table><svg><table><td></svg>",
+        // Two are open, one is closed.
+        "<head><table><td><table></table></head>", "<svg><table><td><table></svg></table>",
+        // Here a start tag ends the skipped content, after the end tag of the svg.
+        "<svg><p><table><td><math></svg><b></b>"] {
+        assert import_html("$before$escape")?.fragment.is_empty()
+    }
+    assert import_html("<head><table><td></head><math><mi><td></td></mi><script/></math>$HOSTILE_LINK</script>")?.fragment.is_empty()
+    // A closed table is not open, and nothing else outlives the head.
+    let inside = "<svg><foreignObject><table><tr><td>T</td></tr></table></foreignObject></svg>AFTER"
+    html_plain("<svg><table><td></svg></table>$inside", "AFTER", .Embed, 2)?
+    html_plain("<head><table></table></head>$inside", "AFTER", .Embed, 1)?
+    let kept = import_html("<head><form></form><form><body><p>BEFORE</p><video><form></form></video><p>AFTER</p>")?
+    assert kept.fragment.to_plain_text() == "BEFORE\nAFTER"
+    html_plain("<head>${"<div><section>".repeat(75)}<body>${"<svg><title>".repeat(60)}${"</title></svg>".repeat(60)}OK", "OK", .Embed, 1)?
+}
+
+// A browser reads on where the reader gives up, and a frameset there can
+// remove everything before it.
+test "HTML what was read before giving up stays only behind certain content" {
+    for stop in ["<svg></b><button></svg>", "<svg></b><![CDATA[ ]]></svg>", "<svg><a><foreignObject><a></a></foreignObject></a></svg>",
+        "<math><annotation-xml encoding='text&sol;html'></annotation-xml></math>", "<video><form><form></form></video>", "<video><form><div></form></div></video>",
+        "<svg></b><script><p></script></svg>", "<svg><desc><p></b></p></desc></svg>", "<noscript>", "<noscript/>", "<noscript><!--</noscript>--></noscript>", "<plaintext>"] {
+        for blank in ["<a href='https://evil.example'>\0</a>", "<a href='https://evil.example'>&Tab;</a>", "<a href='https://evil.example'>&#x20</a>",
+            "<div style='white-space:pre'><a href='https://evil.example'> </a></div>"] {
+            let read = import_html("$blank$stop<frameset></frameset>")?
+            assert read.fragment.is_empty() && read.report.count(.Embed) == 1
+        }
+        html_plain("a$stop<frameset></frameset>", "a", .Embed, 1)?
+    }
+    // With scripting on, a browser is past the noscript where the text in it has no end here.
+    for body in ["<textarea>", "<!--", "<script>", "<i title='", "<p>"] {
+        html_plain("&#0;<noscript>$body</noscript><svg></b><button></svg><frameset>", "", .Embed, 1)?
+        html_plain("a<noscript>$body</noscript><svg></b><button></svg><frameset>", "a", .Embed, 1)?
+    }
+    // Any other end of the input is not giving up.
+    for end in ["", "<div title='<frameset>", "<!-- <frameset>", "<textarea><frameset>", "<script><frameset>"] {
+        assert import_html("&#0;$end")?.fragment.to_plain_text() == "\u{fffd}"
+    }
+}
+
+test "HTML a skipped dialog or xmp closes the p before it" {
+    for name in ["dialog", "xmp"] {
+        for (open, close) in [("<video>", "</video>"), ("<noscript>", "</noscript>"), ("<svg><foreignObject>", "</foreignObject></svg>")] {
+            html_plain("$open<p>a<$name>b</$name>$close<p>AFTER</p>", "AFTER", .Embed, 1)?
+        }
+        html_plain("<object><p><template><$name></$name></object>$HOSTILE_LINK</template></p></object>AFTER", "AFTER", .Embed, 1)?
+    }
+    // Unlike other blocks, a dialog does not stop the end tag of a b around it.
+    html_plain("<video><b><dialog></b><p></dialog></video>$HOSTILE_LINK", "", .Embed, 1)?
+}
+
+// After such a col a browser ignores every tag but these.
+test "HTML columns directly in a template can only be followed by their like" {
+    for body in ["<col span='2'>", "<col><col>", " <col> <!-- x --> ", "<col><template><p>x</p></template><col>", "<template><col></template><p>x</p>"] {
+        html_plain("a<template>$body</template>AFTER", "aAFTER", .Embed, 1)?
+    }
+    html_plain("<video><template><col></template><script>x</script></video>AFTER", "AFTER", .Embed, 1)?
+    html_plain("<template><table><col></table></template>AFTER", "AFTER", .Embed, 1)?
+    for body in ["<col><iframe></template><script></iframe>", "<col><svg></template><script></svg>", "<col><script></template><textarea></script>",
+        "<col></col><iframe></template><script></iframe>", "<col><template></template><iframe></template><script></iframe>",
+        "<col><noscript></template><script></noscript>", "<col><head><iframe></template><script></iframe>"] {
+        html_plain("a<template>$body</template>$HOSTILE_LINK", "a", .Embed, 1)?
+    }
 }
