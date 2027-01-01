@@ -32,3 +32,22 @@ test "hard breaks keep their data and offset space and contribute one LF in plai
     for i in 0..offsets.len() { check_mapping(block, offsets[i], i, i)? }
     assert block.host_len(.Utf16) == 7 && block.host_len(.Scalars) == 7
 }
+
+test "plain text labels dividers alone and between blocks in all three reads" {
+    let rule = r#"{"id":"d","kind":"divider"}"#
+    let before = r#"{"id":"p","kind":"paragraph","content":[{"text":"a"},{"kind":"break"},{"kind":"x.n","label":"Name"}]}"#
+    let after = r#"{"id":"q","kind":"quote","content":[{"text":"b"}]}"#
+    let unknown = r#"{"id":"u","kind":"unknown","label":"Card"}"#
+    let rows = [(rule.clone(), "---"), ("$before,$rule,$after,$unknown", "a\nName\n---\nb\nCard")]
+    assert DIVIDER_TEXT == "---"
+    for (blocks, expected) in rows {
+        let bytes = with_blocks(blocks)
+        let doc = checked_decode(bytes)?
+        let snapshot = doc.clone()
+        let result = decode_fragment(fragment_record(bytes, false, false))?
+        let original = result.fragment.clone()
+        assert doc.to_plain_text() == expected && editing_registry()?.plain_text(doc) == expected
+        assert result.fragment.to_plain_text() == expected
+        assert doc == snapshot && result.fragment == original && encode(doc) == bytes
+    }
+}

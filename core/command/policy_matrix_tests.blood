@@ -258,7 +258,7 @@ test "policy disabling every core feature still allows plain editing movement hi
     for mark in MODEL_MARKS { assert state.mark_coverage(mark) == .Active }
     let link = LinkSpan { block: id.clone(), start: 0, end: 2, destination: .Some(Href.from_str("/go")?) }
     assert state.selected_link() == .Some(link.clone()) && state.document().link_at(Position.text(id, 1))? == .Some(link.clone())
-    assert state.document().to_plain_text() == "ab\nab\n\nx\ny\n\n\n\n"
+    assert state.document().to_plain_text() == "ab\nab\n\nx\ny\n---\n\n\n"
     let counter = ListCounter.new()
     let blocks = state.document().blocks()
     assert blocks[1].heading_level() == .Some(HeadingLevel.new(2)?)

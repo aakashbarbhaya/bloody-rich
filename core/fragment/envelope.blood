@@ -1,0 +1,69 @@
+namespace bloodyrichtext
+
+/// The clipboard's form of a fragment.
+pub fn encode_fragment(fragment: Fragment) -> str {
+    // Reserve the canonical size plus space for the fixed fields and punctuation.
+    let writer = std.json.Writer.with_capacity(fragment.document.encoded_len + 128)
+    writer.begin_object()
+    writer.field_str("format", FRAGMENT_FORMAT_NAME)
+    writer.field_u64("version", FRAGMENT_VERSION)
+    writer.field_bool("open_start", fragment.open_start)
+    writer.field_bool("open_end", fragment.open_end)
+    writer.key("document")
+    write_document(mut writer, fragment.document)
+    writer.end_object()
+    writer.finish()
+}
+
+/// Validate one complete record, load its document with the usual migrations,
+/// then sanitize its links.
+pub fn decode_fragment(bytes: [u8]) -> Sanitized fails { FragmentError } {
+    if bytes.len() > MAX_FRAGMENT_BYTES { fail .TooLarge }
+    check_syntax(bytes) catch { DecodeError { .. } => fail FragmentError.Malformed }
+    read_fragment(bytes) catch {
+        std.json.Bad { .. } => fail FragmentError.Malformed
+        _ => ?
+    }
+}
+
+priv fn read_fragment(bytes: [u8]) -> Sanitized fails { FragmentError, std.json.Bad } {
+    let p = std.json.Pull.with_surrogates(bytes, .Reject)
+    if p.next_doc()? != .Some(.Object) { fail .NotAFragment }
+    p.enter_object()?
+    // Remember only the first value of each field. Format and version
+    // take precedence even if an unknown or repeated member comes first.
+    let names = ["format", "version", "open_start", "open_end", "document"]
+    let fields: [Option<(u64, u64)>; 5] = [.None; 5]
+    let malformed = false
+    while p.next_field_key()? is .Some(key) {
+        let index: u64 = 0
+        while index < names.len() && !std.json.key_eq(key, names[index]) { index += 1 }
+        let start = p.offset()
+        let end = start + p.read_raw()?.len()
+        if index == names.len() || fields[index].is_some() { malformed = true }
+        else { fields[index] = .Some((start, end)) }
+    }
+    let .Some((format_start, format_end)) = fields[0] else { fail .NotAFragment }
+    let format = std.json.Pull.with_surrogates(bytes[format_start..format_end], .Reject)
+    if format.peek_kind()? != .Str || !std.json.key_eq(format.read_str_raw()?, FRAGMENT_FORMAT_NAME) { fail .NotAFragment }
+    let .Some((version_start, version_end)) = fields[1] else { fail .Malformed }
+    let version = std.json.Pull.new(bytes[version_start..version_end])
+    let found = version.read_u64()?
+    if found != FRAGMENT_VERSION { fail .UnsupportedVersion(found) }
+    if malformed { fail .Malformed }
+    let .Some((left, left_end)) = fields[2] else { fail .Malformed }
+    let .Some((right, right_end)) = fields[3] else { fail .Malformed }
+    let .Some((start, end)) = fields[4] else { fail .Malformed }
+    let first = std.json.Pull.new(bytes[left..left_end])
+    let last = std.json.Pull.new(bytes[right..right_end])
+    let open_start = first.read_bool()?
+    let open_end = last.read_bool()?
+    let document = bytes[start..end]
+    if std.json.Pull.new(document).peek_kind()? != .Object { fail .Malformed }
+    let loaded = load(document) catch { e => fail FragmentError.Document(e) }
+    if loaded.document.lang.is_some() || !loaded.document.attrs.opaque.is_empty() { fail .Malformed }
+    let report = LossReport.new()
+    let fragment = seal(move loaded.document, open_start, open_end, mut report)
+    if fragment.open_start != open_start || fragment.open_end != open_end { fail .Malformed }
+    Sanitized { fragment, report }
+}

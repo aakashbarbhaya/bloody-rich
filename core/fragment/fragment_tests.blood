@@ -1,0 +1,191 @@
+namespace bloodyrichtext
+
+priv fn check_fragment_links(raw: str, clean: str, count: u64)
+    needs { std.r#test.Asserts } fails { FragmentError } {
+    let input = fragment_record(raw, false, false)
+    let source = input.clone()
+    let result = decode_fragment(input)?
+    assert input == source
+    assert result.report.total() == count && result.report.count(.UnsafeUrl) == count
+    assert encode_fragment(result.fragment) == fragment_record(clean, false, false)
+    assert_valid(result.fragment.document)
+    let again = decode_fragment(encode_fragment(result.fragment))?
+    assert again.report.is_empty() && again.fragment == result.fragment
+}
+
+test "fragment removes unsafe destinations and leaves stored safe spelling and other marks intact" {
+    let raw = with_runs(r#"{"text":"label","marks":["bold",{"kind":"link","attrs":{"extra":1,"href":"URL"}},"x.keep"]}"#)
+    let clean = with_runs(r#"{"text":"label","marks":["bold","x.keep"]}"#)
+    for href in ["javascript:", "data:x", "vbscript:x", "JAVASCRIPT:x", "  javascript:x  ", "", "a b", "//x", "https://", "bare"] {
+        check_fragment_links(raw.replace("URL", href), clean, 1)?
+    }
+    let node = with_runs(r#"{"kind":"x.n","marks":[{"kind":"link","attrs":{"extra":1,"href":"/a"}}]}"#)
+    check_fragment_links(node, node, 0)?
+    for href in ["https://example.org/a", " /a ", "MAILTO:x", "#here"] {
+        let doc = raw.replace("URL", href)
+        check_fragment_links(doc, doc, 0)?
+    }
+}
+
+test "fragment counts whole link extents and merges equal runs after removal" {
+    let a = r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"data:a"}}]}"#
+    let bold = r#"{"text":"b","marks":["bold",{"kind":"link","attrs":{"href":"data:a"}}]}"#
+    let b = a.replace("data:a", "data:b")
+    let other = a.replace(r#""href""#, r#""extra":1,"href""#)
+    let plain = r#"{"text":"x"}"#
+    let node = r#"{"kind":"x.n","label":"N","marks":[{"kind":"link","attrs":{"href":"data:a"}},"underline"]}"#
+    let rows: Vec<(str, str, u64)> = [
+        ("$a,$bold,$a", r#"{"text":"a"},{"text":"b","marks":["bold"]},{"text":"a"}"#, 1),
+        ("$a,$b", r#"{"text":"aa"}"#, 2),
+        ("$a,$other", r#"{"text":"aa"}"#, 2),
+        ("$a,$plain,$a", r#"{"text":"axa"}"#, 2),
+        ("$a,$node,$a", r#"{"text":"a"},{"kind":"x.n","label":"N","marks":["underline"]},{"text":"a"}"#, 3),
+        ("$a,{\"kind\":\"break\"},$a", r#"{"text":"a"},{"kind":"break"},{"text":"a"}"#, 2)
+    ]
+    for (raw, clean, n) in rows { check_fragment_links(with_runs(raw), with_runs(clean), n)? }
+    let tree = r#"{"id":"a","kind":"box","content":[RAW],"children":[{"id":"p","kind":"paragraph","content":[RAW]}]}"#
+    let raw = with_blocks(tree.replace("RAW", "$node,$a"))
+    let clean = with_blocks(tree.replace("RAW", r#"{"kind":"x.n","label":"N","marks":["underline"]},{"text":"a"}"#))
+    check_fragment_links(raw, clean, 4)?
+    let doc = checked_decode(raw)?
+    let report = LossReport.new()
+    note_loss(mut report, .Script, 2)
+    let f = fragment_of(move doc.blocks, false, false, mut report)?
+    assert_valid(f.document)
+    assert encode(f.document) == clean && report.total() == 6 && report.count(.UnsafeUrl) == 4
+}
+
+test "fragment registry validation is opt in and gives the document violation" {
+    let registry = Registry.new()
+    let attr = AttributeSpec { name: ExtensionName.from_str("x.key")?, required: true }
+    registry.register_block(BlockSpec { kind: ExtensionName.from_str("x.box")?, attributes: [move attr] })?
+    let rows = [(r#"{"id":"b","kind":"x.box","attrs":{"x.key":1}}"#, true), (r#"{"id":"b","kind":"x.box"}"#, false)]
+    for (block, ok) in rows {
+        let bytes = with_blocks(block)
+        let doc = checked_decode(bytes)?
+        let decoded = decode_fragment(fragment_record(bytes, false, false))?
+        let actual = try registry.validate_fragment(decoded.fragment)
+        assert actual == (try registry.validate(doc)) && actual.is_ok() == ok
+        if !ok { assert actual is .Err(e) && e.kind == .MissingAttribute }
+        assert decoded.report.is_empty() && encode(decoded.fragment.document) == bytes
+    }
+}
+
+test "fragment plain text lines preserve every scalar except the five line terminators" {
+    let rows: Vec<(str, str, u64)> = [
+        ("", "", 0), ("a", "a", 1), ("# **é**\t漢😀", "# **é**\t漢😀", 1),
+        ("a\rb", "a\nb", 2), ("a\nb", "a\nb", 2), ("a\r\nb", "a\nb", 2),
+        ("a\u{2028}b", "a\nb", 2), ("a\u{2029}b", "a\nb", 2),
+        ("a\r\nb\rc\nd\u{2028}e\u{2029}f", "a\nb\nc\nd\ne\nf", 6),
+        ("a\r", "a\n", 2), ("\n\n", "\n\n", 3), ("\r\n\r\u{2029}\u{2028}", "\n\n\n\n", 5),
+        ("é\n\n😀\r\n", "é\n\n😀\n", 4), ("\n".repeat(9), "\n".repeat(9), 10),
+        ("x\n".repeat(99), "x\n".repeat(99), 100), ("x\n".repeat(100), "x\n".repeat(100), 101)
+    ]
+    for (text, expected, count) in rows {
+        let f = Fragment.from_plain_text(text)?
+        assert f.to_plain_text() == expected && f.blocks().len() == count
+        assert f.is_empty() == (count == 0)
+        assert f.open_start() == (count > 0) && f.open_end() == (count > 0)
+        let lines = expected.split("\n")
+        for i in 0..count {
+            let block = f.blocks()[i]
+            assert block.kind() == PARAGRAPH && block.id().as_str() == "f${i + 1}"
+            if lines[i].is_empty() { assert block.content().is_empty() }
+            else {
+                assert block.content().len() == 1
+                let .Text(run) = block.content()[0].view() else { fail NotFound {} }
+                assert run.text() == lines[i] && run.marks() == Marks {}
+            }
+        }
+        assert_valid(f.document)
+        assert decode_fragment(encode_fragment(f))?.fragment == f
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn refuse_long_text(text: str) needs { std.r#test.Asserts } {
+    assert (try Fragment.from_plain_text(text)).err() == .Some(.TooLarge)
+}
+
+test "fragment plain text and assembled blocks enforce the real canonical document limit" {
+    refuse_long_text("x".repeat(16_777_217))
+    let overhead = with_blocks(r#"{"id":"f1","kind":"paragraph","content":[{"text":""}]},{"id":"f2","kind":"paragraph"}"#).len()
+    let text = "x".repeat(16_777_216 - overhead)
+    text.push("\n")
+    let exact = Fragment.from_plain_text(text)?
+    assert encode(exact.document).len() == 16_777_216
+    let report = LossReport.new()
+    let blocks = exact.document.blocks.clone()
+    assert fragment_of(move blocks, true, true, mut report)? == exact
+    let over = exact.document.blocks.clone()
+    over.push(empty_paragraph(BlockId.from_str("f3")?))
+    assert (try fragment_of(move over, true, true, mut report)).err() == .Some(.TooLarge)
+    let extra = "x$text"
+    assert (try Fragment.from_plain_text(extra)).err() == .Some(.TooLarge)
+    assert (try Fragment.from_plain_text("\u{1}".repeat(3_000_000))).err() == .Some(.TooLarge)
+}
+
+test "fragment load requires a string href and seal also protects privately built content" {
+    let missing = with_runs(r#"{"text":"x","marks":["bold",{"kind":"link","attrs":{"extra":1}}]}"#)
+    let number = with_runs(r#"{"text":"x","marks":["bold",{"kind":"link","attrs":{"href":7}}]}"#)
+    let rows = [(missing.clone(), DecodeError { kind: .MissingMember, offset: missing.find("}}]")? + 1 }),
+        (number.clone(), DecodeError { kind: .WrongType, offset: number.find("7")? })]
+    for (bytes, error) in rows {
+        assert (try load(bytes)).err() == .Some(.Decode(error))
+        fragment_error(fragment_record(bytes, false, false), .Document(.Decode(error)))
+        let doc = checked_decode(with_runs(r#"{"text":"x","marks":["bold"]}"#))?
+        let .Text(run) = doc.blocks[0].content[0].data else { fail NotFound {} }
+        let changed = run.clone()
+        let name = if error.kind == .WrongType { "href" } else { "extra" }
+        let attrs = Attributes { opaque: [(Name.from_str(name)?, Value.integer(7)?)] }
+        let encoded_len = opaque_mark_bytes(LINK_NAME, attrs)
+        add_named(mut changed.marks, OpaqueMark { name: LINK_NAME, attrs, encoded_len })
+        let original = doc.clone()
+        doc.blocks[0].content[0] = text_item(move changed)
+        let report = LossReport.new()
+        let f = seal(move doc, false, false, mut report)
+        assert f.document == original && report.total() == 1 && report.count(.UnsafeUrl) == 1
+        assert_valid(f.document)
+    }
+}
+
+test "fragment seal keeps block attributes and discards document metadata" {
+    let raw = r#"{"format":"bloodyrichtext","version":1,"attrs":{"lang":"fr","dir":1},"blocks":[{"id":"p","kind":"paragraph","attrs":{"lang":"en","x.a":1}}]}"#
+    let report = LossReport.new()
+    let f = seal(checked_decode(raw)?, false, true, mut report)
+    assert encode(f.document) == with_blocks(r#"{"id":"p","kind":"paragraph","attrs":{"lang":"en","x.a":1}}"#)
+    assert !f.open_start() && f.open_end() && report.is_empty()
+    assert_valid(f.document)
+}
+
+// Time only conversion or sealing. Compare best samples to reduce the
+// effect of competing jobs. Ten times the work would cost 100x if quadratic.
+test "fragment scale builds 100000 short lines and seals 10000 adjacent failing links" {
+    let lines: Vec<u64> = []
+    let links: Vec<u64> = []
+    for n in [1000u64, 10_000] {
+        let text = "a\n".repeat(n * 10 - 1)
+        text.push("a")
+        let runs = ["{\"text\":\"x\",\"marks\":[{\"kind\":\"link\",\"attrs\":{\"href\":\"data:$i\"}}]}" for i in 0..n]
+        let doc = checked_decode(with_runs(std.text.join(runs, ",")))?
+        let best_lines = std.u64.MAX
+        let best_links = std.u64.MAX
+        for _ in 0..3 {
+            let start = std.perf.now_ns()
+            let f = Fragment.from_plain_text(text)?
+            best_lines = std.num.min(best_lines, std.perf.now_ns() - start)
+            assert f.blocks().len() == 10 * n && f.to_plain_text() == text
+            let copy = doc.clone()
+            let report = LossReport.new()
+            let before = std.perf.now_ns()
+            let result = seal(move copy, true, true, mut report)
+            best_links = std.num.min(best_links, std.perf.now_ns() - before)
+            assert report.count(.UnsafeUrl) == n && result.blocks()[0].content().len() == 1
+            assert result.to_plain_text() == "x".repeat(n)
+        }
+        lines.push(best_lines)
+        links.push(best_links)
+    }
+    assert lines[0] > 0 && lines[1] < 35 * lines[0]
+    assert links[0] > 0 && links[1] < 35 * links[0]
+}

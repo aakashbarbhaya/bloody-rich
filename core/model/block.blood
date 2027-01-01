@@ -90,3 +90,10 @@ priv fn allowed_in_code(content: [Inline]) -> bool {
     }
     true
 }
+
+priv fn empty_core_block(id: BlockId, kind: BlockType) -> Block {
+    let block = Block { id: id.clone(), kind: type_kind(kind), content: [], encoded_len: 0 }
+    if level_value(kind) is .Some(value) { block.attrs.opaque.push((LEVEL_NAME, move value)) }
+    block.encoded_len = measure_block(block)
+    block
+}

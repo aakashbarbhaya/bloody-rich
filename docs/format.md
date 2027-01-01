@@ -94,7 +94,7 @@ A code block preserves spaces, tabs and blank lines. Only U+000A (LF) ends a lin
 
 Any other well-formed kind, including a future core kind, can carry all six members. Check the same shapes at every depth, even for a core block inside a `callout`. Keep the block and its descendants as inert data. An edit inside one fails with `UnrecognizedBlock`. A caller can remove the whole top-level block.
 
-A block's fallback label is its explicit label if present, otherwise its kind name. Plain text visits blocks depth first, parent before children, joining contributions with a single LF. A block with content contributes its own text. An empty core block, including a divider, contributes one empty line. An unrecognized block without content contributes its fallback label if it has no children and contributes no line of its own if it has children.
+A block's fallback label is its explicit label if present, otherwise its kind name. Plain text visits blocks depth first, parent before children, joining contributions with a single LF. A block with content contributes its own text. An empty text block contributes one empty line. A divider contributes `---` in [plain text](interchange.md#plain-text). An unrecognized block without content contributes its fallback label if it has no children and contributes no line of its own if it has children.
 
 An ID contains 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `_` and `-`. Compare decoded IDs byte for byte, including case. Each ID must be unique across the entire tree. IDs are opaque and imply no order.
 

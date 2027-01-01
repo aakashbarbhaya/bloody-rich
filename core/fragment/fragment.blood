@@ -1,0 +1,152 @@
+namespace bloodyrichtext
+
+pub const FRAGMENT_FORMAT_NAME: str = "bloodyrichtext-fragment"
+pub const FRAGMENT_VERSION: u64 = 1
+pub const MAX_FRAGMENT_BYTES: u64 = MAX_DOCUMENT_BYTES + 1024
+
+/// A piece of a document. An end is open where it covers part of a text block.
+@derive(Eq)
+pub struct Fragment {
+    priv document: Document
+    priv open_start: bool
+    priv open_end: bool
+}
+
+pub fn Fragment.blocks(fragment: Fragment) -> [Block] { fragment.document.blocks() }
+
+pub fn Fragment.is_empty(fragment: Fragment) -> bool { fragment.document.blocks.is_empty() }
+
+pub fn Fragment.open_start(fragment: Fragment) -> bool { fragment.open_start }
+
+pub fn Fragment.open_end(fragment: Fragment) -> bool { fragment.open_end }
+
+/// The same lines as Document.to_plain_text.
+pub fn Fragment.to_plain_text(fragment: Fragment) -> str { fragment.document.to_plain_text() }
+
+/// A fragment and what making it cost.
+pub struct Sanitized { pub fragment: Fragment, pub report: LossReport }
+
+/// Document errors refer to the embedded document's bytes.
+@derive(Copy, Eq, Show)
+pub enum FragmentError { TooLarge, NotAFragment, UnsupportedVersion(u64), Malformed, Document(LoadError) }
+
+/// Check the registry's rules on demand, as for a loaded document.
+pub fn Registry.validate_fragment(registry: Registry, fragment: Fragment) fails { Registry.Violation } {
+    registry.validate(fragment.document)?
+}
+
+// Return the removed mark so the next run can compare the full extent,
+// including attributes other than href, without copying any of them.
+priv fn take_unsafe_link(mut marks: Marks) -> Option<OpaqueMark> {
+    let i = marks.opaque.view_of().partition_point { mark => mark.name < LINK_NAME }
+    let mark = marks.opaque.get_view(i)?
+    if mark.name != LINK_NAME { return .None }
+    if mark.attribute(HREF_NAME) is .Some(value) && value.view() is .String(text)
+        && (try Href.from_str(text)).is_ok() { return .None }
+    marks.opaque_len -= mark.encoded_len
+    marks.opaque.try_remove(i)
+}
+
+priv fn seal_block(mut block: Block, mut report: LossReport) {
+    let previous: Option<OpaqueMark> = .None
+    let items = std.mem.take(mut block.content)
+    for item in move items {
+        match move item.data {
+            .Text(run) => {
+                let removed = take_unsafe_link(mut run.marks)
+                if removed.is_some() && previous != removed { note_loss(mut report, .UnsafeUrl, 1) }
+                previous = move removed
+                append_run(mut block.content, move run)
+            }
+            .Node(node) => {
+                previous = .None
+                if take_unsafe_link(mut node.marks).is_some() {
+                    note_loss(mut report, .UnsafeUrl, 1)
+                    node.encoded_len = node_bytes(node.kind, node.label, node.attrs, node.marks)
+                }
+                block.content.push(Inline { data: .Node(move node) })
+            }
+        }
+    }
+    for child in mut block.children { seal_block(mut child, mut report) }
+    block.encoded_len = measure_block(block)
+}
+
+// The one way to make a fragment. Recompute sizes from the leaves up.
+// No ID or path changes, so the document's index stays valid.
+priv fn seal(move document: Document, open_start: bool, open_end: bool, mut report: LossReport) -> Fragment {
+    document.attrs = Attributes {}
+    document.lang = .None
+    let n = document.blocks.len()
+    let size = empty_document_bytes() + separators(n)
+    for block in mut document.blocks {
+        seal_block(mut block, mut report)
+        size += block.encoded_len
+    }
+    document.encoded_len = size
+    let start = open_start && n > 0 && is_text_block(document.blocks[0])
+    let end = open_end && n > 0 && is_text_block(document.blocks[n - 1])
+    Fragment { document, open_start: start, open_end: end }
+}
+
+// Callers supply structurally valid blocks with distinct IDs. A copy keeps
+// the source IDs. Imports assign fresh numbers in order.
+priv fn fragment_of(move blocks: Vec<Block>, open_start: bool, open_end: bool,
+    mut report: LossReport) -> Fragment fails { FragmentError } {
+    let index = Vec.with_capacity<Location>(blocks.len())
+    for i in 0..blocks.len() {
+        let loc = top_location(i)
+        index_children(mut index, blocks[i], loc)
+        index.push(move loc)
+    }
+    sort_locations(mut index, blocks)
+    let document = Document { blocks, index, encoded_len: 0 }
+    let fragment = seal(move document, open_start, open_end, mut report)
+    if fragment.document.encoded_len > MAX_DOCUMENT_BYTES { fail .TooLarge }
+    fragment
+}
+
+// Visit decimal suffixes in byte order (1, 10, 100, ..., 11, ..., 2).
+// This builds the index in one pass, with depth bounded by the size limit.
+priv fn index_lines(mut index: Vec<Location>, first: u64, count: u64) {
+    for i in std.num.max(first, 1)..std.num.min(first + 10, count + 1) {
+        index.push(top_location(i - 1))
+        if i * 10 <= count { index_lines(mut index, i * 10, count) }
+    }
+}
+
+priv fn add_line(mut doc: Document, line: str) fails { FragmentError } {
+    let number = doc.blocks.len() + 1
+    let block = empty_paragraph(BlockId { value: "f$number" })
+    if !line.is_empty() { block.content.push(text_item(Run { text: line.clone() })) }
+    doc.encoded_len += measure_block(block)
+    if number > 1 { doc.encoded_len += 1 }
+    if doc.encoded_len > MAX_DOCUMENT_BYTES { fail .TooLarge }
+    doc.blocks.push(move block)
+}
+
+/// One paragraph per line, both ends open. CR LF, CR, LF, U+2028 and
+/// U+2029 end lines. Empty text gives an empty fragment.
+pub fn Fragment.from_plain_text(text: str) -> Fragment fails { FragmentError } {
+    // Each terminator costs more in paragraph wrappers than its own bytes.
+    if text.len() > MAX_DOCUMENT_BYTES { fail .TooLarge }
+    let doc = Document.new()
+    let report = LossReport.new()
+    if !text.is_empty() {
+        let start: u64 = 0
+        let i: u64 = 0
+        while i < text.len() {
+            let scalar = std.text.decode_char(text, i)
+            let c = scalar.c
+            if c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 {
+                add_line(mut doc, text[start..i])?
+                if c == '\r' && i + 1 < text.len() && text.byte(i + 1) == '\n' { i += 1 }
+                start = i + scalar.len
+            }
+            i += scalar.len
+        }
+        add_line(mut doc, text[start..])?
+        index_lines(mut doc.index, 0, doc.blocks.len())
+    }
+    seal(move doc, true, true, mut report)
+}

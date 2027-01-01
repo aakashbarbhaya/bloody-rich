@@ -121,20 +121,6 @@ priv fn clear_formatting(mut marks: Marks, registry: Registry) {
     retain_marks(mut marks) { mark => !clearable(mark, registry) }
 }
 
-priv fn remove_named(mut marks: Marks, name: Name) {
-    let (i, found) = find_spec(marks.opaque) { m => m.name.cmp(name) }
-    if found is .Some(previous) {
-        marks.opaque_len -= previous.encoded_len
-        let _ = marks.opaque.try_remove(i)
-    }
-}
-
-priv fn link_mark(href: Href) -> OpaqueMark {
-    let attrs = Attributes { opaque: [(HREF_NAME, Value.string(href.as_str().to_owned()))] }
-    let encoded_len = opaque_mark_bytes(LINK_NAME, attrs)
-    OpaqueMark { name: LINK_NAME, attrs, encoded_len }
-}
-
 // While coalescing for set_link, retain only the attributes that will
 // distinguish runs after the edit. A bare destination leaves no mark.
 priv fn strip_destination(mut marks: Marks) {
@@ -149,22 +135,6 @@ priv fn strip_destination(mut marks: Marks) {
     let size = opaque_mark_bytes(LINK_NAME, marks.opaque[i].attrs)
     marks.opaque[i].encoded_len = size
     marks.opaque_len += size
-}
-
-priv fn add_named(mut marks: Marks, move next: OpaqueMark) {
-    let i = marks.opaque.view_of().partition_point { m => m.name < next.name }
-    // Only set_link can leave a partial mark in the coalesced slice.
-    if next.name == LINK_NAME && i < marks.opaque.len() && marks.opaque[i].name == LINK_NAME {
-        marks.opaque_len -= marks.opaque[i].encoded_len
-        let at = opaque_index(marks.opaque[i].attrs, HREF_NAME)
-        for attr in move next.attrs.opaque { insert_spec(mut marks.opaque[i].attrs.opaque, at, move attr) }
-        let size = opaque_mark_bytes(LINK_NAME, marks.opaque[i].attrs)
-        marks.opaque[i].encoded_len = size
-        marks.opaque_len += size
-    } else {
-        marks.opaque_len += next.encoded_len
-        insert_spec(mut marks.opaque, i, move next)
-    }
 }
 
 // Coalesce runs without the target value first. Every surviving run in the

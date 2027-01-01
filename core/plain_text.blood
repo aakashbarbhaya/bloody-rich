@@ -15,6 +15,8 @@ pub fn Registry.inline_fallback_label(registry: Registry, node: InlineNode) -> v
     node.kind().as_str()
 }
 
+pub const DIVIDER_TEXT: str = "---"
+
 /// Depth first, with one LF between contributions. Empty paragraphs count.
 pub fn Document.to_plain_text(doc: Document) -> str { plain_text(doc, .None) }
 
@@ -34,7 +36,8 @@ priv fn append_lines(mut out: str, mut started: bool, blocks: [Block], registry:
         if !block.content().is_empty() || block.children().is_empty() {
             if started { out.push("\n") }
             started = true
-            if block.content().is_empty() && !block.kind().is_recognized() {
+            if block.kind() == DIVIDER { out.push(DIVIDER_TEXT) }
+            else if block.content().is_empty() && !block.kind().is_recognized() {
                 if registry is .Some(r) { out.push(r.block_fallback_label(block)) }
                 else { out.push(block.fallback_label()) }
             }

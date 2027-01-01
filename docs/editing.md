@@ -164,7 +164,7 @@ For example, moving forward through `foo, bar` visits offsets 3 and 8. Moving ba
 
 In code only LF (U+000A) ends a logical line. Elsewhere only a node whose `is_break()` is true ends one. `block.line_start(n)` returns the end of the preceding break or 0. `block.line_end(n)` returns the start of the next break or the block length. With `ab`, a break and `c`, the first line spans offsets 0 to 2 and the second spans 5 to 6. Consecutive breaks enclose an empty line. A raw newline in paragraph text is white space.
 
-`Document.to_plain_text` and `Registry.plain_text` give each text block its text, preserving code whitespace including LF. A divider contributes one empty line. Both reads write one LF for a break even if it carries a label. In `Block.to_text` it still occupies the three bytes of U+FFFC and counts as one host unit.
+`Document.to_plain_text`, `Fragment.to_plain_text` and `Registry.plain_text` give each text block its text, preserving code whitespace including LF. A divider contributes `---`. All three reads write one LF for a break even if it carries a label. In `Block.to_text` it still occupies the three bytes of U+FFFC and counts as one host unit.
 
 ## Host offsets
 

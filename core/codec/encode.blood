@@ -4,6 +4,11 @@ namespace bloodyrichtext
 /// optional members and emit attribute and mark names in ascending byte order.
 pub fn encode(doc: Document) -> str {
     let writer = std.json.Writer.new()
+    write_document(mut writer, doc)
+    writer.finish()
+}
+
+priv fn write_document(mut writer: std.json.Writer, doc: Document) {
     writer.begin_object()
     writer.field_str("format", FORMAT_NAME)
     writer.field_u64("version", FORMAT_VERSION)
@@ -13,7 +18,6 @@ pub fn encode(doc: Document) -> str {
     for block in doc.blocks() { write_block(mut writer, block) }
     writer.end_array()
     writer.end_object()
-    writer.finish()
 }
 
 priv fn write_block(mut writer: std.json.Writer, block: Block) {

@@ -167,6 +167,10 @@
 - Blood 0.0.26 requires a single failure type for an inferred `try` result. To change the order of draft validation in a scratch copy, catch `std.json.Bad` explicitly and propagate the other failure. A compiler refusal gives no evidence about the test.
 - The VM runs pure tests. A broad `-k` filter can also pick a bridge test with host effects. Check the executed, failed and refused counts and use the native runner for host effects.
 - To count branches of a property in release mode, where `dbg` prints nothing, add a tally to the model in a scratch copy, set `test_caps: [.Stdio]` and print one line at the end of the test body with `provide { std.sys.Host } { std.sys.Stdio.eprintln(line) }`. The same `provide` in a helper gives `service_wiring`. Run `blood test --release core/save/property_tests.blood --seeds 0:1000 --show-output` and add up the lines.
+- A `std.json.Writer` can write a whole document as the value of a key. Pass the same writer to the document function after `key("document")` and call `finish()` only after the outer object closes. `blood show std.json.Writer.with_capacity std.json.Writer.push_frame` shows that the first 128 levels need no extra storage. Run `blood test -k 'fragment records round trip'` for one allocation including nested content.
+- The document reader checks a link's `href` at the mark's closing brace. A missing value or a number never reaches a fragment's link check through `load`. Test those refusals through the record and build the two marks directly to test the private constructor. Run `blood test -k 'fragment load requires'`.
+
+- Removing a required field, repeating it and adding an unknown field all missed a reader that treated every unknown key as the last field. The extra key looked like a duplicate. Replace each key in turn while keeping its value. In a scratch copy change `index < names.len()` to `index + 1 < names.len()` in `read_fragment` and run `blood test -k 'fragment envelope requires'`.
 
 ## How the work runs
 

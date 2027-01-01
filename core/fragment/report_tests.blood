@@ -1,0 +1,54 @@
+namespace bloodyrichtext
+
+test "loss kinds in order distinguish skipped content and count separately and together" {
+    let rows: Vec<(Loss, bool)> = [
+        (.Script, false), (.Embed, false), (.Element, true), (.Table, true), (.UnsafeUrl, true),
+        (.UnknownMark, true), (.UnknownNode, true), (.UnknownBlock, true), (.DisabledMark, true),
+        (.DisabledLink, true), (.DisabledBlock, true), (.DisabledExtension, false), (.CodeTarget, true)
+    ]
+    let all = LossReport.new()
+    assert all.is_empty() && all.total() == 0 && LOSSES.len() == rows.len()
+    for i in 0..rows.len() {
+        let (kind, kept) = rows[i]
+        assert LOSSES[i] == kind && kind.keeps_text() == kept
+        let one = LossReport.new()
+        note_loss(mut one, kind, 1)
+        note_loss(mut one, kind, i)
+        assert !one.is_empty() && one.total() == i + 1
+        for j in 0..rows.len() {
+            let expected = if i == j { i + 1 } else { 0 }
+            assert one.count(rows[j].0) == expected
+        }
+        all.merge(one)
+    }
+    assert !all.is_empty() && all.total() == 91
+    let copy = all
+    all.merge(copy)
+    assert copy.total() == 91 && all.total() == 182
+    for i in 0..rows.len() { assert all.count(rows[i].0) == 2 * (i + 1) }
+}
+
+test "loss counts saturate on large increments and merges without capping the total" {
+    let report = LossReport.new()
+    let max: u64 = 4_294_967_295
+    for kind in LOSSES {
+        let one = LossReport.new()
+        note_loss(mut one, kind, max + 2)
+        assert one.count(kind) == max
+        note_loss(mut one, kind, std.u64.MAX)
+        assert one.count(kind) == max
+        let pair = LossReport.new()
+        note_loss(mut pair, kind, max - 1)
+        note_loss(mut pair, kind, 2)
+        assert pair == one
+        let powers = LossReport.new()
+        note_loss(mut powers, kind, 1)
+        for _ in 0..32 {
+            let other = powers
+            powers.merge(other)
+        }
+        assert powers == one
+        report.merge(powers)
+    }
+    assert report.total() == 13 * max
+}

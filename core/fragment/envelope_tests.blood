@@ -1,0 +1,121 @@
+namespace bloodyrichtext
+
+priv const EMPTY_FRAGMENT: str = r#"{"format":"bloodyrichtext-fragment","version":1,"open_start":false,"open_end":false,"document":{"format":"bloodyrichtext","version":1,"blocks":[]}}"#
+
+priv fn fragment_record(doc: str, start: bool, end: bool) -> str {
+    "{\"format\":\"bloodyrichtext-fragment\",\"version\":1,\"open_start\":$start,\"open_end\":$end,\"document\":$doc}"
+}
+
+priv fn fragment_error(bytes: [u8], expected: FragmentError) needs { std.r#test.Asserts } {
+    assert (try decode_fragment(bytes)).err() == .Some(expected)
+}
+
+test "fragment records round trip canonical bytes in one allocation including inert content" {
+    let rule = r#"{"id":"d","kind":"divider"}"#
+    let core = r#"{"id":"p","kind":"paragraph"},{"id":"h","kind":"heading","attrs":{"level":6}},{"id":"q","kind":"quote"},{"id":"c","kind":"code","content":[{"text":"x\n"}]},{"id":"b","kind":"bullet"},{"id":"n","kind":"numbered","attrs":{"indent":2}},{"id":"t","kind":"task","attrs":{"checked":true}}"#
+    let tree = r#"{"id":"z","kind":"a.x","label":"Box","attrs":{"dir":"rtl","lang":"en","x.v":[1,{}]},"content":[{"text":"hi","marks":["a.x",{"kind":"z","attrs":{"href":"data:"}}]},{"kind":"clock","label":"Now","attrs":{"x":1},"marks":["z"]}],"children":[{"id":"a","kind":"paragraph"}]}"#
+    let run = r#"{"format":"bloodyrichtext-fragment","version":1,"open_start":true,"open_end":true,"document":{"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","content":[{"text":"é"}]}]}}"#
+    assert encode_fragment(Fragment.from_plain_text("é")?) == run
+    assert encode_fragment(Fragment.from_plain_text("")?) == EMPTY_FRAGMENT
+    let cases = [EMPTY_FRAGMENT.clone(), run.clone(), fragment_record(with_blocks("$core,$rule"), false, false),
+        fragment_record(with_blocks("$rule,$core"), false, true), fragment_record(with_blocks("$core,$rule"), true, false),
+        fragment_record(with_blocks(tree), false, false), fragment_record(with_blocks("$rule,$tree,$core"), false, false)]
+    for bytes in cases {
+        let original = bytes.clone()
+        let first = decode_fragment(bytes)?
+        assert first.report.is_empty() && bytes == original
+        assert_valid(first.fragment.document)
+        let saved = first.fragment.clone()
+        let before = std.perf.heap_allocs()
+        let encoded = encode_fragment(first.fragment)
+        assert std.perf.heap_allocs() - before == 1
+        assert encoded == bytes && first.fragment == saved
+        let second = decode_fragment(encoded)?
+        assert second.fragment == saved && second.report.is_empty() && encoded == original
+    }
+    assert decode_fragment(run)?.fragment != decode_fragment(run.replace("f1", "f2"))?.fragment
+}
+
+test "fragment envelope checks syntax then format then unsigned version before the rest" {
+    let rows: Vec<(str, FragmentError)> = [
+        ("", .Malformed), ("{", .Malformed), ("$EMPTY_FRAGMENT null", .Malformed),
+        (r#"{"format":"other","version":2,"extra":"\ud800"}"#, .Malformed),
+        ("null", .NotAFragment), ("[]", .NotAFragment), ("{}", .NotAFragment),
+        (with_blocks(""), .NotAFragment),
+        (r#"{"format":"bloodyrichtext-draft","version":1,"account":null,"document_id":null,"base":null,"document":{"format":"bloodyrichtext","version":1,"blocks":[]}}"#, .NotAFragment),
+        (r#"{"extra":1,"version":2,"format":"other","document":false}"#, .NotAFragment),
+        (r#"{"extra":1,"version":2,"version":1,"format":"bloodyrichtext-fragment","document":false}"#, .UnsupportedVersion(2)),
+        (r#"{"format":"bloodyrichtext-fragment","format":"other","version":0}"#, .UnsupportedVersion(0)),
+        (r#"{"format":"bloodyrichtext-fragment","version":18446744073709551615}"#, .UnsupportedVersion(std.u64.MAX)),
+        (fragment_record("{}", false, false), .Document(.Decode(DecodeError { kind: .MissingMember, offset: 1 }))),
+        (fragment_record(r#"{"version":2,"format":"bloodyrichtext"}"#, false, false),
+            .Document(.Decode(DecodeError { kind: .NewerVersion(2), offset: 11 }))),
+        (fragment_record(r#"{"format":"bloodyrichtext","version":1,"attrs":{"lang":"fr"},"blocks":[]}"#, false, false), .Malformed),
+        (fragment_record(r#"{"format":"bloodyrichtext","version":1,"attrs":{"x":true},"blocks":[]}"#, false, false), .Malformed)
+    ]
+    for (bytes, expected) in rows { fragment_error(bytes, expected) }
+    fragment_error([255u8], .Malformed)
+    for token in ["-0", "-1", "1.0", "1e0", "18446744073709551616", r#""1""#] {
+        fragment_error(EMPTY_FRAGMENT.replace(r#""version":1,"open_start""#, "\"version\":$token,\"open_start\""), .Malformed)
+    }
+}
+
+test "fragment envelope requires five unique members in any order with escaped keys" {
+    let reversed = r#" {
+        "docum\u0065nt": {"blocks":[{"kind":"paragraph","id":"z"}],"version":1,"format":"bloodyrichtext"},
+        "open_end":false, "open_st\u0061rt":true, "vers\u0069on":1, "f\u006frmat":"bloodyrichtext-fragm\u0065nt"
+    } "#
+    let result = decode_fragment(reversed)?
+    assert result.fragment.open_start() && !result.fragment.open_end()
+    assert encode_fragment(result.fragment) == fragment_record(with_blocks(r#"{"id":"z","kind":"paragraph"}"#), true, false)
+    let rows: Vec<(str, str, str, str)> = [
+        ("format", r#"\u0066ormat"#, r#""bloodyrichtext-fragment""#, "false"),
+        ("version", r#"\u0076ersion"#, "1", "true"),
+        ("open_start", r#"\u006fpen_start"#, "false", "0"),
+        ("open_end", r#"\u006fpen_end"#, "false", r#""false""#),
+        ("document", r#"\u0064ocument"#, with_blocks(""), "[]")
+    ]
+    let fields = ["\"$name\":$value" for (name, _, value, _) in rows]
+    for i in 0..rows.len() {
+        let (name, escaped, value, wrong) = rows[i]
+        let others = fields.clone()
+        let _ = others.remove(i)?
+        let rest = std.text.join(others, ",")
+        let expected: FragmentError = if name == "format" { .NotAFragment } else { .Malformed }
+        fragment_error("{$rest}", expected)
+        // A renamed field must not stand in for a missing one, even in the last slot.
+        fragment_error("{$rest,\"other\":$value}", expected)
+        fragment_error("{$rest,\"$name\":$wrong}", expected)
+        fragment_error("{$rest,\"$name\":$value,\"$name\":$value}", .Malformed)
+        fragment_error("{$rest,\"$name\":$value,\"$escaped\":$value}", .Malformed)
+        fragment_error("{$rest,\"$name\":$value,\"extra\":1}", .Malformed)
+    }
+}
+
+test "fragment envelope bounds input before syntax at the real byte limit" {
+    assert MAX_FRAGMENT_BYTES == 16_778_240
+    let exact = EMPTY_FRAGMENT.clone()
+    exact.push(" ".repeat(16_778_240 - exact.len()))
+    assert decode_fragment(exact)?.fragment.is_empty()
+    exact.push("!")
+    fragment_error(exact, .TooLarge)
+}
+
+test "fragment ends must be text blocks even when the other end takes text" {
+    let text = r#"{"id":"p","kind":"paragraph"}"#
+    let rows = ["", r#"{"id":"d","kind":"divider"}"#, r#"{"id":"x","kind":"future","content":[{"text":"a"}]}"#]
+    for atomic in rows {
+        let first = if atomic.is_empty() { "" } else { "$atomic,$text" }
+        let last = if atomic.is_empty() { "" } else { "$text,$atomic" }
+        fragment_error(fragment_record(with_blocks(first), true, false), .Malformed)
+        fragment_error(fragment_record(with_blocks(last), false, true), .Malformed)
+        for input in [first, last] {
+            let doc = checked_decode(with_blocks(input))?
+            let report = LossReport.new()
+            let f = fragment_of(move doc.blocks, true, true, mut report)?
+            assert f.open_start() == input.starts_with(text) && f.open_end() == input.ends_with(text)
+            assert report.is_empty()
+            assert_valid(f.document)
+        }
+    }
+}

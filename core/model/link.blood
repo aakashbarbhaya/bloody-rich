@@ -49,3 +49,9 @@ pub fn Href.from_str(value: str) -> Href fails { InvalidHref } {
 }
 
 pub fn Href.as_str(href: Href) -> view str { href.value }
+
+priv fn link_mark(href: Href) -> OpaqueMark {
+    let attrs = Attributes { opaque: [(HREF_NAME, Value.string(href.as_str().to_owned()))] }
+    let encoded_len = opaque_mark_bytes(LINK_NAME, attrs)
+    OpaqueMark { name: LINK_NAME, attrs, encoded_len }
+}

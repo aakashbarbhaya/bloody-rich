@@ -119,6 +119,7 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], mut path: Vec<u64>, m
         assert (try Document.check_position(doc, Position.text(id, text.len()))).is_ok() == (top && text_block)
         assert (try Document.check_position(doc, Position.before(id))).is_ok() == (top && !text_block)
         assert (try Document.check_position(doc, Position.after(id))).is_ok() == (top && !text_block)
+        if name == "divider" { plain.push("---") }
         if recognized || !text.is_empty() { lines.push(move plain) }
         else if block.children.is_empty() {
             if !block.label.is_empty() { lines.push(block.label.clone()) }
@@ -477,7 +478,7 @@ test "core block kinds, checked levels and constructors preserve their inputs" {
     }
     assert Block.heading_level(doc.blocks()[1]) == .Some(level)
     assert Command.insert_divider().id() == .InsertDivider && Command.insert_paragraph().id() == .InsertParagraph
-    assert doc.to_plain_text() == "\n\n\n\n\nfigure"
+    assert doc.to_plain_text() == "\n\n\n\n---\nfigure"
 }
 
 test "list reads and constructors preserve the document" {
@@ -586,4 +587,25 @@ test "save reads preserve the controller and its outstanding attempt" {
         assert reported.confirmed() == .Some(at) && reported.status() == .Confirmed
         assert reported.close_warning(queued) == .Unsaved && reported == after
     }
+}
+
+test "fragment and report reads preserve their sources and canonical bytes" {
+    let text = "first line\r\nsecond line with a long label"
+    let source = text.clone()
+    let f = Fragment.from_plain_text(text)?
+    let saved = f.clone()
+    assert Fragment.blocks(f).len() == 2 && !Fragment.is_empty(f)
+    assert Fragment.open_start(f) && Fragment.open_end(f)
+    assert Fragment.to_plain_text(f) == "first line\nsecond line with a long label"
+    let bytes = bloodyrichtext.encode_fragment(f)
+    let original = bytes.clone()
+    let result = bloodyrichtext.decode_fragment(bytes)?
+    let registry = Registry.new()
+    Registry.validate_fragment(registry, f)?
+    let report = result.report
+    assert report == LossReport.new() && LossReport.is_empty(report)
+    assert LossReport.total(report) == 0 && LossReport.count(report, .UnsafeUrl) == 0
+    assert Loss.keeps_text(.UnsafeUrl) && !Loss.keeps_text(.Script)
+    assert report == result.report && f == saved && f == result.fragment
+    assert text == source && bytes == original && encode_fragment(f) == bytes
 }

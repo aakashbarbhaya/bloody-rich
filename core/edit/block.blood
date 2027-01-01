@@ -18,13 +18,6 @@ priv fn level_value(kind: BlockType) -> Option<Value> {
     .Some(Value { data: .Integer(level.get().to_i64()), encoded_len: 1 })
 }
 
-priv fn empty_core_block(id: BlockId, kind: BlockType) -> Block {
-    let block = Block { id: id.clone(), kind: type_kind(kind), content: [], encoded_len: 0 }
-    if level_value(kind) is .Some(value) { block.attrs.opaque.push((LEVEL_NAME, move value)) }
-    block.encoded_len = measure_block(block)
-    block
-}
-
 priv fn replace_own(mut attrs: Attributes, name: Name, move value: Option<Value>) -> Option<Value> {
     let i = opaque_index(attrs, name)
     let old: Option<Value> = .None
@@ -64,11 +57,6 @@ priv fn from_code(items: [Inline], limit: u64) -> Vec<Inline> fails { StepError 
         }
     }
     out
-}
-
-priv fn strip_core_marks(mut marks: Marks) {
-    marks.core = CoreMarks {}
-    remove_named(mut marks, LINK_NAME)
 }
 
 priv fn to_code(items: [Inline]) -> Vec<Inline> {

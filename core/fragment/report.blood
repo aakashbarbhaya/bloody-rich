@@ -1,0 +1,71 @@
+namespace bloodyrichtext
+
+/// One kind of thing an import, a paste or an export left out or changed.
+@derive(Copy, Eq, Show)
+pub enum Loss {
+    Script, Embed, Element, Table, UnsafeUrl,
+    UnknownMark, UnknownNode, UnknownBlock,
+    DisabledMark, DisabledLink, DisabledBlock, DisabledExtension,
+    CodeTarget
+}
+
+/// Every kind, in declaration order, for a host that lists a report.
+pub const LOSSES: [Loss; 13] = [
+    .Script, .Embed, .Element, .Table, .UnsafeUrl,
+    .UnknownMark, .UnknownNode, .UnknownBlock,
+    .DisabledMark, .DisabledLink, .DisabledBlock, .DisabledExtension,
+    .CodeTarget
+]
+
+/// Whether the text the item covered is still there. A disabled mark leaves
+/// its text. A disabled extension's inline node or block is dropped whole.
+pub fn Loss.keeps_text(kind: Loss) -> bool {
+    kind != .Script && kind != .Embed && kind != .DisabledExtension
+}
+
+/// Counts by kind, with no text. Each count stops at std.u32.MAX.
+@derive(Copy, Eq)
+pub struct LossReport { priv counts: [u32; 13] }
+
+pub fn LossReport.new() -> LossReport { LossReport { counts: [0; 13] } }
+
+priv fn loss_index(kind: Loss) -> u64 {
+    match kind {
+        .Script => 0
+        .Embed => 1
+        .Element => 2
+        .Table => 3
+        .UnsafeUrl => 4
+        .UnknownMark => 5
+        .UnknownNode => 6
+        .UnknownBlock => 7
+        .DisabledMark => 8
+        .DisabledLink => 9
+        .DisabledBlock => 10
+        .DisabledExtension => 11
+        .CodeTarget => 12
+    }
+}
+
+pub fn LossReport.count(report: LossReport, kind: Loss) -> u64 {
+    report.counts[loss_index(kind)].to_u64()
+}
+
+pub fn LossReport.total(report: LossReport) -> u64 {
+    let sum: u64 = 0
+    for n in report.counts { sum += n.to_u64() }
+    sum
+}
+
+pub fn LossReport.is_empty(report: LossReport) -> bool { report.total() == 0 }
+
+/// Add the other report's counts. Counts saturate and never wrap.
+pub fn LossReport.merge(mut report: LossReport, other: LossReport) {
+    for i in 0..LOSSES.len() { report.counts[i] = report.counts[i].saturating_add(other.counts[i]) }
+}
+
+priv fn note_loss(mut report: LossReport, kind: Loss, n: u64) {
+    let i = loss_index(kind)
+    let amount = std.num.min(n, std.u32.MAX.to_u64()).to_u32()
+    report.counts[i] = report.counts[i].saturating_add(amount)
+}
