@@ -231,6 +231,14 @@ test "unrecognized content survives edits and refusals byte for byte" (seed: u64
             apply_trial(mut doc, edit)?
         }
         assert_valid(doc)
-        check_survivors(original.root(), encode(doc), ids)?
+        let saved = encode(doc)
+        check_survivors(original.root(), saved, ids)?
+        let state = EditorState.new(doc.clone())
+        let snapshot = state.snapshot()
+        assert snapshot.bytes == saved
+        let loaded = load(snapshot.bytes)?
+        assert loaded.source_version == snapshot.format_version && loaded.document == doc
+        let reopened = EditorState.new(move loaded.document)
+        assert reopened.snapshot().bytes == saved
     }
 }

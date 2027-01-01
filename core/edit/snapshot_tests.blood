@@ -1,0 +1,195 @@
+namespace bloodyrichtext
+
+// Core tests have no filesystem capability. These are the inputs from
+// proof/fixture before any of the proof hosts apply their edits.
+test "snapshot reloads all three proof fixtures and the empty document" {
+    let input = r#"{
+  "format": "bloodyrichtext",
+  "version": 1,
+  "attrs": {"lang":"fr","col\u006fr":"blue","app.meta":{"tags":["été",{"z":true,"a":null}],"level":2}},
+  "blocks": [
+    {"id":"title","kind":"paragraph","attrs":{"ali\u0067n":"left"},"content":[
+      {"marks":["bold",{"attrs":{"href":"https://example.org/café","app.tags":[1,"été"]},"kind":"l\u0069nk"},"underl\u0069ne"],"text":"Café🌍é"},
+      {"marks":["app.pin"],"attrs":{"app.user":42},"label":"@Zo\u00eb","kind":"app\u002emention"},
+      {"text":" fin","marks":["italic"]}
+    ]},
+    {"id":"gap","kind":"paragraph"},
+    {"id":"greeting","kind":"paragraph","attrs":{"lang":"ar","dir":"rtl"},"content":[{"text":"مرحبا"}]},
+    {"children":[
+      {"content":[{"text":"Café"}],"kind":"paragraph","id":"answer"},
+      {"kind":"vote","id":"vote"}
+    ],"attrs":{"poll.count":2,"closed":false},"label":"Caf\u00e9 ?","id":"poll","kind":"app\u002epoll"}
+  ]
+}
+"#
+    let input_bytes = r#"{"format":"bloodyrichtext","version":1,"attrs":{"app.meta":{"level":2,"tags":["été",{"a":null,"z":true}]},"color":"blue","lang":"fr"},"blocks":[{"id":"title","kind":"paragraph","attrs":{"align":"left"},"content":[{"text":"Café🌍é","marks":["bold",{"kind":"link","attrs":{"app.tags":[1,"été"],"href":"https://example.org/café"}},"underline"]},{"kind":"app.mention","label":"@Zoë","attrs":{"app.user":42},"marks":["app.pin"]},{"text":" fin","marks":["italic"]}]},{"id":"gap","kind":"paragraph"},{"id":"greeting","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"مرحبا"}]},{"id":"poll","kind":"app.poll","label":"Café ?","attrs":{"closed":false,"poll.count":2},"children":[{"id":"answer","kind":"paragraph","content":[{"text":"Café"}]},{"id":"vote","kind":"vote"}]}]}"#
+    let editing = r#"{
+  "format": "bloodyrichtext",
+  "version": 1,
+  "blocks": [
+    {"id":"p1","kind":"paragraph","content":[{"text":"Start here"}]},
+    {"id":"p2","kind":"paragraph","content":[
+      {"text":"Go","marks":["bold"]},
+      {"text":"🇮🇳👨‍👩‍👧‍👦é"},
+      {"kind":"app.tag","label":"Tag"}
+    ]},
+    {"id":"x1","kind":"app.card","label":"Card"},
+    {"id":"p3","kind":"paragraph","content":[{"text":"The "},{"text":"e","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]},{"text":"nd"}]}
+  ]
+}
+"#
+    let editing_bytes = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p1","kind":"paragraph","content":[{"text":"Start here"}]},{"id":"p2","kind":"paragraph","content":[{"text":"Go","marks":["bold"]},{"text":"🇮🇳👨‍👩‍👧‍👦é"},{"kind":"app.tag","label":"Tag"}]},{"id":"x1","kind":"app.card","label":"Card"},{"id":"p3","kind":"paragraph","content":[{"text":"The "},{"text":"e","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]},{"text":"nd"}]}]}"#
+    let clusters = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"é 👨"},{"text":"‍👩‍👧‍👦","marks":["bold"]},{"text":" 🇮🇳🇺 👍🏽 क्षि 각 "},{"kind":"app.user","label":"Zoë"},{"text":"́ a\r\nb"}]},{"id":"x","kind":"app.card","content":[{"text":"👍🏽"}]}]}"#
+    let empty = r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#
+    let cases: Vec<(str, str)> = [
+        (input, input_bytes), (editing, editing_bytes), (clusters.clone(), clusters), (empty.clone(), empty)]
+    for (source, expected) in cases {
+        let state = EditorState.new(checked_decode(source)?)
+        state.set_document_id(.Some(DocumentId.from_str("notes/7")?))
+        let snapshot = state.snapshot()
+        assert snapshot.bytes == expected && snapshot.bytes == encode(state.document())
+        assert snapshot.format_version == FORMAT_VERSION
+        assert snapshot.change == state.change_id() && snapshot.change == ChangeId { epoch: 0, revision: 0 }
+        assert snapshot.document_id == .Some(DocumentId.from_str("notes/7")?)
+        let loaded = load(snapshot.bytes)?
+        assert loaded.source_version == snapshot.format_version && loaded.document == state.document()
+        let reopened = EditorState.new(move loaded.document)
+        assert reopened.snapshot().bytes == expected
+        let other = EditorState.blank()
+        other.set_document_id(.Some(DocumentId.from_str("old")?))
+        assert other.load(snapshot.bytes)? == snapshot.format_version
+        assert_state_valid(other)
+        assert other.document() == state.document()
+        let again = other.snapshot()
+        assert again.bytes == snapshot.bytes && again.format_version == snapshot.format_version
+        assert again.document_id.is_none() && again.change == ChangeId { epoch: 1, revision: 0 }
+        other.set_document_id(.Some(DocumentId.from_str("notes/7")?))
+        assert other.snapshot().document_id == snapshot.document_id
+        let _ = other.replace_document(Document.new())
+        let replaced = other.snapshot()
+        assert replaced.document_id.is_none() && replaced.change == ChangeId { epoch: 2, revision: 0 }
+        assert replaced.bytes == r#"{"format":"bloodyrichtext","version":1,"blocks":[]}"#
+    }
+}
+
+test "snapshot holds committed text through composition and revision wrap" {
+    let original = with_runs(r#"{"text":"abc"}"#)
+    let cases: Vec<(u64, u64)> = [(7, 8), (std.u64.MAX, 0)]
+    for (revision, next) in cases {
+        let state = EditorState.blank()
+        assert state.load(original)? == 1
+        state.revision = revision
+        state.set_document_id(.Some(DocumentId.from_str("notes/7")?))
+        state.select(.Some(span(BlockId.from_str("b1")?, 2, 1)))?
+        let before = state.snapshot()
+        assert before.bytes == original && before.change == ChangeId { epoch: 1, revision }
+        state.begin_composition()?
+        for text in ["", "か", "仮"] {
+            state.update_composition(text)?
+            let saved = state.clone()
+            assert state.snapshot() == before
+            assert same_state(state, saved)
+        }
+        assert state.commit_composition(Registry.new())?.is_some()
+        let after = state.snapshot()
+        assert after.bytes == with_runs(r#"{"text":"a仮c"}"#)
+        assert after.change == ChangeId { epoch: 1, revision: next } && after.change == state.change_id()
+        assert after.document_id == before.document_id && after.format_version == FORMAT_VERSION
+        assert_state_valid(state)
+    }
+}
+
+@derive(Copy)
+priv enum SessionDifference { Selection, Pending, History, Policy, Prefix, Composition, Queue }
+
+test "snapshot excludes each part of the session and leaves it intact" {
+    let base = EditorState.blank()
+    base.set_document_id(.Some(DocumentId.from_str("notes/7")?))
+    history_key(mut base, Command.insert_text("abc"))?
+    // A selection or pending-mark change would otherwise close the typing group too.
+    base.close_history_group()
+    let expected = base.snapshot()
+    assert expected.bytes == with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"abc"}]}"#)
+    for difference in [SessionDifference.Selection, .Pending, .History, .Policy, .Prefix, .Composition, .Queue] {
+        let state = base.clone()
+        match difference {
+            .Selection => state.select(.None)?
+            .Pending => history_key(mut state, Command.toggle_mark(.Bold))?
+            .History => state.clear_history()
+            .Policy => {
+                let policy = Policy.new()
+                policy.disable(.Link)
+                state.set_policy(move policy)
+            }
+            .Prefix => state.seed_block_ids("another")?
+            .Composition => {
+                state.begin_composition()?
+                state.update_composition("仮")?
+            }
+            .Queue => assert state.take_change().is_some()
+        }
+        assert !same_state(state, base)
+        assert_state_valid(state)
+        let before = state.clone()
+        assert state.snapshot() == expected
+        assert same_state(state, before)
+    }
+}
+
+test "snapshot survives a failed load and keeps its own ID after a successful load" {
+    let state = active_session()?
+    let name = "記".repeat(80)
+    state.set_document_id(.Some(DocumentId.from_str(name)?))
+    let before = state.clone()
+    let snapshot = state.snapshot()
+    assert same_state(state, before)
+    assert snapshot.bytes == with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"a"},{"text":"b","marks":["bold"]}]}"#)
+    let bad = r#"{"version":2,"format":"bloodyrichtext","future":[]}"#
+    assert (try state.load(bad)).err() == .Some(.Decode(DecodeError { kind: .NewerVersion(2), offset: 11 }))
+    assert state.snapshot() == snapshot && same_state(state, before)
+    assert state.load(with_blocks(""))? == 1
+    assert state.snapshot().document_id.is_none()
+    assert snapshot.document_id is .Some(id) && id.as_str() == name
+    assert snapshot.bytes == encode(before.document()) && snapshot.change == before.change_id()
+}
+
+test "snapshot at the real document limit loads and saves again" {
+    let doc = Document.new()
+    doc.insert_paragraph(0, BlockId.from_str("b1")?)?
+    let room = MAX_DOCUMENT_BYTES - with_runs(r#"{"text":""}"#).len()
+    doc.insert_text(0, 0, "x".repeat(room))?
+    assert (try doc.insert_text(0, room, "x")).err() == .Some(.DocumentTooLarge)
+    let state = EditorState.new(move doc)
+    let snapshot = state.snapshot()
+    assert snapshot.bytes.len() == 16_777_216
+    let loaded = load(snapshot.bytes)?
+    assert loaded.source_version == snapshot.format_version && loaded.document == state.document()
+    let reopened = EditorState.new(move loaded.document)
+    assert reopened.snapshot().bytes == snapshot.bytes
+}
+
+@budget(max_heap_allocs: 2)
+priv fn snapshot_inline(state: EditorState) -> Snapshot { state.snapshot() }
+
+@budget(max_heap_allocs: 3)
+priv fn snapshot_long(state: EditorState) -> Snapshot { state.snapshot() }
+
+test "snapshot allocations cover only encoding and a document ID over 23 bytes" {
+    let bytes = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"b1","kind":"paragraph","content":[{"text":"hi"}]}]}"#
+    let state = EditorState.new(checked_decode(bytes)?)
+    let start = std.perf.heap_allocs()
+    let encoded = encode(state.document())
+    let cost = std.perf.heap_allocs() - start
+    assert encoded == bytes && cost == 2
+    let cases: Vec<(u64, u64)> = [(0, 0), (1, 0), (23, 0), (24, 1), (256, 1)]
+    for (size, extra) in cases {
+        let text = "a".repeat(size)
+        if size != 0 { state.set_document_id(.Some(DocumentId.from_str(text)?)) }
+        let before = std.perf.heap_allocs()
+        let saved = if extra == 0 { snapshot_inline(state) } else { snapshot_long(state) }
+        let count = std.perf.heap_allocs() - before
+        assert count == cost + extra && saved.bytes == bytes
+        if size == 0 { assert saved.document_id.is_none() }
+        else { assert saved.document_id is .Some(id) && id.as_str() == text }
+    }
+}

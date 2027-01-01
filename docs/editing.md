@@ -50,7 +50,9 @@ if local && state.document_id() is .Some(id) {
 }
 ```
 
-Here `save` belongs to the host. Give the document a name before editing with `state.set_document_id(.Some(bloodyrichtext.DocumentId.from_str("notes/7")?))`. The ID is opaque UTF-8 text of 1 to 256 bytes (`MAX_DOCUMENT_ID_BYTES`). An empty or longer name gives `InvalidDocumentId`. The ID never enters the saved bytes. Setting it or clearing it with `.None` changes nothing else, even during composition. **An event belongs to the current `document_id()` when taken.** Renaming first puts even earlier events under the new name. Drain before renaming, replacing or loading if those events matter.
+Here `save` belongs to the host. Use [`state.snapshot()`](persistence.md) to take the bytes, format version and both IDs together.
+
+Give the document a name before editing with `state.set_document_id(.Some(bloodyrichtext.DocumentId.from_str("notes/7")?))`. The ID is opaque UTF-8 text of 1 to 256 bytes (`MAX_DOCUMENT_ID_BYTES`). An empty or longer name gives `InvalidDocumentId`. The ID never enters the saved bytes. Setting it or clearing it with `.None` changes nothing else, even during composition. **An event belongs to the current `document_id()` when taken.** Renaming first puts even earlier events under the new name. Drain before renaming, replacing or loading if those events matter.
 
 `change_id()` returns `ChangeId { epoch, revision }`. The epoch counts successful loads and replacements. Revision 0 names the document as given. Each commit advances `revision()` once and sets `last_origin()` to its source. Both counters wrap after the largest `u64`. The pair identifies a state within one instance until wrap. For uniqueness across devices or sessions, add the document ID and a host-supplied session identifier.
 

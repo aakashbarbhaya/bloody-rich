@@ -540,6 +540,9 @@ test "change reads preserve a named state and its waiting events" {
     assert EditorState.document_id(state) is .Some(name) && DocumentId.as_str(name) == text
     assert EditorState.change_id(state) == ChangeId { epoch: 0, revision: 1 }
     assert EditorState.queued_changes(state) == 1
+    let snapshot = EditorState.snapshot(state)
+    assert snapshot.bytes == encode(saved.document()) && snapshot.format_version == FORMAT_VERSION
+    assert snapshot.change == saved.change_id() && snapshot.document_id is .Some(name) && name.as_str() == text
     for origin in [Origin.Command, .Transaction, .Composition, .Undo, .Redo, .Host] {
         let event = ChangeEvent { id: ChangeId { epoch: 0, revision: 1 }, base_revision: 0, origin, count: 1 }
         assert ChangeEvent.is_local(event) == (origin != .Host)

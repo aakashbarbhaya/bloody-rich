@@ -20,7 +20,7 @@ A [host transaction](editing.md#host-updates) orders the selection before applyi
 
 ## Document boundary
 
-The editor should return a document the host application can persist and load on any target platform. The application owns its database and synchronization. Platform-specific controls and screen layout should stay independent of stored content.
+`EditorState.snapshot()` returns the committed document's canonical bytes, format version, change ID and optional host document ID under the [persistence contract](persistence.md) (ADR-095). The application owns its database and synchronization. Platform-specific controls and screen layout should stay independent of stored content.
 
 The [model](../core/model/document.blood) holds an ordered tree up to 32 levels deep (ADR-029). Each block stores an opaque kind backed by a validated name, an optional label, a list of children that is empty when it has none and a sequence of [inline elements](../core/model/inline.blood). Paragraphs, headings, quotes, code blocks and all three list item kinds take text. Lists use flat siblings with an optional indent. A [counter](editing.md#numbering-with-listcounter) derives ordinals in document order. The core also recognizes the atomic divider. Empty text blocks and dividers omit content. `Block.content` lends a slice of `Inline`. Matching `Inline.view()` lends a nonempty text run or an inline node with a kind, optional label and opaque attributes. Both blocks and nodes store an absent label as an empty string. Their `label()` reads lend `None` for absence and a nonempty string otherwise (ADR-045). Callers in another package can forward these reads without copying the payload (ADR-036).
 

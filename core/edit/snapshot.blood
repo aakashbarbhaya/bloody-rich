@@ -1,0 +1,23 @@
+namespace bloodyrichtext
+
+/// Everything a host stores to reload a document and to save it again.
+@derive(Eq)
+pub struct Snapshot {
+    pub bytes: str
+    pub format_version: u64
+    pub change: ChangeId
+    pub document_id: Option<DocumentId>
+}
+
+/// Capture the committed document, even while a composition is open.
+pub fn EditorState.snapshot(state: EditorState) -> Snapshot {
+    Snapshot {
+        bytes: encode(state.document())
+        format_version: FORMAT_VERSION
+        change: state.change_id()
+        document_id: match state.document_id() {
+            .Some(id) => .Some(id.to_owned())
+            .None => .None
+        }
+    }
+}
