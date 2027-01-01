@@ -40,10 +40,15 @@ const panel = inspector(({ disabled, hidden }) => run(() => {
   toolbar();
 }));
 let handle, saved, blocks, map, policy, block;
-let composition, announcement;
-const saves = savePanel(run, toolbar, report, data => {
-  source.value = decoder.decode(data);
-  load(false, data, true);
+let announcement;
+// The browser owns text whose composition the core refused to start. An open composition is
+// always read from the core, and a refused one never counts as open.
+let refused = false;
+const composing = () => handle !== undefined && Boolean(bridge.composing(handle).value);
+const provisional = () => refused || composing();
+const saves = savePanel(run, toolbar, report, record => {
+  source.value = decoder.decode(record.data);
+  load(false, record.data, record);
 }, data => {
   source.value = decoder.decode(data);
   clearError();
@@ -125,10 +130,8 @@ function toolbar(range = current()) {
   $('revision').textContent = `Revision ${revision} · ${originName.get(origin)}`;
   const link = bridge.link(handle).value;
   $('link').setAttribute('aria-pressed', String(Boolean(link)));
-  const composing = Boolean(bridge.composing(handle).value);
-  // A host update can remove the composing range before compositionend.
-  if (composition === codes.OK && !composing) composition = undefined;
-  panel.update({ ...saves.update(), range, block, coverage, link, revision, origin, history, composing, policy });
+  panel.update({ ...saves.update(), range, block, coverage, link, revision, origin, history,
+    composing: composing(), policy });
 }
 
 // Selection-only changes reuse the existing nodes, including during a drag.
@@ -139,6 +142,8 @@ function sync(scroll = true) {
 }
 
 function paint() {
+  // Replacing the nodes ends the browser's composition, without a compositionend in Chrome.
+  refused = false;
   const head = current()?.head;
   const shown = excerpt(blocks, head && map.host(head));
   renderDocument(view, shown.blocks);
@@ -177,7 +182,6 @@ function run(action) {
       handle = restored.handle;
       saves.bind(bridge, handle);
       saves.replaced(saved);
-      composition = undefined;
       dialog.close();
       bridge.setPolicy(handle, policy.disabled, policy.hidden);
       bridge.setReadOnly(handle, policy.readOnly);
@@ -214,7 +218,7 @@ function showOffset(offset) {
   source.setSelectionRange(index, index + (text.codePointAt(index) > 0xffff ? 2 : 1));
 }
 
-function load(host = false, data = encoder.encode(source.value), fromServer = false) {
+function load(host = false, data = encoder.encode(source.value), stored) {
   clearError();
   const { status, offset, changed } = host ? bridge.hostUpdate(handle, data) : bridge.replace(handle, data);
   const name = host ? 'state_update' : 'state_replace';
@@ -233,12 +237,11 @@ function load(host = false, data = encoder.encode(source.value), fromServer = fa
     return;
   }
   panel.clear();
-  saves.replaced(data, fromServer);
+  saves.replaced(data, stored);
   showDocument();
 }
 
 function showDocument() {
-  composition = undefined;
   const previous = document.activeElement;
   const focus = [$('load'), menu, document.body, source].includes(previous);
   refresh(true);
@@ -259,7 +262,7 @@ function select({ anchor, head }) {
 }
 
 function capture(extend = false) {
-  if (dialog.open || composition || selection.matches()) return;
+  if (dialog.open || provisional() || selection.matches()) return;
   const range = map.capture(getSelection());
   if (range) {
     if (extend) range.anchor = current()?.anchor ?? range.anchor;
@@ -364,7 +367,7 @@ function act(action, text = '', extend = false, clipboard) {
   if (op === 'undo' || op === 'redo') {
     const { status } = bridge[op](handle);
     report('state_' + op, status);
-    return refresh();
+    return status === codes.OK ? refresh() : sync();
   }
   if (op === 'word' || op === 'line') {
     if (policy.readOnly) return command('delete_selection');
@@ -377,35 +380,37 @@ function act(action, text = '', extend = false, clipboard) {
     return command('delete_selection', '');
   }
   if (op === 'cut') {
+    if (policy.readOnly) return command('delete_selection');
     const range = current();
     if (!range || same(range.anchor, range.head)) return;
     const plain = clipboardText(blocks, map, range);
-    if (clipboard) clipboard.setData('text/plain', plain);
-    else {
-      const before = saved;
-      Promise.resolve().then(() => navigator.clipboard.writeText(plain)).then(() => run(() => {
-        const next = current();
-        if (before === saved && next && same(next.anchor, range.anchor) && same(next.head, range.head)) {
-          command('delete_selection', '');
-        }
-      }), () => report('Cut blocked. Allow clipboard access and try again.'));
+    if (clipboard) {
+      if (command('delete_selection') === codes.OK) clipboard.setData('text/plain', plain);
       return;
     }
-    return command('delete_selection', '');
+    // This write can be denied after the event. Delete only text the clipboard holds.
+    const before = saved;
+    Promise.resolve().then(() => navigator.clipboard.writeText(plain)).then(() => run(() => {
+      const next = current();
+      if (before === saved && next && same(next.anchor, range.anchor) && same(next.head, range.head)) {
+        command('delete_selection');
+      }
+    }), () => report('Cut blocked. Allow clipboard access and try again.'));
+    return;
   }
   command(action, text);
 }
 
 function update(text) {
-  if (composition !== codes.OK) return;
+  if (!composing()) return;
   report('state_update_composition', bridge.update(handle, encoder.encode(text)));
 }
 
 listen(view, run, {
   act, capture, update,
   modal: () => dialog.open,
-  composing: () => composition !== undefined,
-  readOnly: () => policy.readOnly,
+  composing: provisional,
+  refused: () => refused,
   unsupported: type => policy.readOnly ? command('insert_text') : report('Not supported here: ' + type),
   rtl() {
     const index = map.index.get(current()?.head.id);
@@ -429,14 +434,17 @@ listen(view, run, {
     sync();
   },
   begin() {
+    // A repaint can end the browser's last composition and leave the core's open.
+    if (composing()) report('state_cancel_composition', bridge.cancel(handle).status);
     capture();
-    $('caret').hidden = true;
-    composition = bridge.begin(handle);
-    report('state_begin_composition', composition);
+    const status = bridge.begin(handle);
+    refused = status !== codes.OK;
+    if (!refused) $('caret').hidden = true;
+    report('state_begin_composition', status);
     toolbar();
   },
   end(text) {
-    if (composition === codes.OK) {
+    if (composing()) {
       if (text) {
         update(text);
         bridge.closeGroup(handle);
@@ -446,7 +454,6 @@ listen(view, run, {
         report('state_commit_composition', status);
       } else report('state_cancel_composition', bridge.cancel(handle).status);
     }
-    composition = undefined;
     refresh();
   },
 });
@@ -456,11 +463,10 @@ listen(view, run, {
 $('read-only').closest('label').onmousedown = event => event.preventDefault();
 $('read-only').onchange = () => run(() => {
   const value = $('read-only').checked;
+  const open = provisional();
   report(`state_set_read_only(${Number(value)})`, bridge.setReadOnly(handle, value));
-  if (composition) {
-    composition = undefined;
-    refresh();
-  } else {
+  if (open) refresh();
+  else {
     readPolicy();
     toolbar();
   }
@@ -478,12 +484,12 @@ $('toolbar').onpointerdown = event => {
 };
 
 new ResizeObserver(() => run(() => {
-  if (!composition && document.activeElement === view && selection.matches()) sync(false);
+  if (!provisional() && document.activeElement === view && selection.matches()) sync(false);
 })).observe(view);
 for (const action of [...marks, ...lists, 'indent', 'outdent', 'link', 'divider', 'undo', 'redo']) {
   $(action).onmousedown = event => event.preventDefault();
   $(action).onclick = () => run(() => {
-    if (composition) return;
+    if (provisional()) return;
     capture();
     view.focus({ preventScroll: true });
     act(action === 'divider' ? 'insert_divider' : action);

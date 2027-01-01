@@ -161,7 +161,7 @@ export function listen(view, run, editor) {
   });
   // On a non-cancellable edit the browser may have changed the DOM after beforeinput.
   on('input', () => {
-    if (!editor.composing() || editor.readOnly()) run(editor.repair);
+    if (!editor.composing() || editor.refused()) run(editor.repair);
   });
   on('compositionstart', () => run(editor.begin));
   on('compositionupdate', event => run(() => editor.update(event.data)));

@@ -679,13 +679,18 @@ for (const [at, due, expected] of [[null, false, 'not due'], [0n, true, 'due now
   [1205n, false, 'due in 1.2 s'], [6n, false, 'due in 0.1 s']]) equal(dueSentence({ due, at }, 5), expected);
 
 const blank = encode('{"format":"bloodyrichtext","version":1,"blocks":[]}');
-const remote = newerVersion(blank);
+function loads(data) {
+  const { status, handle } = bridge.load(data);
+  if (status === OK) equal(bridge.free(handle), OK);
+  return status === OK;
+}
+const remote = newerVersion(blank, loads);
 const elsewhere = id => ({ id, kind: 'paragraph', content: [{ text: 'Edited elsewhere.' }] });
 const nestedServer = encode(JSON.stringify({ ...JSON.parse(decode(blank)), blocks: [
   { id: 'group', kind: 'group', children: [elsewhere('server-1')] },
 ] }));
 for (const [data, id] of [[blank, 'server-1'], [remote, 'server-2'], [nestedServer, 'server-2']]) {
-  const result = newerVersion(data);
+  const result = newerVersion(data, loads);
   const expected = JSON.parse(decode(data));
   expected.blocks.push(elsewhere(id));
   equal(JSON.parse(decode(result)), expected);
@@ -717,6 +722,7 @@ function simulation() {
     documentId: () => success(id),
     setDocumentId(h, value) { id = value; return OK; },
     save: () => ({ status: OK, data: remote.slice() }),
+    load: bridge.load, free: bridge.free,
     saveBegin() { attempt = exact; return success({ ...change, attempt, key: '1' }); },
     saveRestart: () => OK,
     saveBase: () => success('r1'),
@@ -804,7 +810,7 @@ for (const [plan, outcome, stored] of [
   host.copy();
   equal(host.id(), '🌐'.repeat(62) + '-copy-3');
   host.begin('conflicts', 5);
-  equal(host.server.data, newerVersion(remote));
+  equal(host.server.data, newerVersion(remote, loads));
   equal(recordLine(host.server), `${host.id()}, server edit of state 3.4, ${host.server.data.length} bytes, revision r5`);
   host.interrupt();
   fake.saveBegin = () => ({ status: codes.SAVE_CONFLICTED });
@@ -824,6 +830,17 @@ for (const [plan, outcome, stored] of [
   host.name(null);
   host.copy();
   equal(host.id(), 'document-copy-4');
+}
+// Revisions are decimal text, where "10" sorts before "9".
+for (const [written, drafted, kept] of [['9', '10', true], ['10', '9', false], ['10', '10', false]]) {
+  const { host, fake, fire } = simulation();
+  const { saveBegin } = fake;
+  fake.saveBegin = () => success({ ...saveBegin().value, revision: written });
+  fake.change = () => success({ epoch: '3', revision: drafted, queued: 0 });
+  host.begin('succeeds', 0);
+  host.storeDraft();
+  fire(10);
+  equal(Boolean(host.read().draft), kept);
 }
 {
   const { host, fake, times, fire } = simulation();
@@ -867,13 +884,23 @@ for (const [plan, outcome, stored] of [
     const write = { ...first, ...changes, data: remote };
     equal(store.deliver(base, write), expected);
     const accepted = expected && (!present || expected === 'r2');
-    equal(store.record?.data, accepted ? remote : present ? blank : undefined);
-    equal(store.record?.token, expected ?? (present ? 'r1' : undefined));
+    equal(store.find()?.data, accepted ? remote : present ? blank : undefined);
+    equal(store.find()?.token, expected ?? (present ? 'r1' : undefined));
   }
   const store = revisionStore();
   equal(store.open({}, 'r17'), 'r17');
   equal(store.open({}, 'r17'), 'r18');
   equal(store.deliver('r17', first), null);
+  // The next revision after the longest counter still fits the 256 bytes the core accepts.
+  for (const [digits, opened, next] of [[254, 'r' + '9'.repeat(254), 'r1' + '0'.repeat(254)], [255, 'r1', 'r2']]) {
+    const store = revisionStore();
+    equal(store.open({}, 'r' + '9'.repeat(digits)), opened);
+    equal(store.open({}), next);
+    const h = bridge.create().handle;
+    equal(bridge.takeChange(h, 0), success(null));
+    equal(bridge.saveRestart(h, true, next, 0), OK);
+    equal(bridge.free(h), OK);
+  }
 }
 
 function demo(local = localStore()) {
@@ -899,6 +926,7 @@ function demo(local = localStore()) {
   return {
     host, client, h, edit, local, calls, typeHere,
     close: () => equal(client.free(h), OK),
+    waiting: () => actions.size,
     fire() {
       const [action] = actions;
       equal(actions.delete(action), true);
@@ -927,6 +955,99 @@ for (const more of [false, true]) {
   close();
 }
 
+// A confirmation covers only a draft of the document that was saved.
+for (const name of ['renamed', null]) {
+  const { host, edit, fire, local, close } = demo();
+  edit();
+  host.begin('succeeds', 1);
+  if (name) host.name(name);
+  host.storeDraft();
+  const raw = local.getItem(draftKey);
+  equal(JSON.parse(raw).document_id, name);
+  fire();
+  equal([host.server.id, host.server.token], [null, 'r2']);
+  equal(local.getItem(draftKey), name ? raw : null);
+  close();
+}
+
+// The copy is a new record. The original keeps its ID, revision and bytes, and opens again.
+{
+  const { host, client, h, edit, fire, close, typeHere } = demo();
+  const reload = record => {
+    equal(client.replace(h, record.data), { status: OK });
+    host.replaced(record.data, record);
+  };
+  edit();
+  host.name('note');
+  host.begin('conflicts', 0);
+  const original = host.server;
+  equal([original.id, original.token, original.data], [null, 'r2', remote]);
+  fire();
+  equal(host.status().status, codes.STATUS_CONFLICTED);
+  const ours = client.save(h).data;
+  host.copy();
+  const copy = host.server;
+  equal([copy.id, copy.token, copy.data], ['note-copy-1', 'r3', ours]);
+  equal(host.stored(null), original);
+
+  // A name another record holds is that record. Saving over it is a conflict.
+  typeHere('!');
+  host.name(null);
+  equal(host.server, original);
+  host.begin('succeeds', 0);
+  fire();
+  equal(host.status().status, codes.STATUS_CONFLICTED);
+  equal([host.stored(null), host.stored('note-copy-1')], [original, copy]);
+
+  reload(host.server);
+  equal(client.save(h).data, original.data);
+  equal([host.id(), host.read().base, host.status().status], [null, 'r2', codes.STATUS_CONFIRMED]);
+  reload(copy);
+  equal(client.save(h).data, ours);
+  equal([host.id(), host.read().base, host.status().status], ['note-copy-1', 'r3', codes.STATUS_CONFIRMED]);
+
+  // A free name renames the record on the next save, and another device still knows the old one.
+  host.name('moved');
+  equal(client.select(h, at('server-1')), OK);
+  typeHere('?');
+  host.begin('succeeds', 0);
+  fire();
+  equal([host.server.id, host.server.token, host.stored('note-copy-1')], ['moved', 'r4', undefined]);
+  host.name('later');
+  host.anotherDevice();
+  equal([host.server.id, host.server.token, host.stored('later')], ['moved', 'r5', undefined]);
+  host.copy();
+  equal(host.server.id, 'later-copy-2');
+  equal([host.stored(null).token, host.stored('moved').token], ['r2', 'r5']);
+  host.name('copy renamed before its next save');
+  equal(host.server.id, 'later-copy-2');
+  close();
+}
+
+// The other device never stores what the core refuses to load. A full document is replaced.
+{
+  const limit = 16777216;
+  const wrap = blocks => '{"format":"bloodyrichtext","version":1,"blocks":[' + blocks + ']}';
+  const text = n => '{"id":"a","kind":"paragraph","content":[{"text":"' + 'x'.repeat(n) + '"}]}';
+  const sized = bytes => wrap(text(bytes - wrap(text(0)).length));
+  const added = JSON.stringify(elsewhere('server-1'));
+  const dense = Array.from({ length: 400000 }, (_, i) => `{"id":"${i}","kind":"divider"}`).join();
+  const packed = wrap(dense + ',' + text(limit - wrap(dense + ',' + text(0)).length));
+  for (const [source, full] of [[sized(limit), true], [sized(limit - added.length), true],
+    [sized(limit - added.length - 1), false], [packed, true]]) {
+    const { host, client, h, close } = demo();
+    equal(client.replace(h, encode(source)), { status: OK });
+    host.replaced(encode(source));
+    host.anotherDevice();
+    const { server } = host;
+    equal(decode(server.data) === (full ? wrap(added) : source.slice(0, -2) + ',' + added + ']}'), true);
+    equal(client.replace(h, server.data), { status: OK });
+    host.replaced(server.data, server);
+    equal([host.read().base, host.status().status], [server.token, codes.STATUS_CONFIRMED]);
+    close();
+  }
+}
+
 for (const exit of ['reload', 'copy', 'keep']) {
   const { host, client, h, edit, fire, close, calls } = demo();
   edit();
@@ -942,8 +1063,9 @@ for (const exit of ['reload', 'copy', 'keep']) {
   equal(host.server.data, remote);
   equal(client.save(h).data, ours);
   if (exit === 'reload') {
-    equal(client.replace(h, host.server.data), { status: OK });
-    host.replaced(host.server.data, true);
+    const { server } = host;
+    equal(client.replace(h, server.data), { status: OK });
+    host.replaced(server.data, server);
     equal(client.save(h).data, remote);
   } else {
     if (exit === 'copy') host.copy();
@@ -996,6 +1118,28 @@ for (const exit of ['reload', 'copy', 'keep']) {
       next.fire();
       equal(next.host.status().status, codes.STATUS_CONFLICTED);
     }
+    next.close();
+  }
+  {
+    // The server's new revision makes an unopened draft stale.
+    local.setItem(draftKey, raw);
+    const next = demo(local);
+    next.edit();
+    next.host.begin('succeeds', 0);
+    equal(next.host.read().offer, success(codes.VERDICT_CURRENT));
+    next.fire();
+    equal(next.host.read().offer, success(codes.VERDICT_STALE));
+    next.close();
+  }
+  {
+    // Restoring drops the save in flight, which would make the restored draft stale.
+    local.setItem(draftKey, raw);
+    const next = demo(local);
+    next.edit();
+    next.host.begin('succeeds', 0);
+    equal(next.waiting(), 1);
+    equal(next.host.restore(false).data, saved);
+    equal([next.waiting(), next.host.server.token], [0, 'r1']);
     next.close();
   }
   for (const other of ['', '{}', raw.replace('demo', 'other'), raw.replace('null', '"other"')]) {
@@ -1079,7 +1223,9 @@ for (const exit of ['reload', 'copy', 'keep']) {
   equal(bridge.takeChange(h, 1), success(null));
   equal(bridge.restoreDraft(h, encode('{'), 0), codes.DRAFT_MALFORMED);
   equal(save(h), prior);
+  equal(bridge.saveTiming(h, 10, null), OK);
   equal(bridge.restoreDraft(h, data, 5), OK);
+  equal(bridge.saveDue(h, 5), success({ due: false, at: 15n }));
   equal(save(h), prior);
   equal(bridge.readOnly(h), success(1));
   equal(bridge.setReadOnly(h, false), OK);

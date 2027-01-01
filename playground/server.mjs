@@ -1,6 +1,8 @@
 import c from './status.mjs';
 import { originName } from './controls.mjs';
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 export const changeId = ({ epoch, revision }) => epoch + '.' + revision;
 export const statusWord = new Map([
   [c.STATUS_CONFIRMED, 'CONFIRMED'], [c.STATUS_EDITED, 'EDITED'], [c.STATUS_PENDING, 'PENDING'],
@@ -37,8 +39,8 @@ export function eventLine({ origin, base, revision, epoch, count }, now) {
   return `${originName.get(origin)} · ${base} → ${revision} · epoch ${epoch}${folded} · ${now} ms`;
 }
 
-export function newerVersion(json) {
-  const doc = JSON.parse(new TextDecoder().decode(json));
+export function newerVersion(json, loads) {
+  const doc = JSON.parse(decoder.decode(json));
   const ids = new Set();
   function visit({ id, children = [] }) {
     ids.add(id);
@@ -47,8 +49,11 @@ export function newerVersion(json) {
   doc.blocks.forEach(visit);
   let n = 1;
   while (ids.has('server-' + n)) n++;
-  doc.blocks.push({ id: 'server-' + n, kind: 'paragraph', content: [{ text: 'Edited elsewhere.' }] });
-  return new TextEncoder().encode(JSON.stringify(doc));
+  const added = { id: 'server-' + n, kind: 'paragraph', content: [{ text: 'Edited elsewhere.' }] };
+  const write = blocks => encoder.encode(JSON.stringify({ ...doc, blocks }));
+  const appended = write([...doc.blocks, added]);
+  // A document at a limit has no room for one more block. The other device then replaces its text.
+  return loads(appended) ? appended : write([added]);
 }
 
 export function recordLine(record) {
@@ -61,29 +66,35 @@ export function recordLine(record) {
 
 export const account = 'demo';
 export const draftKey = 'bloodyrichtext.draft';
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 // ADR-102. The comparison and the write happen in one turn. An identical
 // delivery gets the original receipt, even if the bytes sent again differ.
+// One counter serves every record, so no revision names two of them.
 export function revisionStore() {
-  let record, counter = 0n;
+  const records = new Map();
+  let counter = 0n;
   function put(snapshot) {
-    record = { ...snapshot, token: 'r' + ++counter };
-    return record.token;
+    const token = 'r' + ++counter;
+    records.set(snapshot.id, { ...snapshot, token });
+    return token;
   }
+  // A document renamed since its last save is still under the ID it came from.
+  const find = (id, from) => records.get(id) ?? records.get(from);
   return {
-    get record() { return record; },
+    find,
     open(snapshot, seed) {
       // Leave a spare digit for the first increment of an imported counter.
-      if (!record && /^r[1-9]\d{0,253}$/.test(seed)) counter = BigInt(seed.slice(1)) - 1n;
+      if (!records.size && /^r[1-9]\d{0,253}$/.test(seed)) counter = BigInt(seed.slice(1)) - 1n;
       return put(snapshot);
     },
-    deliver(base, write) {
-      if ((record?.token ?? null) === base) return put(write);
-      if (!record || record.session !== write.session || record.key !== write.key) return null;
-      if (BigInt(record.attempt) < BigInt(write.attempt)) return put(write);
-      return record.attempt === write.attempt ? record.token : null;
+    deliver(base, write, from) {
+      const record = find(write.id, from);
+      if ((record?.token ?? null) !== base) {
+        if (!record || record.session !== write.session || record.key !== write.key) return null;
+        if (BigInt(record.attempt) >= BigInt(write.attempt)) return record.attempt === write.attempt ? record.token : null;
+      }
+      records.delete(record?.id);
+      return put(write);
     },
   };
 }
@@ -93,13 +104,22 @@ export function revisionStore() {
 export function simulatedHost(bridge, handle, clock, report, storage = () => sessionStorage) {
   const store = revisionStore();
   const session = Symbol();
-  let draft, raw = null, offer, answer, timer, key, copies = 0;
+  // `home` is the ID of the record this document was opened from or last saved to.
+  let home, draft, raw = null, offer, answer, timer, key, copies = 0;
   const status = () => bridge.saveStatus(handle).value;
   const id = () => bridge.documentId(handle).value;
+  const server = () => store.find(id(), home);
   const snapshot = change => ({ ...change, id: id(), data: bridge.save(handle).data });
 
-  function checkDraft(token) {
-    if (raw !== null && !draft) offer = bridge.draftCheck(encoder.encode(raw), account, id(), token);
+  function checkDraft() {
+    if (raw !== null && !draft) offer = bridge.draftCheck(encoder.encode(raw), account, id(), server()?.token ?? null);
+  }
+
+  // Only the core knows its limits, so a session of its own tries the bytes.
+  function loads(data) {
+    const opened = bridge.load(data);
+    if (opened.status === c.OK) bridge.free(opened.handle);
+    return opened.status === c.OK;
   }
 
   function refuseStorage() {
@@ -110,29 +130,30 @@ export function simulatedHost(bridge, handle, clock, report, storage = () => ses
     for (let event; (event = bridge.takeChange(handle, now).value);) append(eventLine(event, now));
   }
 
-  function start(data, fromServer, append) {
+  function start(data, stored, append) {
     clock.clear(answer);
     const change = bridge.change(handle).value;
     let seed;
-    if (!store.record) {
+    if (home === undefined) {
       try {
         raw = storage().getItem(draftKey);
       } catch {
         refuseStorage();
       }
       // Only use a counter from a record the core validated for this scope.
-      checkDraft(null);
+      checkDraft();
       if (offer?.status === c.OK && offer.value !== c.VERDICT_FOREIGN) seed = JSON.parse(raw).base;
     }
     draft = undefined;
-    if (!fromServer) store.open({ ...change, id: id(), data }, seed);
-    const { token } = store.record;
-    bridge.setDocumentId(handle, store.record.id);
+    home = stored ? stored.id : id();
+    if (!stored) store.open({ ...change, id: home, data }, seed);
+    bridge.setDocumentId(handle, home);
+    const { token } = server();
     const now = clock.now();
     drain(append, now);
     const restarted = bridge.saveRestart(handle, true, token, now);
     if (restarted !== c.OK) report('state_save_restart()', restarted);
-    checkDraft(token);
+    checkDraft();
     return change.epoch;
   }
 
@@ -144,7 +165,7 @@ export function simulatedHost(bridge, handle, clock, report, storage = () => ses
       bridge.discardDraft(handle);
       draft = undefined;
     }
-    checkDraft(store.record.token);
+    checkDraft();
     return result;
   }
 
@@ -167,14 +188,15 @@ export function simulatedHost(bridge, handle, clock, report, storage = () => ses
     const { status, value } = bridge.saveFinish(handle, attempt, outcome, token);
     const note = value ? '' : ' · stale report ignored';
     report(`state_save_finish(${attempt}, ${outcome})${note}`, status);
-    // An earlier confirmation cannot delete a later draft, even in this epoch.
-    if (value && outcome === c.OUTCOME_CONFIRMED && draft && BigInt(draft.revision) <= BigInt(write.revision)) discard();
+    // The write covers only a draft of the same document that is no newer than itself.
+    if (value && outcome === c.OUTCOME_CONFIRMED && draft && draft.id === write.id &&
+        BigInt(draft.revision) <= BigInt(write.revision)) discard();
   }
 
   function anotherDevice() {
-    const { epoch, revision, data } = store.record;
-    store.open({ epoch, revision, id: id(), remote: true, data: newerVersion(data) });
-    checkDraft(store.record.token);
+    const { epoch, revision, id, data } = server();
+    store.open({ epoch, revision, id, remote: true, data: newerVersion(data, loads) });
+    checkDraft();
   }
 
   function begin(plan, delay) {
@@ -187,9 +209,10 @@ export function simulatedHost(bridge, handle, clock, report, storage = () => ses
     if (plan === 'conflicts') anotherDevice();
     answer = clock.set(() => {
       if (plan === 'fails') return finish(write, c.OUTCOME_ERROR);
-      const token = store.deliver(base, write);
+      const token = store.deliver(base, write, home);
       if (token === null) return finish(write, c.OUTCOME_CONFLICTED);
-      checkDraft(token);
+      home = write.id;
+      checkDraft();
       if (plan === 'times out') {
         finish(write, c.OUTCOME_TIMEOUT);
         clock.set(() => finish(write, c.OUTCOME_CONFIRMED, token), delay);
@@ -222,18 +245,20 @@ export function simulatedHost(bridge, handle, clock, report, storage = () => ses
     report(`state_save_draft(${changeId(draft)})`, bridge.saveDraft(handle, draft).status);
   }
 
+  // The copy is a record of its own. The original keeps its ID, revision and bytes.
   function copy() {
     const write = snapshot(bridge.change(handle).value);
     // Leave room for the suffix even at the UTF-8 limit, without cutting a scalar.
     const prefix = Array.from(write.id ?? 'document');
-    const reserved = new Set([write.id, store.record.id]);
+    const original = write.id;
     do {
       const suffix = '-copy-' + ++copies;
       while (encoder.encode(prefix.join('')).length + suffix.length > 256) prefix.pop();
       write.id = prefix.join('') + suffix;
-    } while (reserved.has(write.id));
+    } while (write.id === original || store.find(write.id));
     clock.clear(answer);
     const token = store.open(write);
+    home = write.id;
     report(`state_save_copy(${changeId(write)})`, bridge.saveCopy(handle, write, token).status);
     if (draft) discard();
     name(write.id);
@@ -254,9 +279,10 @@ export function simulatedHost(bridge, handle, clock, report, storage = () => ses
 
   return {
     status, id, name, begin, interrupt, storeDraft, copy, anotherDevice, discard, restore, replaced: start,
-    get server() { return store.record; },
+    get server() { return server(); },
+    stored: id => store.find(id),
     keep(delay) {
-      const result = bridge.saveRebase(handle, store.record.token);
+      const result = bridge.saveRebase(handle, server().token);
       report('state_save_rebase()', result.status);
       if (result.value) begin('succeeds', delay);
     },
@@ -279,7 +305,7 @@ export function simulatedHost(bridge, handle, clock, report, storage = () => ses
         }, Math.max(0, Number(due.at - BigInt(now))));
       }
       return { ...state, due: dueSentence(due, now), change: bridge.change(handle).value, id: id(),
-        base: bridge.saveBase(handle).value, key: state.attempt === '0' ? null : key, server: store.record, draft, offer };
+        base: bridge.saveBase(handle).value, key: state.attempt === '0' ? null : key, server: server(), draft, offer };
     },
   };
 }

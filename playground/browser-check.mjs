@@ -215,8 +215,8 @@ function instrument(codes) {
       const { exports } = new Instance(module);
       window.live = 0;
       function publish(status, out) {
-        if (status === codes.OK) {
-          live++;
+        // A second session only tries some bytes. The page's own document stays the probed one.
+        if (status === codes.OK && live++ === 0) {
           const h = new DataView(exports.memory.buffer).getBigUint64(out, true);
           window.inspect = (...args) => inspect(exports, h, ...args);
           window.readState = () => probe(exports, h);
@@ -271,6 +271,7 @@ function instrument(codes) {
         },
         bloodyrichtext_state_run(handle, command, param, ptr, length) {
           if (window.refuseTask && command === codes.COMMAND_TOGGLE_TASK) return codes.COMMAND_DISABLED;
+          if (window.refuseDelete && command === codes.COMMAND_DELETE_SELECTION) return codes.COMMAND_REFUSED;
           if (window.fault) throw new window.fault('In a mark');
           return exports.bloodyrichtext_state_run(handle, command, param, window.trap ? 0xfffffff0 : ptr, length);
         },
@@ -1542,11 +1543,14 @@ async function drafts() {
     return [region.tagName, document.getElementById(region.getAttribute('aria-labelledby')).tagName,
       region.closest('[role=status], [role=alert], [aria-live]')];
   }), ['SECTION', 'H2', null]);
+  const canStore = () => evaluate(() => !document.getElementById('store-draft').disabled);
+  equal(await canStore(), false, 'an offered draft cannot be overwritten');
   await fitsPanel();
   await tap('#save-title');
   await tabThrough(['restore', 'draft-copy', 'discard']);
   await tap('#restore');
   equal(await visible('#recovery'), false);
+  equal(await canStore(), true);
   equal(await status(), 'LOCAL DRAFT');
   equal(await stored(), raw);
   await invariant(note('draft 🌏'), false, true);
@@ -1682,9 +1686,35 @@ async function readOnlySession() {
     }, type), true);
     await refused();
   }
+  await evaluate(() => { window.beforeUndo = document.querySelector('#view p'); });
+  for (const [id, line] of [['undo', 'state_undo'], ['redo', 'state_redo']]) {
+    await tap('#' + id);
+    equal(await text('#call'), line + ' → READ_ONLY');
+  }
+  equal(await evaluate(() => beforeUndo === document.querySelector('#view p')), true, 'a refused undo keeps the nodes');
+  await focusView();
   await key('Home', ctrl);
+  equal((await cutWith('cut')).concat(await text('#call')), ['', 'state_run(delete_selection) → READ_ONLY'], 'cut at a caret');
   equal((await key('ArrowRight', shift)).head, ['p0', 1]);
   equal(await evaluate(() => getSelection().toString()), 'a');
+  for (const type of ['cut', 'beforeinput']) {
+    await key('ArrowRight', 0, original);
+    await key('ArrowLeft', shift, original);
+    equal(await cutWith(type), [''], 'a refused ' + type + ' leaves the clipboard alone');
+    equal(await text('#call'), 'state_run(delete_selection) → READ_ONLY');
+    await refused();
+  }
+  await evaluate(() => {
+    window.written = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async text => { written.push(text); throw new Error('clipboard denied'); },
+    } });
+  });
+  await input('deleteByCut', null, original);
+  await settled();
+  equal(await evaluate(() => written), [], 'the core refuses before the clipboard is asked');
+  equal(await text('#call'), 'state_run(delete_selection) → READ_ONLY');
+  await evaluate(() => { delete navigator.clipboard; });
   equal(await evaluate(() => {
     let copied;
     document.addEventListener('copy', event => { event.preventDefault(); copied = getSelection().toString(); }, { once: true });
@@ -1715,11 +1745,25 @@ async function readOnlySession() {
   await tap('#read-only');
   equal(await evaluate(() => readState().composing), false);
   await invariant(original);
+  // The page ends a refused composition itself, and Chrome then sends no compositionend.
+  const compose = async () => {
+    await chrome.send('Input.imeSetComposition', { text: '漢', selectionStart: 1, selectionEnd: 1 });
+    equal(await text('#call'), 'state_begin_composition → READ_ONLY');
+    equal(await text('#view'), 'a', 'a refused composition leaves no provisional DOM');
+    await refused();
+  };
   await focusView();
-  await chrome.send('Input.imeSetComposition', { text: '漢', selectionStart: 1, selectionEnd: 1 });
-  equal(await text('#view'), 'a', 'a refused composition leaves no provisional DOM');
-  await chrome.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
-  await refused();
+  await compose();
+  equal((await key('ArrowLeft', 0, original)).head, ['p0', 0], 'the caret moves after a refused composition');
+  await compose();
+  equal((await click('#view p')).head, ['p0', 1], 'a click selects after a refused composition');
+  await compose();
+  equal((await insert('q', original)).call, 'state_run(insert_text, "q") → READ_ONLY');
+  await compose();
+  await tap('#read-only');
+  await focusView();
+  await insert('q', note('aq'));
+  await tap('#read-only');
   await pickSample('Release checklist');
   equal(await evaluate(() => [...document.querySelectorAll('#view input')].every(e => e.disabled)), true);
   await tap('#read-only');
@@ -1727,8 +1771,19 @@ async function readOnlySession() {
   await changeFeature('Bold', 'Enabled');
   await focusView();
   await insert('yes');
+  await loadSource(original);
+  await tap('#read-only');
+  await focusView();
+  await evaluate(() => { window.fault = WebAssembly.RuntimeError; });
+  await insert('lost', original);
+  await evaluate(() => { window.fault = undefined; });
+  equal((await text('#call')).startsWith('WebAssembly trapped. Restored'), true);
+  equal(await evaluate(() => document.getElementById('read-only').checked), true, 'a new instance stays read-only');
+  await select([0, 0]);
+  equal((await insert('x', original)).call, 'state_run(insert_text, "x") → READ_ONLY');
+  await tap('#read-only');
   await loadSource(empty);
-  await clean();
+  await clean(2);
 }
 
 async function scenarios() {
@@ -2207,6 +2262,14 @@ async function pointer() {
   await evaluate(() => document.getElementById('saved-title').click());
 }
 
+// Cuts through an event that carries a clipboard, and returns what the page put there.
+const cutWith = type => evaluate(type => {
+  const data = new DataTransfer();
+  document.getElementById('view').dispatchEvent(type === 'cut' ? new ClipboardEvent(type, { clipboardData: data, cancelable: true }) :
+    new InputEvent(type, { inputType: 'deleteByCut', dataTransfer: data, cancelable: true }));
+  return [data.getData('text/plain')];
+}, type);
+
 async function clipboard() {
   for (const op of ['deleteWord', 'deleteSoftLine', 'deleteHardLine']) {
     const word = op === 'deleteWord';
@@ -2264,6 +2327,11 @@ async function clipboard() {
     return data.getData('text/plain');
   }), 'keep', 'cut at a caret leaves the clipboard alone');
   await invariant(note('rd'));
+  await select([0, 0], [0, 1]);
+  await evaluate(() => { window.refuseDelete = true; });
+  equal(await cutWith('cut'), [''], 'any refused cut leaves the clipboard alone');
+  await evaluate(() => { window.refuseDelete = false; });
+  equal((await invariant(note('rd'))).call, 'state_run(delete_selection) → COMMAND_REFUSED');
   await evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
       writeText: text => new Promise(resolve => { window.cut = { text, resolve }; }),
@@ -2394,6 +2462,24 @@ async function compositions() {
     }
   });
   equal((await invariant(documentOf())).call, 'state_begin_composition → COMPOSITION_NO_SELECTION');
+  // Without an explicit end either, no refused start may keep the editor composing.
+  await focusView();
+  await chrome.send('Input.imeSetComposition', { text: '漢', selectionStart: 1, selectionEnd: 1 });
+  equal(await text('#view'), '');
+  equal((await insert('q', documentOf())).call, 'state_run(insert_text, "q") → COMMAND_NO_SELECTION');
+
+  // A host update repaints the view, so Chrome starts again while the core still composes.
+  await loadSource(note('abc'));
+  await focusView();
+  await ime('漢', note('abc'));
+  await evaluate(data => {
+    document.getElementById('source').value = data;
+    document.getElementById('host').click();
+  }, note('abcd'));
+  await ime('漢字', note('abcd'));
+  await insert('漢字', note('漢字abcd'));
+  equal(await text('#call'), 'state_commit_composition → OK');
+  await insert('q', note('漢字qabcd'));
 }
 
 async function rendering() {
@@ -2671,6 +2757,7 @@ async function recovery() {
   'only copying is left');
   await evaluate(() => { window.offsets = []; return selected([0, 1]); });
   equal(await evaluate(() => window.offsets), [], 'no reads from a discarded instance');
+  await evaluate(() => document.getElementById('view').dispatchEvent(new KeyboardEvent('keydown', { key: 'x' })));
   await clean(5);
 }
 
@@ -2695,6 +2782,12 @@ async function largeInputs() {
   const valid = await load(LIMIT);
   equal(await text('#call'), 'state_replace(16,777,216 bytes) → OK');
   equal([refused < 800, valid < 2000], [true, true], `load times ${refused} ms and ${valid} ms`);
+
+  await evaluate(() => document.getElementById('another').click());
+  await evaluate(() => document.getElementById('reload').click());
+  equal(await text('#call'), 'state_replace(128 bytes) → OK', 'the server holds a version the core can load');
+  equal(await text('#view'), 'Edited elsewhere.');
+  await load(LIMIT);
 
   await evaluate(() => { window.shown = document.querySelector('#view > p'); });
   equal((await insert('x')).call, 'state_run(insert_text, "x") → COMMAND_REFUSED');

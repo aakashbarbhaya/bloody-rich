@@ -112,7 +112,7 @@ export function savePanel(run, toolbar, report, replace, restored, announce) {
     host.copy();
     reset();
   });
-  $('reload').onclick = act(() => replace(host.server.data));
+  $('reload').onclick = act(() => replace(host.server));
   for (const id of ['autosave', 'quiet', 'max']) $(id).onchange = act(timing);
   $('clear-events').onclick = () => events.replaceChildren();
 
@@ -145,8 +145,8 @@ export function savePanel(run, toolbar, report, replace, restored, announce) {
       if ($('autosave').checked) timing();
       reset();
     },
-    replaced(data, fromServer) {
-      recordReplacement(host.replaced(data, fromServer, logChange));
+    replaced(data, stored) {
+      recordReplacement(host.replaced(data, stored, logChange));
     },
     update() {
       const facts = host.read(logChange, begin);
