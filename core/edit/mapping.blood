@@ -93,3 +93,16 @@ priv fn scalar_widths(items: [Inline]) -> Vec<u8> {
 priv fn same_offsets(left: [Inline], right: [Inline]) -> bool {
     scalar_widths(left) == scalar_widths(right)
 }
+
+// Host selections and compositions exclude insertions at either edge of
+// an ordered range. A replacement can carry its first end past its last.
+priv fn map_place(doc: Document, mapping: Mapping, first: Position, last: Position, caret: Bias) -> Option<(Position, Position)> {
+    let collapsed = first == last
+    let start = mapping.map(first, if collapsed { caret } else { .After })?
+    let end = if collapsed { start.clone() } else {
+        let mapped = mapping.map(last, .Before)?
+        let order = (try doc.position_order(start, mapped)).ok()?
+        if order == .Greater { start.clone() } else { move mapped }
+    }
+    .Some((start, end))
+}

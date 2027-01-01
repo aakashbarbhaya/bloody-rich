@@ -1,0 +1,90 @@
+namespace bloodyrichtext
+
+priv fn assert_twin(editor: Editor, state: EditorState, registry: Registry) needs { std.r#test.Asserts } {
+    assert_state_valid(editor.state())
+    assert_state_valid(state)
+    assert same_state(editor.state(), state)
+    assert same_registrations(editor.registry(), registry)
+}
+
+priv fn assert_same_application(a: Applied, b: Applied) needs { std.r#test.Asserts } {
+    assert a.inverse == b.inverse && a.mapping.entries == b.mapping.entries
+}
+
+test "editor forwards every operation to its state with the bound registry" {
+    let registry = editing_registry()?
+    let editor = Editor.new(registry.clone())
+    let state = EditorState.blank()
+    assert_twin(editor, state, registry)
+    let id = BlockId.from_str("b-0")?
+    let mark = ExtensionName.from_str("x.m")?
+    let limits = HistoryLimits { depth: 3, bytes: 8192 }
+    editor.set_history_limits(limits)
+    state.set_history_limits(limits)
+    assert_twin(editor, state, registry)
+    editor.seed_block_ids("left")?
+    state.seed_block_ids("left")?
+    assert_twin(editor, state, registry)
+    let key = Command.insert_text("a")
+    assert_same_application(editor.run(key)?, state.run(key, registry)?)
+    assert_twin(editor, state, registry)
+    editor.close_history_group()
+    state.close_history_group()
+    assert_twin(editor, state, registry)
+    assert_same_application(editor.run(key)?, state.run(key, registry)?)
+    assert_twin(editor, state, registry)
+    assert editor.state().undo_depth() == 2
+    assert editor.select_all() == state.select_all()
+    assert_twin(editor, state, registry)
+    let change = Command.set_mark(mark, [])
+    assert editor.is_available(change) == change.is_available(state, registry)
+    let tx = editor.prepare(change)?
+    assert tx == change.prepare(state, registry)?
+    assert_same_application(editor.apply(tx)?, state.apply(tx, registry)?)
+    assert_twin(editor, state, registry)
+    assert editor.extension_mark_coverage(mark.as_name()) == state.extension_mark_coverage(mark.as_name(), registry)
+    assert editor.extension_mark_coverage(mark.as_name()) == .Active
+    let motion = Motion { unit: .Cluster, way: .Backward }
+    assert editor.move_selection(motion) == state.move_selection(motion)
+    assert_twin(editor, state, registry)
+    editor.select(.Some(span(id, 1, 1)))?
+    state.select(.Some(span(id, 1, 1)))?
+    assert_twin(editor, state, registry)
+    for commit in [false, true] {
+        editor.begin_composition()?
+        state.begin_composition()?
+        assert_twin(editor, state, registry)
+        editor.update_composition("か")?
+        state.update_composition("か")?
+        assert_twin(editor, state, registry)
+        if commit {
+            let .Some(left) = editor.commit_composition()? else { fail NotFound {} }
+            let .Some(right) = state.commit_composition(registry)? else { fail NotFound {} }
+            assert_same_application(left, right)
+        } else { assert editor.cancel_composition() == state.cancel_composition() }
+        assert_twin(editor, state, registry)
+    }
+    let .Some(undo) = editor.undo()? else { fail NotFound {} }
+    let .Some(back) = state.undo(registry)? else { fail NotFound {} }
+    assert undo.entries == back.entries
+    assert_twin(editor, state, registry)
+    let .Some(redo) = editor.redo()? else { fail NotFound {} }
+    let .Some(ahead) = state.redo(registry)? else { fail NotFound {} }
+    assert redo.entries == ahead.entries
+    assert_twin(editor, state, registry)
+    editor.clear_history()
+    state.clear_history()
+    assert_twin(editor, state, registry)
+    let outside = single_step(Step.insert_node(id, 0, ExtensionName.from_str("x.n")?, .None, []))
+    assert_same_application(editor.apply_host(outside)?, state.apply_host(outside, registry)?)
+    assert_twin(editor, state, registry)
+    assert editor.update_document(Document.new()) == state.update_document(Document.new())
+    assert_twin(editor, state, registry)
+    let bytes = with_runs(r#"{"text":"open"}"#)
+    assert editor.load(bytes)? == state.load(bytes)?
+    assert_twin(editor, state, registry)
+    assert editor.replace_document(paragraph("xyz")?) == state.replace_document(paragraph("xyz")?)
+    assert_twin(editor, state, registry)
+    let other = Editor.with_document(paragraph("xyz")?, registry.clone())
+    assert_twin(other, EditorState.new(paragraph("xyz")?), registry)
+}

@@ -1,5 +1,51 @@
 # Editing
 
+## Instances
+
+A Blood application normally holds an [`Editor`](../core/editor/editor.blood). Move a registry into it once. The editor lends `state()` and `registry()` for reads and keeps the same registry for its lifetime. Call writes on the editor and omit the registry argument. It also offers `prepare(command)`, `is_available(command)` and `extension_mark_coverage(name)`. Other reads go through `editor.state()`.
+
+```blood
+let editor = bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())
+let _ = editor.run(bloodyrichtext.Command.insert_text("Hello"))?
+let saved = bloodyrichtext.encode(editor.state().document())
+```
+
+Hold [`EditorState`](../core/edit/state.blood) directly when the host supplies the registry per call, as the proof bridge does. The examples below use this lower layer. Both layers have the same [lifecycle](../core/edit/lifecycle.blood).
+
+- `Editor.new(move registry)` and `EditorState.blank()` create one empty paragraph named `b-0`, a caret at byte 0 and `b-1` as the next ID. Typing works immediately.
+- `Editor.with_document(move document, move registry)` and `EditorState.new(move document)` start with the given document and no selection. A document with zero blocks stays empty.
+- `load(bytes)` opens another document with the [versioned loader](../core/codec/load.blood) and returns the source version. A `LoadError` retains its offset and any migration details. Failure leaves the whole session intact, including a typing group and provisional input.
+- `replace_document(move document)` returns the old document. Replacement and successful load clear the selection, pending marks, composition and both history stacks. They keep the ID prefix and history limits and restart the ID search.
+
+### Host updates
+
+Use a host update for a change to the **same document**, such as a remote edit or a controlled component's value. Both forms work during composition and bypass command hooks.
+
+| Effect | `apply_host(transaction, registry)` | `update_document(move document)` |
+| --- | --- | --- |
+| Result | `Applied` with inverse and mapping. A `TransactionError` leaves everything unchanged. | `Some(old_document)` on change, otherwise `None`. |
+| No change | No steps. A supplied selection is still validated and always ignored. | Equal documents, including different JSON spellings of the same value. |
+| Selection | Map in the old document's order, preserving direction. Drop if either end disappears. | Keep anchor and head if both positions are valid, otherwise clear. |
+| Composition | Map its place like the selection, preserving provisional text. Drop if an end disappears. | Keep when both ends are valid and still in order, otherwise drop. |
+| Pending marks | Keep only if the resulting caret is in a block that takes marks. | Same rule. Code and atomic blocks clear them. |
+| History | Clear both stacks and close the group. Keep limits. | Same. |
+| Block IDs | Advance past occupied IDs. | Search from zero with the current prefix. |
+| Revision and origin | Advance once with `Host` for any steps, even if the bytes stay equal. | Advance once with `Host` for a different document. |
+
+The no-change cases preserve **every** field, including the open group. A host can hand the editor's own value back after every keystroke. The whole-value check compares canonical length and block count first, then compares the documents structurally. A new value can shorten a block or put a saved offset inside a UTF-8 scalar. Either makes that position invalid.
+
+For a host transaction a caret maps with `Before`, so an insertion exactly there stays after the caret. A range's first end maps with `After` and its last with `Before`. Insertions at either edge stay outside, even for a backward selection. If the ends cross, both become the mapped first end. A composition follows its own place even if the selection has moved.
+
+### Revisions and saving
+
+Creation, load and replacement start at revision 0 with `last_origin() == .None`. Each committed transaction with steps advances `revision()` once. The origin is `Command` for `run`, `Transaction` for `apply`, `Composition` for a commit, `Undo` or `Redo` for playback, and `Host` for a host update. A refusal, selection change, pending mark toggle at a caret or provisional input leaves both reads alone.
+
+Compare the revision before and after **each call**. Save only if it changed and `last_origin()` contains an origin whose `is_local()` is true. This excludes host updates and avoids saving a value back to its sender. Only the latest change is visible. A single comparison across several calls can miss a local edit. The counter is session data and wraps after the largest `u64`.
+
+### Disposal and isolation
+
+Drop an editor to dispose of it. Blood ownership makes a later call a compile error, so there is no `dispose` function. A bridge host frees the session handle with `state_free`. Instances share nothing because the core has no global that changes. Each editor owns its state, history, registry and command hooks. Dropping one leaves the others untouched.
+
 ## Core block types
 
 Use [`Block.block_type`](../core/model/block.blood) to read `Some(BlockType)` for a recognized kind or `None` for any other kind. The variants are `Paragraph`, `Heading(HeadingLevel)`, `Quote`, `Code`, `Bullet`, `Numbered`, `Task` and `Divider`. The corresponding `Block.Kind` constants are `PARAGRAPH`, `HEADING`, `QUOTE`, `CODE`, `BULLET`, `NUMBERED`, `TASK` and `DIVIDER`. A multi-paragraph quotation uses consecutive quotes.
@@ -181,13 +227,13 @@ Splitting a loaded text block copies even attributes that violate a rule. Neithe
 
 [Mapping.map](../core/edit/mapping.blood) follows the steps in order. For an insertion at byte 3 of two bytes, positions before 3 stay put and later positions advance by two. At 3, `Bias.Before` stays at 3 and `Bias.After` moves to 5. Deleting a range leaves positions through the start unchanged, collapses interior positions to the start and subtracts the deleted length at and after the end. This makes a deletion followed by insertion select the side of the replacement according to bias.
 
-Splitting `a` at byte `k` into `a` and `b` leaves earlier offsets in `a`. Later offsets `p` move to `b` at `p - k`. Exactly at `k`, `Bias.Before` stays at the end of `a` and `Bias.After` moves to the start of `b`. A caret follows the latter rule. Joining `b` back into `a` leaves every position in `a` unchanged. With either bias, an offset `p` in `b` moves to `a` at the old length of `a` plus `p`. An invalid `Before` or `After` place on the source, or an offset that would overflow, gives `None`. Later steps act on the new block and offset, so removing `b` after a split loses positions that moved there. A hard break maps like three inserted bytes.
+Splitting `a` at byte `k` into `a` and `b` leaves earlier offsets in `a`. Later offsets `p` move to `b` at `p - k`. Exactly at `k`, `Bias.Before` stays at the end of `a` and `Bias.After` moves to the start of `b`. A caret follows the latter rule under `state.apply` and the former under `state.apply_host`. Joining `b` back into `a` leaves every position in `a` unchanged. With either bias, an offset `p` in `b` moves to `a` at the old length of `a` plus `p`. An invalid `Before` or `After` place on the source, or an offset that would overflow, gives `None`. Later steps act on the new block and offset, so removing `b` after a split loses positions that moved there. A hard break maps like three inserted bytes.
 
 Changing among paragraph, quote, heading and list kinds preserves positions. For each break converted to LF subtract two bytes from every offset after it. For each LF converted to a break add two instead. Both biases keep a position on its original side of each replacement. Offset 0 becomes `After` on conversion to a divider. Both `Before` and `After` become offset 0 on conversion from a divider.
 
 Inserting an empty block, changing marks and setting attributes preserve positions. Text edits leave other blocks and atomic carets alone. Removing a block returns `None` for every ID in its subtree, even if a later step reuses the ID. If a stale mark inverse actually replaces text with different scalar boundaries, it maps as a deletion followed by insertion so surviving positions stay valid.
 
-A [selection](../core/edit/state.blood) has an anchor and a head in that order. They may span blocks. Equal positions give a collapsed selection, also built with `Selection.caret`. A new `EditorState` owns its document and starts without a selection. `select` checks the anchor, then the head, before changing anything. Pass `None` to clear it.
+A [selection](../core/edit/state.blood) has an anchor and a head in that order. They may span blocks. Equal positions give a collapsed selection, also built with `Selection.caret`. `EditorState.new(move document)` starts without a selection. [`EditorState.blank()`](#instances) starts with a caret. `select` checks the anchor, then the head, before changing anything. Pass `None` to clear it.
 
 ```blood
 let pos = bloodyrichtext.Position.text(id, 2)
@@ -201,7 +247,7 @@ if command.is_available(state, registry) {
 }
 ```
 
-`tx.set_selection(.Some(selection))` sets the selection in the result, even for a transaction with zero steps. Otherwise `state.apply` maps both ends with `After` and clears the selection if either disappears. Its inverse restores the previous selection, including absence. A refused transaction preserves the whole state. `doc.apply` only validates the supplied selection and returns an inverse without one.
+`tx.set_selection(.Some(selection))` sets the selection in the result, even for a transaction with zero steps. Otherwise `state.apply` maps both ends with `After` and clears the selection if either disappears. Its inverse restores the previous selection, including absence. Steps advance the [revision](#revisions-and-saving) once. A refused transaction preserves the whole state. `doc.apply` only validates the supplied selection and returns an inverse without one.
 
 ### Block IDs
 
@@ -209,7 +255,7 @@ The [ID source](../core/edit/ids.blood) belongs to the state. It starts with pre
 
 `state.seed_block_ids(prefix)` restarts the search at zero with a host-supplied prefix. Use distinct prefixes for different devices. The prefix must be 1 to 43 ASCII letters, digits, underscores or hyphens. This leaves room for a hyphen and all 20 digits of the counter. A bad prefix gives `InvalidBlockId` and leaves the state unchanged. Registered block insertion still takes a caller-supplied ID.
 
-`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `pending_marks()`, `composition()`, `next_block_id()`, both history depths and the limits.
+`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `pending_marks()`, `composition()`, `next_block_id()`, both history depths, the limits, `revision()` and `last_origin()`.
 
 ## Undo and redo
 
@@ -265,7 +311,7 @@ For example, deleting one byte marked `{"kind":"x.big","attrs":{"x.v":"012345678
 
 Whenever either bound is exceeded, drop the oldest undo entry first. Once undo is empty, drop the redo entry farthest from the present, the one that would be redone last. Even the newest entry is discarded if it alone exceeds the bound.
 
-`state.clear_history()` forgets both stacks and closes the group. `state.replace_document(move document)` returns the old document and starts the new one without a selection, composition or history. It keeps the limits and the block ID prefix and finds a free ID in the new document.
+`state.clear_history()` forgets both stacks and closes the group. `state.replace_document(move document)` returns the old document and starts the new one without a selection, pending marks, composition or history. Like a successful `load`, it resets the revision to zero and clears the origin. It keeps the limits and the block ID prefix and finds a free ID in the new document. [Host updates](#host-updates) continue the current revision sequence.
 
 ## Selection and movement
 
@@ -329,7 +375,7 @@ assert bloodyrichtext.encode(state.document()) == saved
 
 `prepare` and `run` refuse every command with `CommandError.Composing` before checking the selection or running hooks. `is_available` returns false. Commit or cancel first. The host may still call `select`, `move_selection` and `select_all`. Even clearing the selection leaves the composition in place.
 
-An outside transaction can still use `state.apply`. On success a caret maps once with `After`. A range maps its start with `After` and its end with `Before`, excluding insertions right at either edge. If the ends cross, both become the mapped start. If either required position disappears, the state drops the composition. Check `state.composition()` after applying the transaction. Commit reads the mapped place with the usual cluster rounding if the text around it has changed.
+An outside transaction can still use `state.apply`. On success a caret maps once with `After`. For [`state.apply_host`](#host-updates) it maps with `Before`. A range maps its start with `After` and its end with `Before`, excluding insertions right at either edge. If the ends cross, both become the mapped start. If either required position disappears, the state drops the composition. Check `state.composition()` after applying the transaction. Commit reads the mapped place with the usual cluster rounding if the text around it has changed.
 
 ### Drawing provisional text inline
 

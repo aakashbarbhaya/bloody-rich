@@ -41,13 +41,8 @@ pub fn EditorState.cancel_composition(mut state: EditorState) -> bool {
     std.mem.take(mut state.composition).is_some()
 }
 
-// Move the text along unchanged, even if the two ends cross during a replacement.
-priv fn map_composition(doc: Document, mapping: Mapping, move value: Composition) -> Option<Composition> {
-    let start = mapping.map(value.start, .After)?
-    let end = if value.start == value.end { start.clone() } else {
-        let mapped = mapping.map(value.end, .Before)?
-        let order = (try doc.position_order(start, mapped)).ok()?
-        if order == .Greater { start.clone() } else { move mapped }
-    }
+// Carry the provisional text along without copying it.
+priv fn map_composition(doc: Document, mapping: Mapping, move value: Composition, caret: Bias) -> Option<Composition> {
+    let (start, end) = map_place(doc, mapping, value.start, value.end, caret)?
     .Some(Composition { start, end, text: move value.text })
 }

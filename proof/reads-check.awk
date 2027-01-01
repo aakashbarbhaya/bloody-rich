@@ -10,7 +10,8 @@ function constructs(params) {
     return params ~ /^((, )?[a-z0-9_]+: (str|bool|i64|u8|u64|\[u8\]))*\)/ ||
         params ~ /^move [a-z0-9_]+: (str|Vec<Value>|Vec<\(str, Value\)>)\) -> Value( |$)/ ||
         params ~ /^move [a-z0-9_]+: Option<Language>\) -> Step$/ ||
-        params ~ /^move [a-z0-9_]+: Document\) -> EditorState$/
+        params ~ /^move [a-z0-9_]+: Document\) -> EditorState$/ ||
+        params ~ /^(move document: Document, )?move registry: Registry\) -> Editor$/
 }
 
 # Drop the comment and empty the literals of one line. Refuse a literal that

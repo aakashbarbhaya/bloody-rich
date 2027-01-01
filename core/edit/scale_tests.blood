@@ -255,3 +255,59 @@ test "paragraph scale splits a hundred thousand characters in the middle" {
     }
     check_paragraph_growth(times)
 }
+
+// The host already owns its value. Count only work done after the handoff.
+@budget(max_heap_allocs: 0)
+priv fn accept_echo(mut state: EditorState, move document: Document) -> bool {
+    state.update_document(move document).is_none()
+}
+
+test "host scale accepts ten thousand equal paragraphs without allocating" {
+    let blocks: Vec<str> = []
+    let text = "abcdef".repeat(50)
+    for i in 0..10_000 { blocks.push(paragraph_json("p$i", "{\"text\":\"$text\"}")) }
+    let input = with_blocks(std.text.join(blocks, ","))
+    let state = EditorState.new(checked_decode(input)?)
+    let echo = checked_decode(input)?
+    assert accept_echo(mut state, move echo)
+    assert_revision(state, 0, .None)
+    assert encode(state.document()) == input
+}
+
+test "host scale bounds a transaction by ordinary application plus clearing history" {
+    let registry = Registry.new()
+    let tx = Transaction.new()
+    let blocks: Vec<str> = []
+    let expected: Vec<str> = []
+    for i in 0..10_000 {
+        blocks.push(paragraph_json("p$i", r#"{"text":"ab"}"#))
+        if i >= 4500 && i < 5500 {
+            tx.push(Step.insert_text(BlockId.from_str("p$i")?, 1, "X"))
+            expected.push(paragraph_json("p$i", r#"{"text":"aXb"}"#))
+        } else { expected.push(paragraph_json("p$i", r#"{"text":"ab"}"#)) }
+    }
+    let state = EditorState.new(checked_decode(with_blocks(std.text.join(blocks, ",")))?)
+    let bytes = with_blocks(std.text.join(expected, ","))
+    let id = BlockId.from_str("p5000")?
+    state.select(.Some(span(id, 0, 2)))?
+    let _ = state.apply(single_step(Step.set_language(.None)), registry)?
+    assert_depths(state, 1, 0)
+    let host = std.u64.MAX
+    let local = std.u64.MAX
+    for _ in 0..5 {
+        let copy = state.clone()
+        let twin = state.clone()
+        let start = std.perf.now_ns()
+        let outside = copy.apply_host(tx, registry)?
+        host = std.num.min(host, std.perf.now_ns() - start)
+        let middle = std.perf.now_ns()
+        let direct = twin.apply(tx, registry)?
+        twin.clear_history()
+        local = std.num.min(local, std.perf.now_ns() - middle)
+        assert_depths(copy, 0, 0)
+        assert_depths(twin, 0, 0)
+        assert encode(copy.document()) == bytes && same_content(copy, twin)
+        assert outside.inverse == direct.inverse && outside.mapping.entries == direct.mapping.entries
+    }
+    assert host > 0 && local > 0 && host < 3 * local
+}

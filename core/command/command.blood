@@ -161,7 +161,7 @@ pub fn EditorState.run(mut state: EditorState, command: Command, registry: Regis
     let (tx, pending) = build_command(command, state, registry)?
     let caret = state.selection() is .Some(s) && s.is_collapsed()
     let group = command_group(command, tx, caret)
-    apply_to_state(mut state, tx, registry, .Some(group), move pending) catch { e => fail CommandError.Refused(e) }
+    apply_to_state(mut state, tx, registry, .Command, group, move pending) catch { e => fail CommandError.Refused(e) }
 }
 
 priv fn build_command(command: Command, state: EditorState, registry: Registry) -> (Transaction, PendingChange) fails { CommandError } {

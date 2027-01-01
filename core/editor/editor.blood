@@ -1,0 +1,93 @@
+namespace bloodyrichtext
+
+/// An editing session bound to its own registry for its entire lifetime.
+pub struct Editor {
+    priv state: EditorState
+    priv registry: Registry
+}
+
+/// Create an empty paragraph with the caret ready for typing.
+pub fn Editor.new(move registry: Registry) -> Editor {
+    Editor { state: EditorState.blank(), registry }
+}
+
+/// Start with an existing document and no selection.
+pub fn Editor.with_document(move document: Document, move registry: Registry) -> Editor {
+    Editor { state: EditorState.new(move document), registry }
+}
+
+pub fn Editor.state(editor: Editor) -> view EditorState { editor.state }
+
+pub fn Editor.registry(editor: Editor) -> view Registry { editor.registry }
+
+pub fn Editor.load(mut editor: Editor, bytes: [u8]) -> u64 fails { LoadError } {
+    editor.state.load(bytes)?
+}
+
+pub fn Editor.replace_document(mut editor: Editor, move document: Document) -> Document {
+    editor.state.replace_document(move document)
+}
+
+pub fn Editor.update_document(mut editor: Editor, move document: Document) -> Option<Document> {
+    editor.state.update_document(move document)
+}
+
+pub fn Editor.apply_host(mut editor: Editor, transaction: Transaction) -> Applied fails { TransactionError } {
+    editor.state.apply_host(transaction, editor.registry)?
+}
+
+pub fn Editor.apply(mut editor: Editor, transaction: Transaction) -> Applied fails { TransactionError } {
+    editor.state.apply(transaction, editor.registry)?
+}
+
+pub fn Editor.run(mut editor: Editor, command: Command) -> Applied fails { CommandError } {
+    editor.state.run(command, editor.registry)?
+}
+
+pub fn Editor.undo(mut editor: Editor) -> Option<Mapping> fails { HistoryError } {
+    editor.state.undo(editor.registry)?
+}
+
+pub fn Editor.redo(mut editor: Editor) -> Option<Mapping> fails { HistoryError } {
+    editor.state.redo(editor.registry)?
+}
+
+pub fn Editor.select(mut editor: Editor, move selection: Option<Selection>) fails { PositionError } {
+    editor.state.select(move selection)?
+}
+
+pub fn Editor.move_selection(mut editor: Editor, motion: Motion) -> bool { editor.state.move_selection(motion) }
+
+pub fn Editor.select_all(mut editor: Editor) -> bool { editor.state.select_all() }
+
+pub fn Editor.begin_composition(mut editor: Editor) fails { CompositionError } { editor.state.begin_composition()? }
+
+pub fn Editor.update_composition(mut editor: Editor, text: str) fails { CompositionError } {
+    editor.state.update_composition(text)?
+}
+
+pub fn Editor.commit_composition(mut editor: Editor) -> Option<Applied> fails { CompositionError } {
+    editor.state.commit_composition(editor.registry)?
+}
+
+pub fn Editor.cancel_composition(mut editor: Editor) -> bool { editor.state.cancel_composition() }
+
+pub fn Editor.close_history_group(mut editor: Editor) { editor.state.close_history_group() }
+
+pub fn Editor.clear_history(mut editor: Editor) { editor.state.clear_history() }
+
+pub fn Editor.set_history_limits(mut editor: Editor, limits: HistoryLimits) { editor.state.set_history_limits(limits) }
+
+pub fn Editor.seed_block_ids(mut editor: Editor, prefix: str) fails { InvalidBlockId } {
+    editor.state.seed_block_ids(prefix)?
+}
+
+pub fn Editor.prepare(editor: Editor, command: Command) -> Transaction fails { CommandError } {
+    command.prepare(editor.state, editor.registry)?
+}
+
+pub fn Editor.is_available(editor: Editor, command: Command) -> bool { command.is_available(editor.state, editor.registry) }
+
+pub fn Editor.extension_mark_coverage(editor: Editor, name: Name) -> Coverage {
+    editor.state.extension_mark_coverage(name, editor.registry)
+}

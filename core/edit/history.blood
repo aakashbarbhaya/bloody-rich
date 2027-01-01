@@ -71,16 +71,6 @@ pub fn EditorState.set_history_limits(mut state: EditorState, limits: HistoryLim
     trim_history(mut state.history)
 }
 
-/// Start another document with no selection, composition or history. Keep the ID prefix and limits.
-pub fn EditorState.replace_document(mut state: EditorState, move document: Document) -> Document {
-    state.clear_history()
-    state.selection = .None
-    state.pending = .None
-    state.composition = .None
-    state.ids = initial_ids(document, state.ids.prefix.clone())
-    std.mem.replace(mut state.document, move document)
-}
-
 priv fn drop_oldest(mut stack: HistoryStack) {
     if stack.entries.pop_front() is .Some(entry) { stack.weight -= entry.weight }
 }
@@ -158,7 +148,8 @@ priv fn replay(mut state: EditorState, registry: Registry, redo: bool) -> Option
     }
     let selection = if redo { entry.after.clone() } else { entry.before.clone() }
     let tx = Transaction { steps: move entry.steps, clear_selection: selection.is_none(), selection }
-    let applied = apply_to_state(mut state, tx, registry, .None, .Set(.None)) catch {
+    let origin: Origin = if redo { .Redo } else { .Undo }
+    let applied = apply_to_state(mut state, tx, registry, origin, .Isolated, .Set(.None)) catch {
         e => {
             state.clear_history()
             fail HistoryError.Refused(e)

@@ -218,7 +218,8 @@ test "a commit uses and keeps pending marks exactly as the same command at the s
                     assert done.is_none() && state.pending == pending
                 } else {
                     history_key(mut twin, if text.is_empty() { Command.delete_selection() } else { Command.insert_text(text) })?
-                    assert done.is_some()
+                    assert done.is_some() && twin.last_origin() == .Some(.Command)
+                    twin.last_origin = .Some(.Composition)
                     if s.is_collapsed() { assert state.pending == pending }
                 }
                 assert_state_valid(state)

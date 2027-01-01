@@ -501,3 +501,26 @@ test "list reads and constructors preserve the document" {
     assert Command.toggle_task().id() == .ToggleTask
     assert encode(doc) == raw
 }
+
+test "instance reads preserve the bound state registry and saved bytes" {
+    let registry = editing_registry()?
+    let editor = Editor.new(registry.clone())
+    let blank = EditorState.blank()
+    assert same_state(Editor.state(editor), blank)
+    assert EditorState.revision(blank) == 0 && EditorState.last_origin(blank).is_none()
+    let command = Command.insert_text("x")
+    assert Editor.is_available(editor, command)
+    assert Editor.prepare(editor, command)? == command.prepare(blank, registry)?
+    assert Editor.extension_mark_coverage(editor, Name.from_str("x.m")?) == .Inactive
+    assert same_state(Editor.state(editor), blank)
+    assert same_registrations(Editor.registry(editor), registry)
+    unchanged_document(Editor.state(editor), blank.document(), with_blocks(r#"{"id":"b-0","kind":"paragraph"}"#))
+    let bound = Editor.with_document(paragraph("hi")?, registry.clone())
+    assert Editor.state(bound).selection().is_none() && !Editor.is_available(bound, command)
+    assert (try Editor.prepare(bound, command)).err() == .Some(.NoSelection)
+    assert same_registrations(Editor.registry(bound), registry)
+    assert encode(Editor.state(bound).document()) == with_runs(r#"{"text":"hi"}"#)
+    for origin in [Origin.Command, .Transaction, .Composition, .Undo, .Redo, .Host] {
+        assert Origin.is_local(origin) == (origin != .Host)
+    }
+}

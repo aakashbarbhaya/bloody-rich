@@ -1,0 +1,92 @@
+namespace bloodyrichtext
+
+/// The source of the most recent committed change in this document.
+@derive(Copy, Eq, Show)
+pub enum Origin { Command, Transaction, Composition, Undo, Redo, Host }
+
+/// Whether the change came from this editor.
+pub fn Origin.is_local(origin: Origin) -> bool { origin != .Host }
+
+/// Start ready for typing, with the first generated ID and a caret at zero.
+pub fn EditorState.blank() -> EditorState {
+    let document = Document.new()
+    let ids = IdSource { prefix: DEFAULT_ID_PREFIX }
+    let id = free_id(document, ids, ids.next).1
+    let selection = Selection.caret(Position.text(id, 0))
+    // One empty paragraph always fits and has no other ID to collide with.
+    let block = empty_paragraph(id)
+    document.encoded_len += block.encoded_len
+    splice_blocks(mut document, [], [0], [move block])
+    advance_ids(mut ids, document)
+    EditorState { document, ids, selection: .Some(selection) }
+}
+
+/// Load another document atomically. On success return its source version.
+pub fn EditorState.load(mut state: EditorState, bytes: [u8]) -> u64 fails { LoadError } {
+    let loaded = load(bytes)?
+    let _ = state.replace_document(move loaded.document)
+    loaded.source_version
+}
+
+/// Start another document, keeping the ID prefix and history limits.
+pub fn EditorState.replace_document(mut state: EditorState, move document: Document) -> Document {
+    state.clear_history()
+    state.selection = .None
+    state.pending = .None
+    state.composition = .None
+    state.revision = 0
+    state.last_origin = .None
+    state.ids = initial_ids(document, state.ids.prefix.clone())
+    std.mem.replace(mut state.document, move document)
+}
+
+/// Advances once per committed transaction with steps or changed whole value.
+pub fn EditorState.revision(state: EditorState) -> u64 { state.revision }
+
+/// None until the first change after creation, load or replacement.
+pub fn EditorState.last_origin(state: EditorState) -> Option<Origin> { state.last_origin }
+
+priv fn note_change(mut state: EditorState, origin: Origin) {
+    state.revision = state.revision.wrapping_add(1)
+    state.last_origin = .Some(origin)
+}
+
+priv fn takes_marks(block: Block) -> bool { is_text_block(block) && block.kind() != CODE }
+
+priv fn finish_host_update(mut state: EditorState) {
+    state.clear_history()
+    if state.pending.is_some() {
+        if state.selection() is .Some(s) && state.document.block(s.head.block) is .Some(block) && takes_marks(block) { return }
+        state.pending = .None
+    }
+}
+
+priv fn map_host_selection(doc: Document, mapping: Mapping, range: Option<SelectionRange>) -> Option<Selection> {
+    let .Some(r) = range else { return .None }
+    let (first, last) = map_place(doc, mapping, r.start, r.end, .Before)?
+    if r.backward { return .Some(Selection { anchor: last, head: first }) }
+    .Some(Selection { anchor: first, head: last })
+}
+
+/// Map local positions through an outside edit. Check but ignore its selection.
+pub fn EditorState.apply_host(mut state: EditorState, transaction: Transaction, registry: Registry) -> Applied fails { TransactionError } {
+    apply_to_state(mut state, transaction, registry, .Host, .Isolated, .Keep)?
+}
+
+/// Accept the host's value for this document. Return the old one only on change.
+pub fn EditorState.update_document(mut state: EditorState, move document: Document) -> Option<Document> {
+    if state.document.encoded_len == document.encoded_len && state.document.block_count() == document.block_count() &&
+        state.document == document { return .None }
+    if state.selection() is .Some(s) &&
+        ((try document.check_position(s.anchor)).is_err() || (try document.check_position(s.head)).is_err()) {
+        state.selection = .None
+    }
+    if state.composition() is .Some(c) && (document.position_order(c.start(), c.end()) ?? .Greater) == .Greater {
+        state.composition = .None
+    }
+    state.ids = initial_ids(document, state.ids.prefix.clone())
+    let old = std.mem.replace(mut state.document, move document)
+    finish_host_update(mut state)
+    note_change(mut state, .Host)
+    .Some(move old)
+}

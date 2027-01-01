@@ -15,8 +15,10 @@ pub fn Selection.caret(position: Position) -> Selection {
 /// Whether anchor and head coincide.
 pub fn Selection.is_collapsed(selection: Selection) -> bool { selection.anchor == selection.head }
 
-/// A document with its selection, pending marks, composition, block IDs and bounded undo history.
+/// The document and its local editing session, including history and revision.
 pub struct EditorState {
+    priv revision: u64 = 0
+    priv last_origin: Option<Origin> = .None
     priv pending: Option<Marks> = .None
     priv history: History = History {}
     priv ids: IdSource
@@ -25,9 +27,11 @@ pub struct EditorState {
     priv selection: Option<Selection> = .None
 }
 
+priv const DEFAULT_ID_PREFIX: str = "b"
+
 /// Take ownership of a document with no selection.
 pub fn EditorState.new(move document: Document) -> EditorState {
-    let ids = initial_ids(document, "b")
+    let ids = initial_ids(document, DEFAULT_ID_PREFIX.clone())
     EditorState { document, ids }
 }
 
@@ -84,15 +88,19 @@ pub fn EditorState.apply(mut state: EditorState, transaction: Transaction, regis
     let pending: PendingChange = if transaction.is_empty() && transaction.selection.is_none() && !transaction.clear_selection {
         .Keep
     } else { .Set(.None) }
-    apply_to_state(mut state, transaction, registry, .Some(.Isolated), move pending)?
+    apply_to_state(mut state, transaction, registry, .Transaction, .Isolated, move pending)?
 }
 
 priv enum PendingChange { Keep, Set(Option<Marks>) }
 
-// The only application path for a state. Playback alone omits recording.
+// All transactions, including playback and host edits, commit here.
 priv fn apply_to_state(mut state: EditorState, transaction: Transaction, registry: Registry,
-    record: Option<HistoryGroup>, move pending: PendingChange) -> Applied fails { TransactionError } {
+    origin: Origin, group: HistoryGroup, move pending: PendingChange) -> Applied fails { TransactionError } {
+    // Order the ends while their original blocks still exist.
+    let host = origin == .Host
+    let range: Option<SelectionRange> = if host && !transaction.is_empty() { state.selection_range() } else { .None }
     let applied = state.document.apply(transaction, registry)?
+    if host && transaction.is_empty() { return applied }
     // Close the previous group before recording the key that chose a new set.
     if move pending is .Set(next_marks) && state.pending != next_marks {
         state.close_history_group()
@@ -100,13 +108,20 @@ priv fn apply_to_state(mut state: EditorState, transaction: Transaction, registr
     }
     advance_ids(mut state.ids, state.document)
     if std.mem.take(mut state.composition) is .Some(value) {
-        state.composition = map_composition(state.document, applied.mapping, move value)
+        state.composition = map_composition(state.document, applied.mapping, move value, if host { .Before } else { .After })
     }
-    let next = if transaction.selection.is_some() || transaction.clear_selection {
+    let next = if host {
+        map_host_selection(state.document, applied.mapping, range)
+    } else if transaction.selection.is_some() || transaction.clear_selection {
         transaction.selection.clone()
     } else { map_selection(applied.mapping, state.selection) }
     applied.inverse.clear_selection = state.selection.is_none()
     applied.inverse.selection = std.mem.replace(mut state.selection, move next)
-    if record is .Some(group) { record_edit(mut state.history, applied.inverse, state.selection, group) }
+    match origin {
+        .Command | .Transaction | .Composition => record_edit(mut state.history, applied.inverse, state.selection, group)
+        .Undo | .Redo => ()
+        .Host => finish_host_update(mut state)
+    }
+    if !transaction.is_empty() { note_change(mut state, origin) }
     applied
 }

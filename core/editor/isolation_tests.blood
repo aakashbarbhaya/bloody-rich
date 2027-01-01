@@ -1,0 +1,123 @@
+namespace bloodyrichtext
+
+// Keep the saved bytes and the public ID read as well as the full stacks,
+// current group, composition and remaining session fields in the copy.
+priv struct SessionSnapshot {
+    state: EditorState
+    registry: Registry
+    bytes: str
+    next: BlockId
+}
+
+priv fn session_snapshot(editor: Editor) -> SessionSnapshot {
+    SessionSnapshot { state: editor.state().to_owned(), registry: editor.registry().to_owned(),
+        bytes: encode(editor.state().document()), next: editor.state().next_block_id() }
+}
+
+priv fn assert_session(editor: Editor, saved: SessionSnapshot) needs { std.r#test.Asserts } {
+    assert same_state(editor.state(), saved.state)
+    assert same_registrations(editor.registry(), saved.registry)
+    assert encode(editor.state().document()) == saved.bytes && editor.state().next_block_id() == saved.next
+}
+
+priv fn isolated_editor(veto: bool) -> Editor fails { InvalidExtensionName, RegistryError } {
+    let registry = Registry.new()
+    if veto {
+        registry.register_hook(CommandHook { name: ExtensionName.from_str("only.here")?,
+            command: .InsertText, check: { _, _ => .Veto } })?
+    }
+    Editor.new(move registry)
+}
+
+// Each turn performs one write. The guarded editor can still accept a
+// transaction and use every other command, including undoing that edit.
+priv fn instance_turn(mut editor: Editor, veto: bool, turn: u64) needs { std.r#test.Asserts }
+    fails { InvalidBlockId, InvalidExtensionName, CommandError, CompositionError, HistoryError,
+        PositionError, TransactionError, LoadError, EditError } {
+    let id = BlockId.from_str("b-0")?
+    let key = Command.insert_text("k")
+    match turn {
+        0 => editor.seed_block_ids(if veto { "guard" } else { "writer" })?
+        1 => editor.set_history_limits(HistoryLimits { depth: if veto { 3 } else { 8 } })
+        2 => editor.select(.Some(span(id, 0, 0)))?
+        3 => {
+            if veto { assert (try editor.run(key)).err() == .Some(.Vetoed(ExtensionName.from_str("only.here")?)) }
+            else { let _ = editor.run(key)? }
+        }
+        4 => { let _ = editor.apply(single_step(Step.insert_text(id, 0, "a")))? }
+        5 => { let _ = editor.run(Command.toggle_mark(if veto { .Italic } else { .Bold }))? }
+        6 => editor.begin_composition()?
+        7 => editor.update_composition(if veto { "守" } else { "筆" })?
+        8 => {
+            assert editor.state().pending_marks().is_some() && editor.state().undo_depth() > 0
+            if veto { assert (try editor.commit_composition()).err() == .Some(.Refused(.Vetoed(ExtensionName.from_str("only.here")?))) }
+            else { assert editor.commit_composition()?.is_some() }
+        }
+        9 => assert editor.cancel_composition() == veto
+        10 => assert editor.undo()?.is_some()
+        11 => assert editor.redo()?.is_some()
+        12 => { let _ = editor.run(Command.split_block())? }
+        13 => { let _ = editor.apply_host(single_step(Step.insert_text(id, 0, "x")))? }
+        14 => assert editor.update_document(paragraph("other")?).is_some()
+        15 => assert editor.load(with_runs(r#"{"text":"stored"}"#))? == 1
+        16 => { let _ = editor.replace_document(paragraph("value")?) }
+        17 => editor.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
+        18 => { let _ = editor.run(Command.toggle_mark(.Underline))? }
+        19 => editor.begin_composition()?
+        20 => editor.update_composition("rest")?
+        21 => assert editor.commit_composition()?.is_some()
+        22 => assert editor.undo()?.is_some()
+        23 => assert editor.redo()?.is_some()
+        24 => { let _ = editor.run(Command.split_block())? }
+        25 => assert editor.move_selection(Motion { unit: .Document, way: .Backward })
+        26 => assert editor.select_all()
+        27 => { let _ = editor.run(key)? }
+        28 => editor.close_history_group()
+        _ => { let _ = editor.run(Command.insert_text("!"))? }
+    }
+    assert_state_valid(editor.state())
+}
+
+test "editor isolation keeps interleaved sessions identical to running alone and survives dropping one" {
+    let solo_guard = isolated_editor(true)?
+    for i in 0..20 { instance_turn(mut solo_guard, true, i)? }
+    let solo = isolated_editor(false)?
+    for i in 0..40 { instance_turn(mut solo, false, i)? }
+    for drop_early in [false, true] {
+        let writer = isolated_editor(false)?
+        {
+            let guard = isolated_editor(true)?
+            for i in 0..20 {
+                let right = session_snapshot(guard)
+                instance_turn(mut writer, false, i)?
+                assert_session(guard, right)
+                let left = session_snapshot(writer)
+                instance_turn(mut guard, true, i)?
+                assert_session(writer, left)
+            }
+            assert_session(guard, session_snapshot(solo_guard))
+            assert guard.state().composition().is_some() && writer.state().composition().is_some()
+            if !drop_early {
+                for i in 20..40 {
+                    let right = session_snapshot(guard)
+                    instance_turn(mut writer, false, i)?
+                    assert_session(guard, right)
+                }
+                assert_session(guard, session_snapshot(solo_guard))
+            }
+        }
+        // The guarded instance is gone. The writer can finish the same composition.
+        if drop_early { for i in 20..40 { instance_turn(mut writer, false, i)? } }
+        assert_session(writer, session_snapshot(solo))
+    }
+}
+
+priv fn history_bystander() -> Editor needs { std.r#test.Asserts } fails { InvalidExtensionName, RegistryError, CommandError } {
+    let editor = Editor.new(editing_registry()?)
+    let _ = editor.run(Command.insert_text("held"))?
+    assert_state_valid(editor.state())
+    let _ = editor.run(Command.toggle_mark(.Italic))?
+    assert_depths(editor.state(), 1, 0)
+    assert editor.state().selection().is_some() && editor.state().pending_marks().is_some()
+    editor
+}

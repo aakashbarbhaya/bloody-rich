@@ -25,7 +25,9 @@ priv fn assert_command_result(original: EditorState, command: Command, registry:
     state.close_history_group()
     // Only running a command also applies its pending mark change.
     assert prepared.pending_marks().is_none()
-    assert same_except_pending(state, prepared)
+    assert same_except_pending_and_origin(state, prepared)
+    assert state.last_origin() == (if tx.is_empty() { original.last_origin() } else { .Some(.Command) })
+    assert prepared.last_origin() == (if tx.is_empty() { original.last_origin() } else { .Some(.Transaction) })
     assert encode(state.document()) == expected
     assert state.selection() is .Some(s) && s == selection
     let _ = state.apply(applied.inverse, registry)?

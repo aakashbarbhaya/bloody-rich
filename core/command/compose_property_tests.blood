@@ -41,9 +41,9 @@ priv fn draw_outside(mut t: std.Tape, doc: Document, place: Option<Selection>, t
 
 // Use only the twin's public mapping. Taking the later end keeps a crossed
 // range on the far side of a replacement. A caret has just one position.
-priv fn outside_place(doc: Document, mapping: Mapping, place: Option<Selection>) -> Option<Selection> {
+priv fn outside_place(doc: Document, mapping: Mapping, place: Option<Selection>, host: bool) -> Option<Selection> {
     let .Some(s) = place else { return .None }
-    let anchor = mapping.map(s.anchor, .After)?
+    let anchor = mapping.map(s.anchor, if host && s.is_collapsed() { .Before } else { .After })?
     if s.is_collapsed() { return .Some(Selection.caret(anchor)) }
     let head = mapping.map(s.head, .Before)?
     if (try doc.position_order(anchor, head)) is .Ok(.Greater) { return .Some(Selection.caret(anchor)) }
@@ -63,12 +63,15 @@ priv fn check_composition_commit(mut state: EditorState, mut twin: EditorState, 
     let expected = twin.run(command, registry) catch {
         CommandError.NothingToChange => {
             assert text.is_empty() && actual.is_none() && same_content(state, before)
+            assert_revision(state, before.revision(), before.last_origin())
             twin.selection = selection
             return
         }
         e => fail e
     }
     assert_state_valid(twin)
+    assert_revision(state, before.revision() + 1, .Some(.Composition))
+    assert_revision(twin, before.revision() + 1, .Some(.Command))
     assert actual is .Some(done) && done.inverse.len() == expected.inverse.len()
     assert same_content(state, twin)
 }
@@ -85,6 +88,7 @@ test "random composition keeps bytes in step with outside edits and one command 
     let registry = Registry.new()
     let place: Option<Selection> = .None
     let text = ""
+    let origin: Option<Origin> = .None
     select_both(mut state, mut twin, draw_composition_selection(mut t, twin.document()))?
     for turn in 0..(12 + t.pick(21)) {
         let action = t.pick(10)
@@ -107,10 +111,13 @@ test "random composition keeps bytes in step with outside edits and one command 
             assert state.move_selection(motion) == twin.move_selection(motion)
         } else if action == 3 || action == 4 {
             let tx = draw_outside(mut t, twin.document(), place, turn)?
-            let outside = twin.apply(tx, registry)?
+            let host = action == 4
+            let outside = if host { twin.apply_host(tx, registry)? } else { twin.apply(tx, registry)? }
             assert_state_valid(twin)
-            let _ = state.apply(tx, registry)?
-            place = outside_place(twin.document(), outside.mapping, place)
+            if host { let _ = state.apply_host(tx, registry)? }
+            else { let _ = state.apply(tx, registry)? }
+            place = outside_place(twin.document(), outside.mapping, place, host)
+            origin = .Some(if host { .Host } else { .Transaction })
         } else if action == 5 || action == 6 {
             let samples = [t.utf8(8), "か", "e\u{301}", "👨‍👨‍👧", "\r\na\u{2029}", ""]
             text = samples[t.pick(samples.len())].clone()
@@ -119,11 +126,14 @@ test "random composition keeps bytes in step with outside edits and one command 
             assert state.cancel_composition()
             place = .None
         } else if place is .Some(target) {
+            let revision = twin.revision()
             check_composition_commit(mut state, mut twin, target, text, registry)?
+            if twin.revision() != revision { origin = .Some(.Composition) }
             place = .None
         }
         assert_state_valid(twin)
         assert state.document() == twin.document() && encode(state.document()) == encode(twin.document())
+        assert state.revision() == twin.revision() && state.last_origin() == origin
         assert state.next_block_id() == twin.next_block_id()
         assert state.selection == twin.selection && state.pending == twin.pending
         if place is .Some(expected) { assert_composing(state, expected, text) }

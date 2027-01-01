@@ -1,0 +1,144 @@
+namespace bloodyrichtext
+
+priv fn assert_revision(state: EditorState, revision: u64, origin: Option<Origin>) needs { std.r#test.Asserts } {
+    assert_state_valid(state)
+    assert state.revision() == revision && state.last_origin() == origin
+}
+
+test "lifecycle creates one empty paragraph ready to type" {
+    let state = EditorState.blank()
+    assert_revision(state, 0, .None)
+    assert encode(state.document()) == r#"{"format":"bloodyrich","version":1,"blocks":[{"id":"b-0","kind":"paragraph"}]}"#
+    let id = BlockId.from_str("b-0")?
+    assert state.selection() is .Some(s) && s == span(id, 0, 0)
+    assert state.pending_marks().is_none() && state.composition().is_none()
+    assert_depths(state, 0, 0)
+    assert state.history_limits() == HistoryLimits {} && state.next_block_id().as_str() == "b-1"
+    history_key(mut state, Command.insert_text("A"))?
+    assert_revision(state, 1, .Some(.Command))
+    assert encode(state.document()) == with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"A"}]}"#)
+    assert state.selection() is .Some(s) && s == span(id, 1, 1)
+}
+
+priv fn active_session() -> EditorState needs { std.r#test.Asserts }
+    fails { InvalidBlockId, CommandError, CompositionError } {
+    let state = EditorState.blank()
+    state.seed_block_ids("mine")?
+    state.set_history_limits(HistoryLimits { depth: 9, bytes: 5000 })
+    history_key(mut state, Command.insert_text("a"))?
+    history_key(mut state, Command.toggle_mark(.Bold))?
+    history_key(mut state, Command.insert_text("b"))?
+    state.begin_composition()?
+    state.update_composition("仮")?
+    assert_depths(state, 2, 0)
+    assert_revision(state, 2, .Some(.Command))
+    assert state.pending_marks() is .Some(marks) && marks.contains(.Bold)
+    assert state.history.group == .Typing(false)
+    state
+}
+
+priv fn assert_reset(mut state: EditorState, bytes: str, next: str) needs { std.r#test.Asserts } fails { HistoryError } {
+    assert_revision(state, 0, .None)
+    assert encode(state.document()) == bytes
+    assert state.selection().is_none() && state.pending_marks().is_none() && state.composition().is_none()
+    assert state.history_limits() == HistoryLimits { depth: 9, bytes: 5000 }
+    assert state.next_block_id().as_str() == next && state.history.group == .Isolated
+    assert_depths(state, 0, 0)
+    assert state.undo(Registry.new())?.is_none()
+    assert_revision(state, 0, .None)
+}
+
+test "lifecycle load preserves every field on error and resets only on success or replacement" {
+    let state = active_session()?
+    let saved = state.clone()
+    let bad: Vec<(str, DecodeError.Kind)> = [
+        ("{", .MalformedJson),
+        (r#"{"format":"bloodyrich","version":1,"blocks":false}"#, .WrongType),
+        (r#"{"format":"bloodyrich","version":2,"blocks":[]}"#, .NewerVersion(2))]
+    for (input, kind) in bad {
+        let .Err(error) = try load(input) else { fail NotFound {} }
+        assert error is .Decode(e) && e.kind == kind
+        assert (try state.load(input)).err() == .Some(error)
+        assert same_state(state, saved) && encode(state.document()) == encode(saved.document())
+        assert_state_valid(state)
+    }
+    let good = with_blocks(r#"{"id":"mine-0","kind":"paragraph"}"#)
+    assert state.load(good)? == 1
+    assert_reset(mut state, good, "mine-1")?
+    let copy = saved.clone()
+    let old = copy.replace_document(checked_decode(good)?)
+    assert old == saved.document()
+    assert_reset(mut copy, good, "mine-1")?
+    let empty = with_blocks("")
+    assert state.load(empty)? == 1
+    assert_reset(mut state, empty, "mine-0")?
+}
+
+test "lifecycle counts each committed change once including playback and byte preserving steps" {
+    let state = EditorState.blank()
+    let registry = Registry.new()
+    let id = BlockId.from_str("b-0")?
+    history_key(mut state, Command.insert_text("a"))?
+    assert_revision(state, 1, .Some(.Command))
+    let tx = steps_of([Step.insert_text(id, 1, "b"), Step.insert_text(id, 2, "c")])
+    let _ = state.apply(tx, registry)?
+    assert_revision(state, 2, .Some(.Transaction))
+    state.begin_composition()?
+    state.update_composition("!")?
+    assert state.commit_composition(registry)?.is_some()
+    assert_revision(state, 3, .Some(.Composition))
+    assert state.undo(registry)?.is_some()
+    assert_revision(state, 4, .Some(.Undo))
+    assert state.redo(registry)?.is_some()
+    assert_revision(state, 5, .Some(.Redo))
+    let bytes = with_blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"abc!"}]}"#)
+    assert encode(state.document()) == bytes
+    let _ = state.apply_host(single_step(Step.set_language(.None)), registry)?
+    assert_revision(state, 6, .Some(.Host))
+    assert encode(state.document()) == bytes
+    assert_depths(state, 0, 0)
+    assert state.update_document(Document.new()) is .Some(old) && encode(old) == bytes
+    assert_revision(state, 7, .Some(.Host))
+    assert state.selection().is_none()
+    assert state.undo(registry)?.is_none()
+    assert_revision(state, 7, .Some(.Host))
+}
+
+test "lifecycle leaves revision and origin alone for selection provisional input empty changes and refusals" {
+    let registry = Registry.new()
+    let id = BlockId.from_str("b-0")?
+    let state = EditorState.blank()
+    let _ = state.apply_host(single_step(Step.insert_text(id, 0, "xy")), registry)?
+    assert_revision(state, 1, .Some(.Host))
+    state.select(.Some(span(id, 2, 2)))?
+    assert_revision(state, 1, .Some(.Host))
+    assert state.move_selection(Motion { unit: .Cluster, way: .Backward })
+    assert_revision(state, 1, .Some(.Host))
+    let empty = Transaction.new()
+    let _ = state.apply(empty, registry)?
+    assert_revision(state, 1, .Some(.Host))
+    empty.set_selection(.Some(span(id, 0, 0)))
+    let _ = state.apply(empty, registry)?
+    assert_revision(state, 1, .Some(.Host))
+    history_key(mut state, Command.toggle_mark(.Italic))?
+    assert_revision(state, 1, .Some(.Host))
+    state.begin_composition()?
+    assert_revision(state, 1, .Some(.Host))
+    state.update_composition("x")?
+    assert_revision(state, 1, .Some(.Host))
+    let before = state.clone()
+    assert (try state.undo(registry)).err() == .Some(.Composing)
+    assert (try state.redo(registry)).err() == .Some(.Composing)
+    assert (try state.run(Command.insert_text("z"), registry)).err() == .Some(.Composing)
+    let invalid = single_step(Step.insert_text(id, 3, "z"))
+    assert (try state.apply(invalid, registry)).err() == .Some(.Step(0, .OffsetOutOfRange))
+    assert (try state.apply_host(invalid, registry)).err() == .Some(.Step(0, .OffsetOutOfRange))
+    assert same_state(state, before)
+    assert state.cancel_composition()
+    assert_revision(state, 1, .Some(.Host))
+    state.begin_composition()?
+    assert state.commit_composition(registry)?.is_none()
+    assert_revision(state, 1, .Some(.Host))
+    assert (try state.commit_composition(registry)).err() == .Some(.NotComposing)
+    assert_revision(state, 1, .Some(.Host))
+}

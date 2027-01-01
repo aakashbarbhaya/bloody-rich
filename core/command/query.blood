@@ -4,8 +4,6 @@ namespace bloodyrichtext
 @derive(Copy, Eq, Show)
 pub enum Coverage { Inactive, Mixed, Active }
 
-priv fn takes_marks(block: Block) -> bool { is_text_block(block) && block.kind() != CODE }
-
 // The range is already in document order and rounded to whole clusters.
 priv fn local_offsets(block: Block, range: SelectionRange) -> (u64, u64) {
     let start = if block.id() == range.start.block && range.start.at is .Offset(n) { n } else { 0u64 }
