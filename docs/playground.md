@@ -15,15 +15,59 @@ node playground/serve.mjs           # serves the build on a loopback port and pr
 
 `browser-check.mjs` needs Chrome and takes 10 to 20 seconds. Set `CHROME_BIN` if Chrome is not in its usual place. Its time ceilings suit a developer machine, so it is a local check.
 
-Try **Read-only poll**. The box shows the kind, the label if the block has one, its text and its children. Only top-level paragraphs accept a caret or selection. Insert text into the paragraph below the poll and check that the saved poll is intact. **Paragraph with children** and **Blocks too deep** show the two block refusals.
+## Type in the document
 
-Try **Mention and link**. The chip shows `@Zoë`, or the node kind when the writer supplies no label. The paragraph contains one U+FFFC per chip, so crossing the mention moves from byte 5 to byte 8. Insert text on either side or select across it and apply bold. The node stays intact. The link and underline have no styling or controls. Inspect the saved JSON to see their names and attributes on each text fragment.
+Load a sample or paste document JSON into **Load document** and choose **Load**. A successful load replaces the editing session and its undo history. A refusal highlights the offending character in the source and leaves the current document and history intact. **Copy JSON** copies the complete canonical bytes, including attributes the page does not understand. Reloading the page discards your work.
 
-Try **Line breaks**. The return mark starts a new line within the address. Two in a row leave a blank line. Select the first mark to see bytes 13–16 and look for `{"kind":"break"}` in the saved JSON. Even a break with a label takes one UTF-16 unit, like a chip. Raw line terminators in paragraph text display as spaces.
+Click to place the caret. Drag, double-click, triple-click or Shift+click to select. The position line shows the core’s anchor and head in that order, with block IDs and UTF-8 byte offsets. A divider or unknown block has two positions, **Before** and **After**. A selected box is outlined. Typing beside one creates a paragraph. Selecting the whole box and typing replaces it.
 
-Try **Hard clusters**. Select the family emoji to see bytes 7–32, then move the caret across the flags, combining marks and Devanagari conjunct. The core converts both ends of a selection from UTF-16 to UTF-8. The chip occupies one UTF-16 unit, even beside a combining mark.
+The five formatting buttons show what the next character will take at a caret. A dashed button means part of a selection has that mark. Code blocks refuse formatting. The status line shows the last operation and the [bridge result](bridge.md#status-numbers), including ordinary refusals such as Backspace at the start of the document.
 
-Under **Refused loads**, try **Newer version** (2) and **Older version** (0). The strict reader reports `DECODE_NEWER_VERSION` or `DECODE_OLDER_VERSION` at byte 41 and leaves the current document in place. The proof bridge has no [registry](extensions.md) call yet, so the page cannot register extensions or validate a document against them.
+### Keyboard
+
+Mod means Command on macOS and Control elsewhere. Hold Shift with a movement key to extend the selection.
+
+| Key or action | Result |
+| --- | --- |
+| Type or paste | Replace the selection with plain text. Each line ending becomes a hard break, or LF in code. |
+| Input method | The browser displays candidates. Cancel to keep the saved bytes unchanged or commit to make one undo step. |
+| Enter | Split the block. At the end of a heading start a paragraph. In code insert LF. In an empty quote or top-level list item return to a paragraph. An empty nested item moves up one level. |
+| Shift+Enter | Insert a hard break or LF in code. |
+| Mod+Enter | Add a paragraph after the selection, including after a code block. |
+| Backspace, Delete | Delete a range or one cluster. At a block boundary the core can join text, demote a block or select an atomic block for a second press. See [the rules by type](editing.md#enter-and-backspace-by-block-type). |
+| Word or line deletion | With a caret, extend by one word or to the logical line boundary, then delete. A hard break or LF in code delimits a logical line. With a range, delete just that range. |
+| Cut | Copy plain text, including chip labels and line breaks, and delete the selection. |
+| Tab, Shift+Tab | Indent or outdent list items. The first item needs a preceding item to indent. |
+| Escape, then Tab | Leave the editor. |
+| Mod+B, Mod+I, Mod+U, Mod+Shift+X, Mod+E | Toggle bold, italic, underline, strikethrough or inline code. |
+| Mod+Z | Undo. Consecutive letters form one undo step. |
+| Mod+Shift+Z or Ctrl+Y | Redo. |
+| Mod+A | Select the entire document. |
+| Left, Right | Move one cluster. Left moves forward in a right-to-left block. |
+| Option+Left or Right on macOS, Ctrl+Left or Right elsewhere | Move by word. |
+| Mod+Up or Down, Ctrl+Home or End | Move to the start or end of the document. |
+| Up, Down, Home, End, PageUp, PageDown | Use the browser’s visual lines and page height, then store the result in the core. |
+
+### Samples to try
+
+| Document | Try this |
+| --- | --- |
+| Bold and italic | Select the whole postcard. Toggle a mixed mark, then undo. |
+| Plain text | Type a word in the blank paragraph and undo it in one step. |
+| Languages and RTL | Move left through Arabic and watch the byte offset increase. |
+| Extension attributes | Edit the caption and inspect the preserved gallery data. |
+| Poll and reply | Type in the reply. Move back across the poll, select the box and delete it. Undo restores its children. |
+| Mention and link | Move across @Zoë from byte 5 to 8. Apply bold across it and check the chip’s own marks stay intact. |
+| Line breaks | Select the return mark after Café du Pont at bytes 13–16. Two consecutive breaks leave a blank line. |
+| Hard clusters | Move across the family emoji from byte 7 to 32, then try the flags, conjunct and combining mark beside a chip. |
+| Five marks | Inspect all five together. Toggle one at a caret, then type. |
+| Stored links | Hover over both labels to inspect the stored destinations. Neither opens. Type at a link’s trailing edge to leave it. |
+| Headings and quote | Compare all six levels. Press Enter at a heading’s end, then move across the divider to the quote. |
+| Code block | Inspect tabs, blank lines and the empty last line. Use Mod+Enter to leave code. |
+| Nested lists | Check the second number after the nested bullets and tasks. Outdent a task, then indent it again. |
+| Empty document | Try typing. There is no position in a zero-block document. Load Plain text to resume editing. |
+
+Under **Refused loads**, try malformed JSON, a newer or older version, a duplicate ID, a paragraph with children, excessive block or JSON nesting, a heading without a level, bold in code, zero indent, a false task check or a link without an href. Each shows its status and zero-based byte offset. For example, both version errors point to byte 41. Omit zero indent and an unchecked task’s check attribute. See the [format rules](format.md).
 
 ## Keep it current
 
@@ -35,7 +79,8 @@ Bring the page up to date after every work item, in the same change or the one a
 
 ## Limits of the page
 
-- The browser moves the caret. Edits use the proof bridge’s byte-range calls. Transactions, commands, queries and the registry have no bridge calls yet (AR1-08). PG-02 will expose editor state and commands. The core already moves and extends a selection by character, word, logical line or block, types across paragraphs, splits with Enter, joins with Backspace and supports composition and undo. The page cannot call those operations yet.
-- A document too large to show in full is cut in the view and in the JSON preview, with a notice. Block and chip labels share the view limit. A clipped chip still occupies one U+FFFC and shows its kind if no label fits. Copy still copies the complete saved document.
-- The insert field is a single line; line breaks in pasted text are dropped.
-- After a WebAssembly trap the page replaces the instance and restores the last saved document (ADR-022).
+- The page uses the [proof ABI 3](bridge.md#editing-sessions) state calls. It renders the committed document from a full save. Selection and history are session state and stay out of the JSON. The browser owns provisional text only while an input method is composing.
+- The block menu, list buttons, link dialog and clickable task boxes are planned for PG-03. Stored links can contain unsafe destinations. The bridge does not expose the checked link read needed to open one. The page derives [numbering](editing.md#numbering-with-listcounter) and plain text for cut from the saved blocks.
+- Paste takes only plain text. Drag and drop, rich paste and [extension registration](extensions.md) are unavailable. Unsupported input types are cancelled and named in the status line.
+- The view and JSON preview show only the beginning of a large document. Block and chip labels share the view limit. A clipped chip still occupies one U+FFFC and shows its kind if no label fits. The position line flags an endpoint outside the preview. Typing still uses the real selection. Visual movement needs a rendered position. Copy JSON always copies the full document.
+- After a WebAssembly trap the page replaces the instance and restores the last saved bytes (ADR-022). The selection and undo history are lost. Click in the document to start again.

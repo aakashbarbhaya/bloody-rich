@@ -1,9 +1,4 @@
-import codes from './status.mjs';
-
-const names = new Map();
-for (const [name, value] of Object.entries(codes)) {
-  if (!/^(MARK|UNIT|DIRECTION)_/.test(name)) names.set(value, name);
-}
+import codes, { names } from './status.mjs';
 
 export function statusName(status) {
   return names.get(status) ?? `UNKNOWN_STATUS(${status})`;
@@ -42,7 +37,7 @@ export function createBridge(module) {
   }
 
   scratch(4, ptr => {
-    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 2) {
+    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 3) {
       throw new Error('Unsupported bridge ABI');
     }
   });
@@ -54,40 +49,81 @@ export function createBridge(module) {
     });
   }
 
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const read32 = ptr => view().getUint32(ptr, true);
+  const flag = call => (...args) => scratch(4, out => {
+    const status = call(...args, out);
+    return status === codes.OK ? { status, value: read32(out) } : { status };
+  });
+
+  function endpoint(handle, end) {
+    return scratch(88, out => {
+      const status = api.bloodyrichtext_state_selection(handle, end, out + 24, 64, out, out + 8, out + 16);
+      if (status !== codes.OK) return { status };
+      const id = decoder.decode(bytes(out + 24, Number(read(out))));
+      return { status, value: { id, place: read32(out + 8), offset: Number(read(out + 16)) } };
+    });
+  }
+
   return {
     hostOffset: (...args) => offset(api.bloodyrichtext_host_offset, ...args),
     byteOffset: (...args) => offset(api.bloodyrichtext_byte_offset, ...args),
     clusterBoundary: (...args) => offset(api.bloodyrichtext_cluster_boundary, ...args),
     load(data) {
       return scratch(16, out => input(data, (ptr, length) => {
-        const status = api.bloodyrichtext_load(ptr, length, out, out + 8);
+        const status = api.bloodyrichtext_state_new(ptr, length, out, out + 8);
         if (status === codes.OK) return { status, handle: read(out) };
         if (statusName(status).startsWith('DECODE_')) return { status, offset: Number(read(out + 8)) };
         return { status };
       }));
     },
-    insertText(handle, block, offset, data) {
-      return input(data, (ptr, length) =>
-        api.bloodyrichtext_insert_text(handle, BigInt(block), BigInt(offset), ptr, length));
+    select(handle, anchor, head = anchor) {
+      return input(encoder.encode(anchor.id), (p, n) => input(encoder.encode(head.id), (q, m) =>
+        api.bloodyrichtext_state_select(handle, p, n, anchor.place, BigInt(anchor.offset),
+          q, m, head.place, BigInt(head.offset))));
     },
-    addMark(handle, block, start, end, mark) {
-      return api.bloodyrichtext_add_mark(handle, BigInt(block), BigInt(start), BigInt(end), mark);
+    selection(handle) {
+      const anchor = endpoint(handle, codes.END_ANCHOR);
+      if (anchor.status !== codes.OK) return anchor;
+      const head = endpoint(handle, codes.END_HEAD);
+      if (head.status !== codes.OK) return head;
+      return { status: codes.OK, value: { anchor: anchor.value, head: head.value } };
     },
-    removeMark(handle, block, start, end, mark) {
-      return api.bloodyrichtext_remove_mark(handle, BigInt(block), BigInt(start), BigInt(end), mark);
+    move: flag(api.bloodyrichtext_state_move),
+    selectAll: flag(api.bloodyrichtext_state_select_all),
+    run(handle, command, param = 0, data = new Uint8Array()) {
+      return input(data, (p, n) => api.bloodyrichtext_state_run(handle, command, param, p, n));
     },
+    coverage: flag(api.bloodyrichtext_state_coverage),
+    begin: handle => api.bloodyrichtext_state_begin_composition(handle),
+    update: (handle, data) => input(data, (p, n) => api.bloodyrichtext_state_update_composition(handle, p, n)),
+    commit: flag(api.bloodyrichtext_state_commit_composition),
+    cancel: flag(api.bloodyrichtext_state_cancel_composition),
+    composing: flag(api.bloodyrichtext_state_composing),
+    undo: flag(api.bloodyrichtext_state_undo),
+    redo: flag(api.bloodyrichtext_state_redo),
+    history(handle) {
+      return scratch(8, out => {
+        const status = api.bloodyrichtext_state_history(handle, out, out + 4);
+        if (status !== codes.OK) return { status };
+        return { status, value: { undo: Boolean(read32(out)), redo: Boolean(read32(out + 4)) } };
+      });
+    },
+    closeGroup: handle => api.bloodyrichtext_state_close_history_group(handle),
+    seed: (handle, data) => input(data, (p, n) => api.bloodyrichtext_state_seed_block_ids(handle, p, n)),
     save(handle) {
       return scratch(8, out => {
-        const status = api.bloodyrichtext_save_length(handle, out);
+        const status = api.bloodyrichtext_state_save_length(handle, out);
         if (status !== codes.OK) return { status };
         const length = Number(read(out));
         return scratch(length, ptr => {
-          const status = api.bloodyrichtext_save(handle, ptr, length, out);
+          const status = api.bloodyrichtext_state_save(handle, ptr, length, out);
           if (status !== codes.OK) return { status };
           return { status, data: bytes(ptr, Number(read(out))).slice() };
         });
       });
     },
-    free: handle => api.bloodyrichtext_free(handle),
+    free: handle => api.bloodyrichtext_state_free(handle),
   };
 }

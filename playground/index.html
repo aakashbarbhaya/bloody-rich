@@ -14,8 +14,8 @@
       <h1><img src="./icon.svg" alt=""> Bloody Rich Text <span>Playground</span></h1>
       <a href="https://github.com/aakashbarbhaya/bloody-rich-text">GitHub <span aria-hidden="true">↗</span></a>
     </div>
-    <p>A pre-alpha look at the Bloody Rich Text editor core. Load a document, select text in a top-level paragraph, insert text from the field or apply bold and italic. You can copy the saved JSON. Unrecognized blocks are read-only. Inline nodes appear as chips or line breaks. Other marks, such as links, are saved without styling or controls.</p>
-    <p>Your browser moves the caret here. The core can move and extend a selection by character, word, logical line or block, type across paragraphs, split with Enter, join with Backspace, handle composition and undo edits. The proof bridge has no calls for these yet.</p>
+    <p>Type in the document, format a selection or paste plain text. The editor core moves the caret, handles undo and saves the JSON you see here.</p>
+    <p>Next up are a block menu, list buttons, a link dialog and clickable task boxes. Rich paste, drag and drop and the extension registry aren’t available yet.</p>
   </header>
   <main>
     <noscript>Enable JavaScript to run the playground.</noscript>
@@ -35,17 +35,18 @@
           </div>
         </div>
         <div class="paper">
-          <form id="insert">
-            <div class="marks">
-              <button type="button" class="bold" aria-pressed="false" id="bold">Bold</button>
-              <button type="button" class="italic" aria-pressed="false" id="italic">Italic</button>
-            </div>
-            <input id="text" aria-label="Text to insert" placeholder="Text to insert" dir="auto" autocomplete="off" required>
-            <button class="primary">Insert text</button>
-          </form>
+          <div id="toolbar" role="group" aria-label="Formatting and history">
+            <button class="bold" aria-pressed="false" id="bold">Bold</button>
+            <button class="italic" aria-pressed="false" id="italic">Italic</button>
+            <button class="underline" aria-pressed="false" id="underline">Underline</button>
+            <button class="strikethrough" aria-pressed="false" id="strikethrough" aria-label="Strikethrough">Strike</button>
+            <button class="code" aria-pressed="false" id="code" aria-label="Inline code">Code</button>
+            <button id="undo" disabled>Undo</button>
+            <button id="redo" disabled>Redo</button>
+          </div>
           <p id="view-notice" class="notice"></p>
           <div class="sheet">
-            <div id="view" role="textbox" aria-multiline="true" aria-readonly="true"
+            <div id="view" role="textbox" aria-multiline="true" contenteditable="true" spellcheck="false" autocorrect="off" autocapitalize="off"
                  aria-labelledby="document-title" aria-describedby="view-notice hint position" tabindex="0"></div>
             <div id="caret" aria-hidden="true" hidden></div>
           </div>
@@ -54,7 +55,7 @@
             <code id="call" role="status" aria-atomic="true"></code>
           </div>
         </div>
-        <p id="hint">Click or use arrow keys to place the caret. Drag or hold Shift with the arrows to select text in one paragraph for bold or italic. Line breaks pasted into the insert field are not kept.</p>
+        <p id="hint">Enter splits a block. Shift+Enter adds a line break. Tab and Shift+Tab change list depth. Press Escape, then Tab to leave. Up, Down, Home and End follow the browser’s lines. Line deletion stops at a hard break or code newline.</p>
       </section>
       <section class="saved" aria-labelledby="saved-title">
         <div class="row">

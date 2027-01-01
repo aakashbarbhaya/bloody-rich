@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import codes from '../dist/playground/status.mjs';
-import { resolveRange } from '../dist/playground/boundary.mjs';
+import { mapping, first, clipboardText } from '../dist/playground/selection.mjs';
+import { keyAction, inputs } from '../dist/playground/input.mjs';
 import { createBridge, statusName } from '../dist/playground/bridge.mjs';
 import { cut, toIndex } from '../dist/playground/offsets.mjs';
 import {
-  excerpt, hasMark, preview, pretty, renderDocument, viewModel, viewNotice, PREVIEW_LIMIT, VIEW_LIMIT,
+  excerpt, ordinals, preview, pretty, renderDocument, viewModel, viewNotice, PREVIEW_LIMIT, VIEW_LIMIT,
 } from '../dist/playground/render.mjs';
 import { samples, invalid } from '../dist/playground/samples.mjs';
 
@@ -47,67 +48,57 @@ equal([0, 3, 4, 5, 99].map(limit => cut(mixed, limit)), ['', 'aé中', 'aé中',
 // A text that fits is whole, even if it ends in half a pair.
 equal(cut('a\ud83c', 2), 'a\ud83c');
 
-// Paragraph 1 is empty. A gap is an end outside every paragraph.
-const lengths = [5, 0, 7];
-const at = (block, index) => ({ block, index });
-const gap = index => ({ gap: index });
-const crossing = { error: 'Select text within one paragraph. Edits can’t cross blocks.' };
-for (const [name, start, end, expected] of [
-  ['a caret', at(0, 2), at(0, 2), { block: 0, start: 2, end: 2 }],
-  ['a caret at the start of a later paragraph', at(2, 0), at(2, 0), { block: 2, start: 0, end: 0 }],
-  ['part of a paragraph', at(2, 1), at(2, 4), { block: 2, start: 1, end: 4 }],
-  ['triple-click, ending at the next paragraph', at(0, 0), at(1, 0), { block: 0, start: 0, end: 5 }],
-  ['triple-click on an empty paragraph', at(1, 0), at(2, 0), { block: 1, start: 0, end: 0 }],
-  ['triple-click on the last paragraph', at(2, 0), gap(3), { block: 2, start: 0, end: 7 }],
-  ['ending on the view after its paragraph', at(0, 1), gap(1), { block: 0, start: 1, end: 5 }],
-  ['one paragraph selected as a node', gap(2), gap(3), { block: 2, start: 0, end: 7 }],
-  ['an empty paragraph selected as a node', gap(1), gap(2), { block: 1, start: 0, end: 0 }],
-  ['a node start and a text end', gap(2), at(2, 3), { block: 2, start: 0, end: 3 }],
-  ['the paragraph break alone', at(0, 5), at(1, 0), { block: 0, start: 5, end: 5 }],
-  ['select all', gap(0), gap(3), crossing],
-  ['text in two paragraphs', at(0, 4), at(2, 1), crossing],
-  ['all of one paragraph and one character more', at(0, 0), at(2, 1), crossing],
-  ['a paragraph and the empty one after it', at(0, 0), at(2, 0), crossing],
-  ['ending where the document starts', gap(0), at(0, 0), null],
-  ['ending before the document', gap(0), gap(0), null],
-  ['starting after the document', gap(3), gap(3), null],
-  ['between two paragraphs', gap(1), gap(1), null],
-  ['ending where its first paragraph starts', gap(2), at(2, 0), null],
+for (const [kinds, expected] of [
+  ['n n n', [1, 2, 3]],
+  ['n n1 n1 n', [1, 1, 2, 2]],
+  ['n b n', [1, null, 1]],
+  ['n b1 n', [1, null, 2]],
+  ['n p n', [1, null, 1]],
+  ['n2 n n2', [1, 1, 1]],
+  ['n n1 n2 n1 n2', [1, 1, 1, 2, 1]],
+  ['n t1 n1', [1, null, 1]],
+  ['n divider n', [1, null, 1]],
+  ['n unknown n', [1, null, 1]],
+  ['n1 n3 n1', [1, 1, 2]],
+  ['n1 quote n1 n1', [1, null, 1, 2]],
+  ['n n8 n8 b8 n8 n', [1, 1, 2, null, 1, 2]],
+  ['n n1 t1 n1 n', [1, 1, null, 1, 2]],
+  ['n p8 n', [1, null, 1]],
 ]) {
-  assert.deepStrictEqual(resolveRange(start, end, lengths), expected, name);
-  checks++;
+  const names = { n: 'numbered', b: 'bullet', t: 'task', p: 'paragraph' };
+  equal(ordinals(kinds.split(' ').map(token => ({
+    kind: names[token[0]] ?? token, attrs: token.length === 2 ? { indent: Number(token[1]) } : undefined,
+  }))), expected);
 }
-// Blocks 1 and 2 are read-only.
-const boxed = [5, null, null, 7];
-for (const [name, start, end, expected] of [
-  ['triple-click before boxes, ending at the next paragraph', at(0, 0), at(3, 0), { block: 0, start: 0, end: 5 }],
-  ['ending inside the first box', at(0, 2), at(1, 4), { block: 0, start: 2, end: 5 }],
-  ['ending at the start of the second box', at(0, 2), at(2, 0), { block: 0, start: 2, end: 5 }],
-  ['ending between the boxes', at(0, 2), gap(2), { block: 0, start: 2, end: 5 }],
-  ['the paragraph break before a box', at(0, 5), at(1, 0), { block: 0, start: 5, end: 5 }],
-  ['starting inside a box', at(2, 3), at(3, 4), { block: 3, start: 0, end: 4 }],
-  ['starting before the boxes', gap(1), gap(4), { block: 3, start: 0, end: 7 }],
-  ['paragraphs on both sides', at(0, 4), at(3, 1), crossing],
-  ['all, with boxes in the middle', gap(0), gap(4), crossing],
-  ['a caret in a box', at(1, 2), at(1, 2), null],
-  ['text in a box', at(1, 0), at(1, 4), null],
-  ['text in two boxes', at(1, 1), at(2, 4), null],
-  ['from a box to the paragraph after it', at(2, 1), at(3, 0), null],
-]) {
-  assert.deepStrictEqual(resolveRange(start, end, boxed), expected, name);
-  checks++;
+
+for (const mac of [false, true]) {
+  const mod = mac ? { metaKey: true } : { ctrlKey: true };
+  const word = mac ? { altKey: true } : { ctrlKey: true };
+  for (const [key, action] of Object.entries({ b: 'bold', i: 'italic', u: 'underline', e: 'code',
+    a: 'select_all', Enter: 'insert_paragraph', z: 'undo', ArrowUp: 'move document backward',
+    ArrowDown: 'move document forward' })) equal(keyAction({ ...mod, key }, mac), action);
+  for (const [key, action] of [['Z', 'redo'], ['X', 'strikethrough'], ['ArrowDown', 'move document forward']]) {
+    equal(keyAction({ ...mod, key, shiftKey: true }, mac), action);
+  }
+  for (const [key, action] of [['ArrowLeft', 'backward'], ['ArrowRight', 'forward']]) {
+    equal(keyAction({ ...word, key }, mac, false), 'move word ' + action);
+    equal(keyAction({ key }, mac, true), 'move cluster ' + (action === 'forward' ? 'backward' : 'forward'));
+  }
+  equal(keyAction({ key: 'c', ...mod }, mac), undefined);
+  equal(keyAction({ key: 'e', ...mod, altKey: true }, mac), undefined);
+  equal(keyAction({ key: 'a', metaKey: !mac, ctrlKey: mac }, mac), undefined);
+  equal(keyAction({ key: 'Delete', ...word }, mac), 'word forward');
+  equal(keyAction({ key: 'Backspace', ...word }, mac), 'word backward');
+  equal(keyAction({ key: 'Backspace', metaKey: true }, mac), mac ? 'line backward' : 'delete_backward');
 }
-equal(resolveRange(at(0, 0), gap(2), [5, null]), { block: 0, start: 0, end: 5 });
-equal(resolveRange(gap(0), gap(2), [null, null]), null);
-equal(resolveRange(gap(0), gap(1), [4]), { block: 0, start: 0, end: 4 });
-equal(resolveRange(gap(0), gap(0), []), null);
+equal(inputs.size, 19);
 
 const plain = (...texts) => texts.map(text => ({ runs: text ? [{ text }] : [] }));
 const length = ({ blocks }) => blocks.flatMap(block => block.runs).reduce((sum, run) => sum + run.text.length, 0);
 equal(excerpt(plain('one', '', 'two')), { blocks: plain('one', '', 'two'), complete: true });
 equal(viewNotice(3, excerpt(plain('one', '', 'two'))), '');
 equal(excerpt([]), { blocks: [], complete: true });
-equal(viewNotice(0, excerpt([])), 'This document has no paragraphs. Load another document to try edits.');
+equal(viewNotice(0, excerpt([])), 'This document has no blocks. Load another document to try edits.');
 const long = plain('é'.repeat(VIEW_LIMIT));
 const shown = excerpt(long);
 const visible = length(shown);
@@ -133,6 +124,13 @@ for (const block of [0, 1, 2]) {
   equal(excerpt(blocks, { block, end: end + 3 }).blocks[block].runs[0].text.slice(end, end + 3), 'new');
 }
 const marked = (count, text) => Array.from({ length: count }, (_, i) => ({ text, marks: i % 2 ? ['bold'] : undefined }));
+const raw = excerpt(plain('a\r\n'.repeat(VIEW_LIMIT)));
+equal(raw.complete, false);
+equal(raw.blocks[0].runs.length < VIEW_LIMIT / 32, true);
+equal(raw.blocks[0].runs.slice(0, 3), [
+  { text: 'a', space: false }, { text: '\r', space: true }, { text: '\n', space: true },
+]);
+equal(excerpt([{ kind: 'code', runs: [{ text: 'a\n\n' }] }]).blocks[0].runs, [{ text: 'a\n\n' }]);
 const dense = [{ runs: marked(50000, 'x') }];
 equal(length(excerpt(dense)) < 5000, true);
 // A caret far into a paragraph of many runs extends the view by the same bound as one long run.
@@ -225,6 +223,12 @@ for (const call of [bridge.hostOffset, bridge.byteOffset, bridge.clusterBoundary
   equal(call(fixture, 2, 100, 0), { status: codes.INVALID_HANDLE });
 }
 
+equal(samples.slice(-6).map(sample => sample.name), [
+  'Five marks', 'Stored links', 'Headings and quote', 'Code block', 'Nested lists', 'Empty document',
+]);
+equal(invalid.slice(-5).map(sample => sample.name), [
+  'Heading without level', 'Bold in code', 'Zero indent', 'False check', 'Link without href',
+]);
 for (const { source } of samples) {
   const handle = load(source);
   const json = save(handle);
@@ -281,15 +285,6 @@ const mention = viewModel(samples.find(item => item.name === 'Mention and link')
 equal(mention[0].runs[1], { text: '\ufffc', kind: 'app.mention', label: '@Zoë' });
 equal(excerpt(mention), { blocks: mention, complete: true });
 const around = [{ text: 'é', marks: ['bold'] }, mention[0].runs[1], { text: '中', marks: ['bold'] }];
-equal(hasMark(around, 0, 3, 'bold'), true);
-equal(hasMark(around, 1, 2, 'bold'), false);
-equal(hasMark(around, 1, 3, 'italic'), false);
-equal(hasMark(around, 2, 2, 'bold'), false);
-equal(hasMark([{ text: 'ab', marks: ['bold'] }], 1, 1, 'bold'), false);
-equal(hasMark([{ text: 'a' }, ...around], 1, 4, 'bold'), true);
-equal(hasMark([...around, { text: 'b' }], 0, 3, 'bold'), true);
-equal(hasMark(around, 0, 1, 'italic'), false);
-equal(hasMark(around, 1, 3, 'bold'), true);
 // The marker takes one unit even when its label has no room left.
 const chipIn = (room, label) => excerpt([{ runs: [
   { text: 'a'.repeat(VIEW_LIMIT - 97 - room) }, { ...around[1], label },
@@ -311,7 +306,7 @@ equal(longChip.label.length, VIEW_LIMIT);
 const followed = excerpt([{ runs: [longChip, { text: 'after' }] }], { block: 0, end: 3 });
 equal(followed.blocks[0].runs.map(run => run.text), ['\ufffc', 'af']);
 
-const poll = viewModel(samples.find(item => item.name === 'Read-only poll').source);
+const poll = viewModel(samples.find(item => item.name === 'Poll and reply').source);
 equal([poll[0].kind, poll[0].label, poll[1].kind], ['app.poll', 'Where should we meet?', 'paragraph']);
 equal(poll[0].children.map(child => child.kind), ['paragraph', 'app.map']);
 equal(poll[0].children[0].runs, [{ text: 'The café by the bridge.' }]);
@@ -320,7 +315,7 @@ equal(excerpt(poll), { blocks: poll, complete: true });
 const bare = viewModel('{"blocks":[{"id":"x","kind":"note"}]}');
 equal(bare[0].label, undefined);
 equal(viewModel('{"blocks":[{"id":"x","kind":"note","label":"note"}]}')[0].label, 'note');
-equal(viewNotice(1, excerpt(bare)).startsWith('All blocks are read-only.'), true);
+equal(viewNotice(1, excerpt(bare)), '');
 const cutLabel = excerpt([{ ...bare[0], label: '😀'.repeat(VIEW_LIMIT) }]);
 equal(cutLabel.complete, false);
 equal(cutLabel.blocks[0].label.length < VIEW_LIMIT, true);
@@ -391,12 +386,14 @@ const before = save(handle);
 const refusals = [
   codes.DECODE_MALFORMED_JSON, codes.DECODE_NEWER_VERSION, codes.DECODE_OLDER_VERSION,
   codes.DECODE_DUPLICATE_ID, codes.DECODE_UNEXPECTED_MEMBER, codes.DECODE_BLOCK_TOO_DEEP, codes.DECODE_JSON_TOO_DEEP,
+  codes.DECODE_MISSING_MEMBER, codes.DECODE_INVALID_CONTENT, codes.DECODE_INVALID_ATTRIBUTE,
+  codes.DECODE_INVALID_ATTRIBUTE, codes.DECODE_MISSING_MEMBER,
 ];
 equal(invalid.length, refusals.length);
 for (const [index, { source }] of invalid.entries()) {
   const result = bridge.load(encode(source));
   equal(result.status, refusals[index]);
-  equal(Number.isInteger(result.offset), true);
+  equal(result.offset, [45, 41, 41, 214, 131, 10260, 128, 113, 191, 145, 142, 314][index]);
   if (result.status === codes.DECODE_NEWER_VERSION || result.status === codes.DECODE_OLDER_VERSION) {
     equal(result.offset, 41);
     equal(JSON.parse(source).version, result.status === codes.DECODE_NEWER_VERSION ? 2 : 0);
@@ -416,35 +413,101 @@ for (const [index, { source }] of invalid.entries()) {
 equal(bridge.load(encode('{"é":')), { status: codes.DECODE_MALFORMED_JSON, offset: 6 });
 equal(bridge.load(encode('')), { status: codes.DECODE_MALFORMED_JSON, offset: 0 });
 equal(bridge.load(new Uint8Array(16777217)), { status: codes.DECODE_DOCUMENT_TOO_LARGE, offset: 16777216 });
-equal(bridge.insertText(handle, 0, 5, Uint8Array.of(0xff)), codes.INVALID_UTF8);
-equal(bridge.insertText(handle, 0, 4, encode('x')), codes.EDIT_NOT_SCALAR_BOUNDARY);
-equal(bridge.insertText(handle, 0, 5, encode('x'.repeat(16777216))), codes.EDIT_DOCUMENT_TOO_LARGE);
-equal(bridge.addMark(handle, 0, 5, 1, MARK_BOLD), codes.EDIT_INVERTED_RANGE);
-equal(bridge.addMark(handle, 4, 0, 0, MARK_BOLD), codes.EDIT_BLOCK_OUT_OF_RANGE);
-equal(bridge.addMark(handle, 3, 0, 0, MARK_BOLD), codes.EDIT_UNRECOGNIZED_BLOCK);
-equal(bridge.removeMark(handle, 3, 0, 0, MARK_BOLD), codes.EDIT_UNRECOGNIZED_BLOCK);
-equal(bridge.removeMark(handle, 0, 0, 500, MARK_BOLD), codes.EDIT_OFFSET_OUT_OF_RANGE);
-equal(bridge.removeMark(handle, 0, 0, 1, 99), codes.INVALID_MARK);
+const at = (id, offset = 0, place = codes.PLACE_OFFSET) => ({ id, place, offset });
+const start = at('title'), end = at('title', 5);
+const type = (h, value) => bridge.run(h, codes.COMMAND_INSERT_TEXT, 0, encode(value));
+const selection = (anchor, head = anchor) => success({ anchor, head });
+equal(bridge.selection(handle), { status: codes.NO_SELECTION });
+equal(bridge.run(handle, codes.COMMAND_INSERT_TEXT, 0, Uint8Array.of(0xff)), codes.INVALID_UTF8);
+equal(bridge.run(handle, codes.COMMAND_TOGGLE_MARK, 99), codes.INVALID_MARK);
+equal(bridge.run(handle, codes.COMMAND_DELETE_FORWARD), codes.COMMAND_NO_SELECTION);
+equal(bridge.select(handle, at('title', 4)), codes.POSITION_NOT_SCALAR_BOUNDARY);
+equal(bridge.select(handle, start, at('poll')), codes.POSITION_NOT_TEXT);
+equal(bridge.select(handle, start, at('answer')), codes.POSITION_INERT_ANCESTOR);
+equal(bridge.select(handle, at('missing')), codes.POSITION_UNKNOWN_BLOCK);
+equal(bridge.select(handle, at('title', 500)), codes.POSITION_OFFSET_OUT_OF_RANGE);
+equal(bridge.select(handle, end, start), OK);
+equal(bridge.selection(handle), selection(end, start));
+equal(bridge.coverage(handle, MARK_BOLD), success(codes.COVERAGE_ACTIVE));
+equal(bridge.coverage(handle, MARK_ITALIC), success(codes.COVERAGE_INACTIVE));
+equal(bridge.selectAll(handle), success(1));
+equal(bridge.selectAll(handle), success(0));
+equal(bridge.selection(handle), selection(start, at('poll', 0, codes.PLACE_AFTER)));
+equal(bridge.coverage(handle, MARK_BOLD), success(codes.COVERAGE_MIXED));
+equal(bridge.move(handle, codes.MOTION_DOCUMENT, codes.WAY_BACKWARD, 0), success(1));
+equal(bridge.selection(handle), selection(start));
 equal(save(handle), before);
-equal(bridge.insertText(handle, 0, 5, encode('中')), OK);
-equal(bridge.addMark(handle, 0, 3, 12, MARK_ITALIC), OK);
-equal(bridge.removeMark(handle, 0, 8, 12, MARK_BOLD), OK);
-equal(bridge.addMark(handle, 0, 15, 20, MARK_BOLD), OK);
-equal(bridge.addMark(handle, 0, 16, 20, MARK_ITALIC), codes.EDIT_NOT_SCALAR_BOUNDARY);
-equal(bridge.insertText(handle, 3, 0, encode('中')), codes.EDIT_UNRECOGNIZED_BLOCK);
-const edited = save(handle);
-equal(edited, (await read('../proof/fixture/expected.json')).toString().trimEnd());
-const runs = viewModel(edited)[0].runs;
-equal(hasMark(runs, 0, 5, 'bold'), true);
-equal(hasMark(runs, 3, 7, 'bold'), false);
-equal(hasMark(runs, 3, 7, 'italic'), true);
-equal(hasMark(runs, 1, 1, 'bold'), false);
-equal(bridge.insertText(handle, 1, 0, encode('<b>')), OK);
+
+const model = viewModel(before);
+const elements = model.map((block, i) => ({
+  dataset: { block: i }, children: block.runs.map(({ text }) => ({ firstChild: {}, textContent: text })),
+}));
+const view = { children: elements };
+const map = mapping(view, model, bridge, handle);
+equal(map.point(start), [elements[0].children[0].firstChild, 0]);
+equal(map.point(end), [elements[0].children[0].firstChild, 4]);
+equal(map.point(at('gap')), [elements[1], 0]);
+equal(map.point(first(model[3])), [view, 3]);
+equal(map.point(at('poll', 0, codes.PLACE_AFTER)), [view, 4]);
+equal(map.point(at('title', 15)), [elements[0].children[1].firstChild, 1]);
+equal(map.point(at('title', 16)), [elements[0].children[2].firstChild, 1]);
+equal(mapping({ children: [] }, model, bridge, handle).point(end), null);
+equal(clipboardText(model, map, { anchor: at('poll', 0, codes.PLACE_AFTER), head: end }),
+  '🌍é@Zoë fin\n\nمرحبا\nCafé\nvote');
+equal(clipboardText(model, map, { anchor: at('title', 15), head: end }), '🌍é@Zoë');
+equal(clipboardText(model, map, { anchor: at('title', 15), head: at('title', 16) }), ' ');
+equal(clipboardText(model, map, { anchor: start, head: end }), 'Café');
+const clipboardDoc = JSON.stringify({ format: 'bloodyrich', version: 1, blocks: [
+  { id: 'first', kind: 'paragraph', content: [{ kind: 'tag' }, { text: 'text' }, { kind: 'break' }] },
+  { id: 'rule', kind: 'divider' },
+  { id: 'note', kind: 'app.note', label: 'Lunch' },
+  { id: 'last', kind: 'code', content: [{ text: 'αβ' }] },
+] });
+const clip = load(clipboardDoc);
+const clipBlocks = viewModel(clipboardDoc);
+const clipMap = mapping(view, clipBlocks, bridge, clip);
+const copy = (anchor, head) => clipboardText(clipBlocks, clipMap, { anchor, head });
+const beforeRule = at('rule', 0, codes.PLACE_BEFORE);
+const afterRule = at('rule', 0, codes.PLACE_AFTER);
+const beforeNote = at('note', 0, codes.PLACE_BEFORE);
+const afterNote = at('note', 0, codes.PLACE_AFTER);
+equal(copy(at('first'), at('last', 2)), 'tagtext\n\n\nLunch\nα');
+equal(copy(beforeRule, afterNote), '\nLunch');
+equal(copy(afterNote, beforeRule), '\nLunch');
+equal(copy(beforeNote, afterRule), '');
+equal(copy(afterNote, beforeNote), 'Lunch');
+equal(copy(afterRule, at('last', 2)), 'Lunch\nα');
+equal(copy(at('first', 3), beforeRule), 'text\n');
+equal(copy(at('first', 3), at('first', 7)), 'text');
+equal(bridge.free(clip), OK);
+equal(bridge.select(handle, at('gap')), OK);
+equal(bridge.seed(handle, encode('web')), OK);
+equal(type(handle, '<b>'), OK);
 equal(viewModel(save(handle))[1].runs, [{ text: '<b>' }]);
+equal(bridge.closeGroup(handle), OK);
+equal(type(handle, '!'), OK);
+equal(bridge.undo(handle), success(1));
+equal(bridge.history(handle), success({ undo: true, redo: true }));
+equal(bridge.redo(handle), success(1));
+equal(bridge.run(handle, codes.COMMAND_SPLIT_BLOCK), OK);
+equal(bridge.selection(handle), selection(at('web-0')));
+equal(bridge.begin(handle), OK);
+equal(bridge.composing(handle), success(1));
+equal(bridge.update(handle, encode('test')), OK);
+equal(bridge.history(handle), success({ undo: false, redo: false }));
+equal(bridge.undo(handle), { status: codes.HISTORY_COMPOSING });
+equal(bridge.cancel(handle), success(1));
+equal(bridge.composing(handle), success(0));
+equal(bridge.begin(handle), OK);
+equal(bridge.update(handle, encode('中')), OK);
+equal(bridge.commit(handle), success(1));
+equal(viewModel(save(handle))[2].runs, [{ text: '中' }]);
 equal(bridge.free(handle), OK);
-equal(bridge.free(handle), codes.INVALID_HANDLE);
-equal(bridge.save(handle), { status: codes.INVALID_HANDLE });
-equal(bridge.insertText(handle, 0, 0, encode('')), codes.INVALID_HANDLE);
+for (const method of ['free', 'closeGroup', 'begin']) equal(bridge[method](handle), codes.INVALID_HANDLE);
+for (const method of ['selection', 'save', 'history', 'undo', 'redo', 'commit', 'composing', 'cancel', 'selectAll']) {
+  equal(bridge[method](handle), { status: codes.INVALID_HANDLE });
+}
+equal(type(handle, 'x'), codes.INVALID_HANDLE);
 
 // Count scratch memory across every way out of a call.
 const held = new Map();
@@ -458,7 +521,10 @@ WebAssembly.Instance = class {
     this.exports = {
       ...exports,
       bloodyrichtext_abi_version: replace('version', exports.bloodyrichtext_abi_version),
-      bloodyrichtext_load: replace('load', exports.bloodyrichtext_load),
+      bloodyrichtext_state_new: replace('load', exports.bloodyrichtext_state_new),
+      bloodyrichtext_state_selection: replace('selection', exports.bloodyrichtext_state_selection),
+      bloodyrichtext_state_save: replace('save', exports.bloodyrichtext_state_save),
+      bloodyrichtext_state_run: replace('run', exports.bloodyrichtext_state_run),
       blood_alloc(size, align) {
         const ptr = exports.blood_alloc(size, align);
         held.set(ptr >>> 0, size);
@@ -479,7 +545,7 @@ function balanced(expected, call) {
   equal([allocations, held.size], [expected, 0]);
   return result;
 }
-for (const [version, status] of [[0, OK], [1, OK], [3, OK], [2, codes.INVALID_HANDLE]]) {
+for (const [version, status] of [[0, OK], [1, OK], [2, OK], [4, OK], [3, codes.INVALID_HANDLE]]) {
   replaced.version = (out, exports) => {
     new DataView(exports.memory.buffer).setUint32(out, version, true);
     return status;
@@ -492,14 +558,26 @@ const document = balanced(2, () => counted.load(encode(samples[0].source))).hand
 balanced(2, () => counted.save(document));
 balanced(2, () => counted.load(encode(invalid[0].source)));
 balanced(1, () => counted.save(0n));
-balanced(1, () => counted.insertText(document, 0, 0, encode('x')));
-balanced(1, () => counted.insertText(document, 0, 999, encode('x')));
-balanced(1, () => assert.throws(() => counted.insertText(document, 0, 0.5, encode('x')), RangeError));
-// Empty input takes the null pointer, never a zero-size allocation.
-equal(balanced(0, () => counted.insertText(document, 0, 0, encode(''))), OK);
+balanced(1, () => counted.run(document, codes.COMMAND_INSERT_TEXT, 0, encode('x')));
+balanced(1, () => equal(counted.selection(document), { status: codes.NO_SELECTION }));
+balanced(2, () => counted.select(document, start));
+replaced.selection = (h, end, ...args) => {
+  const exports = args.pop();
+  if (end === codes.END_HEAD) return codes.BUFFER_TOO_SMALL;
+  return exports.bloodyrichtext_state_selection(h, end, ...args);
+};
+equal(balanced(2, () => counted.selection(document)), { status: codes.BUFFER_TOO_SMALL });
+replaced.save = () => codes.BUFFER_TOO_SMALL;
+equal(balanced(2, () => counted.save(document)), { status: codes.BUFFER_TOO_SMALL });
+replaced.run = (handle, command, param, ptr, length, exports) => {
+  equal([param, ptr, length], [0, 0, 0]);
+  return exports.bloodyrichtext_state_run(handle, command, param, ptr, length);
+};
+balanced(2, () => assert.throws(() => counted.select(document, at('title', 0.5)), RangeError));
+equal(balanced(0, () => counted.run(document, codes.COMMAND_INSERT_TEXT)), codes.COMMAND_NOTHING_TO_CHANGE);
 replaced.load = (ptr, size, out, offset, exports) => {
   equal([ptr, size], [0, 0]);
-  return exports.bloodyrichtext_load(ptr, size, out, offset);
+  return exports.bloodyrichtext_state_new(ptr, size, out, offset);
 };
 equal(balanced(1, () => counted.load(encode(''))), { status: codes.DECODE_MALFORMED_JSON, offset: 0 });
 // A publication failure has neither a handle nor a decode offset.

@@ -38,7 +38,7 @@ export const samples = [
   sample('Extension attributes', [
     paragraph('caption', 'View of the harbour, 1984.', { 'gallery.frame': { width: 30, unit: 'cm' } }),
   ], { 'gallery.tags': ['archive', 'landscapes'], 'gallery.loan': null }),
-  sample('Read-only poll', [
+  sample('Poll and reply', [
     {
       id: 'poll', kind: 'app.poll', label: 'Where should we meet?',
       attrs: { closed: false, 'poll.votes': 3 },
@@ -71,6 +71,42 @@ export const samples = [
     paragraph('marks', 'Cafe\u0301\u0323 · क्षि'),
     paragraph('chip', [{ kind: 'app.user', label: '@Zoë' }, { text: '\u0301 beside a chip' }]),
   ]),
+  sample('Five marks', [
+    paragraph('draft', [
+      { text: 'Please replace ' },
+      { text: 'the old title', marks: ['strikethrough'] },
+      { text: ' with ' },
+      { text: 'Postcards', marks: ['bold', 'italic', 'underline'] },
+      { text: '. All five together: ' },
+      { text: 'title', marks: ['bold', 'code', 'italic', 'strikethrough', 'underline'] },
+    ]),
+  ]),
+  sample('Stored links', [
+    paragraph('links', [
+      { text: 'Hover to inspect ' },
+      { text: 'the travel guide', marks: [{ kind: 'link', attrs: { href: 'https://example.org/guide' } }] },
+      { text: ' or ' },
+      { text: 'an unsafe destination', marks: [{ kind: 'link', attrs: { href: 'javascript:alert(1)' } }] },
+      { text: '. Neither opens.' },
+    ]),
+  ]),
+  sample('Headings and quote', [
+    ...['Travel journal', 'Japan', 'Kyoto', 'Along the river', 'A café', 'Window seat'].map((text, i) =>
+      ({ id: 'h' + (i + 1), kind: 'heading', attrs: { level: i + 1 }, content: [{ text }] })),
+    { id: 'rule', kind: 'divider' },
+    { id: 'quote', kind: 'quote', content: [{ text: 'We stayed until the rain stopped.' }] },
+  ]),
+  sample('Code block', [
+    { id: 'snippet', kind: 'code', content: [{ text: 'function greet(name) {\n\treturn "Hello, " + name;\n}\n\ngreet("Zoë");\n' }] },
+  ]),
+  sample('Nested lists', [
+    { id: 'pack', kind: 'numbered', content: [{ text: 'Pack for the trip' }] },
+    { id: 'bag', kind: 'bullet', attrs: { indent: 1 }, content: [{ text: 'Day bag' }] },
+    { id: 'camera', kind: 'task', attrs: { checked: true, indent: 2 }, content: [{ text: 'Charge the camera' }] },
+    { id: 'book', kind: 'task', attrs: { indent: 2 }, content: [{ text: 'Find the guidebook' }] },
+    { id: 'case', kind: 'bullet', attrs: { indent: 1 }, content: [{ text: 'Suitcase' }] },
+    { id: 'train', kind: 'numbered', content: [{ text: 'Catch the morning train' }] },
+  ]),
   sample('Empty document', []),
 ];
 
@@ -85,4 +121,9 @@ export const invalid = [
   sample('Paragraph with children', [{ ...paragraph('parent'), children: [paragraph('child')] }]),
   sample('Blocks too deep', [deep]),
   { name: 'Nesting too deep', source: '['.repeat(129) + ']'.repeat(129) },
+  sample('Heading without level', [{ id: 'title', kind: 'heading' }]),
+  sample('Bold in code', [{ id: 'code', kind: 'code', content: [{ text: 'x', marks: ['bold'] }] }]),
+  sample('Zero indent', [{ id: 'item', kind: 'numbered', attrs: { indent: 0 } }]),
+  sample('False check', [{ id: 'item', kind: 'task', attrs: { checked: false } }]),
+  sample('Link without href', [paragraph('bad', [{ text: 'here', marks: [{ kind: 'link', attrs: { title: 'Map' } }] }])]),
 ];
