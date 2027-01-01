@@ -2,7 +2,7 @@ namespace bloodyrichtext
 
 // Each key copies the paragraph it lands in, so typing n keys into one
 // paragraph is not linear in n. The history must only add a bounded share.
-priv fn type_word(n: u64, recorded: bool) -> (EditorState, u64) needs { std.r#test.Asserts }
+priv fn type_word(n: u64, recorded: bool, drain: bool) -> (EditorState, u64) needs { std.r#test.Asserts }
     fails { EditError, InvalidBlockId, PositionError, CommandError } {
     let p = BlockId.from_str("b1")?
     let registry = Registry.new()
@@ -11,7 +11,10 @@ priv fn type_word(n: u64, recorded: bool) -> (EditorState, u64) needs { std.r#te
     state.select(.Some(span(p, 0, 0)))?
     if !recorded { state.set_history_limits(HistoryLimits { depth: 0, bytes: 0 }) }
     let start = std.perf.now_ns()
-    for _ in 0..n { let _ = state.run(key, registry)? }
+    for _ in 0..n {
+        let _ = state.run(key, registry)?
+        if drain { let _ = state.take_change() }
+    }
     let elapsed = std.perf.now_ns() - start
     assert_state_valid(state)
     assert state.document().to_plain_text() == "a".repeat(n)
@@ -26,10 +29,10 @@ test "history scale adds a bounded cost to each key of a long word and undoes it
         let on = std.u64.MAX
         let off = std.u64.MAX
         for _ in 0..5 {
-            let (plain, bare) = type_word(n, false)?
+            let (plain, bare) = type_word(n, false, false)?
             assert plain.undo_depth() == 0 && plain.redo_depth() == 0
             off = std.num.min(off, bare)
-            let (state, elapsed) = type_word(n, true)?
+            let (state, elapsed) = type_word(n, true, false)?
             on = std.num.min(on, elapsed)
             assert state.undo_depth() == 1 && state.redo_depth() == 0
             let mapping = state.undo(registry)?
@@ -114,4 +117,23 @@ test "history scale plays a group back in linear time as one step in every direc
         }
         check_paragraph_growth(times)
     }
+}
+
+test "change events at scale keep undrained typing within the cost of draining each key" {
+    let drained = std.u64.MAX
+    let queued = std.u64.MAX
+    for _ in 0..5 {
+        let (empty, immediate) = type_word(10_000, true, true)?
+        drained = std.num.min(drained, immediate)
+        let (full, elapsed) = type_word(10_000, true, false)?
+        queued = std.num.min(queued, elapsed)
+        assert empty.queued_changes() == 0 && full.queued_changes() == 64
+        let count: u64 = 0
+        while full.take_change() is .Some(event) {
+            assert event.origin == .Command && event.base_revision == count
+            count += event.count
+        }
+        assert count == 10_000 && same_state(full, empty)
+    }
+    assert drained > 0 && queued > 0 && queued < 3 * drained
 }

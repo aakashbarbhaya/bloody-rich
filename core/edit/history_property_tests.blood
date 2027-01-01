@@ -18,6 +18,8 @@ priv struct HistoryModel {
     open: Option<Command.Id> = .None
     space: bool = false
     dropped: u64 = 0
+    epoch: u64 = 0
+    taken: u64 = 0
     revision: u64 = 0
     origin: Option<Origin> = .None
 }
@@ -46,8 +48,12 @@ priv fn check_stack_weight(stack: HistoryStack) -> u64 needs { std.r#test.Assert
 
 // Observe lost entries by the change in combined depth, accounting for
 // joins and discarded branches first. The default trials must lose none.
-priv fn check_history_model(state: EditorState, mut model: HistoryModel)
+priv fn check_history_model(mut state: EditorState, mut model: HistoryModel)
     needs { std.r#test.Asserts } fails { NotFound } {
+    if model.epoch == 0 { assert state.document_id() is .Some(id) && id.as_str() == "history" }
+    else { assert state.document_id().is_none() }
+    expect_change(mut state, model.epoch, model.taken, if model.taken == model.revision { .None } else { model.origin })
+    model.taken = model.revision
     assert state.revision() == model.revision && state.last_origin() == model.origin
     let count = state.undo_depth() + state.redo_depth()
     let limits = state.history_limits()
@@ -86,7 +92,7 @@ priv fn model_playback(mut state: EditorState, mut model: HistoryModel, redo: bo
             model.future.push(move pair)
         }
     }
-    check_history_model(state, mut model)?
+    check_history_model(mut state, mut model)?
 }
 
 priv fn model_record(mut model: HistoryModel, move before: HistoryPoint, state: EditorState,
@@ -181,12 +187,16 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
     let .Ok(tx) = move prepared else { fail NotFound {} }
     let twin = saved.clone()
     assert (try twin.apply(tx, registry)).is_ok()
-    assert_state_valid(twin)
+    expect_change(mut twin, model.epoch, model.revision, if tx.is_empty() { .None } else { .Some(.Transaction) })
+    assert twin.document_id == state.document_id
     assert_state_valid(state)
     assert same_content(twin, state)
     let restored = state.clone()
+    expect_change(mut restored, model.epoch, model.revision, if tx.is_empty() { .None } else { .Some(.Command) })
     let _ = restored.apply(result.inverse, registry) catch { _ => fail NotFound {} }
-    assert_state_valid(restored)
+    if tx.is_empty() { expect_change(mut restored, model.epoch, model.revision, .None) }
+    else { expect_change(mut restored, model.epoch, model.revision + 1, .Some(.Transaction)) }
+    assert restored.document_id == state.document_id
     expect_point(restored, before)
     if saved.pending != state.pending { model.open = .None }
     if result.inverse.is_empty() {
@@ -216,32 +226,40 @@ test "random history replays each retained snapshot across branches grouping and
     let snapshot = session_snapshot(bystander)
     let input = draw_link_tree(mut t)
     let state = EditorState.new(checked_decode(input)?)
+    state.set_document_id(.Some(DocumentId.from_str("history")?))
     let model = HistoryModel {}
     let policy = draw_policy(mut t)?
     state.set_policy(policy.clone())
     if t.bool() { state.set_history_limits(HistoryLimits { depth: 1 + t.pick(6), bytes: 128 + t.pick(1024) }) }
     let initial = draw_composition_selection(mut t, state.document())
     state.select(move initial)?
-    check_history_model(state, mut model)?
+    check_history_model(mut state, mut model)?
     for turn in 0..(16 + t.pick(25)) {
         assert state.policy() == policy
         if t.pick(5) == 0 {
             policy = draw_policy(mut t)?
             state.set_policy(policy.clone())
         }
-        let action = t.pick(15)
+        let action = t.pick(16)
         if action < 4 {
             model_playback(mut state, mut model, action >= 2)?
             assert_session(bystander, snapshot)
             continue
         }
-        if action == 14 {
+        if action == 15 {
+            input = draw_link_tree(mut t)
+            let next = checked_decode(input)?
+            if t.bool() { assert state.load(input)? == 1 }
+            else { let _ = state.replace_document(move next) }
+            assert encode(state.document()) == input
+            model = HistoryModel { epoch: model.epoch + 1 }
+        } else if action == 14 {
             let tx = draw_outside(mut t, state.document(), state.selection, turn)?
             let saved = state.clone()
             if (try state.apply_host(tx, Registry.new())).is_ok() {
                 // The host value is the new baseline for the final undo walk.
                 input = encode(state.document())
-                model = HistoryModel { revision: model.revision + 1, origin: .Some(.Host) }
+                model = HistoryModel { epoch: model.epoch, taken: model.taken, revision: model.revision + 1, origin: .Some(.Host) }
                 assert_depths(state, 0, 0)
             } else {
                 assert same_state(state, saved)
@@ -257,7 +275,7 @@ test "random history replays each retained snapshot across branches grouping and
             let motion = Motion { unit: .Cluster, way: if t.bool() { .Forward } else { .Backward }, extend: t.bool() }
             if state.move_selection(motion) { model.open = .None }
         } else { draw_history_edit(mut t, mut state, mut model, turn)? }
-        check_history_model(state, mut model)?
+        check_history_model(mut state, mut model)?
         assert_session(bystander, snapshot)
     }
     // Reach the tip before saving the end. Give the retained branch room

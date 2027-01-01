@@ -14,7 +14,9 @@ The npm package will use Wasm on the web and in JavaScript desktop apps. React N
 
 The [`core/editor/`](../core/editor/) layer sits above [commands](../core/command/) and [editing](../core/edit/) in the core namespace (ADR-046, ADR-082). Only this layer names `Editor`. It owns one `EditorState` and one `Registry`, lends both and forwards operations. The [lifecycle](../core/edit/lifecycle.blood) belongs to the state so a bridge session can use it without storing command hooks. Loading uses the codec before replacing the document. Dropping an instance releases the entire session. No mutable global connects instances (ADR-085).
 
-The state keeps the revision and origin of the last committed change (ADR-083). The single transaction path receives the origin from each caller. A [host transaction](editing.md#host-updates) orders the selection before applying, then maps it and the composition through the result. A changed whole value swaps documents and checks positions instead. Both clear history because its inverses refer to the preceding document. An equal whole value takes one structural comparison after length and block count checks and preserves all session state (ADR-084).
+The state owns the epoch, revision, latest origin, optional host document ID and a bounded [queue of change events](editing.md#change-events) (ADR-083, ADR-092 to ADR-094). The single transaction path passes the caller's origin to `note_change` after committing steps. A changed whole value calls the same function. Only `note_change` advances the revision and queues an event. The host pulls fixed-size records and borrows the current document ID separately. A successful load or replacement advances the epoch and clears the ID and queue.
+
+A [host transaction](editing.md#host-updates) orders the selection before applying, then maps it and the composition through the result. A changed whole value swaps documents and checks positions instead. Both clear history because its inverses refer to the preceding document. An equal whole value takes one structural comparison after length and block count checks and preserves all session state (ADR-084).
 
 ## Document boundary
 

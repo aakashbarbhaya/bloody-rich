@@ -50,8 +50,13 @@ test "editor forwards every operation to its state with the bound registry" {
     editor.seed_block_ids("left")?
     state.seed_block_ids("left")?
     assert_twin(editor, state, registry)
+    editor.set_document_id(.Some(DocumentId.from_str("writing")?))
+    state.set_document_id(.Some(DocumentId.from_str("writing")?))
+    assert_twin(editor, state, registry)
     let key = Command.insert_text("a")
     assert_same_application(editor.run(key)?, state.run(key, registry)?)
+    assert_twin(editor, state, registry)
+    assert editor.take_change() == state.take_change()
     assert_twin(editor, state, registry)
     editor.close_history_group()
     state.close_history_group()

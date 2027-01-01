@@ -1,0 +1,310 @@
+namespace bloodyrichtext
+
+@derive(Copy)
+priv enum ChangeCall {
+    Run, Apply, Begin, Update, Cancel, Commit, EmptyCommit, Undo, Redo, ApplyHost, UpdateDocument,
+    Select, Move, SelectAll, Toggle, Empty, SelectionOnly, HostSelection, Equal, Policy, Limits,
+    Seed, Clear, Close, Name, Load, Replace, BadRun, BadApply, BadHost, BadCommit, NoUndo, NoRedo
+}
+
+priv fn change_call(mut state: EditorState, call: ChangeCall) needs { std.r#test.Asserts }
+    fails { CommandError, CompositionError, HistoryError, TransactionError, InvalidBlockId, PositionError,
+        InvalidDocumentId, LoadError } {
+    let registry = Registry.new()
+    let id = BlockId.from_str("b-0")?
+    let invalid = single_step(Step.insert_text(id, 99, "x"))
+    let only = Transaction.new()
+    only.set_selection(.Some(span(id, 0, 0)))
+    match call {
+        .Run => { let _ = state.run(Command.insert_text("a"), registry)? }
+        .Apply => { let _ = state.apply(steps_of([Step.insert_text(id, 1, "b"), Step.insert_text(id, 2, "c")]), registry)? }
+        .Begin => state.begin_composition()?
+        .Update => state.update_composition("仮")?
+        .Cancel => assert state.cancel_composition()
+        .Commit => assert state.commit_composition(registry)?.is_some()
+        .EmptyCommit => assert state.commit_composition(registry)?.is_none()
+        .Undo => assert state.undo(registry)?.is_some()
+        .Redo => assert state.redo(registry)?.is_some()
+        .ApplyHost => { let _ = state.apply_host(single_step(Step.set_language(.None)), registry)? }
+        .UpdateDocument => assert state.update_document(Document.new()).is_some()
+        .Select => state.select(.Some(span(id, 2, 2)))?
+        .Move => assert state.move_selection(Motion { unit: .Cluster, way: .Backward })
+        .SelectAll => assert state.select_all()
+        .Toggle => { let _ = state.run(Command.toggle_mark(.Italic), registry)? }
+        .Empty => { let _ = state.apply(Transaction.new(), registry)? }
+        .SelectionOnly => { let _ = state.apply(only, registry)? }
+        .HostSelection => { let _ = state.apply_host(only, registry)? }
+        .Equal => assert state.update_document(state.document().to_owned()).is_none()
+        .Policy => {
+            let policy = Policy.new()
+            policy.disable(.Link)
+            state.set_policy(move policy)
+        }
+        .Limits => state.set_history_limits(HistoryLimits { depth: 5 })
+        .Seed => state.seed_block_ids("local")?
+        .Clear => state.clear_history()
+        .Close => state.close_history_group()
+        .Name => state.set_document_id(.Some(DocumentId.from_str("doc")?))
+        .Load => assert state.load(with_blocks(""))? == 1
+        .Replace => { let _ = state.replace_document(Document.new()) }
+        .BadRun => assert (try state.run(Command.insert_text("x"), registry)).err() == .Some(.Composing)
+        .BadApply => assert (try state.apply(invalid, registry)).err() == .Some(.Step(0, .OffsetOutOfRange))
+        .BadHost => assert (try state.apply_host(invalid, registry)).err() == .Some(.Step(0, .OffsetOutOfRange))
+        .BadCommit => assert (try state.commit_composition(registry)).err() == .Some(.NotComposing)
+        .NoUndo => assert state.undo(registry)?.is_none()
+        .NoRedo => assert state.redo(registry)?.is_none()
+    }
+    assert_state_valid(state)
+}
+
+test "change events emit once per commit and never for provisional input or refusals" {
+    let state = EditorState.blank()
+    let rows: Vec<(ChangeCall, Option<ChangeEvent>)> = [
+        (.NoUndo, .None), (.NoRedo, .None),
+        (.Run, .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 1 }, base_revision: 0, origin: .Command, count: 1 })),
+        (.Close, .None),
+        (.Apply, .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 2 }, base_revision: 1, origin: .Transaction, count: 1 })),
+        (.Select, .None), (.Move, .None), (.SelectAll, .None), (.HostSelection, .None),
+        (.SelectionOnly, .None), (.Empty, .None), (.Toggle, .None),
+        (.Begin, .None), (.Update, .None), (.BadRun, .None), (.Cancel, .None),
+        (.BadCommit, .None), (.Begin, .None), (.EmptyCommit, .None),
+        (.Begin, .None), (.Update, .None), (.Update, .None),
+        (.Commit, .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 3 }, base_revision: 2, origin: .Composition, count: 1 })),
+        (.Undo, .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 4 }, base_revision: 3, origin: .Undo, count: 1 })),
+        (.Redo, .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 5 }, base_revision: 4, origin: .Redo, count: 1 })),
+        (.BadApply, .None), (.BadHost, .None), (.Name, .None), (.Seed, .None), (.Policy, .None),
+        (.Limits, .None), (.Clear, .None), (.Equal, .None),
+        (.ApplyHost, .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 6 }, base_revision: 5, origin: .Host, count: 1 })),
+        (.UpdateDocument, .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 7 }, base_revision: 6, origin: .Host, count: 1 })),
+        (.Load, .None), (.Replace, .None)]
+    for (call, expected) in rows {
+        change_call(mut state, call)?
+        if expected.is_some() { assert state.queued_changes() == 1 }
+        else { assert state.queued_changes() == 0 }
+        assert state.take_change() == expected
+        assert state.queued_changes() == 0 && state.take_change().is_none()
+    }
+}
+
+test "change events keep the host name opaque and independent of an active session" {
+    assert MAX_DOCUMENT_ID_BYTES == 256
+    for text in ["a", " ".repeat(256), "é".repeat(128), " /\u{0}é\n🙂 "] {
+        let id = DocumentId.from_str(text)?
+        assert id.as_str() == text
+    }
+    let prefix = "x".repeat(255)
+    for bad in ["", "x".repeat(257), "${prefix}é"] {
+        assert (try DocumentId.from_str(bad)).err() == .Some(InvalidDocumentId {})
+    }
+    let state = active_session()?
+    let expected = state.clone()
+    let bytes = encode(state.document())
+    for text in ["original", "記".repeat(80)] {
+        state.set_document_id(.Some(DocumentId.from_str(text)?))
+        expected.document_id = .Some(DocumentId.from_str(text)?)
+        assert same_state(state, expected) && encode(state.document()) == bytes
+        assert state.document_id() is .Some(id) && id.as_str() == text
+    }
+    let copy = state.clone()
+    state.set_document_id(.None)
+    expected.document_id = .None
+    assert same_state(state, expected) && state.document_id().is_none()
+    assert copy.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 1 }, base_revision: 0, origin: .Command, count: 1 })
+    assert copy.document_id() is .Some(id) && id.as_str() == "記".repeat(80)
+    assert state.queued_changes() == 2
+}
+
+test "change events reset identity only on replacement or successful load" {
+    let state = EditorState.new(Document.new())
+    assert state.change_id() == ChangeId { epoch: 0, revision: 0 }
+    assert state.document_id().is_none() && state.queued_changes() == 0
+    state.set_document_id(.Some(DocumentId.from_str("A")?))
+    change_call(mut state, .ApplyHost)?
+    assert state.document_id() is .Some(id) && id.as_str() == "A"
+    assert state.change_id() == ChangeId { epoch: 0, revision: 1 }
+    assert state.update_document(paragraph("x")?).is_some()
+    assert_state_valid(state)
+    assert state.document_id() is .Some(id) && id.as_str() == "A"
+    assert state.change_id() == ChangeId { epoch: 0, revision: 2 } && state.queued_changes() == 2
+    let _ = state.replace_document(paragraph("x")?)
+    assert_state_valid(state)
+    assert state.change_id() == ChangeId { epoch: 1, revision: 0 }
+    assert state.document_id().is_none() && state.take_change().is_none()
+    state.set_document_id(.Some(DocumentId.from_str("B")?))
+    change_call(mut state, .ApplyHost)?
+    assert state.change_id() == ChangeId { epoch: 1, revision: 1 }
+    let saved = state.clone()
+    for bad in ["{", r#"{"format":"bloodyrichtext","version":1,"blocks":false}"#,
+        r#"{"format":"bloodyrichtext","version":2,"blocks":[]}"#] {
+        assert (try state.load(bad)).is_err()
+        assert_state_valid(state)
+        assert same_state(state, saved) && state.change_id() == ChangeId { epoch: 1, revision: 1 }
+    }
+    assert state.load(with_blocks(""))? == 1
+    assert_state_valid(state)
+    assert state.change_id() == ChangeId { epoch: 2, revision: 0 }
+    assert state.document_id().is_none() && state.take_change().is_none()
+    assert saved.document_id() is .Some(id) && id.as_str() == "B"
+    assert saved.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: 1, revision: 1 }, base_revision: 0, origin: .Host, count: 1 })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_change_reads(state: EditorState, text: str) needs { std.r#test.Asserts } {
+    assert state.document_id() is .Some(id) && id.as_str() == text
+    assert state.change_id() == ChangeId { epoch: 0, revision: 1 }
+    assert state.queued_changes() == 1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn take_without_allocation(mut state: EditorState) -> Option<ChangeEvent> { state.take_change() }
+
+test "change events lend the document ID and drain without allocating" {
+    let state = EditorState.blank()
+    let text = "a".repeat(256)
+    state.set_document_id(.Some(DocumentId.from_str(text)?))
+    history_key(mut state, Command.insert_text("a"))?
+    check_change_reads(state, text)
+    assert take_without_allocation(mut state) == .Some(ChangeEvent {
+        id: ChangeId { epoch: 0, revision: 1 }, base_revision: 0, origin: .Command, count: 1 })
+    assert take_without_allocation(mut state).is_none()
+}
+
+// A byte-preserving step keeps the invariant check after each commit cheap.
+priv fn fill_changes(mut state: EditorState, count: u64) needs { std.r#test.Asserts } fails { TransactionError } {
+    let tx = single_step(Step.set_language(.None))
+    let registry = Registry.new()
+    for _ in 0..count {
+        let _ = state.apply(tx, registry)?
+        assert_state_valid(state)
+    }
+}
+
+priv fn take_transactions(mut state: EditorState, first: u64, end: u64) needs { std.r#test.Asserts } {
+    for revision in first..end {
+        assert state.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: 0, revision },
+            base_revision: revision - 1, origin: .Transaction, count: 1 })
+        assert_state_valid(state)
+    }
+}
+
+test "change events fold only the newest at 64 and resume after a partial drain" {
+    assert MAX_QUEUED_CHANGES == 64
+    let state = EditorState.blank()
+    fill_changes(mut state, 63)?
+    assert state.queued_changes() == 63
+    fill_changes(mut state, 1)?
+    assert state.queued_changes() == 64
+    let full = state.clone()
+    take_transactions(mut full, 1, 65)
+    assert full.take_change().is_none()
+    fill_changes(mut state, 1)?
+    assert state.queued_changes() == 64
+    let partial = state.clone()
+    take_transactions(mut partial, 1, 11)
+    assert partial.queued_changes() == 54
+    fill_changes(mut partial, 20)?
+    assert partial.queued_changes() == 64
+    take_transactions(mut partial, 11, 64)
+    assert partial.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 65 },
+        base_revision: 63, origin: .Transaction, count: 2 })
+    take_transactions(mut partial, 66, 75)
+    assert partial.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 85 },
+        base_revision: 74, origin: .Transaction, count: 11 })
+    assert partial.take_change().is_none()
+    fill_changes(mut state, 9935)?
+    assert state.queued_changes() == 64
+    take_transactions(mut state, 1, 64)
+    assert state.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 10_000 },
+        base_revision: 63, origin: .Transaction, count: 9937 })
+    assert state.take_change().is_none()
+}
+
+test "change events wrap revision and epoch even when folding" {
+    let state = EditorState.blank()
+    state.epoch = std.u64.MAX
+    state.revision = std.u64.MAX
+    history_key(mut state, Command.insert_text("x"))?
+    assert state.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: std.u64.MAX, revision: 0 },
+        base_revision: std.u64.MAX, origin: .Command, count: 1 })
+    let _ = state.replace_document(Document.new())
+    assert_state_valid(state)
+    assert state.change_id() == ChangeId { epoch: 0, revision: 0 }
+    state.revision = std.u64.MAX - 64
+    fill_changes(mut state, 66)?
+    for _ in 0..63 { assert state.take_change().is_some() }
+    assert state.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 1 },
+        base_revision: std.u64.MAX - 1, origin: .Transaction, count: 3 })
+}
+
+test "change events saturate count without freezing the revision or losing the base" {
+    let state = EditorState.blank()
+    fill_changes(mut state, 63)?
+    // Stand just before saturation without committing 2^64 changes.
+    state.revision = 61
+    state.changes.push_back(ChangeEvent { id: ChangeId { epoch: 0, revision: 61 },
+        base_revision: 63, origin: .Transaction, count: std.u64.MAX - 1 })
+    assert_state_valid(state)
+    fill_changes(mut state, 2)?
+    take_transactions(mut state, 1, 64)
+    assert state.take_change() == .Some(ChangeEvent { id: ChangeId { epoch: 0, revision: 63 },
+        base_revision: 63, origin: .Transaction, count: std.u64.MAX })
+}
+
+priv fn commit_origin(mut state: EditorState, origin: Origin) needs { std.r#test.Asserts }
+    fails { CommandError, CompositionError, HistoryError, TransactionError } {
+    let registry = Registry.new()
+    match origin {
+        .Command => history_key(mut state, Command.insert_text("x"))?
+        .Transaction => fill_changes(mut state, 1)?
+        .Composition => {
+            state.begin_composition()?
+            state.update_composition("あ")?
+            assert state.commit_composition(registry)?.is_some()
+        }
+        .Host => { let _ = state.apply_host(single_step(Step.set_language(.None)), registry)? }
+        .Undo => assert state.undo(registry)?.is_some()
+        .Redo => assert state.redo(registry)?.is_some()
+    }
+    assert_state_valid(state)
+}
+
+test "change events keep the latest local origin for every fold pair" {
+    let origins = [Origin.Command, .Transaction, .Composition, .Undo, .Redo, .Host]
+    let ready = EditorState.blank()
+    fill_changes(mut ready, 63)?
+    let playback = ready.clone()
+    commit_origin(mut playback, .Undo)?
+    for first in origins {
+        for second in origins {
+            let state = ready.clone()
+            if first == .Redo { state.history = playback.history.clone() }
+            commit_origin(mut state, first)?
+            // Host clears history, and new edits clear redo. Supply a reversible
+            // language step for pairs that cannot naturally follow each other.
+            if second == .Undo && !state.can_undo() || second == .Redo && !state.can_redo() {
+                state.history = playback.history.clone()
+            }
+            commit_origin(mut state, second)?
+            assert state.last_origin() == .Some(second)
+            take_transactions(mut state, 1, 64)
+            let .Some(event) = state.take_change() else { fail NotFound {} }
+            let origin = if second == .Host { first } else { second }
+            assert event == ChangeEvent { id: ChangeId { epoch: 0, revision: 65 }, base_revision: 63, origin, count: 2 }
+            assert event.is_local() == (first != .Host || second != .Host)
+            assert state.take_change().is_none()
+        }
+    }
+}
+
+// Properties that drain every turn know the incoming base and the one
+// possible source of a commit independently of the editor's revision.
+priv fn expect_change(mut state: EditorState, epoch: u64, base_revision: u64, origin: Option<Origin>)
+    needs { std.r#test.Asserts } {
+    assert_state_valid(state)
+    if origin is .Some(source) {
+        let id = ChangeId { epoch, revision: base_revision + 1 }
+        assert state.take_change() == .Some(ChangeEvent { id, base_revision, origin: source, count: 1 })
+        assert state.change_id() == id
+    } else { assert state.change_id() == ChangeId { epoch, revision: base_revision } }
+    assert state.take_change().is_none() && state.queued_changes() == 0
+}

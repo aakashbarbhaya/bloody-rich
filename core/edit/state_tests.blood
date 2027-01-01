@@ -19,17 +19,42 @@ priv fn same_stack(a: HistoryStack, b: HistoryStack) -> bool {
 }
 
 priv fn same_state(a: EditorState, b: EditorState) -> bool {
-    a.pending == b.pending && a.last_origin() == b.last_origin() && same_except_pending_and_origin(a, b)
+    a.pending == b.pending && a.last_origin() == b.last_origin() && same_session(a, b, true)
 }
 
 priv fn same_except_pending_and_origin(a: EditorState, b: EditorState) -> bool {
-    same_content(a, b) && a.policy() == b.policy() && a.revision() == b.revision() && a.ids == b.ids && a.composition == b.composition &&
+    same_session(a, b, false)
+}
+
+priv fn same_session(a: EditorState, b: EditorState, compare_origins: bool) -> bool {
+    if a.change_id() != b.change_id() || a.document_id != b.document_id || a.queued_changes() != b.queued_changes() { return false }
+    for i in 0..a.queued_changes() {
+        let .Some(left) = a.changes.get(i) else { return false }
+        let .Some(right) = b.changes.get(i) else { return false }
+        if left.id != right.id || left.base_revision != right.base_revision || left.count != right.count { return false }
+        if compare_origins && left.origin != right.origin { return false }
+    }
+    same_content(a, b) && a.policy() == b.policy() && a.ids == b.ids && a.composition == b.composition &&
         a.history.group == b.history.group && a.history.limits == b.history.limits &&
         same_stack(a.history.undo, b.history.undo) && same_stack(a.history.redo, b.history.redo)
 }
 
 priv fn assert_state_valid(state: EditorState) needs { std.r#test.Asserts } {
     assert_valid(state.document())
+    assert state.change_id() == ChangeId { epoch: state.epoch, revision: state.revision() }
+    assert state.queued_changes() == state.changes.len() && state.queued_changes() <= 64
+    let next = state.change_id()
+    let i = state.queued_changes()
+    while i > 0 {
+        i -= 1
+        let entry = state.changes.get(i)
+        assert entry.is_some()
+        let .Some(event) = entry else { return }
+        assert event.id == next && event.count >= 1
+        // After saturation the revision keeps advancing but the count cannot.
+        if event.count != std.u64.MAX { assert event.base_revision.wrapping_add(event.count) == event.id.revision }
+        next.revision = event.base_revision
+    }
     assert !state.document().contains_id(BlockId { value: "${state.ids.prefix}-${state.ids.next}" })
     if state.composition() is .Some(value) {
         assert (try state.document().check_position(value.start())).is_ok()

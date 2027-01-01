@@ -528,3 +528,21 @@ test "instance reads preserve the bound state registry and saved bytes" {
         assert Origin.is_local(origin) == (origin != .Host)
     }
 }
+
+test "change reads preserve a named state and its waiting events" {
+    let state = EditorState.blank()
+    let text = " /local/記録 "
+    let id = DocumentId.from_str(text)?
+    assert DocumentId.as_str(id) == " /local/記録 " && text == " /local/記録 "
+    state.set_document_id(.Some(move id))
+    history_key(mut state, Command.insert_text("a"))?
+    let saved = state.clone()
+    assert EditorState.document_id(state) is .Some(name) && DocumentId.as_str(name) == text
+    assert EditorState.change_id(state) == ChangeId { epoch: 0, revision: 1 }
+    assert EditorState.queued_changes(state) == 1
+    for origin in [Origin.Command, .Transaction, .Composition, .Undo, .Redo, .Host] {
+        let event = ChangeEvent { id: ChangeId { epoch: 0, revision: 1 }, base_revision: 0, origin, count: 1 }
+        assert ChangeEvent.is_local(event) == (origin != .Host)
+    }
+    assert same_state(state, saved) && encode(state.document()) == encode(saved.document())
+}

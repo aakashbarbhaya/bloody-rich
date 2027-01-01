@@ -235,22 +235,31 @@ priv fn expected_host_selection(before: Document, after: Document, mapping: Mapp
 
 priv fn check_host_transaction(move selection: Option<Selection>, before: Document, after: Document, tx: Transaction,
     registry: Registry, result: Result<Applied, TransactionError>) needs { std.r#test.Asserts }
-    fails { TransactionError, PositionError, CommandError } {
+    fails { TransactionError, PositionError, CommandError, InvalidDocumentId } {
     let state = EditorState.new(before.clone())
+    state.set_document_id(.Some(DocumentId.from_str("transactions")?))
     // Record an undoable step without changing the input to the generator.
     let _ = state.apply(single_step(Step.set_language(before.lang.clone())), registry)?
     assert_depths(state, 1, 0)
+    expect_change(mut state, 0, 0, .Some(.Transaction))
     state.select(move selection)?
     if state.selection() is .Some(s) && s.is_collapsed() && s.head.at is .Offset(_) {
         history_key(mut state, Command.toggle_mark(.Italic))?
     }
     let saved = state.clone()
+    let local = state.clone()
+    let direct = try local.apply(tx, registry)
+    assert transaction_failure(direct) == transaction_failure(result)
     let actual = try state.apply_host(tx, registry)
     assert_state_valid(state)
     assert transaction_failure(actual) == transaction_failure(result)
-    assert state.document() == after
+    assert state.document() == after && local.document() == after
+    assert state.document_id() is .Some(id) && id.as_str() == "transactions"
+    assert local.document_id == state.document_id
+    expect_change(mut local, 0, 1, if result.is_ok() { .Some(.Transaction) } else { .None })
+    expect_change(mut state, 0, 1, if result.is_ok() { .Some(.Host) } else { .None })
     let .Ok(done) = result else {
-        assert same_state(state, saved)
+        assert same_state(state, saved) && same_state(local, saved)
         return
     }
     let expected = expected_host_selection(before, after, done.mapping, saved.selection)

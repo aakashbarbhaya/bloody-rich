@@ -84,13 +84,16 @@ priv fn select_both(mut state: EditorState, mut twin: EditorState, selection: Op
 
 test "random composition keeps bytes in step with outside edits and one command per commit" (seed: u64, mut t: std.Tape) {
     let state = EditorState.new(checked_decode(draw_tree(mut t))?)
+    state.set_document_id(.Some(DocumentId.from_str("compose")?))
     let twin = state.clone()
     let registry = Registry.new()
     let place: Option<Selection> = .None
     let text = ""
     let origin: Option<Origin> = .None
+    let revision: u64 = 0
     select_both(mut state, mut twin, draw_composition_selection(mut t, twin.document()))?
     for turn in 0..(12 + t.pick(21)) {
+        let change: Option<Origin> = .None
         let action = t.pick(10)
         if action == 0 || (place.is_none() && action >= 4) {
             if place.is_some() {
@@ -117,7 +120,7 @@ test "random composition keeps bytes in step with outside edits and one command 
             if host { let _ = state.apply_host(tx, registry)? }
             else { let _ = state.apply(tx, registry)? }
             place = outside_place(twin.document(), outside.mapping, place, host)
-            origin = .Some(if host { .Host } else { .Transaction })
+            change = .Some(if host { .Host } else { .Transaction })
         } else if action == 5 || action == 6 {
             let samples = [t.utf8(8), "か", "e\u{301}", "👨‍👨‍👧", "\r\na\u{2029}", ""]
             text = samples[t.pick(samples.len())].clone()
@@ -126,12 +129,19 @@ test "random composition keeps bytes in step with outside edits and one command 
             assert state.cancel_composition()
             place = .None
         } else if place is .Some(target) {
-            let revision = twin.revision()
             check_composition_commit(mut state, mut twin, target, text, registry)?
-            if twin.revision() != revision { origin = .Some(.Composition) }
+            if twin.revision() != revision { change = .Some(.Composition) }
             place = .None
         }
-        assert_state_valid(twin)
+        expect_change(mut state, 0, revision, change)
+        let other = if change == .Some(.Composition) { Option.Some(Origin.Command) } else { change }
+        expect_change(mut twin, 0, revision, other)
+        if change.is_some() {
+            revision += 1
+            origin = change
+        }
+        assert state.document_id() is .Some(id) && id.as_str() == "compose"
+        assert twin.document_id == state.document_id
         assert state.document() == twin.document() && encode(state.document()) == encode(twin.document())
         assert state.revision() == twin.revision() && state.last_origin() == origin
         assert state.next_block_id() == twin.next_block_id()

@@ -652,6 +652,40 @@ priv fn check_disabled(state: EditorState, command: Command, registry: Registry)
     true
 }
 
+// One model per branch. Index by the number already taken so a partial
+// drain must continue where the last one stopped, even across undo and redo.
+priv struct CommandChanges {
+    commits: Vec<Origin> = []
+    taken: u64 = 0
+}
+
+priv fn check_command_changes(mut state: EditorState, mut model: CommandChanges, origin: Option<Origin>, drain: u64)
+    needs { std.r#test.Asserts } fails { NotFound } {
+    assert_state_valid(state)
+    if origin is .Some(source) { model.commits.push(source) }
+    assert state.change_id() == ChangeId { epoch: 0, revision: model.commits.len() }
+    assert state.document_id() is .Some(id) && id.as_str() == "commands"
+    let waiting = state.queued_changes()
+    if drain != 0 {
+        while state.take_change() is .Some(event) {
+            assert event == ChangeEvent { id: ChangeId { epoch: 0, revision: model.taken + 1 },
+                base_revision: model.taken, origin: model.commits.get(model.taken)?, count: 1 }
+            model.taken += event.count
+            if drain == 1 { break }
+        }
+    }
+    let total = model.taken
+    for i in 0..state.queued_changes() {
+        let .Some(event) = state.changes.get(i) else { fail NotFound {} }
+        assert event.base_revision == total && event.count == 1
+        assert event.origin == model.commits.get(total)?
+        total += event.count
+    }
+    assert total == model.commits.len()
+    if drain == 1 && waiting > 0 { assert state.queued_changes() == waiting - 1 }
+    if drain == 2 { assert state.queued_changes() == 0 }
+}
+
 test "random commands match a scalar model for availability selection marks and undo" (seed: u64, mut t: std.Tape) {
     let raw = draw_link_tree(mut t)
     if t.bool() { raw = raw.replace(r#"["a","bold""#, r#"["0.m","a","bold""#) }
@@ -674,6 +708,8 @@ test "random commands match a scalar model for availability selection marks and 
         assert_valid(doc)
     }
     let state = EditorState.new(move doc)
+    state.set_document_id(.Some(DocumentId.from_str("commands")?))
+    let changes = CommandChanges {}
     let registry = editing_registry()?
     let extension = ExtensionName.from_str("0.m")?
     registry.register_mark(MarkSpec { name: extension.clone() })?
@@ -751,6 +787,7 @@ test "random commands match a scalar model for availability selection marks and 
     let selection = Selection { anchor: cell_position(blocks, a), head: cell_position(blocks, h) }
     let veto = watched == kind && selection.anchor.block == p
     if mode != 0 { state.select(.Some(move selection))? }
+    check_command_changes(mut state, mut changes, .None, t.pick(3))?
     check_cell_coverage(state, blocks, extension, registry)?
     // Exercise every drawn feature under a refusal as well as the random
     // policy. Keep the original case for the scalar model below.
@@ -833,10 +870,18 @@ test "random commands match a scalar model for availability selection marks and 
     if list_command || kind == .SetBlockType { assert tx.selection().is_none() }
     else { assert tx.selection() is .Some(s) && s == expected }
     assert same_state(state, before)
+    // A delete key can select an object without deleting it. Formatting
+    // at a caret only changes the pending marks.
+    let selects = (kind is .DeleteBackward | .DeleteForward) && expected.anchor != expected.head
+    let commits = pending.is_none() && !selects
+    assert tx.is_empty() == !commits
     let prepared = state.clone()
+    let prepared_changes = changes.clone()
+    let drain = t.pick(3)
     let _ = prepared.apply(tx, registry)?
-    assert_state_valid(prepared)
+    check_command_changes(mut prepared, mut prepared_changes, if commits { .Some(.Transaction) } else { .None }, drain)?
     let applied = state.run(command, registry)?
+    check_command_changes(mut state, mut changes, if commits { .Some(.Command) } else { .None }, drain)?
     assert same_content(prepared, state) && prepared.policy() == before.policy() && state.policy() == before.policy()
     if marking || list_command { assert state.pending == pending }
     assert_state_valid(state)
@@ -844,28 +889,36 @@ test "random commands match a scalar model for availability selection marks and 
     assert cell_blocks(state.document()) == blocks
     check_cell_coverage(state, blocks, extension, registry)?
     registry.validate(state.document())?
+    // Refuse an empty insertion with any earlier events still waiting.
+    assert (try state.run(Command.insert_text(""), registry)).is_err()
+    check_command_changes(mut state, mut changes, .None, t.pick(3))?
     if pending.is_some() && watched != .InsertText {
         let typed = state.clone()
+        let typed_changes = changes.clone()
         let key = Command.insert_text("Z")
         let key_tx = key.prepare(typed, registry)?
         assert key_tx.len() == 1
         let _ = typed.run(key, registry)?
-        assert_state_valid(typed)
+        check_command_changes(mut typed, mut typed_changes, .Some(.Command), t.pick(3))?
         let at = rounded_point(blocks[a.0], a.1, true)
         let expected_cells = blocks.clone()
         let _ = type_cells(mut expected_cells[a.0].cells, at, .InsertText, "Z", items, pending.clone() ?? Marks {}, false)?
         assert cell_blocks(typed.document()) == expected_cells && typed.pending == pending
         assert typed.undo(registry)?.is_some()
-        assert_state_valid(typed)
+        check_command_changes(mut typed, mut typed_changes, .Some(.Undo), t.pick(3))?
         assert same_content(typed, state)
     }
-    if !tx.is_empty() {
+    if commits {
         let replay = state.clone()
+        let playback = changes.clone()
         assert replay.undo(registry)?.is_some()
-        assert_state_valid(replay)
+        check_command_changes(mut replay, mut playback, .Some(.Undo), t.pick(3))?
         assert same_content(replay, before)
+        assert replay.redo(registry)?.is_some()
+        check_command_changes(mut replay, mut playback, .Some(.Redo), t.pick(3))?
+        assert same_content(replay, state)
     }
     let _ = state.apply(applied.inverse, Registry.new())?
-    assert_state_valid(state)
+    check_command_changes(mut state, mut changes, if commits { .Some(.Transaction) } else { .None }, t.pick(3))?
     assert same_content(state, before) && encode(state.document()) == encode(before.document())
 }

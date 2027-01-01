@@ -9,14 +9,10 @@ pub fn Origin.is_local(origin: Origin) -> bool { origin != .Host }
 
 /// Start ready for typing, with the first generated ID and a caret at zero.
 pub fn EditorState.blank() -> EditorState {
-    let document = Document.new()
     let ids = IdSource { prefix: DEFAULT_ID_PREFIX }
-    let id = free_id(document, ids, ids.next).1
+    let id = free_id(Document.new(), ids, ids.next).1
     let selection = Selection.caret(Position.text(id, 0))
-    // One empty paragraph always fits and has no other ID to collide with.
-    let block = empty_paragraph(id)
-    document.encoded_len += block.encoded_len
-    splice_blocks(mut document, [], [0], [move block])
+    let document = blank_document(id)
     advance_ids(mut ids, document)
     EditorState { document, ids, selection: .Some(selection) }
 }
@@ -34,6 +30,9 @@ pub fn EditorState.replace_document(mut state: EditorState, move document: Docum
     state.selection = .None
     state.pending = .None
     state.composition = .None
+    state.epoch = state.epoch.wrapping_add(1)
+    state.document_id = .None
+    state.changes.clear()
     state.revision = 0
     state.last_origin = .None
     state.ids = initial_ids(document, state.ids.prefix.clone())
@@ -47,8 +46,17 @@ pub fn EditorState.revision(state: EditorState) -> u64 { state.revision }
 pub fn EditorState.last_origin(state: EditorState) -> Option<Origin> { state.last_origin }
 
 priv fn note_change(mut state: EditorState, origin: Origin) {
-    state.revision = state.revision.wrapping_add(1)
+    let base_revision = state.revision
+    state.revision = base_revision.wrapping_add(1)
     state.last_origin = .Some(origin)
+    let event = ChangeEvent { id: state.change_id(), base_revision, origin, count: 1 }
+    if state.changes.len() == MAX_QUEUED_CHANGES && state.changes.pop_back() is .Some(last) {
+        event.base_revision = last.base_revision
+        event.count = last.count.saturating_add(1)
+        // A host update must not hide a local change still waiting to be saved.
+        if !origin.is_local() { event.origin = last.origin }
+    }
+    state.changes.push_back(event)
 }
 
 priv fn takes_marks(block: Block) -> bool { is_text_block(block) && block.kind() != CODE }

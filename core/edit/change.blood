@@ -1,0 +1,60 @@
+namespace bloodyrichtext
+
+/// Maximum number of events waiting for the host.
+pub const MAX_QUEUED_CHANGES: u64 = 64
+pub const MAX_DOCUMENT_ID_BYTES: u64 = 256
+
+/// One committed state of one document inside one instance.
+@derive(Copy, Eq, Show)
+pub struct ChangeId { pub epoch: u64, pub revision: u64 }
+
+/// One committed change, or several folded at the queue's bound.
+@derive(Copy, Eq, Show)
+pub struct ChangeEvent {
+    pub id: ChangeId
+    pub base_revision: u64
+    pub origin: Origin
+    pub count: u64
+}
+
+/// Whether any change in this event came from this editor.
+pub fn ChangeEvent.is_local(event: ChangeEvent) -> bool { event.origin.is_local() }
+
+/// The host's own name for a document. Never interpreted or saved.
+@derive(Eq, Ord)
+pub struct DocumentId { priv value: str }
+
+@derive(Copy, Eq, Show)
+pub struct InvalidDocumentId {}
+
+/// Accept any nonempty UTF-8 text of at most 256 bytes.
+pub fn DocumentId.from_str(text: str) -> DocumentId fails { InvalidDocumentId } {
+    if text.is_empty() || text.len() > MAX_DOCUMENT_ID_BYTES { fail InvalidDocumentId {} }
+    DocumentId { value: text.clone() }
+}
+
+pub fn DocumentId.as_str(id: DocumentId) -> view str { id.value }
+
+/// Revision zero names the document as given at creation, load or replacement.
+pub fn EditorState.change_id(state: EditorState) -> ChangeId {
+    ChangeId { epoch: state.epoch, revision: state.revision }
+}
+
+/// Borrow the current name, including for events already waiting.
+pub fn EditorState.document_id(state: EditorState) -> Option<view DocumentId> from { state } {
+    match state.document_id {
+        .Some(id) => .Some(id)
+        .None => .None
+    }
+}
+
+/// Name the current document or clear its name without editing it.
+pub fn EditorState.set_document_id(mut state: EditorState, move id: Option<DocumentId>) {
+    state.document_id = move id
+}
+
+/// Number of entries waiting, counting a folded entry once.
+pub fn EditorState.queued_changes(state: EditorState) -> u64 { state.changes.len() }
+
+/// Remove the oldest event, or return None when caught up.
+pub fn EditorState.take_change(mut state: EditorState) -> Option<ChangeEvent> { state.changes.pop_front() }

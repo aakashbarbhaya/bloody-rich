@@ -54,6 +54,15 @@ priv fn empty_paragraph(id: BlockId) -> Block {
     Block { id: id.clone(), content: [], encoded_len: block_bytes(id, PARAGRAPH) }
 }
 
+// One empty paragraph always fits and has no other ID to collide with.
+priv fn blank_document(id: BlockId) -> Document {
+    let document = Document.new()
+    let block = empty_paragraph(id)
+    document.encoded_len += block.encoded_len
+    splice_blocks(mut document, [], [0], [move block])
+    document
+}
+
 /// Insert before index, or append at block_count(). Removing a block frees its ID.
 pub fn Document.insert_paragraph(mut doc: Document, index: u64, id: BlockId) fails { EditError } {
     insert_paragraph_with_limit(mut doc, index, id, MAX_DOCUMENT_BYTES)?

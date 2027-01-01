@@ -10,12 +10,12 @@ let _ = editor.run(bloodyrichtext.Command.insert_text("Hello"))?
 let saved = bloodyrichtext.encode(editor.state().document())
 ```
 
-Hold [`EditorState`](../core/edit/state.blood) directly when the host supplies the registry per call, as the proof bridge does. The examples below use this lower layer. Both layers have the same [lifecycle](../core/edit/lifecycle.blood).
+Hold [`EditorState`](../core/edit/state.blood) directly when the host supplies the registry per call, as the proof bridge does. The examples below use this lower layer. Both layers have the same [lifecycle](../core/edit/lifecycle.blood). All new instances start at epoch 0 and revision 0 with no document ID, no last origin and an empty change queue.
 
 - `Editor.new(move registry)` and `EditorState.blank()` create one empty paragraph named `b-0`, a caret at byte 0 and `b-1` as the next ID. Typing works immediately.
 - `Editor.with_document(move document, move registry)` and `EditorState.new(move document)` start with the given document and no selection. A document with zero blocks stays empty.
-- `load(bytes)` opens another document with the [versioned loader](../core/codec/load.blood) and returns the source version. A `LoadError` retains its offset and any migration details. Failure leaves the whole session intact, including a typing group and provisional input.
-- `replace_document(move document)` returns the old document. Replacement and successful load clear the selection, pending marks, composition and both history stacks. They keep the feature policy, ID prefix and history limits and restart the ID search.
+- `load(bytes)` opens another document with the [versioned loader](../core/codec/load.blood) and returns the source version. A `LoadError` retains its offset and any migration details. Failure leaves the whole session intact, including a typing group, provisional input, epoch, document ID and waiting events.
+- `replace_document(move document)` returns the old document. Replacement and successful load clear the selection, pending marks, composition and both history stacks. They advance the epoch, reset the revision to 0, clear the origin and document ID and discard all waiting events. They keep the feature policy, block ID prefix and history limits and restart the block ID search.
 
 ### Host updates
 
@@ -32,19 +32,50 @@ Use a host update for a change to the **same document**, such as a remote edit o
 | Block IDs | Advance past occupied IDs. | Search from zero with the current prefix. |
 | Revision and origin | Advance once with `Host` for any steps, even if the bytes stay equal. | Advance once with `Host` for a different document. |
 
-The no-change cases preserve **every** field, including the open group. A host can hand the editor's own value back after every keystroke. The whole-value check compares canonical length and block count first, then compares the documents structurally. A new value can shorten a block or put a saved offset inside a UTF-8 scalar. Either makes that position invalid.
+Both forms keep the epoch, document ID and waiting events. Each change adds one [event](#change-events). The no-change cases preserve **every** field, including the open group. A host can hand the editor's own value back after every keystroke. The whole-value check compares canonical length and block count first, then compares the documents structurally. A new value can shorten a block or put a saved offset inside a UTF-8 scalar. Either makes that position invalid.
 
 For a host transaction a caret maps with `Before`, so an insertion exactly there stays after the caret. A range's first end maps with `After` and its last with `Before`. Insertions at either edge stay outside, even for a backward selection. If the ends cross, both become the mapped first end. A composition follows its own place even if the selection has moved.
 
-### Revisions and saving
+### Change events
 
-Creation, load and replacement start at revision 0 with `last_origin() == .None`. Each committed transaction with steps advances `revision()` once. The origin is `Command` for `run`, `Transaction` for `apply`, `Composition` for a commit, `Undo` or `Redo` for playback, and `Host` for a host update. A refusal, selection change, pending mark toggle at a caret or provisional input leaves both reads alone.
+Drain [change events](../core/edit/change.blood) after each call. `queued_changes()` counts waiting entries. `take_change()` removes the oldest and returns `None` when the queue is empty. Save the current document once if any event was local. This prevents a host update by itself from triggering a save back to its sender.
 
-Compare the revision before and after **each call**. Save only if it changed and `last_origin()` contains an origin whose `is_local()` is true. This excludes host updates and avoids saving a value back to its sender. Only the latest change is visible. A single comparison across several calls can miss a local edit. The counter is session data and wraps after the largest `u64`.
+```blood
+let local = false
+while state.take_change() is .Some(event) {
+    if event.is_local() { local = true }
+}
+if local && state.document_id() is .Some(id) {
+    save(id.as_str(), state.change_id(), bloodyrichtext.encode(state.document()))
+}
+```
+
+Here `save` belongs to the host. Give the document a name before editing with `state.set_document_id(.Some(bloodyrichtext.DocumentId.from_str("notes/7")?))`. The ID is opaque UTF-8 text of 1 to 256 bytes (`MAX_DOCUMENT_ID_BYTES`). An empty or longer name gives `InvalidDocumentId`. The ID never enters the saved bytes. Setting it or clearing it with `.None` changes nothing else, even during composition. **An event belongs to the current `document_id()` when taken.** Renaming first puts even earlier events under the new name. Drain before renaming, replacing or loading if those events matter.
+
+`change_id()` returns `ChangeId { epoch, revision }`. The epoch counts successful loads and replacements. Revision 0 names the document as given. Each commit advances `revision()` once and sets `last_origin()` to its source. Both counters wrap after the largest `u64`. The pair identifies a state within one instance until wrap. For uniqueness across devices or sessions, add the document ID and a host-supplied session identifier.
+
+An event holds numbers only. Its `base_revision` is the editor revision just before the change, distinct from any storage version the host tracks. Its `id` is the resulting change ID. Its `origin` identifies the source and its `count` starts at 1. Keep the result of the editing call separately if you need its inverse or mapping.
+
+| Call | Event origin |
+| --- | --- |
+| `run` with steps | `Command` |
+| `apply` with steps, including byte-preserving steps | `Transaction` |
+| `commit_composition` with steps | `Composition` |
+| `undo` or `redo` with an entry | `Undo` or `Redo` |
+| `apply_host` with steps or `update_document` with a different value | `Host` |
+| `select`, `move_selection`, `select_all`, pending marks at a caret, any transaction without steps | None |
+| `begin_composition`, `update_composition`, `cancel_composition`, empty commit | None |
+| Refusal, empty undo or redo, equal `update_document` | None |
+| `set_policy`, `set_history_limits`, `seed_block_ids`, `clear_history`, `close_history_group`, `set_document_id` | None |
+| `load`, `replace_document` | None |
+
+At 64 waiting entries (`MAX_QUEUED_CHANGES`), each further change folds into the newest entry. The older 63 stay intact. The newest keeps its base revision, takes the latest ID and increments its count up to the largest `u64`. Beyond that point the count stays saturated while the ID continues to advance. Its origin is the most recent local origin, or `Host` if all changes came from the host. So `event.is_local()` remains true through a later host update. Taking an entry makes room for the next change to stand alone.
 
 ### Disposal and isolation
 
 Drop an editor to dispose of it. Blood ownership makes a later call a compile error, so there is no `dispose` function. A bridge host frees the session handle with `state_free`. Instances share nothing because the core has no global that changes. Each editor owns its state, history, registry and command hooks. Dropping one leaves the others untouched.
+
+`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `pending_marks()`, `composition()`, `next_block_id()`, both history depths, the limits, `policy()`, `change_id()` (epoch and revision), `last_origin()`, `document_id()` and the waiting events in order. Drain copies made with `to_owned()` to compare the queues without consuming the originals.
 
 ## Core block types
 
@@ -247,15 +278,13 @@ if command.is_available(state, registry) {
 }
 ```
 
-`tx.set_selection(.Some(selection))` sets the selection in the result, even for a transaction with zero steps. Otherwise `state.apply` maps both ends with `After` and clears the selection if either disappears. Its inverse restores the previous selection, including absence. Steps advance the [revision](#revisions-and-saving) once. A refused transaction preserves the whole state. `doc.apply` only validates the supplied selection and returns an inverse without one.
+`tx.set_selection(.Some(selection))` sets the selection in the result, even for a transaction with zero steps. Otherwise `state.apply` maps both ends with `After` and clears the selection if either disappears. Its inverse restores the previous selection, including absence. Steps advance the [revision](#change-events) once. A refused transaction preserves the whole state. `doc.apply` only validates the supplied selection and returns an inverse without one.
 
 ### Block IDs
 
 The [ID source](../core/edit/ids.blood) belongs to the state. It starts with prefix `b` and a decimal counter at zero. `state.next_block_id()` returns the first free candidate from the current counter, for example `b-0`, `b-1` or `b-2`. It skips IDs anywhere in the tree, even inside atomic blocks. Reading or preparing twice reserves nothing. Creation, seeding and every successful application advance past taken IDs. Applying an inverse can free an ID without winding back the counter. If the last possible `u64` suffix is taken, the search continues at zero and still skips occupied IDs.
 
 `state.seed_block_ids(prefix)` restarts the search at zero with a host-supplied prefix. Use distinct prefixes for different devices. The prefix must be 1 to 43 ASCII letters, digits, underscores or hyphens. This leaves room for a hyphen and all 20 digits of the counter. A bad prefix gives `InvalidBlockId` and leaves the state unchanged. Registered block insertion still takes a caller-supplied ID.
-
-`EditorState` has no `==`. Compare `document()` and `selection()` to check that undo restored the content and caret. To check a refusal, also compare `pending_marks()`, `composition()`, `next_block_id()`, both history depths, the limits, `policy()`, `revision()` and `last_origin()`.
 
 ## Undo and redo
 
@@ -311,7 +340,7 @@ For example, deleting one byte marked `{"kind":"x.big","attrs":{"x.v":"012345678
 
 Whenever either bound is exceeded, drop the oldest undo entry first. Once undo is empty, drop the redo entry farthest from the present, the one that would be redone last. Even the newest entry is discarded if it alone exceeds the bound.
 
-`state.clear_history()` forgets both stacks and closes the group. `state.replace_document(move document)` returns the old document and starts the new one without a selection, pending marks, composition or history. Like a successful `load`, it resets the revision to zero and clears the origin. It keeps the limits and the block ID prefix and finds a free ID in the new document. [Host updates](#host-updates) continue the current revision sequence.
+`state.clear_history()` forgets both stacks and closes the group. `state.replace_document(move document)` returns the old document and starts the new one without a selection, pending marks, composition or history. Like a successful `load`, it advances the epoch, resets the revision to zero and clears the origin, document ID and change queue. It keeps the limits and the block ID prefix and finds a free ID in the new document. [Host updates](#host-updates) continue the current revision sequence.
 
 ## Selection and movement
 

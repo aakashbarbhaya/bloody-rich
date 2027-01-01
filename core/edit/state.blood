@@ -18,6 +18,9 @@ pub fn Selection.is_collapsed(selection: Selection) -> bool { selection.anchor =
 /// The document and its local editing session, including history and revision.
 pub struct EditorState {
     priv policy: Policy = Policy {}
+    priv document_id: Option<DocumentId> = .None
+    priv changes: std.VecDeque<ChangeEvent> = std.VecDeque.new()
+    priv epoch: u64 = 0
     priv revision: u64 = 0
     priv last_origin: Option<Origin> = .None
     priv pending: Option<Marks> = .None

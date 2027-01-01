@@ -37,13 +37,13 @@ priv fn isolated_editor(veto: bool) -> Editor fails { InvalidExtensionName, Regi
 // transaction and use every other command, including undoing that edit.
 priv fn instance_turn(mut editor: Editor, veto: bool, turn: u64) needs { std.r#test.Asserts }
     fails { InvalidBlockId, InvalidExtensionName, CommandError, CompositionError, HistoryError,
-        PositionError, TransactionError, LoadError, EditError } {
+        PositionError, TransactionError, LoadError, EditError, InvalidDocumentId } {
     let id = BlockId.from_str("b-0")?
     let key = Command.insert_text("k")
     match turn {
         0 => editor.seed_block_ids(if veto { "guard" } else { "writer" })?
         1 => editor.set_history_limits(HistoryLimits { depth: if veto { 3 } else { 8 } })
-        2 => editor.select(.Some(span(id, 0, 0)))?
+        2 => editor.set_document_id(.Some(DocumentId.from_str(if veto { "guard" } else { "writer" })?))
         3 => {
             if veto { assert (try editor.run(key)).err() == .Some(.Vetoed(ExtensionName.from_str("only.here")?)) }
             else { let _ = editor.run(key)? }
@@ -61,27 +61,45 @@ priv fn instance_turn(mut editor: Editor, veto: bool, turn: u64) needs { std.r#t
         10 => assert editor.undo()?.is_some()
         11 => assert editor.redo()?.is_some()
         12 => { let _ = editor.run(Command.split_block())? }
-        13 => { let _ = editor.apply_host(single_step(Step.insert_text(id, 0, "x")))? }
-        14 => assert editor.update_document(paragraph("other")?).is_some()
-        15 => assert editor.load(with_runs(r#"{"text":"stored"}"#))? == 1
-        16 => { let _ = editor.replace_document(paragraph("value")?) }
-        17 => {
+        13 => {
+            assert editor.state().document_id() is .Some(name) && name.as_str() == (if veto { "guard" } else { "writer" })
+            if veto { let _ = editor.apply_host(single_step(Step.insert_text(id, 0, "x")))? }
+            else { assert editor.take_change() is .Some(event) && event.origin == .Command }
+        }
+        14 => {
+            if veto { assert editor.update_document(paragraph("other")?).is_some() }
+            else { let _ = editor.apply_host(single_step(Step.insert_text(id, 0, "x")))? }
+        }
+        15 => {
+            if veto { assert editor.take_change() is .Some(event) && event.origin == .Transaction }
+            else { assert editor.update_document(paragraph("other")?).is_some() }
+        }
+        // Replace the writer while the guard still holds its original events.
+        16 => {
+            if veto { assert editor.state().queued_changes() == 5 }
+            else { let _ = editor.replace_document(paragraph("first")?) }
+        }
+        17 => assert editor.load(with_runs(r#"{"text":"stored"}"#))? == 1
+        18 => { let _ = editor.replace_document(paragraph("value")?) }
+        19 => editor.set_document_id(.Some(DocumentId.from_str(if veto { "left" } else { "right" })?))
+        20 => { let _ = editor.apply(single_step(Step.set_language(.None)))? }
+        21 => {
             let policy = editor.state().policy().to_owned()
             policy.hide(if veto { .Link } else { .Quote })
             editor.set_policy(move policy)
         }
-        18 => editor.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
-        19 => { let _ = editor.run(Command.toggle_mark(.Underline))? }
-        20 => editor.begin_composition()?
-        21 => editor.update_composition("rest")?
-        22 => assert editor.commit_composition()?.is_some()
-        23 => assert editor.undo()?.is_some()
-        24 => assert editor.redo()?.is_some()
-        25 => { let _ = editor.run(Command.split_block())? }
-        26 => assert editor.move_selection(Motion { unit: .Document, way: .Backward })
-        27 => assert editor.select_all()
-        28 => { let _ = editor.run(key)? }
-        29 => editor.close_history_group()
+        22 => editor.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
+        23 => { let _ = editor.run(Command.toggle_mark(.Underline))? }
+        24 => editor.begin_composition()?
+        25 => editor.update_composition("rest")?
+        26 => assert editor.commit_composition()?.is_some()
+        27 => assert editor.undo()?.is_some()
+        28 => assert editor.redo()?.is_some()
+        29 => { let _ = editor.run(Command.split_block())? }
+        30 => assert editor.move_selection(Motion { unit: .Document, way: .Backward })
+        31 => assert editor.select_all()
+        32 => { let _ = editor.run(key)? }
+        33 => editor.close_history_group()
         _ => { let _ = editor.run(Command.insert_text("!"))? }
     }
     assert_state_valid(editor.state())
@@ -89,14 +107,14 @@ priv fn instance_turn(mut editor: Editor, veto: bool, turn: u64) needs { std.r#t
 
 test "editor isolation keeps interleaved sessions identical to running alone and survives dropping one" {
     let solo_guard = isolated_editor(true)?
-    for i in 0..21 { instance_turn(mut solo_guard, true, i)? }
+    for i in 0..25 { instance_turn(mut solo_guard, true, i)? }
     let solo = isolated_editor(false)?
-    for i in 0..40 { instance_turn(mut solo, false, i)? }
+    for i in 0..44 { instance_turn(mut solo, false, i)? }
     for drop_early in [false, true] {
         let writer = isolated_editor(false)?
         {
             let guard = isolated_editor(true)?
-            for i in 0..21 {
+            for i in 0..25 {
                 let right = session_snapshot(guard)
                 instance_turn(mut writer, false, i)?
                 assert_session(guard, right)
@@ -107,7 +125,7 @@ test "editor isolation keeps interleaved sessions identical to running alone and
             assert_session(guard, session_snapshot(solo_guard))
             assert guard.state().composition().is_some() && writer.state().composition().is_some()
             if !drop_early {
-                for i in 21..40 {
+                for i in 25..44 {
                     let right = session_snapshot(guard)
                     instance_turn(mut writer, false, i)?
                     assert_session(guard, right)
@@ -116,17 +134,21 @@ test "editor isolation keeps interleaved sessions identical to running alone and
             }
         }
         // The guarded instance is gone. The writer can finish the same composition.
-        if drop_early { for i in 21..40 { instance_turn(mut writer, false, i)? } }
+        if drop_early { for i in 25..44 { instance_turn(mut writer, false, i)? } }
         assert_session(writer, session_snapshot(solo))
     }
 }
 
-priv fn history_bystander() -> Editor needs { std.r#test.Asserts } fails { InvalidExtensionName, RegistryError, CommandError } {
+priv fn history_bystander() -> Editor needs { std.r#test.Asserts } fails { InvalidExtensionName, RegistryError, CommandError, InvalidDocumentId } {
     let editor = Editor.new(editing_registry()?)
     let policy = Policy.new()
     policy.hide(.Mark(.Italic))
     policy.disable(.Extension(ExtensionName.from_str("x.m")?))
     editor.set_policy(move policy)
+    let fresh = editor.state().document().to_owned()
+    let _ = editor.replace_document(move fresh)
+    editor.set_document_id(.Some(DocumentId.from_str("bystander")?))
+    assert editor.select_all()
     let _ = editor.run(Command.insert_text("held"))?
     assert_state_valid(editor.state())
     let _ = editor.run(Command.toggle_mark(.Italic))?

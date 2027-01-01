@@ -28,6 +28,10 @@ pub fn Editor.replace_document(mut editor: Editor, move document: Document) -> D
     editor.state.replace_document(move document)
 }
 
+pub fn Editor.set_document_id(mut editor: Editor, move id: Option<DocumentId>) { editor.state.set_document_id(move id) }
+
+pub fn Editor.take_change(mut editor: Editor) -> Option<ChangeEvent> { editor.state.take_change() }
+
 pub fn Editor.update_document(mut editor: Editor, move document: Document) -> Option<Document> {
     editor.state.update_document(move document)
 }
