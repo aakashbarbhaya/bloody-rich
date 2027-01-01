@@ -461,3 +461,28 @@ test "fragment losses follow the first text block through a join and omit code t
     state.select(.Some(paste_span(Position.after(u), Position.text(c, 2))))?
     assert cmd.losses(state).count(.CodeTarget) == 2
 }
+
+test "fragment cut and reinsert replaces an empty neighbour and loses marked line breaks and unsafe links" {
+    let p = BlockId.from_str("p")?
+    let c = BlockId.from_str("c")?
+    let d = BlockId.from_str("d")?
+    let a = r#"{"id":"p","kind":"paragraph","content":[{"text":"a"}]}"#
+    let marked = r#"{"id":"c","kind":"code","content":[{"text":"x"},{"text":"\n","marks":["x.m"]},{"text":"y"}]}"#
+    let link = r#"{"id":"p","kind":"paragraph","content":[{"text":"a","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]}]}"#
+    let blank = r#"{"id":"p","kind":"paragraph"}"#
+    let restored = r#"{"id":"b-1","kind":"code","content":[{"text":"x\ny"}]}"#
+    let rows = [
+        ("$TYPE_RULE,$blank", Selection.block(d), r#"{"id":"b-0","kind":"divider"}"#),
+        ("$a,$marked", paste_span(Position.text(p, 1), Position.text(c, 1)), "$a,$restored"),
+        (link, span(p, 0, 1), a.clone())]
+    for (input, selection, expected) in rows {
+        let state = EditorState.new(checked_decode(with_blocks(input))?)
+        state.select(.Some(selection.clone()))?
+        let .Some(part) = state.selection_fragment() else { fail NotFound {} }
+        let registry = Registry.new()
+        let _ = state.run(Command.delete_selection(), registry)?
+        let _ = state.run(Command.insert_fragment(part.fragment), registry)?
+        assert_state_valid(state)
+        assert encode(state.document()) == with_blocks(expected)
+    }
+}

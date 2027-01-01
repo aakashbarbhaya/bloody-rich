@@ -33,18 +33,24 @@ pub fn EditorState.selection_fragment(state: EditorState) -> Option<Sanitized> {
     .Some(Sanitized { fragment, report })
 }
 
-priv fn fragment_losses(fragment: Fragment, state: EditorState, selection: Selection) -> Option<LossReport> {
-    let clean = (try fragment.conform(state.policy())).ok()?
+priv fn has_insertion(part: Fragment) -> bool {
+    return !part.is_empty() && !(part.blocks().len() == 1 && part.open_start && part.open_end &&
+        part.blocks()[0].content.is_empty())
+}
+
+// Preview and execution use the same policy and the same site after deletion.
+// Only execution continues to placement, hooks and application.
+priv fn plan_fragment(fragment: Fragment, state: EditorState, range: SelectionRange,
+    mut tx: Transaction) -> (Sanitized, EditSite) fails { CommandError } {
+    let clean = fragment.conform(state.policy()) catch { _ => fail CommandError.Refused(.Step(0, .DocumentTooLarge)) }
     let doc = state.document()
-    let range = cluster_range(doc, selection)?
-    let tx = Transaction.new()
-    let site = (try delete_range(doc, range, mut tx)).ok()?
+    let site = delete_range(doc, range, mut tx)?
     if site.caret is .Some(pos) && doc.block(pos.block) is .Some(target) && target.kind == CODE {
         for block in clean.fragment.blocks() {
             if block.kind != CODE { note_loss(mut clean.report, .CodeTarget, 1) }
         }
     }
-    .Some(clean.report)
+    (move clean, move site)
 }
 
 priv fn fragment_id(state: EditorState, mut cursor: u64) -> BlockId {
@@ -158,12 +164,11 @@ priv fn place_fragment(state: EditorState, range: SelectionRange, site: EditSite
 }
 
 priv fn build_fragment(fragment: Fragment, state: EditorState, range: SelectionRange,
-    mut tx: Transaction) -> Selection fails { CommandError } {
-    let clean = fragment.conform(state.policy()) catch { _ => fail CommandError.Refused(.Step(0, .DocumentTooLarge)) }
+    mut tx: Transaction, mut report: LossReport) -> Selection fails { CommandError } {
+    let (clean, site) = plan_fragment(fragment, state, range, mut tx)?
     let part = clean.fragment
-    if part.is_empty() || part.blocks().len() == 1 && part.open_start && part.open_end &&
-        part.blocks()[0].content.is_empty() { fail .NothingToChange }
-    let site = delete_range(state.document(), range, mut tx)?
+    if !has_insertion(part) { fail .NothingToChange }
+    report = clean.report
     let cursor = state.ids.next
     let last = place_fragment(state, range, site, part, mut cursor, mut tx)?
     if tx.is_empty() { fail .NothingToChange }

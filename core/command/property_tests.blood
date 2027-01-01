@@ -638,10 +638,52 @@ priv fn model_disabled(policy: Policy, name: Name) -> bool {
     false
 }
 
-priv fn model_allowed(part: Fragment, policy: Policy) -> bool {
-    for block in part.blocks() {
-        let kind = block.kind.name().as_str()
-        let feature: Option<Feature> = match kind {
+// Count by original runs while filtering individual scalar cells. A node
+// always breaks a run and a link extent, even when the node goes away.
+priv fn model_filter_cells(mut block: CellBlock, policy: Policy, mut report: LossReport) {
+    let cells = std.mem.take(mut block.cells)
+    for i in 0..cells.len() {
+        let cell = cells[i].clone()
+        if cell.node is .Some(item) && item.view() is .Node(n) && model_disabled(policy, n.kind) {
+            note_loss(mut report, .DisabledExtension, 1)
+            continue
+        }
+        let new_run = i == 0 || cell.node.is_some() || cells[i - 1].node.is_some() || cells[i - 1].marks != cell.marks
+        for m in MODEL_MARKS {
+            if model_has(cell.marks, m) && !policy.permits(.Mark(m)) {
+                cell.marks.core.bits ^= model_bit(m)
+                if new_run { note_loss(mut report, .DisabledMark, 1) }
+            }
+        }
+        let marks = std.mem.take(mut cell.marks.opaque)
+        cell.marks.opaque_len = 0
+        for m in move marks {
+            if m.name.value == "link" && !policy.permits(.Link) {
+                if i == 0 || cell.node.is_some() || cells[i - 1].node.is_some() || !cells[i - 1].marks.opaque.contains(m) {
+                    note_loss(mut report, .DisabledLink, 1)
+                }
+            } else if model_disabled(policy, m.name) {
+                if new_run { note_loss(mut report, .DisabledMark, 1) }
+            } else {
+                cell.marks.opaque_len += m.encoded_len
+                cell.marks.opaque.push(move m)
+            }
+        }
+        if std.mem.take(mut cell.node) is .Some(item) && move item.data is .Node(node) {
+            node.marks = cell.marks.clone()
+            node.encoded_len = node_bytes(node.kind, node.label, node.attrs, node.marks)
+            cell.node = .Some(Inline { data: .Node(move node) })
+        }
+        block.cells.push(move cell)
+    }
+}
+
+priv fn model_policy(part: Fragment, policy: Policy, br: Inline, mut report: LossReport) -> Vec<CellBlock> {
+    let expected: Vec<CellBlock> = []
+    let original = cell_blocks(part.document)
+    for i in 0..original.len() {
+        let block = original[i].clone()
+        let feature: Option<Feature> = match block.kind {
             "heading" => .Some(.Heading)
             "quote" => .Some(.Quote)
             "bullet" => .Some(.BulletList)
@@ -651,20 +693,46 @@ priv fn model_allowed(part: Fragment, policy: Policy) -> bool {
             "divider" => .Some(.Divider)
             _ => .None
         }
-        if feature is .Some(f) && !policy.permits(f) { return false }
-        if !model_text(kind) {
-            if model_disabled(policy, block.kind.name()) { return false }
+        if model_text(block.kind) { model_filter_cells(mut block, policy, mut report) }
+        else if model_disabled(policy, part.blocks()[i].kind.name()) {
+            note_loss(mut report, .DisabledExtension, 1)
             continue
         }
-        for cell in cells_of(block) {
-            if cell.node is .Some(item) && item.view() is .Node(n) && model_disabled(policy, n.kind) { return false }
-            for m in MODEL_MARKS { if model_has(cell.marks, m) && !policy.permits(.Mark(m)) { return false } }
-            for m in cell.marks.opaque {
-                if m.name.value == "link" && !policy.permits(.Link) || model_disabled(policy, m.name) { return false }
-            }
+        if feature is .Some(f) && !policy.permits(f) {
+            note_loss(mut report, .DisabledBlock, 1)
+            if block.kind == "divider" { continue }
+            if block.kind == "code" { model_convert(mut block.cells, false, br) }
+            block.kind = "paragraph"
+            block.level = 0
+            block.indent = 0
+            block.checked = false
         }
+        expected.push(move block)
     }
-    true
+    expected
+}
+
+// Check the entire policy result before using its tree for unknown blocks.
+// Derive the destination independently from the model's surviving halves.
+priv fn model_insertion(state: EditorState, blocks: [CellBlock], a: (u64, u64), h: (u64, u64), part: Fragment, br: Inline)
+    -> Sanitized needs { std.r#test.Asserts } fails { FragmentError } {
+    let report = LossReport.new()
+    let expected = model_policy(part, state.policy(), br, mut report)
+    let clean = part.conform(state.policy())?
+    assert cell_blocks(clean.fragment.document) == expected && clean.report == report
+    assert clean.fragment.open_start() == part.open_start() && clean.fragment.open_end() == part.open_end()
+    if report.is_empty() { assert clean.fragment == part }
+    let survivors = [b.clone() for b in blocks]
+    let (i, lo) = std.num.min(a, h)
+    let (j, hi) = std.num.max(a, h)
+    let start = (i, rounded_point(blocks[i], lo, a == h))
+    let end = (j, rounded_point(blocks[j], hi, true))
+    let at = if a == h { start } else { splice_cells(mut survivors, start, end, br) }
+    if !survivors.is_empty() && survivors[at.0].kind == "code" {
+        for block in expected { if block.kind != "code" { note_loss(mut report, .CodeTarget, 1) } }
+    }
+    assert Command.insert_fragment(part).losses(state) == report
+    Sanitized { fragment: move clean.fragment, report }
 }
 
 // The fixtures have no b-N IDs. Count the descendants independently of
@@ -816,11 +884,10 @@ priv fn model_copy_marks(mut cell: ScalarCell) {
     }
 }
 
-// Draw a cut between text offsets, or all the objects in an all-atomic
-// document. Cross a code end at its end so an unselected marked LF does
-// not itself have to round-trip through a bare rich-text break.
-priv fn model_cut_paste(mut t: std.Tape, original: EditorState, blocks: [CellBlock])
-    needs { std.r#test.Asserts } fails { PositionError, CommandError, HistoryError, NotFound } {
+// Include cuts beside whole objects and across an unmarked code tail.
+// Keep marked line breaks out of the unselected tail (lossy on conversion).
+priv fn model_cut_paste(mut t: std.Tape, original: EditorState, blocks: [CellBlock], br: Inline)
+    needs { std.r#test.Asserts } fails { PositionError, CommandError, HistoryError, NotFound, FragmentError } {
     let state = original.clone()
     state.set_policy(Policy.new())
     let points: Vec<(u64, u64)> = []
@@ -831,19 +898,32 @@ priv fn model_cut_paste(mut t: std.Tape, original: EditorState, blocks: [CellBlo
     }
     let a = (0u64, 0u64)
     let b = (blocks.len() - 1, 1u64)
-    if !points.is_empty() {
+    if points.is_empty() {
+        a = (t.pick(blocks.len()), 0)
+        b = (a.0 + t.pick(blocks.len() - a.0), 1)
+    } else if blocks.len() == 3 && blocks[1].kind == "divider" {
+        a = (1, 0)
+        b = (1, 1)
+    } else if blocks.len() == 3 && blocks[2].kind == "code" {
+        a = (0, t.pick(3))
+        b = (2, 1 + t.pick(2))
+    } else {
         let left = t.pick(points.len() - 1)
         a = points[left]
         b = points[left + 1 + t.pick(points.len() - left - 1)]
         if a.0 != b.0 && blocks[b.0].kind == "code" { b = (b.0, cell_end(blocks[b.0])) }
     }
-    state.select(.Some(Selection { anchor: cell_position(blocks, a), head: cell_position(blocks, b) }))?
+    let (anchor, head) = if t.bool() { (a, b) } else { (b, a) }
+    state.select(.Some(Selection { anchor: cell_position(blocks, anchor), head: cell_position(blocks, head) }))?
     let saved = state.clone()
     let .Some(part) = state.selection_fragment() else { fail NotFound {} }
     let registry = Registry.new()
     let _ = state.run(Command.delete_selection(), registry)?
     let .Some(caret) = state.selection() else { fail NotFound {} }
     let code = state.document().block(caret.head.block) is .Some(block) && block.kind == CODE
+    let target = cell_blocks(state.document())
+    let at = model_point(target, caret.head)?
+    let _ = model_insertion(state, target, at, at, part.fragment, br)?
     let _ = state.run(Command.insert_fragment(part.fragment), registry)?
     assert_state_valid(state)
     assert state.document().to_plain_text() == original.document().to_plain_text()
@@ -929,10 +1009,177 @@ priv fn check_command_changes(mut state: EditorState, mut model: CommandChanges,
     if drain == 2 { assert state.queued_changes() == 0 }
 }
 
+// Slice the model's cells at the rounded endpoints. Unknown blocks contribute
+// their complete tree to the text even though they occupy one selection stop.
+priv fn model_copy(state: EditorState, blocks: [CellBlock], a: (u64, u64), h: (u64, u64))
+    -> Option<Clip> needs { std.r#test.Asserts } fails { FragmentError, HtmlError, NotFound } {
+    let before = state.clone()
+    let result = state.copy_selection()
+    assert_session_unchanged(state, before)
+    if state.selection().is_none() || a == h {
+        assert result.is_none()
+        return .None
+    }
+    let (i, lo) = std.num.min(a, h)
+    let (j, hi) = std.num.max(a, h)
+    let expected: Vec<CellBlock> = []
+    let lines: Vec<str> = []
+    for k in i..=j {
+        let block = blocks[k].clone()
+        if !model_text(block.kind) {
+            if k == i && lo == 1 || k == j && hi == 0 { continue }
+            model_plain_lines(state.document().blocks()[k], mut lines)
+        } else {
+            let start = if k == i { rounded_point(block, lo, false) } else { 0 }
+            let end = if k == j { rounded_point(block, hi, true) } else { cell_end(block) }
+            block.cells = block.cells.slice(cell_index(block.cells, start), cell_index(block.cells, end))
+            let text = ""
+            for cell in mut block.cells {
+                if cell.node is .Some(item) && item.view() is .Node(n) {
+                    if n.is_break() { text.push("\n") } else { text.push(n.fallback_label()) }
+                } else { text.push(cell.text) }
+                model_copy_marks(mut cell)
+            }
+            lines.push(move text)
+        }
+        expected.push(move block)
+    }
+    if expected.is_empty() || expected.len() == 1 && model_text(expected[0].kind) && expected[0].cells.is_empty() {
+        assert result.is_none()
+        return .None
+    }
+    let .Some(clip) = move result else { fail NotFound {} }
+    let decoded = decode_fragment(clip.fragment)?
+    assert decoded.report.is_empty() && cell_blocks(decoded.fragment.document) == expected
+    assert decoded.fragment.open_start() == model_text(blocks[i].kind)
+    assert decoded.fragment.open_end() == model_text(blocks[j].kind)
+    let text = std.text.join(lines, "\n")
+    assert clip.text == text
+    let web = import_html(clip.html)?
+    assert web.report.is_empty() && web.fragment.to_plain_text() == text.replace("\0", "�")
+    .Some(move clip)
+}
+
+priv fn draw_flavour(choice: u64, bytes: [u8], bad: [u8]) -> Option<[u8]> from { bytes, bad } {
+    match choice { 0 => .None, 1 => .Some(bad), _ => .Some(bytes) }
+}
+
+// Exercise clipboard edits on independent branches of the same case. Keep the
+// original selection, policy and hooks for the ordinary command draw below.
+priv fn model_clipboard(mut t: std.Tape, original: EditorState, source: [CellBlock], a: (u64, u64), h: (u64, u64),
+    registry: Registry, watched: Command.Id, extension: ExtensionName, items: [Inline], extra: OpaqueMark)
+    needs { std.r#test.Asserts } fails { PositionError, FragmentError, HtmlError, InvalidBlockId,
+        NotFound, HistoryError, TransactionError, Registry.Violation } {
+    let copy = model_copy(original, source, a, h)?
+    let from = original.clone()
+    let x = draw_point(mut t, source)
+    let y = draw_point(mut t, source)
+    from.select(.Some(paste_span(cell_position(source, x), cell_position(source, y))))?
+    let drawn = model_copy(from, source, x, y)?
+    if drawn.is_none() {
+        let _ = from.select_all()
+        let last = source.len() - 1
+        drawn = model_copy(from, source, (0, 0), (last, cell_end(source[last])))?
+    }
+    let .Some(clip) = move drawn else { fail NotFound {} }
+    let f = t.pick(3)
+    let w = t.pick(3)
+    let p = t.pick(3)
+    let bad: [u8; 1] = [255]
+    for cut in [true, false] {
+        let state = original.clone()
+        let blocks = [b.clone() for b in source]
+        let changes = CommandChanges {}
+        let kind = if cut { Command.Id.DeleteSelection } else { Command.Id.InsertFragment }
+        let veto = kind == watched && source[a.0].id.value == "p"
+        let expected: Option<Selection> = .None
+        let flavour: Option<Flavour> = .None
+        let losses = LossReport.new()
+        if state.selection().is_some() {
+            if cut {
+                let pending: Option<Marks> = .None
+                expected = model_command(mut blocks, a, h, kind, .Paragraph, .Bold, "", items, extra, mut pending)?
+                assert expected.is_some() == copy.is_some()
+            } else {
+                let input: Option<Fragment> = .None
+                if f == 2 {
+                    flavour = .Some(.Fragment)
+                    input = .Some(decode_fragment(clip.fragment)?.fragment)
+                } else if w == 2 {
+                    let read = import_html(clip.html)?
+                    let web = read.fragment
+                    if !web.is_empty() && !(web.blocks().len() == 1 && web.open_start() && web.open_end() && web.blocks()[0].content.is_empty()) {
+                        flavour = .Some(.Html)
+                        input = .Some(move web)
+                    }
+                }
+                if input.is_none() && p == 2 && !clip.text.is_empty() {
+                    flavour = .Some(.Text)
+                    input = .Some(Fragment.from_plain_text(clip.text)?)
+                }
+                if input is .Some(part) {
+                    let clean = model_insertion(state, blocks, a, h, part, items[2])?
+                    losses = clean.report
+                    expected = model_paste(mut blocks, a, h, clean.fragment, items[2])?
+                }
+            }
+        }
+        let result: Result<Applied, CommandError> = if cut {
+            match try state.cut(registry) {
+                .Ok(done) => {
+                    assert copy is .Some(saved) && same_clip(saved, done.clip)
+                    .Ok(move done.applied)
+                }
+                .Err(e) => .Err(move e)
+            }
+        } else {
+            match try state.paste(draw_flavour(f, clip.fragment, bad), draw_flavour(w, clip.html, bad),
+                draw_flavour(p, clip.text, bad), registry) {
+                .Ok(done) => {
+                    assert flavour == .Some(done.flavour) && done.report == losses && state.pending.is_none()
+                    .Ok(move done.applied)
+                }
+                .Err(e) => .Err(move e)
+            }
+        }
+        if expected.is_none() || veto {
+            if original.selection().is_none() { assert result.err() == .Some(.NoSelection) }
+            else if expected.is_none() { assert result.err() == .Some(.NothingToChange) }
+            else { assert result is .Err(.Vetoed(name)) && name.as_str() == "app.guard" }
+            assert_session_unchanged(state, original)
+            check_command_changes(mut state, mut changes, .None, t.pick(3))?
+            check_cell_coverage(state, source, extension, registry)?
+            continue
+        }
+        let .Ok(applied) = move result else { fail NotFound {} }
+        check_command_changes(mut state, mut changes, .Some(.Command), t.pick(3))?
+        assert state.selection == expected && cell_blocks(state.document()) == blocks && state.policy() == original.policy()
+        check_cell_coverage(state, blocks, extension, registry)?
+        registry.validate(state.document())?
+        let replay = state.clone()
+        let playback = changes.clone()
+        assert replay.undo(registry)?.is_some()
+        check_command_changes(mut replay, mut playback, .Some(.Undo), t.pick(3))?
+        assert same_content(replay, original)
+        assert replay.redo(registry)?.is_some()
+        check_command_changes(mut replay, mut playback, .Some(.Redo), t.pick(3))?
+        assert same_content(replay, state)
+        let _ = state.apply(applied.inverse, registry)?
+        check_command_changes(mut state, mut changes, .Some(.Transaction), t.pick(3))?
+        assert same_content(state, original) && encode(state.document()) == encode(original.document())
+    }
+}
+
 test "random commands match a scalar model for availability selection marks and undo" (seed: u64, mut t: std.Tape) {
     let raw = draw_link_tree(mut t)
     if t.bool() { raw = raw.replace(r#"["a","bold""#, r#"["0.m","a","bold""#) }
-    if t.pick(8) == 0 { raw = with_blocks("$BOX_U,$DEEP_CARD,$BOX_V") }
+    let special = t.pick(10)
+    if special == 0 { raw = with_blocks("$BOX_U,$DEEP_CARD,$BOX_V") }
+    if special == 1 || special == 2 {
+        let left = r#"{"id":"a","kind":"paragraph","content":[{"text":"ab","marks":["bold","italic"]}]}"#
+        let right = r#"{"id":"r","kind":"paragraph","content":[{"text":"cd"}]}"#
+        raw = if special == 1 { with_blocks("$left,$TYPE_RULE,$right") } else { with_blocks("$left,$right,$TYPE_CODE") }
+    }
     let doc = checked_decode(raw)?
     let fixture = checked_decode(with_runs(r#"{"kind":"x.n"},{"text":"a","marks":["0.m"]},{"kind":"break"}"#))?
     let items = fixture.blocks()[0].content()
@@ -958,7 +1205,7 @@ test "random commands match a scalar model for availability selection marks and 
     registry.register_mark(MarkSpec { name: extension.clone() })?
     let inserted = BlockId.from_str("added")?
     let blocks = cell_blocks(state.document())
-    if t.bool() { model_cut_paste(mut t, state, blocks)? }
+    if t.bool() { model_cut_paste(mut t, state, blocks, items[2])? }
     let a = draw_point(mut t, blocks)
     let h = if t.bool() { a } else { draw_point(mut t, blocks) }
     // Bias toward seams and whole-document replacements, including trees
@@ -1071,6 +1318,7 @@ test "random commands match a scalar model for availability selection marks and 
     }
     check_command_changes(mut state, mut changes, .None, t.pick(3))?
     check_cell_coverage(state, blocks, extension, registry)?
+    model_clipboard(mut t, state, blocks, a, h, registry, watched, extension, items, extra)?
     // Exercise every drawn feature under a refusal as well as the random
     // policy. Keep the original case for the scalar model below.
     if command.feature() is .Some(feature) {
@@ -1144,9 +1392,7 @@ test "random commands match a scalar model for availability selection marks and 
     }
     let pending: Option<Marks> = .None
     let modeled = if kind == .InsertFragment {
-        let clean = fragment.conform(state.policy())?
-        assert model_allowed(clean.fragment, state.policy())
-        if model_allowed(fragment, state.policy()) { assert clean.fragment == fragment && clean.report.is_empty() }
+        let clean = model_insertion(state, blocks, a, h, fragment, items[2])?
         model_paste(mut blocks, a, h, clean.fragment, items[2])?
     } else { model_command(mut blocks, a, h, kind, to, mark, text, items, extra, mut pending)? }
     let .Some(expected) = move modeled else {

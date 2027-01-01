@@ -52,6 +52,8 @@ The fragment and document writers share the same document function. The envelope
 
 The [HTML layer](../core/html/) uses the model, codec and fragment layer only. Its iterative reader builds core content directly from the [allowlists](interchange.md#html), counts canonical bytes during construction and seals the result. The writer uses the same subset for fragments and whole documents. Neither direction depends on editing, commands, editor instances or saving (ADR-112).
 
+The [clipboard layer](../core/clipboard/) may use fragments, HTML, commands and the layers they use. Only `core/editor/` calls it. It produces the three [clipboard flavours](interchange.md#the-clipboard) from one selection and chooses one incoming fragment. The command builder supplies the transaction and its loss report together. The host reads and writes the system clipboard (ADR-113).
+
 ## Load safety
 
 Private fields and checked constructors keep documents valid by construction. `Document.new()` creates a blank document. Strict `decode` reads only `FORMAT_VERSION` and fails with `DecodeError`. The proof bridge uses this entry. Hosts opening stored bytes use [`load`](../core/codec/load.blood), which returns a `Loaded` record with the document and its source version (ADR-038). On current input both paths check syntax and the envelope once, then read the shape without allocating migration buffers.

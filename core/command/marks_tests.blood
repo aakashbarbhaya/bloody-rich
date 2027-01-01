@@ -177,10 +177,10 @@ test "large repeated marks keep the first failing step and hook precedence" {
     assert state.select_all()
     let set = Command.set_mark(name, [(ExtensionName.from_str("x.big")?, Value.string(big.clone()))])
     // Stop at the first impossible prefix, even before checking the steps.
-    let (planned, _) = build_command(set, state, registry)?
+    let (planned, _, _) = build_command(set, state, registry)?
     assert planned.len() == 4
     let link = Command.set_link(Href.from_str("/$big")?)
-    let (links, _) = build_command(link, state, registry)?
+    let (links, _, _) = build_command(link, state, registry)?
     assert links.len() == 4
     assert_unavailable(state, set, .Refused(.Step(3, .DocumentTooLarge)), registry)
     let veto = ExtensionName.from_str("x.guard")?

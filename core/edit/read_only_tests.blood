@@ -34,14 +34,14 @@ priv fn assert_reader_navigation(state: EditorState) needs { std.r#test.Asserts 
 // One row per pair from blood map --sig core/ | grep -E "mut (state|editor): "
 @derive(Copy, Eq)
 priv enum SessionCall {
-    Apply, ApplyHost, Run, Undo, Redo, UpdateDocument, BeginComposition, UpdateComposition, CommitComposition,
+    Apply, ApplyHost, Run, Cut, Paste, Undo, Redo, UpdateDocument, BeginComposition, UpdateComposition, CommitComposition,
     CancelComposition, Select, MoveSelection, SelectAll, SetPolicy, SetDocumentId, TakeChange, ClearHistory,
     CloseHistoryGroup, SetHistoryLimits, SeedBlockIds, ReplaceDocument, Load
 }
 
 test "read-only table covers every state mutation and editor forwarder" {
     let rows: Vec<SessionCall> = [
-        .Apply, .ApplyHost, .Run, .Undo, .Redo, .UpdateDocument, .BeginComposition, .UpdateComposition, .CommitComposition,
+        .Apply, .ApplyHost, .Run, .Cut, .Paste, .Undo, .Redo, .UpdateDocument, .BeginComposition, .UpdateComposition, .CommitComposition,
         .CancelComposition, .Select, .MoveSelection, .SelectAll, .SetPolicy, .SetDocumentId, .TakeChange, .ClearHistory,
         .CloseHistoryGroup, .SetHistoryLimits, .SeedBlockIds, .ReplaceDocument, .Load]
     let registry = Registry.new()
@@ -90,6 +90,14 @@ test "read-only table covers every state mutation and editor forwarder" {
             .Run => {
                 assert (try state.run(key, registry)).err() == .Some(.ReadOnly)
                 assert (try editor.run(key)).err() == .Some(.ReadOnly)
+            }
+            .Cut => {
+                assert (try state.cut(registry)).err() == .Some(.ReadOnly)
+                assert (try editor.cut()).err() == .Some(.ReadOnly)
+            }
+            .Paste => {
+                assert (try state.paste(.None, .None, .Some("k"), registry)).err() == .Some(.ReadOnly)
+                assert (try editor.paste(.None, .None, .Some("k"))).err() == .Some(.ReadOnly)
             }
             .Undo => {
                 assert (try state.undo(registry)).err() == .Some(.ReadOnly)
@@ -190,7 +198,7 @@ test "read-only table covers every state mutation and editor forwarder" {
         }
         assert state.change_id() == snapshot.change && state.snapshot().bytes == snapshot.bytes
         if call != .TakeChange { assert state.queued_changes() == 3 }
-        if !(call is .Apply | .ApplyHost | .Run | .Undo | .Redo | .UpdateDocument |
+        if !(call is .Apply | .ApplyHost | .Run | .Cut | .Paste | .Undo | .Redo | .UpdateDocument |
             .BeginComposition | .UpdateComposition | .CommitComposition) { continue }
         assert_session_unchanged(state, before)
         assert_session_unchanged(editor.state(), before)
@@ -201,6 +209,19 @@ test "read-only table covers every state mutation and editor forwarder" {
             .Apply => assert_same_application(state.apply(tx, registry)?, editor.apply(tx)?)
             .ApplyHost => assert_same_application(state.apply_host(tx, registry)?, editor.apply_host(tx)?)
             .Run => assert_same_application(state.run(key, registry)?, editor.run(key)?)
+            .Cut => {
+                assert state.select_all() && editor.select_all()
+                let a = state.cut(registry)?
+                let b = editor.cut()?
+                assert same_clip(a.clip, b.clip)
+                assert_same_application(a.applied, b.applied)
+            }
+            .Paste => {
+                let a = state.paste(.None, .None, .Some("k"), registry)?
+                let b = editor.paste(.None, .None, .Some("k"))?
+                assert a.flavour == b.flavour && a.report == b.report
+                assert_same_application(a.applied, b.applied)
+            }
             .Undo => {
                 assert state.undo(registry)?.is_some() && editor.undo()?.is_some()
                 assert state.snapshot().bytes == input
@@ -226,7 +247,7 @@ test "read-only table covers every state mutation and editor forwarder" {
         assert_twin(editor, state, registry)
         assert state.queued_changes() == 4 && state.revision() == 4
     }
-    assert rows.len() == 22 && seen.len() == 22
+    assert rows.len() == 24 && seen.len() == 24
 }
 
 test "read-only precedes transaction validation and whole document equality" {

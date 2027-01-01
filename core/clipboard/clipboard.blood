@@ -1,0 +1,63 @@
+namespace bloodyrichtext
+
+/// The form of content a paste used, in the order a paste prefers them.
+@derive(Copy, Eq, Show)
+pub enum Flavour { Fragment, Html, Text }
+
+/// One selection in the three forms a clipboard carries, all made from one fragment.
+pub struct Clip {
+    /// The fragment's envelope (encode_fragment).
+    pub fragment: str
+    pub html: str
+    pub text: str
+    /// Stored links with unsafe destinations removed from all three forms.
+    pub report: LossReport
+    /// Unrecognized marks, nodes and blocks lost in HTML alone.
+    pub html_report: LossReport
+}
+
+pub struct Cut { pub clip: Clip, pub applied: Applied }
+
+pub struct Pasted { pub applied: Applied, pub flavour: Flavour, pub report: LossReport }
+
+/// The committed selection for a clipboard. None when it covers nothing.
+pub fn EditorState.copy_selection(state: EditorState) -> Option<Clip> {
+    let part = state.selection_fragment()?
+    let written = export_html(part.fragment)
+    .Some(Clip { fragment: encode_fragment(part.fragment), html: move written.html,
+        text: part.fragment.to_plain_text(), report: part.report, html_report: written.report })
+}
+
+/// Copy, then delete in one transaction. A refusal returns no clip and changes nothing.
+pub fn EditorState.cut(mut state: EditorState, registry: Registry) -> Cut fails { CommandError } {
+    let _ = command_selection(state, .None)?
+    let .Some(clip) = state.copy_selection() else { fail .NothingToChange }
+    let applied = state.run(Command.delete_selection(), registry)?
+    Cut { clip, applied }
+}
+
+priv fn clipboard_content(fragment: Option<[u8]>, html: Option<[u8]>, text: Option<[u8]>) -> Option<(Flavour, Sanitized)> {
+    if fragment is .Some(bytes) && (try decode_fragment(bytes)) is .Ok(part) && has_insertion(part.fragment) {
+        return .Some((.Fragment, move part))
+    }
+    if html is .Some(bytes) && (try import_html(bytes)) is .Ok(part) && has_insertion(part.fragment) {
+        return .Some((.Html, move part))
+    }
+    let bytes = text?
+    if bytes.len() > MAX_DOCUMENT_BYTES { return .None }
+    let value = (try std.text.from_utf8_slice(bytes)).ok()?
+    let plain = (try Fragment.from_plain_text(value)).ok()?
+    if !has_insertion(plain) { return .None }
+    .Some((.Text, Sanitized { fragment: move plain, report: LossReport.new() }))
+}
+
+/// Insert the first usable flavour, preferring the envelope, then HTML, then text.
+/// Once chosen, a command refusal is final. Supply only text for a plain-text paste.
+pub fn EditorState.paste(mut state: EditorState, fragment: Option<[u8]>, html: Option<[u8]>, text: Option<[u8]>,
+    registry: Registry) -> Pasted fails { CommandError } {
+    let _ = command_selection(state, .None)?
+    let .Some((flavour, part)) = clipboard_content(fragment, html, text) else { fail .NothingToChange }
+    let (applied, report) = run_command(mut state, Command.insert_fragment(part.fragment), registry)?
+    report.merge(part.report)
+    Pasted { applied, flavour, report }
+}

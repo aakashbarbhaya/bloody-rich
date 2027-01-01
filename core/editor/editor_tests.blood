@@ -118,3 +118,29 @@ test "editor forwards every operation to its state with the bound registry" {
     let other = Editor.with_document(paragraph("xyz")?, registry.clone())
     assert_twin(other, EditorState.new(paragraph("xyz")?), registry)
 }
+
+test "editor clipboard calls use the bound registry for deletion and insertion" {
+    let registry = Registry.new()
+    let remove = ExtensionName.from_str("app.remove")?
+    let insert = ExtensionName.from_str("app.insert")?
+    registry.register_hook(CommandHook { name: remove.clone(), command: .DeleteSelection, check: { _, _ => .Veto } })?
+    registry.register_hook(CommandHook { name: insert.clone(), command: .InsertFragment, check: { _, _ => .Veto } })?
+    let editor = Editor.with_document(paragraph("abc")?, move registry)
+    assert editor.select_all()
+    let saved = editor.state().to_owned()
+    let .Some(clip) = editor.copy_selection() else { fail NotFound {} }
+    assert clip.text == "abc"
+    assert (try editor.cut()).err() == .Some(.Vetoed(remove))
+    assert_session_unchanged(editor.state(), saved)
+    assert (try editor.paste(.Some(clip.fragment), .None, .None)).err() == .Some(.Vetoed(insert))
+    assert_session_unchanged(editor.state(), saved)
+}
+
+test "editor paste forwards HTML and its losses when the envelope is absent" {
+    let editor = Editor.new(Registry.new())
+    let pasted = editor.paste(.None, .Some("<b>web</b><img>"), .Some("plain"))?
+    assert pasted.flavour == .Html && pasted.report.count(.Embed) == 1 && pasted.report.total() == 1
+    assert editor.state().document().to_plain_text() == "web"
+    assert editor.select_all()
+    assert editor.cut()?.clip.html == "<p><strong>web</strong></p>"
+}

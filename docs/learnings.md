@@ -178,6 +178,8 @@
 - In Blood 0.0.26, calling `ascii_lower_str()` directly on `s[start..i]` in the tag scanner gave `view_escapes`, even with the free function spelling. Clone the name first. In a scratch copy remove `.clone()` from `html_tag` and run `blood check`.
 - A round trip that changes block IDs can fail even when both the original document and the HTML fit. One 16 MiB paragraph with ID `a` grows one byte on import with ID `f1`. Run `blood test --release -k 'HTML fresh IDs'` for both sides of the limit.
 
+- Blood 0.0.26 reserves `copy` as a method name, even when escaped. In a scratch copy rename `Editor.copy_selection` to `Editor.copy` or `Editor.r#copy` and run `blood check` for `reserved_copy`. A local named `copy` still works.
+
 ## How the work runs
 
 What the threads that built this learned about working in a language no model was trained on. Each entry says what to do and how it was found. Add to it before a chunk closes (working rule 23).

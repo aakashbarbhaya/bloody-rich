@@ -171,7 +171,13 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
     let extension = ExtensionName.from_str("0.m")?
     registry.register_mark(MarkSpec { name: extension.clone() })?
     let choices = ["a", " ", "é", "は", "x", "two", "\n"]
-    let i = if target is .Some((_, index)) { index } else { t.pick(34) }
+    let i = if target is .Some((_, index)) { index } else { t.pick(37) }
+    if i == 34 {
+        let clip = state.copy_selection()
+        assert clip.is_some() == saved.selection_fragment().is_some()
+        assert_session_unchanged(state, saved)
+        return
+    }
     let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let mark = MODEL_MARKS[t.pick(5)]
     let command = if i < choices.len() { Command.insert_text(choices[i]) }
@@ -192,14 +198,21 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         else if i == 29 { Command.outdent() }
         else if i == 30 { Command.toggle_task() }
         else if i == 31 { Command.set_mark(extension, []) }
+        else if i == 35 { Command.delete_selection() }
         else { Command.insert_fragment(Fragment.from_plain_text(if i == 32 { t.utf8(8) } else { "a\nb" })?) }
     if model.read_only {
+        if i >= 35 {
+            assert (try clipboard_edit(mut state, i == 35, "a\nb", registry)).err() == .Some(.ReadOnly)
+            assert_session_unchanged(state, saved)
+        }
         assert_unavailable(state, command, .ReadOnly, registry)
         return
     }
     if check_disabled(state, command, registry) { return }
     let prepared = try command.prepare(state, registry)
-    let .Ok(result) = try state.run(command, registry) else {
+    let actual = if i >= 35 { try clipboard_edit(mut state, i == 35, "a\nb", registry) }
+        else { try state.run(command, registry) }
+    let .Ok(result) = move actual else {
         assert prepared.is_err() && !(prepared is .Err(.Disabled(_)))
         assert same_state(state, saved)
         return

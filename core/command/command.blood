@@ -76,7 +76,9 @@ pub fn Command.insert_fragment(fragment: Fragment) -> Command { edit_command(.In
 /// Other commands have no fragment losses.
 pub fn Command.losses(command: Command, state: EditorState) -> LossReport {
     if command.data is .Edit(.InsertFragment(fragment)) && state.selection() is .Some(s) {
-        return fragment_losses(fragment, state, s) ?? LossReport.new()
+        let tx = Transaction.new()
+        if cluster_range(state.document(), s) is .Some(range) &&
+            (try plan_fragment(fragment, state, range, mut tx)) is .Ok((clean, _)) { return clean.report }
     }
     LossReport.new()
 }
@@ -160,7 +162,7 @@ pub fn Command.id(command: Command) -> Command.Id {
 
 /// Return the checked transaction for this state, without writing to it.
 pub fn Command.prepare(command: Command, state: EditorState, registry: Registry) -> Transaction fails { CommandError } {
-    let (tx, _) = build_command(command, state, registry)?
+    let (tx, _, _) = build_command(command, state, registry)?
     tx.check(state.document(), registry) catch { e => fail CommandError.Refused(e) }
     tx
 }
@@ -172,23 +174,36 @@ pub fn Command.is_available(command: Command, state: EditorState, registry: Regi
 
 /// Build and apply the command atomically, returning its inverse and mapping.
 pub fn EditorState.run(mut state: EditorState, command: Command, registry: Registry) -> Applied fails { CommandError } {
-    let (tx, pending) = build_command(command, state, registry)?
-    let caret = state.selection() is .Some(s) && s.is_collapsed()
-    let group = command_group(command, tx, caret)
-    apply_to_state(mut state, tx, registry, .Command, group, move pending) catch { e => fail CommandError.Refused(e) }
+    let (applied, _) = run_command(mut state, command, registry)?
+    applied
 }
 
-priv fn build_command(command: Command, state: EditorState, registry: Registry) -> (Transaction, PendingChange) fails { CommandError } {
+priv fn run_command(mut state: EditorState, command: Command, registry: Registry) -> (Applied, LossReport) fails { CommandError } {
+    let (tx, pending, report) = build_command(command, state, registry)?
+    let caret = state.selection() is .Some(s) && s.is_collapsed()
+    let group = command_group(command, tx, caret)
+    let applied = apply_to_state(mut state, tx, registry, .Command, group, move pending) catch { e => fail CommandError.Refused(e) }
+    (move applied, report)
+}
+
+// Cut and paste name no feature and check the session before making or reading any flavour.
+priv fn command_selection(state: EditorState, request: Option<view Command>) -> view Selection from { state } fails { CommandError } {
     if state.policy().is_read_only() { fail .ReadOnly }
     if state.composition().is_some() { fail .Composing }
-    if command.feature() is .Some(feature) && !state.policy().permits(feature) { fail .Disabled(feature) }
+    if request is .Some(command) && command.feature() is .Some(feature) && !state.policy().permits(feature) { fail .Disabled(feature) }
     let .Some(s) = state.selection() else { fail .NoSelection }
+    s
+}
+
+priv fn build_command(command: Command, state: EditorState, registry: Registry) -> (Transaction, PendingChange, LossReport) fails { CommandError } {
+    let s = command_selection(state, .Some(command))?
     build_at(command, state, s, registry)?
 }
 
 // The edit can have its own validated place. Hooks still see the original state.
-priv fn build_at(command: Command, state: EditorState, s: Selection, registry: Registry) -> (Transaction, PendingChange) fails { CommandError } {
+priv fn build_at(command: Command, state: EditorState, s: Selection, registry: Registry) -> (Transaction, PendingChange, LossReport) fails { CommandError } {
     let tx = Transaction.new()
+    let report = LossReport.new()
     let pending: PendingChange = .Set(.None)
     let doc = state.document()
     let selection: Option<Selection> = match command.data {
@@ -202,7 +217,7 @@ priv fn build_at(command: Command, state: EditorState, s: Selection, registry: R
         }
         .InsertDivider | .InsertParagraph => .Some(insert_after_range(state, command_range(doc, s)?,
             command.data is .InsertDivider, mut tx))
-        .Edit(data) => .Some(build_edit(data, state, command_range(doc, s)?, registry, mut tx, mut pending)?)
+        .Edit(data) => .Some(build_edit(data, state, command_range(doc, s)?, registry, mut tx, mut pending, mut report)?)
         .Mark(data) => .Some(build_mark(data, state, s, registry, mut tx, mut pending)?)
         .InsertBlock(id, kind, label, attributes) => {
             if s.anchor.block != s.head.block { fail .SelectionSpansBlocks }
@@ -216,7 +231,7 @@ priv fn build_at(command: Command, state: EditorState, s: Selection, registry: R
         let check = hook.check
         if check(state, command) == .Veto { fail CommandError.Vetoed(hook.name.clone()) }
     }
-    (move tx, move pending)
+    (move tx, move pending, report)
 }
 
 // A single step rules out replacements and new paragraphs. Check the

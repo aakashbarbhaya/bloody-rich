@@ -476,6 +476,7 @@ Installing a read-only policy drops any provisional input, closes the open histo
 | --- | --- |
 | `apply`, `apply_host` | `TransactionError.ReadOnly`, including empty and selection-only transactions. Use `select` to set the selection. |
 | `prepare`, `run` | `CommandError.ReadOnly` for every command, including shortcuts. `is_available` returns false. |
+| `cut`, `paste` | `CommandError.ReadOnly` before building or decoding a clip. `copy_selection` remains available. |
 | `undo`, `redo` | `HistoryError.ReadOnly`. Both availability reads return false. The depths still count the entries. |
 | `begin_composition` | `CompositionError.ReadOnly`. There is no composition to update or commit, so both give `NotComposing`. Cancellation returns false. |
 | `update_document` | `ReadOnly`, even for the current value. |
@@ -586,6 +587,8 @@ Every nonempty piece of one insertion, including a composition commit, takes the
 - A selection change through `select`, `move_selection` or `select_all` clears them. So do an outside `apply` with steps or a selection, other commands, undo, redo and `replace_document`. A refusal leaves them untouched.
 
 ### Commands
+
+The [clipboard calls](interchange.md#the-clipboard) use these same commands. `copy_selection` is a read. A cut runs `delete_selection` and a paste runs `insert_fragment`, each with the usual hooks, history and change event.
 
 A text, break or node insertion at an atomic site first makes a paragraph with the next free ID. At `B(x)` it goes before `x`, at `A(x)` before the next surviving block or at the end. An empty document after deletion takes a paragraph at the end. A command that creates a bare paragraph can fail with `Refused(Step(i, MissingAttribute))` if the registry requires an attribute on every block.
 

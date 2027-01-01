@@ -538,8 +538,30 @@ test "random saves never report a confirmed document that differs from what the 
     h.snapshots.push(h.editor.snapshot())
     for turn in 0..(40 + t.pick(41)) {
         h.now += t.pick(15)
-        let action = t.pick(50)
-        if action >= 48 {
+        let action = t.pick(53)
+        if action >= 50 {
+            let _ = h.editor.select_all()
+            let before = h.editor.clone()
+            let clip = h.editor.copy_selection()
+            assert_session_unchanged(h.editor, before)
+            if action != 50 {
+                let cut = action == 51
+                let result = try clipboard_edit(mut h.editor, cut, "paste $turn", Registry.new())
+                if h.read_only || before.selection().is_none() || cut && clip.is_none() {
+                    let reason = if h.read_only { CommandError.ReadOnly } else if before.selection().is_none() {
+                        CommandError.NoSelection
+                    } else { CommandError.NothingToChange }
+                    assert result.err() == .Some(reason)
+                    assert_session_unchanged(h.editor, before)
+                } else {
+                    assert result.is_ok()
+                    assert_revision(h.editor, before.revision() + 1, .Some(.Command))
+                    let last = h.editor.changes.get(h.editor.queued_changes() - 1)
+                    assert last is .Some(event) && event.origin == .Command && event.is_local() && event.id == h.editor.change_id()
+                    h.snapshots.push(h.editor.snapshot())
+                }
+            }
+        } else if action >= 48 {
             let _ = h.editor.select_all()
             let cmd = Command.insert_fragment(Fragment.from_plain_text("local $turn\n${t.utf8(6)}")?)
             if h.read_only { expect_unavailable(h.editor, cmd, .ReadOnly) }

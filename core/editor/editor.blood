@@ -48,6 +48,16 @@ pub fn Editor.run(mut editor: Editor, command: Command) -> Applied fails { Comma
     editor.state.run(command, editor.registry)?
 }
 
+pub fn Editor.copy_selection(editor: Editor) -> Option<Clip> { editor.state.copy_selection() }
+
+pub fn Editor.cut(mut editor: Editor) -> Cut fails { CommandError } {
+    editor.state.cut(editor.registry)?
+}
+
+pub fn Editor.paste(mut editor: Editor, fragment: Option<[u8]>, html: Option<[u8]>, text: Option<[u8]>) -> Pasted fails { CommandError } {
+    editor.state.paste(fragment, html, text, editor.registry)?
+}
+
 pub fn Editor.undo(mut editor: Editor) -> Option<Mapping> fails { HistoryError } {
     editor.state.undo(editor.registry)?
 }

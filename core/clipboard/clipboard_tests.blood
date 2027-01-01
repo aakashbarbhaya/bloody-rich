@@ -1,0 +1,443 @@
+namespace bloodyrichtext
+
+priv fn same_clip(a: Clip, b: Clip) -> bool {
+    a.fragment == b.fragment && a.html == b.html && a.text == b.text &&
+        a.report == b.report && a.html_report == b.html_report
+}
+
+// Let the composition, history and save models compare either edit with a command.
+priv fn clipboard_edit(mut state: EditorState, cut: bool, text: str, registry: Registry) -> Applied fails { CommandError } {
+    if cut { return state.cut(registry)?.applied }
+    state.paste(.None, .None, .Some(text), registry)?.applied
+}
+
+priv fn clipboard_document() -> Document needs { std.r#test.Asserts } fails { DecodeError } {
+    let p = r#"{"id":"p","kind":"paragraph","content":[RUN,{"kind":"break","marks":["italic"]},{"text":"Z"}]}"#.replace("RUN", POLICY_RUN)
+    let quote = r#"{"id":"q","kind":"quote","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"qr"}]}"#
+    let list = r#"{"id":"l","kind":"bullet","content":[{"text":"ef"}]},{"id":"n","kind":"numbered","attrs":{"indent":1},"content":[{"text":"gh"}]},{"id":"t","kind":"task","attrs":{"checked":true},"content":[{"text":"ij"}]}"#
+    let extra = r#"{"id":"u","kind":"paragraph","content":[{"text":"X","marks":["app.m"]},{"kind":"app.n","label":"Now"}]},{"id":"v","kind":"app.box","label":"Card"}"#
+    let unsafe = r#"{"id":"w","kind":"paragraph","content":[{"text":"safe","marks":[{"kind":"link","attrs":{"href":"javascript:secret"}}]}]}"#
+    checked_decode(with_blocks("$p,$TYPE_HEAD,$quote,$list,$TYPE_RULE,$TYPE_CODE,$extra,$unsafe"))?
+}
+
+test "clipboard copy and cut share one selection across the entire vocabulary" {
+    let doc = clipboard_document()?
+    let blocks = cell_blocks(doc)
+    let registry = Registry.new()
+    let rows: Vec<((u64, u64), (u64, u64), str, bool, bool)> = [
+        ((0, 0), (0, 6), "ab\nZ", false, false),
+        ((0, 1), (5, 1), "b\nZ\nab\nqr\nef\ngh\ni", false, false),
+        ((0, 6), (1, 0), "\n", false, false),
+        ((6, 0), (6, 1), "---", false, false),
+        ((0, 0), (7, 3), "ab\nZ\nab\nqr\nef\ngh\nij\n---\nx\ny", false, false),
+        ((8, 0), (9, 1), "XNow\nCard", true, false),
+        ((10, 0), (10, 4), "safe", false, true),
+        ((8, 0), (10, 4), "XNow\nCard\nsafe", true, true)]
+    for (a, b, text, unknown, unsafe) in rows {
+        let state = EditorState.new(doc.clone())
+        state.select(.Some(paste_span(cell_position(blocks, b), cell_position(blocks, a))))?
+        let before = state.clone()
+        let .Some(clip) = before.copy_selection() else { fail NotFound {} }
+        let .Some(part) = state.selection_fragment() else { fail NotFound {} }
+        let decoded = decode_fragment(clip.fragment)?
+        assert decoded.fragment == part.fragment && decoded.report.is_empty()
+        assert clip.text == text && clip.report == part.report
+        assert clip.report.total() == if unsafe { 1 } else { 0 }
+        assert clip.report.count(.UnsafeUrl) == clip.report.total()
+        for bytes in [clip.fragment.clone(), clip.html.clone(), clip.text.clone()] { assert !bytes.contains("javascript:") }
+        let imported = import_html(clip.html)?
+        assert imported.report.is_empty()
+        if unknown {
+            assert clip.html_report.total() == 3
+            for loss in [Loss.UnknownMark, .UnknownNode, .UnknownBlock] { assert clip.html_report.count(loss) == 1 }
+        } else {
+            assert clip.html_report.is_empty()
+            assert same_pasted_blocks(imported.fragment.blocks(), part.fragment.blocks())
+        }
+        assert_session_unchanged(before, state)
+        let expected = before.clone()
+        let applied = expected.run(Command.delete_selection(), registry)?
+        let cut = state.cut(registry)?
+        assert same_clip(clip, cut.clip)
+        assert_same_application(applied, cut.applied)
+        assert_session_unchanged(state, expected)
+        assert_depths(state, 1, 0)
+        expect_change(mut state, 0, 0, .Some(.Command))
+        assert state.undo(registry)?.is_some()
+        assert same_content(state, before) && state.snapshot().bytes == before.snapshot().bytes
+    }
+}
+
+test "clipboard empty ranges give no clip and refuse deletion" {
+    let state = EditorState.new(checked_decode(with_blocks("$TYPE_HEAD,$TYPE_RULE,$BOX_U,$TYPE_CODE"))?)
+    let cells = cell_blocks(state.document())
+    let rows: Vec<((u64, u64), (u64, u64))> = [
+        ((0, 1), (0, 1)), ((0, 2), (1, 0)), ((1, 1), (2, 0)), ((2, 1), (3, 0))]
+    for (a, b) in rows {
+        state.select(.Some(paste_span(cell_position(cells, a), cell_position(cells, b))))?
+        let before = state.clone()
+        assert state.copy_selection().is_none()
+        assert (try state.cut(Registry.new())).err() == .Some(.NothingToChange)
+        assert_session_unchanged(state, before)
+    }
+}
+
+// Any attempt to build a clip or parse the valid HTML first would allocate.
+@budget(max_heap_allocs: 0)
+priv fn clipboard_early(mut state: EditorState, registry: Registry, error: CommandError) needs { std.r#test.Asserts } {
+    assert (try state.cut(registry)).err() == .Some(error.clone())
+    assert (try state.paste(.Some("{"), .Some("<b>word</b>"), .Some("word"), registry)).err() == .Some(error.clone())
+    assert (try state.paste(.Some("{"), .Some([255u8]), .Some([255u8]), registry)).err() == .Some(error.clone())
+}
+
+test "clipboard reads committed text and refuses writes before decoding or copying" {
+    let registry = Registry.new()
+    for composing in [false, true] {
+        let state = EditorState.new(paragraph("committed")?)
+        let initial = state.clone()
+        assert state.copy_selection().is_none()
+        clipboard_early(mut state, registry, .NoSelection)
+        assert_session_unchanged(state, initial)
+        assert state.select_all()
+        let error = if composing { CommandError.Composing } else { CommandError.ReadOnly }
+        if composing {
+            state.begin_composition()?
+            state.update_composition("provisional")?
+        } else { state.set_policy(with_read_only(Policy.new(), true)) }
+        let before = state.clone()
+        let .Some(clip) = state.copy_selection() else { fail NotFound {} }
+        assert clip.text == "committed" && !clip.html.contains("provisional") && !clip.fragment.contains("provisional")
+        clipboard_early(mut state, registry, error)
+        assert_session_unchanged(state, before)
+        state.select(.None)?
+        let none = state.clone()
+        clipboard_early(mut state, registry, error)
+        assert_session_unchanged(state, none)
+    }
+}
+
+test "clipboard cut drops a successful copy on a veto or a required replacement attribute" {
+    let state = EditorState.new(checked_decode(with_blocks(TYPE_RULE))?)
+    assert state.select_all()
+    let saved = state.clone()
+    assert state.copy_selection() is .Some(c) && c.text == "---"
+    let veto = Registry.new()
+    let name = ExtensionName.from_str("app.stop")?
+    veto.register_hook(CommandHook { name: name.clone(), command: .DeleteSelection, check: { _, _ => .Veto } })?
+    assert (try state.cut(veto)).err() == .Some(.Vetoed(name))
+    assert_session_unchanged(state, saved)
+    assert (try state.cut(block_rules()?)).err() == .Some(.Refused(.Step(1, .MissingAttribute)))
+    assert_session_unchanged(state, saved)
+}
+
+// In each row the last fixture is the usable one. Index the eight expected
+// outcomes by its presence bits (fragment 4, HTML 2, text 1).
+test "clipboard paste chooses among absent invalid empty and usable flavours in all 64 combinations" {
+    let registry = Registry.new()
+    let record = encode_fragment(Fragment.from_plain_text("rich")?)
+    let draft = encode_draft(EditorState.blank().snapshot(), .None, .None)
+    let invalid = [record.replace("version\":1", "version\":2"), draft, "{"]
+    let empty = [EMPTY_FRAGMENT.clone(), fragment_record(with_blocks(r#"{"id":"p","kind":"paragraph"}"#), true, true)]
+    let void_html = ["<!--comment-->", " \t\r\n ", "<script>gone</script>", "<p><br></p>"]
+    let deep = "<i>".repeat(MAX_HTML_DEPTH + 1)
+    let bad: [u8; 1] = [255]
+    let answers: Vec<Option<(Flavour, str)>> = [.None, .Some((.Text, "plain")), .Some((.Html, "web")), .Some((.Html, "web")),
+        .Some((.Fragment, "rich")), .Some((.Fragment, "rich")), .Some((.Fragment, "rich")), .Some((.Fragment, "rich"))]
+    let count: u64 = 0
+    for i in 0..4 {
+        for j in 0..4 {
+            for k in 0..4 {
+                let f: Option<[u8]> = match i {
+                    0 => .None
+                    1 => .Some(invalid[k % 3])
+                    2 => .Some(empty[k % 2])
+                    _ => .Some(record)
+                }
+                let h: Option<[u8]> = match j {
+                    0 => .None
+                    1 => if k % 2 == 0 { .Some(bad) } else { .Some(deep) }
+                    2 => .Some(void_html[k])
+                    _ => .Some("<p>web</p>")
+                }
+                let t: Option<[u8]> = match k {
+                    0 => .None
+                    1 => .Some(bad)
+                    2 => .Some("")
+                    _ => .Some("plain")
+                }
+                let state = EditorState.new(paragraph("old")?)
+                assert state.select_all()
+                let before = state.clone()
+                let expect = answers[4 * (i / 3) + 2 * (j / 3) + k / 3]
+                let result = try state.paste(f, h, t, registry)
+                if expect is .Some((flavour, word)) {
+                    let .Ok(pasted) = result else { fail NotFound {} }
+                    assert pasted.flavour == flavour && pasted.report.is_empty()
+                    assert state.snapshot().bytes == with_runs("{\"text\":\"$word\"}")
+                    assert_state_valid(state)
+                } else {
+                    assert result.err() == .Some(.NothingToChange)
+                    assert_session_unchanged(state, before)
+                }
+                count += 1
+            }
+        }
+    }
+    assert count == 64
+    let state = EditorState.blank()
+    let fallback = state.paste(.None, .Some("<meta><script>gone</script>"), .Some("plain"), registry)?
+    assert fallback.flavour == .Text && fallback.report.is_empty()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn refuse_clip_text(mut state: EditorState, text: str, registry: Registry) needs { std.r#test.Asserts } {
+    assert (try state.paste(.None, .None, .Some(text), registry)).err() == .Some(.NothingToChange)
+}
+
+test "clipboard paste skips oversized input and text whose paragraphs would exceed the limit" {
+    let registry = Registry.new()
+    let state = EditorState.blank()
+    let large = "x".repeat(MAX_FRAGMENT_BYTES + 1)
+    let ok = state.paste(.Some(large), .Some(large), .Some("ok"), registry)?
+    assert ok.flavour == .Text && state.document().to_plain_text() == "ok"
+    assert state.select_all()
+    let before = state.clone()
+    refuse_clip_text(mut state, large, registry)
+    refuse_clip_text(mut state, "", registry)
+    assert_session_unchanged(state, before)
+    let expanded = "\u{1}".repeat(3_000_000)
+    assert (try state.paste(.None, .None, .Some(expanded), registry)).err() == .Some(.NothingToChange)
+    assert_session_unchanged(state, before)
+}
+
+test "clipboard paste combines only the chosen reader losses with the command losses" {
+    let policy = Policy.new()
+    policy.disable(.Mark(.Bold))
+    policy.disable(.Heading)
+    let html = "<script>secret</script><img><h2><odd><b><a href='javascript:x'>kept</a></b></odd></h2>"
+    let raw = with_runs(r#"{"text":"kept","marks":["bold",{"kind":"link","attrs":{"href":"javascript:x"}}]}"#)
+    let record = fragment_record(raw, true, true)
+    let registry = Registry.new()
+    for kind in [Flavour.Html, .Fragment, .Text] {
+        let state = EditorState.blank()
+        state.set_policy(policy.clone())
+        let result = match kind {
+            .Html => state.paste(.Some("{"), .Some(html), .Some("fallback"), registry)?
+            .Fragment => state.paste(.Some(record), .Some(html), .None, registry)?
+            .Text => state.paste(.None, .Some("<script>lost</script>"), .Some("kept"), registry)?
+        }
+        assert result.flavour == kind && same_pasted_blocks(state.document().blocks(), paragraph("kept")?.blocks())
+        let report = result.report
+        if kind == .Text { assert report.is_empty() }
+        else {
+            assert report.count(.UnsafeUrl) == 1 && report.count(.DisabledMark) == 1
+            if kind == .Fragment { assert report.total() == 2 }
+            else {
+                assert report.total() == 6
+                for loss in [Loss.Script, .Embed, .Element, .DisabledBlock] { assert report.count(loss) == 1 }
+            }
+        }
+    }
+    let code = EditorState.new(checked_decode(with_blocks(TYPE_CODE))?)
+    code.set_policy(move policy)
+    assert code.select_all()
+    let input = "$html<p>two</p><pre>three</pre>"
+    let read = import_html(input)?
+    let expected = Command.insert_fragment(read.fragment).losses(code)
+    assert expected.count(.CodeTarget) == 2 && expected.total() == 4
+    expected.merge(read.report)
+    let result = code.paste(.None, .Some(input), .None, registry)?
+    assert result.report == expected && result.report.total() == 8
+    assert code.document().to_plain_text() == "kept\ntwo\nthree"
+}
+
+test "clipboard paste downgrades each disabled core feature in envelopes and HTML" {
+    let rows: Vec<(Feature, str, Loss)> = [
+        (.Mark(.Bold), "<b>x</b>", .DisabledMark), (.Mark(.Italic), "<i>x</i>", .DisabledMark),
+        (.Mark(.Underline), "<u>x</u>", .DisabledMark), (.Mark(.Strikethrough), "<s>x</s>", .DisabledMark),
+        (.Mark(.Code), "<code>x</code>", .DisabledMark), (.Link, "<a href='/go'>x</a>", .DisabledLink),
+        (.Heading, "<h3>x</h3>", .DisabledBlock), (.Quote, "<blockquote>x</blockquote>", .DisabledBlock),
+        (.CodeBlock, "<pre>x</pre>", .DisabledBlock), (.Divider, "<hr><p>x</p>", .DisabledBlock),
+        (.BulletList, "<ul><li>x</li></ul>", .DisabledBlock), (.NumberedList, "<ol><li>x</li></ol>", .DisabledBlock),
+        (.TaskList, "<ul><li><input type=checkbox checked>x</li></ul>", .DisabledBlock)]
+    assert rows.len() == CORE_FEATURES.len()
+    let expected = paragraph("x")?
+    for i in 0..rows.len() {
+        let (feature, html, loss) = rows[i]
+        assert feature == CORE_FEATURES[i]
+        let record = encode_fragment(import_html(html)?.fragment)
+        for kind in [Flavour.Fragment, .Html] {
+            let state = EditorState.blank()
+            let policy = Policy.new()
+            policy.disable(feature)
+            state.set_policy(move policy)
+            let pasted = if kind == .Fragment { state.paste(.Some(record), .None, .None, Registry.new())? }
+                else { state.paste(.None, .Some(html), .None, Registry.new())? }
+            assert pasted.flavour == kind && pasted.report.count(loss) == 1 && pasted.report.total() == 1
+            assert same_pasted_blocks(state.document().blocks(), expected.blocks())
+        }
+    }
+}
+
+test "clipboard paste disables extension marks nodes and blocks and HTML cannot create them" {
+    let rows: Vec<(str, str, Loss)> = [
+        ("x.m", r#"{"id":"p","kind":"paragraph","content":[{"text":"x","marks":["x.m"]}]}"#, .DisabledMark),
+        ("x.n", r#"{"id":"p","kind":"paragraph","content":[{"text":"x"},{"kind":"x.n"}]}"#, .DisabledExtension),
+        ("x.b", r#"{"id":"p","kind":"paragraph","content":[{"text":"x"}]},{"id":"b","kind":"x.b"}"#, .DisabledExtension)]
+    let expected = paragraph("x")?
+    for (name, blocks, loss) in rows {
+        let policy = Policy.new()
+        policy.disable(.Extension(ExtensionName.from_str(name)?))
+        let state = EditorState.blank()
+        state.set_policy(move policy)
+        let bytes = fragment_record(with_blocks(blocks), false, false)
+        let result = state.paste(.Some(bytes), .None, .None, Registry.new())?
+        assert result.report.count(loss) == 1 && result.report.total() == 1
+        assert same_pasted_blocks(state.document().blocks(), expected.blocks())
+        assert state.select_all()
+        let tag = "<$name>x</$name>"
+        let html = state.paste(.None, .Some(tag), .None, Registry.new())?
+        assert html.report.count(.Element) == 1 && html.report.total() == 1
+        assert same_pasted_blocks(state.document().blocks(), expected.blocks())
+    }
+}
+
+// A second attempt with the fallback would be allowed by this hook.
+priv fn veto_rich_word(state: EditorState, command: Command) -> CommandHook.Verdict {
+    if command.data is .Edit(.InsertFragment(part)) && part.to_plain_text() == "rich" { return .Veto }
+    .Allow
+}
+
+test "clipboard paste never retries after a veto or when policy empties a usable flavour" {
+    let state = EditorState.new(paragraph("selected")?)
+    assert state.select_all()
+    let name = ExtensionName.from_str("app.stop")?
+    let veto = Registry.new()
+    veto.register_hook(CommandHook { name: name.clone(), command: .InsertFragment, check: veto_rich_word })?
+    let record = encode_fragment(Fragment.from_plain_text("rich")?)
+    let before = state.clone()
+    assert (try state.paste(.Some(record), .Some("web"), .Some("plain"), veto)).err() == .Some(.Vetoed(name.clone()))
+    assert_session_unchanged(state, before)
+    assert (try state.paste(.None, .Some("<b>rich</b>"), .Some("plain"), veto)).err() == .Some(.Vetoed(name))
+    assert_session_unchanged(state, before)
+    let policy = Policy.new()
+    policy.disable(.Divider)
+    policy.disable(.Extension(ExtensionName.from_str("x.n")?))
+    state.set_policy(move policy)
+    let saved = state.clone()
+    let divider = fragment_record(with_blocks(TYPE_RULE), false, false)
+    let node = fragment_record(with_runs(r#"{"kind":"x.n"}"#), true, true)
+    for bytes in [divider, node] {
+        assert (try state.paste(.Some(bytes), .Some("web"), .Some("plain"), veto)).err() == .Some(.NothingToChange)
+        assert_session_unchanged(state, saved)
+    }
+    assert (try state.paste(.None, .Some("<hr>"), .Some("plain"), veto)).err() == .Some(.NothingToChange)
+    assert_session_unchanged(state, saved)
+}
+
+test "clipboard paste past the document limit refuses even with a smaller usable text flavour" {
+    let overhead = with_runs(r#"{"text":""}"#).len()
+    let state = EditorState.new(paragraph("a".repeat(MAX_DOCUMENT_BYTES - overhead - 1))?)
+    state.select(.Some(paste_at("b1", 0)))?
+    let saved = state.clone()
+    let record = encode_fragment(Fragment.from_plain_text("ab")?)
+    let registry = Registry.new()
+    assert (try state.paste(.Some(record), .None, .Some("x"), registry)).err() == .Some(.Refused(.Step(0, .DocumentTooLarge)))
+    assert_session_unchanged(state, saved)
+    assert state.paste(.None, .None, .Some("x"), registry)?.flavour == .Text
+    assert state.snapshot().bytes.len() == MAX_DOCUMENT_BYTES
+}
+
+test "clipboard paste between editors uses the receiving prefix and policy in one undoable command" {
+    let source = Editor.with_document(checked_decode(with_blocks("$DEEP_CARD,$TYPE_HEAD,$TYPE_RULE"))?, Registry.new())
+    assert source.select_all()
+    let .Some(clip) = source.copy_selection() else { fail NotFound {} }
+    let editor = Editor.with_document(paragraph("old")?, Registry.new())
+    editor.seed_block_ids("desk")?
+    let policy = Policy.new()
+    policy.hide(.Heading)
+    editor.set_policy(move policy)
+    assert editor.select_all()
+    let before = editor.state().to_owned()
+    let result = editor.paste(.Some(clip.fragment), .Some(clip.html), .Some(clip.text))?
+    assert result.flavour == .Fragment && result.report.is_empty()
+    assert same_pasted_blocks(source.state().document().blocks(), editor.state().document().blocks())
+    let after = editor.state().to_owned()
+    for i in 0..6 { assert after.document().contains_id(BlockId.from_str("desk-$i")?) }
+    assert_depths(after, 1, 0)
+    expect_change(mut editor.state, 0, 0, .Some(.Command))
+    assert editor.undo()?.is_some()
+    assert same_content(editor.state(), before) && editor.state().snapshot().bytes == before.snapshot().bytes
+    assert editor.redo()?.is_some()
+    assert same_content(editor.state(), after) && editor.state().snapshot().bytes == after.snapshot().bytes
+    assert editor.undo()?.is_some()
+    let disabled = Policy.new()
+    disabled.disable(.Heading)
+    editor.set_policy(move disabled)
+    assert editor.paste(.Some(clip.fragment), .None, .None)?.report.count(.DisabledBlock) == 1
+    assert editor.state().document().blocks()[1].kind() == PARAGRAPH
+}
+
+test "clipboard round trips in place through each flavour with compatible ends" {
+    let doc = clipboard_document()?
+    let model = cell_blocks(doc)
+    let registry = Registry.new()
+    // HTML reopens paragraph ends only. Keep both endpoints of its partial ranges in paragraphs.
+    let rows: Vec<((u64, u64), (u64, u64), bool)> = [
+        ((0, 1), (0, 5), true), ((0, 0), (0, 6), true), ((0, 1), (8, 0), true),
+        ((0, 6), (1, 0), false), ((1, 1), (5, 1), false), ((2, 1), (7, 1), false),
+        ((8, 0), (9, 1), false), ((0, 0), (9, 1), false)]
+    for (a, b, html) in rows {
+        let state = EditorState.new(doc.clone())
+        state.select(.Some(paste_span(cell_position(model, b), cell_position(model, a))))?
+        let .Some(clip) = state.copy_selection() else { fail NotFound {} }
+        let direct = state.clone()
+        let _ = direct.paste(.Some(clip.fragment), .None, .None, registry)?
+        assert same_pasted_blocks(doc.blocks(), direct.document().blocks())
+        if html {
+            let web = state.clone()
+            let _ = web.paste(.None, .Some(clip.html), .None, registry)?
+            assert same_pasted_blocks(doc.blocks(), web.document().blocks())
+        }
+        let text = state.clone()
+        let _ = text.paste(.None, .None, .Some(clip.text), registry)?
+        assert doc.to_plain_text() == text.document().to_plain_text()
+        let cut = state.cut(registry)?
+        let _ = state.paste(.Some(cut.clip.fragment), .None, .None, registry)?
+        assert same_pasted_blocks(doc.blocks(), state.document().blocks())
+    }
+    let state = EditorState.new(checked_decode(with_blocks("$TYPE_RULE,$TYPE_CODE"))?)
+    state.select(.Some(Selection.block(BlockId.from_str("d")?)))?
+    let cut = state.cut(registry)?
+    let pasted = state.paste(.Some(cut.clip.fragment), .None, .None, registry)?
+    assert pasted.report.count(.CodeTarget) == 1 && state.document().to_plain_text() == "---x\ny"
+}
+
+test "clipboard scale copies thousands of blocks and pastes hundreds of KiB of HTML" {
+    let times: Vec<(u64, u64)> = []
+    let registry = Registry.new()
+    for factor in [1u64, 2] {
+        let blocks = ["{\"id\":\"p$i\",\"kind\":\"paragraph\",\"content\":[{\"text\":\"x\"}]}" for i in 0..(2000 * factor)]
+        let source = EditorState.new(checked_decode(with_blocks(std.text.join(blocks, ",")))?)
+        assert source.select_all()
+        let size = factor * 256 * 1024
+        let word = "x".repeat(size - 7)
+        let html = "<b>$word</b>"
+        let copy = std.u64.MAX
+        let paste = std.u64.MAX
+        for _ in 0..5 {
+            let start = std.perf.now_ns()
+            let .Some(clip) = source.copy_selection() else { fail NotFound {} }
+            copy = std.num.min(copy, std.perf.now_ns() - start)
+            assert clip.text.len() == blocks.len() * 2 - 1
+            let state = EditorState.blank()
+            let at = std.perf.now_ns()
+            let result = state.paste(.None, .Some(html), .None, registry)?
+            paste = std.num.min(paste, std.perf.now_ns() - at)
+            assert result.flavour == .Html && state.document().blocks()[0].text_len() == size - 7
+        }
+        times.push((copy, paste))
+    }
+    assert times[0].0 > 0 && times[1].0 * 10 < times[0].0 * 37
+    assert times[0].1 > 0 && times[1].1 * 10 < times[0].1 * 37
+}

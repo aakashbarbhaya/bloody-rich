@@ -638,3 +638,14 @@ test "HTML reads preserve input bytes, fragment and document" {
     assert whole.html == written.html && whole.report.is_empty() && written.report.is_empty()
     assert bytes == before && saved == imported.fragment && doc == saved.document
 }
+
+test "clipboard reads preserve the state and editor" {
+    let editor = Editor.new(Registry.new())
+    let _ = editor.run(Command.insert_text("copy me"))?
+    assert editor.select_all()
+    let saved = editor.state().to_owned()
+    let .Some(a) = EditorState.copy_selection(editor.state()) else { fail NotFound {} }
+    let .Some(b) = Editor.copy_selection(editor) else { fail NotFound {} }
+    assert a.text == "copy me" && same_clip(a, b)
+    assert_session_unchanged(editor.state(), saved)
+}

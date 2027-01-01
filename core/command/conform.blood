@@ -40,12 +40,12 @@ priv fn conform_content(mut block: Block, policy: Policy, mut report: LossReport
             }
             .Node(node) => {
                 previous = .None
-                if conform_marks(mut node.marks, policy, mut report).is_some() {
-                    note_loss(mut report, .DisabledLink, 1)
-                }
                 if disabled_extension(policy, node.kind) {
                     note_loss(mut report, .DisabledExtension, 1)
                 } else {
+                    if conform_marks(mut node.marks, policy, mut report).is_some() {
+                        note_loss(mut report, .DisabledLink, 1)
+                    }
                     node.encoded_len = node_bytes(node.kind, node.label, node.attrs, node.marks)
                     block.content.push(Inline { data: .Node(move node) })
                 }

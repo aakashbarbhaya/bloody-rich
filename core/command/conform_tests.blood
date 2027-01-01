@@ -128,3 +128,32 @@ test "conform ends a link extent on unmarked text and refuses multiplied extensi
     assert clean.report.count(.DisabledMark) == 1 && clean.report.count(.DisabledBlock) == 1
     assert clean.fragment.to_plain_text() == "x\ny\nz"
 }
+
+test "conform counts a dropped node once and keeps it as a boundary between link extents" {
+    let link = r#"{"kind":"link","attrs":{"href":"/a"}}"#
+    let node = r#"{"kind":"x.n","marks":["bold",LINK]}"#.replace("LINK", link)
+    let run = r#"{"text":"x","marks":[LINK]}"#.replace("LINK", link)
+    let policy = Policy.new()
+    policy.disable(.Extension(ExtensionName.from_str("x.n")?))
+    policy.disable(.Mark(.Bold))
+    policy.disable(.Link)
+    let state = EditorState.blank()
+    state.set_policy(policy.clone())
+    for (items, count) in [(node.clone(), 0u64), ("$run,$node,$run", 2u64)] {
+        let part = decode_fragment(fragment_record(with_runs(items), true, true))?.fragment
+        let clean = part.conform(policy)?
+        assert clean.report.count(.DisabledExtension) == 1 && clean.report.total() == count + 1
+        assert clean.report.count(.DisabledLink) == count
+        assert clean.fragment.to_plain_text() == "x".repeat(count)
+        assert Command.insert_fragment(part).losses(state) == clean.report
+    }
+}
+
+test "conform on retained code applies extension policy to text and nodes" {
+    let items = r#"{"text":"x","marks":["x.m"]},{"kind":"x.n"},{"kind":"keep","marks":["x.m"]}"#
+    let source = r#"{"id":"f","kind":"code","content":[ITEMS]}"#.replace("ITEMS", items)
+    let no_marks = r#"{"id":"f","kind":"code","content":[{"text":"x"},{"kind":"x.n"},{"kind":"keep"}]}"#
+    let no_node = source.replace(r#"{"kind":"x.n"},"#, "")
+    conform_row(.Extension(ExtensionName.from_str("x.m")?), source, no_marks, .DisabledMark, 2)?
+    conform_row(.Extension(ExtensionName.from_str("x.n")?), source, no_node, .DisabledExtension, 1)?
+}

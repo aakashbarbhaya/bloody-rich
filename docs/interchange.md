@@ -216,3 +216,15 @@ print("\n".join(out))
 ```
 
 ## The clipboard
+
+The host owns the system clipboard. An `Editor` uses its own registry for these calls. On `EditorState`, pass the registry as the last argument to `cut` and `paste`.
+
+- `copy_selection()` reads the committed selection, even during composition or in a read-only session. It returns `None` for a caret, a missing selection or a range that covers nothing. Otherwise write the three strings of the returned `Clip` to the clipboard together. They are the [fragment envelope](#stored-form) in `fragment`, the [HTML](#html) in `html` and [plain text](#plain-text) in `text`. Its `report` counts unsafe links removed from all three. Its `html_report` counts unrecognized marks, nodes and blocks lost in HTML alone.
+- `cut()` copies first, then runs `delete_selection` as one command. On success, write `Cut.clip` to the clipboard. `Cut.applied` holds the inverse and mapping. A refusal returns no clip and leaves the source intact.
+- `paste(fragment, html, text)` takes each available flavour as optional bytes. Pass `None` for each missing flavour. For plain-text paste, supply only the text. The result holds `applied`, the chosen `flavour` and a `report` combining losses from reading that flavour with the [command's policy and code conversion losses](#applying-the-policy).
+
+Cut and paste check for `ReadOnly`, `Composing` and `NoSelection` in that order before making or reading a clip. Paste tries the fragment envelope first, then HTML, then UTF-8 text. It skips invalid input, an empty fragment and a single empty text block open at both ends. For example, if the envelope is from a newer version and the HTML contains only `<meta><script>discard()</script>`, the editor pastes the text. Skipped flavours contribute no losses. With nothing usable, paste returns `NothingToChange`.
+
+The first usable flavour goes to `insert_fragment` once. Any command refusal is final, including a veto, a policy that removes everything or a full document. Retrying a smaller text flavour could silently discard formatting when the requested edit did not fit. Undo restores the original bytes and selection after either edit.
+
+The next chunk connects these calls to the page and Blood proof host (ADR-114).

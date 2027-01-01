@@ -1,8 +1,8 @@
 namespace bloodyrichtext
 
 priv fn build_edit(data: EditCommand, state: EditorState, range: SelectionRange, registry: Registry,
-    mut tx: Transaction, mut pending: PendingChange) -> Selection fails { CommandError } {
-    if data is .InsertFragment(fragment) { return build_fragment(fragment, state, range, mut tx)? }
+    mut tx: Transaction, mut pending: PendingChange, mut report: LossReport) -> Selection fails { CommandError } {
+    if data is .InsertFragment(fragment) { return build_fragment(fragment, state, range, mut tx, mut report)? }
     let doc = state.document()
     let site = delete_range(doc, range, mut tx)?
     let code = site.caret is .Some(pos) && doc.block(pos.block) is .Some(target) && target.kind() == CODE

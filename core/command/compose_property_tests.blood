@@ -110,8 +110,39 @@ test "random composition keeps bytes in step with outside edits and one command 
             }
         }
         assert state.policy().is_read_only() == read_only && state.policy() == twin.policy()
-        let action = t.pick(11)
-        if read_only && action != 1 && action != 2 {
+        let action = t.pick(14)
+        if action >= 11 {
+            let saved = state.clone()
+            let cut = action == 12
+            let sample = "p\n$turn"
+            if action == 11 {
+                let clip = state.copy_selection()
+                if twin.copy_selection() is .Some(expected) {
+                    assert clip is .Some(actual) && same_clip(actual, expected)
+                } else { assert clip.is_none() }
+                assert_session_unchanged(state, saved)
+            } else if read_only || place.is_some() {
+                let error = if read_only { CommandError.ReadOnly } else { CommandError.Composing }
+                assert (try clipboard_edit(mut state, cut, sample, registry)).err() == .Some(error)
+                assert_session_unchanged(state, saved)
+            } else {
+                let command = if cut { Command.delete_selection() } else { Command.insert_fragment(Fragment.from_plain_text(sample)?) }
+                let actual = try clipboard_edit(mut state, cut, sample, registry)
+                match try twin.run(command, registry) {
+                    .Ok(applied) => {
+                        let .Ok(done) = actual else { fail NotFound {} }
+                        assert_same_application(done, applied)
+                        change = .Some(.Command)
+                    }
+                    .Err(error) => {
+                        assert actual.err() == .Some(error.clone())
+                        assert_session_unchanged(state, saved)
+                    }
+                }
+            }
+            assert_state_valid(state)
+            assert_state_valid(twin)
+        } else if read_only && action != 1 && action != 2 {
             let saved = state.clone()
             match action {
                 0 => assert (try state.begin_composition()).err() == .Some(.ReadOnly)
