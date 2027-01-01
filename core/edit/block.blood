@@ -124,12 +124,14 @@ priv fn convert_block(mut block: Block, mut total: u64, to: BlockType, restore: 
     if from == to { return .SetType(to) }
     if to == .Divider && !block.content.is_empty() { fail .NotAllowed }
     let old = SavedType { kind: from, expected: to }
-    // A type change writes the destination's level or removes it. Undo
-    // restores even an opaque value displaced on a non-heading.
-    let level = if restore is .Some(saved) { saved.level.clone() } else { level_value(to) }
-    old.level = replace_own(mut block.attrs, LEVEL_NAME, move level)
-    // List-to-list keeps the same indent. Crossing an ownership boundary
-    // in either direction starts with absence, never an opaque old value.
+    // Write or remove an own attribute only when a kind that owns it is on
+    // either side. Between other kinds the name is foreign data and stays.
+    // An owner never adopts an opaque value. It displaces it for undo.
+    if from is .Heading(_) || to is .Heading(_) {
+        let level = if restore is .Some(saved) { saved.level.clone() } else { level_value(to) }
+        old.level = replace_own(mut block.attrs, LEVEL_NAME, move level)
+    }
+    // Both list kinds own the indent, so it carries over.
     if from.is_list() != to.is_list() {
         let indent: Option<Value> = if restore is .Some(saved) { saved.indent.clone() } else { .None }
         old.indent = replace_own(mut block.attrs, INDENT_NAME, move indent)

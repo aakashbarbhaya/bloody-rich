@@ -159,6 +159,69 @@ test "block commands Enter at start middle end empty and across selections follo
     block_key(TYPE_RULE, Selection.caret(Position.after(d)), enter, "$TYPE_RULE,$BLANK", span(next, 0, 0))?
 }
 
+test "block commands convert every kind without losing an opaque level, indent or check" {
+    let p = BlockId.from_str("p")?
+    let rows = opaque_conversions()?
+    for (to, name, own) in block_cases()? {
+        let fields = if own.is_empty() { "\"$name\"" } else { "\"$name\",\"attrs\":{${own[1..]}}" }
+        rows.push((.Heading(HeadingLevel.new(2)?), to, r#""heading","attrs":{"level":2}"#, move fields))
+    }
+    for (from, to, before, after) in rows {
+        if from == to { continue }
+        for text in ["", "ab"] {
+            if !text.is_empty() && (from == .Divider || to == .Divider) { continue }
+            let caret = span(p, text.len(), text.len())
+            let start = if from == .Divider { Selection.block(p) } else { caret.clone() }
+            let end = if to == .Divider { Selection.caret(Position.after(p)) } else { move caret }
+            block_key(key_block("p", before, text), start, Command.set_block_type(to), key_block("p", after, text), end)?
+        }
+    }
+}
+
+test "block commands carry opaque attributes through Enter, Backspace, list changes and joins" {
+    let p = BlockId.from_str("p")?
+    let next = BlockId.from_str("b-0")?
+    let start = span(p, 0, 0)
+    let enter = Command.split_block()
+    let back = Command.delete_backward()
+    for value in [r#""x""#, "3"] {
+        let level = "\"level\":$value"
+        let plain = "\"paragraph\",\"attrs\":{$level}"
+        for kind in ["quote", "code"] {
+            block_key(key_block("p", "\"$kind\",\"attrs\":{$level}", "ab"), start, back, key_block("p", plain, "ab"), start)?
+        }
+        block_key(key_block("p", "\"quote\",\"attrs\":{$level}", ""), start, enter, key_block("p", plain, ""), start)?
+        block_key(key_block("p", plain, ""), start, Command.insert_divider(),
+            key_block("p", "\"divider\",\"attrs\":{$level}", ""), Selection.caret(Position.after(p)))?
+        // A bullet does not own checked. Each way out of the list keeps it.
+        let nested = "\"bullet\",\"attrs\":{\"checked\":$value,\"indent\":1,$level}"
+        let top = "\"bullet\",\"attrs\":{\"checked\":$value,$level}"
+        let left = "\"paragraph\",\"attrs\":{\"checked\":$value,$level}"
+        for command in [back.clone(), enter.clone()] {
+            block_key(key_block("p", nested, ""), start, command, key_block("p", top, ""), start)?
+            block_key(key_block("p", top, ""), start, command, key_block("p", left, ""), start)?
+        }
+        let item = r#"{"id":"o","kind":"bullet"}"#
+        block_key("$item,${key_block("p", top, "ab")}", start, Command.indent(), "$item,${key_block("p", nested, "ab")}", start)?
+        block_key(key_block("p", nested, "ab"), start, Command.outdent(), key_block("p", top, "ab"), start)?
+        let open = key_block("p", "\"task\",\"attrs\":{$level}", "ab")
+        let done = key_block("p", "\"task\",\"attrs\":{\"checked\":true,$level}", "ab")
+        block_key(open, start, Command.toggle_task(), done, start)?
+        block_key(done, start, Command.toggle_task(), open, start)?
+        // A split copies what the kind does not own. Leaving a heading drops only its level.
+        let all = "\"paragraph\",\"attrs\":{\"checked\":$value,\"indent\":$value,$level}"
+        block_key(key_block("p", all, "ab"), span(p, 1, 1), enter, "${key_block("p", all, "a")},${key_block("b-0", all, "b")}", span(next, 0, 0))?
+        let others = "\"checked\":$value,\"indent\":$value"
+        let heading = key_block("p", "\"heading\",\"attrs\":{$others,\"level\":2}", "ab")
+        block_key(heading, span(p, 2, 2), enter, "$heading,${key_block("b-0", "\"paragraph\",\"attrs\":{$others}", "")}", span(next, 0, 0))?
+        // The joined block goes with its attributes. block_key checks that undo returns them.
+        let code = key_block("q", "\"code\",\"attrs\":{$level}", "b")
+        for fields in [r#""quote""#, r#""heading","attrs":{"level":2}"#] {
+            block_key("${key_block("p", fields, "a")},$code", span(p, 1, 1), Command.delete_forward(), key_block("p", fields, "ab"), span(p, 1, 1))?
+        }
+    }
+}
+
 test "block commands Backspace demotes before joining, including at the first block" {
     let p = BlockId.from_str("p")?
     let q = BlockId.from_str("q")?

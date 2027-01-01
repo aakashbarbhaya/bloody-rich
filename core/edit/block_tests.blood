@@ -45,11 +45,43 @@ test "core block conversion matrix preserves foreign attributes nodes and marks 
     }
     let opaque = sample_block("paragraph", r#","level":{"a":false}"#, "")
     assert_step_bytes(opaque, Step.set_block_type(id, .Heading(HeadingLevel.new(2)?)), sample_block("heading", r#","level":2"#, ""))?
-    assert_step_bytes(opaque, Step.set_block_type(id, .Quote), sample_block("quote", "", ""))?
-    assert_step_bytes(opaque, Step.set_block_type(id, .Divider), sample_block("divider", "", ""))?
+    assert_step_bytes(opaque, Step.set_block_type(id, .Quote), sample_block("quote", r#","level":{"a":false}"#, ""))?
+    assert_step_bytes(opaque, Step.set_block_type(id, .Divider), sample_block("divider", r#","level":{"a":false}"#, ""))?
     let unknown = checked_decode(with_blocks(r#"{"id":"p","kind":"figure"}"#))?
     refuse_step_on(unknown, Step.set_block_type(id, .Paragraph), .UnrecognizedBlock)
     refuse_step_on(Document.new(), Step.set_block_type(id, .Paragraph), .UnknownBlock)
+}
+
+// Every conversion of a block holding a level, indent or check its kind does not
+// own, as wire fields before and after. Only an owner of the name displaces it.
+priv fn opaque_conversions() -> Vec<(BlockType, BlockType, str, str)> fails { InvalidHeadingLevel } {
+    let rows: Vec<(BlockType, BlockType, str, str)> = []
+    let cases = block_cases()?
+    for (name, owners, typed) in [("level", "heading", "3"), ("indent", "bullet numbered task", "3"), ("checked", "task", "true")] {
+        for (from, source, own) in cases {
+            if owners.contains(source) { continue }
+            for (to, target, next) in cases {
+                for value in [r#""x""#, typed.clone()] {
+                    let attr = "\"$name\":$value"
+                    let after = if !owners.contains(target) { "\"$target\",\"attrs\":{$attr$next}" }
+                        else if next.is_empty() { "\"$target\"" }
+                        else { "\"$target\",\"attrs\":{${next[1..]}}" }
+                    rows.push((from, to, "\"$source\",\"attrs\":{$attr$own}", move after))
+                }
+            }
+        }
+    }
+    rows
+}
+
+test "core block conversion displaces an opaque level, indent or check only for a kind that owns it" {
+    let id = BlockId.from_str("p")?
+    for (from, to, before, after) in opaque_conversions()? {
+        for text in ["", "ab"] {
+            if !text.is_empty() && (from == .Divider || to == .Divider) { continue }
+            assert_step_bytes(with_blocks(key_block("p", before, text)), Step.set_block_type(id, to), with_blocks(key_block("p", after, text)))?
+        }
+    }
 }
 
 test "core block mapping preserves both edges of each replacement and distinguishes literal LF on undo" {
@@ -175,6 +207,20 @@ test "core block history weighs converted content including large attributed mar
         assert_depths(state, 1, 0)
         state.set_history_limits(HistoryLimits { bytes: 128 + mark.len() })
         assert_depths(state, 0, 0)
+    }
+}
+
+test "core block history weighs an opaque level only when a conversion displaces it" {
+    let value = "\"${"x".repeat(62)}\""
+    let raw = with_blocks(key_block("p", "\"paragraph\",\"attrs\":{\"level\":$value}", ""))
+    for (to, undo, redo) in [(BlockType.Heading(HeadingLevel.new(2)?), 128 + value.len(), 129u64), (.Quote, 128, 128), (.Task, 128, 128)] {
+        let state = EditorState.new(checked_decode(raw)?)
+        assert state.select_all()
+        history_key(mut state, Command.set_block_type(to))?
+        assert state.history.undo.weight == undo
+        assert state.undo(Registry.new())?.is_some()
+        assert_state_valid(state)
+        assert encode(state.document()) == raw && state.history.redo.weight == redo
     }
 }
 

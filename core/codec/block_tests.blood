@@ -51,6 +51,23 @@ test "heading levels check the stored value even when the kind comes last" {
     assert encode(checked_decode(bytes)?) == bytes
 }
 
+test "level, indent and checked stay opaque on every kind that does not define them" {
+    for (name, owners, typed) in [("level", "heading", "3"), ("indent", "bullet numbered task", "3"), ("checked", "task", "true")] {
+        for kind in ["paragraph", "heading", "quote", "code", "bullet", "numbered", "task", "divider", "figure", "x.b"] {
+            if owners.contains(kind) { continue }
+            let own = if kind == "heading" { r#","level":2"# } else { "" }
+            for value in [typed.clone(), "0", "false", "null", r#""x""#, r#"{"a":[1]}"#] {
+                let block = "{\"id\":\"x\",\"kind\":\"$kind\",\"attrs\":{\"$name\":$value$own}}"
+                for raw in [with_blocks(block), with_blocks(wrap_tree(block, 1, false))] {
+                    let doc = checked_decode(raw)?
+                    assert encode(doc) == raw
+                    assert_reads(doc)
+                }
+            }
+        }
+    }
+}
+
 test "code refuses the first core mark on a run or a break at its own offset" {
     for prefix in ["", r#"{"text":"ok"},"#] {
         for mark in [r#""bold""#, r#""italic""#, r#""underline""#, r#""strikethrough""#, r#""code""#, r#"{"kind":"link","attrs":{"href":"/"}}"#, ""] {

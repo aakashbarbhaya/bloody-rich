@@ -30,7 +30,8 @@ test "list counter numbers siblings, skips levels and restarts only affected cou
         ([COUNT_N, COUNT_N1, COUNT_N8, COUNT_B1, COUNT_N8, COUNT_N1, COUNT_N], [1, 1, 1, 0, 1, 1, 2]),
         ([COUNT_N8, COUNT_N8, COUNT_U, COUNT_N8], [1, 2, 0, 1])
     ]
-    for other in [COUNT_B, r#""task""#, COUNT_P, COUNT_D, COUNT_U, r#""heading","attrs":{"level":3}"#, r#""quote""#, r#""code""#] {
+    for other in [COUNT_B, r#""task""#, COUNT_P, COUNT_D, COUNT_U, r#""heading","attrs":{"level":3}"#, r#""quote""#, r#""code""#,
+        r#""paragraph","attrs":{"indent":2}"#, r#""divider","attrs":{"indent":2}"#, r#""heading","attrs":{"indent":2,"level":3}"#] {
         rows.push(([COUNT_N1, other.clone(), COUNT_N1, COUNT_N1], [1, 0, 1, 2]))
     }
     let counter = ListCounter.new()

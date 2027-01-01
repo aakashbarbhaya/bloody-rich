@@ -144,7 +144,7 @@ Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and 
 | `set_node_extension` | Set or clear an attribute of the registered inline node starting at the offset. | Restore the old value or absence. |
 | `remove_block` | Remove a top-level block of any kind and free every ID in its subtree. | Restore the whole subtree before its next sibling, or at the end. |
 
-A type change keeps the ID, language, direction and other attributes. It writes the chosen heading level or removes `level` for another destination, even if the previous value was opaque. Between paragraphs, headings, quotes and list items, content stays byte-identical. Only a block with no content can become a divider (`NotAllowed` otherwise). A divider becomes an empty text block.
+A type change keeps the ID, language, direction and other attributes. An attribute that only some kinds define (`level`, `indent` or `checked`) is written or removed only when such a kind is on either side of the change. Becoming a heading writes the chosen `level`, replacing even an opaque value. Leaving a heading removes it. Between two kinds other than headings an opaque `level` stays. Between paragraphs, headings, quotes and list items, content stays byte-identical. Only a block with no content can become a divider (`NotAllowed` otherwise). A divider becomes an empty text block.
 
 | Type change | List attributes |
 | --- | --- |
@@ -153,6 +153,7 @@ A type change keeps the ID, language, direction and other attributes. It writes 
 | Out of a list | Remove `indent`. |
 | Into a task from any other kind | Start open, replacing even an opaque `checked` with absence. |
 | Out of a task | Remove `checked`. |
+| Between kinds that do not define the attribute | Keep an opaque `indent` or `checked`. |
 
 Undo restores displaced opaque values exactly. A step that sets the existing level or check succeeds unchanged. Both list attribute steps leave positions unchanged. They require a recognized top-level block (`UnknownBlock` for a missing ID, `UnrecognizedBlock` for a nested or unrecognized block). A recognized block of the wrong kind gives `NotAllowed`. The split step copies both attributes, so both halves of a checked task are checked until the Enter command changes one.
 
