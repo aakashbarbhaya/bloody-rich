@@ -68,6 +68,8 @@ test "proof ABI 3 pins every status and selector number" {
     assert COMMAND_SPLIT_BLOCK == 10
     assert COMMAND_INSERT_BREAK == 11
     assert COMMAND_SET_BLOCK_TYPE == 12 && COMMAND_INSERT_DIVIDER == 13 && COMMAND_INSERT_PARAGRAPH == 14
+    assert COMMAND_INDENT == 15 && COMMAND_OUTDENT == 16 && COMMAND_TOGGLE_TASK == 17
+    assert BLOCK_BULLET == 5 && BLOCK_NUMBERED == 6 && BLOCK_TASK == 7
     assert BLOCK_PARAGRAPH == 1 && BLOCK_QUOTE == 2 && BLOCK_CODE == 3 && BLOCK_DIVIDER == 4
     assert BLOCK_HEADING_1 == 11 && BLOCK_HEADING_2 == 12 && BLOCK_HEADING_3 == 13
     assert BLOCK_HEADING_4 == 14 && BLOCK_HEADING_5 == 15 && BLOCK_HEADING_6 == 16

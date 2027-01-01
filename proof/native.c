@@ -490,6 +490,9 @@ static void command(uint64_t h, Field line, int refused) {
         {"set_block_type", BLOODYRICHTEXT_COMMAND_SET_BLOCK_TYPE},
         {"insert_divider", BLOODYRICHTEXT_COMMAND_INSERT_DIVIDER},
         {"insert_paragraph", BLOODYRICHTEXT_COMMAND_INSERT_PARAGRAPH},
+        {"indent", BLOODYRICHTEXT_COMMAND_INDENT},
+        {"outdent", BLOODYRICHTEXT_COMMAND_OUTDENT},
+        {"toggle_task", BLOODYRICHTEXT_COMMAND_TOGGLE_TASK},
         {NULL, 0}
     };
     uint32_t code = named(take(&line, ' '), commands);

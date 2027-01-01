@@ -21,6 +21,8 @@ priv enum Violation {
     ForbiddenLabel(u64)
     ForbiddenChildren(u64)
     InvalidLevel(u64)
+    InvalidIndent(u64)
+    InvalidCheck(u64)
     ForbiddenContent(u64, u64)
     BlockTooDeep(u64)
     DefinedName(Option<u64>, u64)
@@ -204,7 +206,14 @@ priv fn check_blocks(blocks: Vec<Block>, mut ids: std.BTreeSet<str>, mut next: u
         if level > 32 { fail .BlockTooDeep(i) }
         let name = block.kind.name.value
         if !valid_name(name) { fail .InvalidKind(i) }
-        let core = name == "paragraph" || name == "heading" || name == "quote" || name == "code" || name == "divider"
+        let list = name == "bullet" || name == "numbered" || name == "task"
+        if list {
+            for (key, value) in block.attrs.opaque {
+                if key.value == "indent" && !(value.view() is .Integer(n) && n >= 1 && n <= 8) { fail .InvalidIndent(i) }
+                if name == "task" && key.value == "checked" && !(value.view() is .Bool(true)) { fail .InvalidCheck(i) }
+            }
+        }
+        let core = list || name == "paragraph" || name == "heading" || name == "quote" || name == "code" || name == "divider"
         if name == "heading" {
             let valid = false
             for (key, value) in block.attrs.opaque {
@@ -620,5 +629,21 @@ test "invariants reject missing or malformed levels, code formatting, breaks and
         let bad = checked_decode(with_runs(item))?
         bad.blocks[0].kind = CODE
         assert (try check_invariants(bad)).err() == .Some(.ForbiddenContent(0, 0))
+    }
+}
+
+test "invariants reject malformed list attributes only on their owners" {
+    let doc = paragraph("x")?
+    for kind in [BULLET, NUMBERED, TASK] {
+        doc.blocks[0].kind = kind.clone()
+        for bad in [Value.integer(0)?, Value.integer(9)?, Value.null(), Value.string("1")] {
+            doc.blocks[0].attrs.opaque = [(INDENT_NAME, bad.clone())]
+            assert (try check_invariants(doc)).err() == .Some(.InvalidIndent(0))
+        }
+    }
+    doc.blocks[0].kind = TASK
+    for bad in [Value.boolean(false), Value.integer(1)?, Value.string("true"), Value.null()] {
+        doc.blocks[0].attrs.opaque = [(CHECKED_NAME, bad.clone())]
+        assert (try check_invariants(doc)).err() == .Some(.InvalidCheck(0))
     }
 }

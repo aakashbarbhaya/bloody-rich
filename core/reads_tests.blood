@@ -44,11 +44,15 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], mut path: Vec<u64>, m
         assert Block.Kind.name(kind) == block.kind.name
         let paragraph = block.kind.name.value == "paragraph"
         let name = block.kind.name.value
-        let text_block = paragraph || name == "heading" || name == "quote" || name == "code"
+        let list = name == "bullet" || name == "numbered" || name == "task"
+        let text_block = list || paragraph || name == "heading" || name == "quote" || name == "code"
         let recognized = text_block || name == "divider"
         assert Block.Kind.is_recognized(kind) == recognized
         assert Block.block_type(block).is_some() == recognized
         assert Block.heading_level(block).is_some() == (name == "heading")
+        if Block.block_type(block) is .Some(t) { assert BlockType.is_list(t) == list }
+        if !list { assert Indent.get(Block.indent(block)) == 0 }
+        if name != "task" { assert !Block.is_checked(block) }
         assert (kind == PARAGRAPH) == paragraph
         assert Name.is_extension(Block.Kind.name(kind)) == block.kind.name.value.contains(".")
         if !block.label.is_empty() {
@@ -469,4 +473,31 @@ test "core block kinds, checked levels and constructors preserve their inputs" {
     assert Block.heading_level(doc.blocks()[1]) == .Some(level)
     assert Command.insert_divider().id() == .InsertDivider && Command.insert_paragraph().id() == .InsertParagraph
     assert doc.to_plain_text() == "\n\n\n\n\nfigure"
+}
+
+test "list reads and constructors preserve the document" {
+    let raw = with_blocks(r#"{"id":"a","kind":"bullet"},{"id":"b","kind":"numbered","attrs":{"indent":1}},{"id":"c","kind":"task","attrs":{"checked":true,"indent":8}}"#)
+    let doc = checked_decode(raw)?
+    assert_reads(doc)
+    assert MAX_INDENT == 8
+    for n in [9u8, 255] { assert (try Indent.new(n)).err() == .Some(InvalidIndent {}) }
+    assert Indent.new(0)? < Indent.new(8)?
+    let kinds = [BULLET, NUMBERED, TASK]
+    let types = [BlockType.Bullet, .Numbered, .Task]
+    let levels = [0u8, 1, 8]
+    let counter = ListCounter.new()
+    for i in 0..3 {
+        let block = doc.blocks()[i]
+        let id = Block.id(block)
+        assert Block.kind(block) == kinds[i] && Block.block_type(block) == .Some(types[i])
+        assert BlockType.is_list(types[i]) && Block.indent(block) == Indent.new(levels[i])?
+        assert Block.is_checked(block) == (i == 2)
+        let ordinal = ListCounter.next(mut counter, block)
+        if i == 1 { assert ordinal == .Some(1) } else { assert ordinal.is_none() }
+        single_step(Step.set_indent(id, Indent.new(3)?)).check(doc, Registry.new())?
+        if i == 2 { single_step(Step.set_checked(id, false)).check(doc, Registry.new())? }
+    }
+    assert Command.indent().id() == .Indent && Command.outdent().id() == .Outdent
+    assert Command.toggle_task().id() == .ToggleTask
+    assert encode(doc) == raw
 }

@@ -161,3 +161,52 @@ run delete_backward 0
 expect web-9 b 0 web-9 a 0
 run delete_backward 0
 expect web-8 b 0 web-8 b 0
+# Three paragraphs become bullets. Enter adds the fourth.
+run insert_paragraph 0
+run insert_text 0 Plan
+run insert_paragraph 0
+run insert_text 0 Draft
+run insert_paragraph 0
+run insert_text 0 Review
+select web-10 o 0 web-12 o 6
+run set_block_type 5
+select web-10 o 0 web-10 o 0
+refused indent 0
+select web-12 o 6 web-12 o 6
+run split_block 0
+run insert_text 0 Finish
+expect web-13 o 6 web-13 o 6
+# Move the pair backwards, then only the third item.
+select web-12 o 6 web-11 o 0
+run indent 0
+expect web-12 o 6 web-11 o 0
+select web-12 o 6 web-12 o 6
+run indent 0
+run outdent 0
+run set_block_type 7
+select web-11 o 0 web-11 o 0
+run set_block_type 6
+select web-12 o 6 web-12 o 6
+run toggle_task 0
+run toggle_task 0
+run toggle_task 0
+run split_block 0
+expect web-14 o 0 web-14 o 0
+# Backspace out of an indented bullet without disturbing the open task.
+select web-13 o 0 web-13 o 0
+run indent 0
+run delete_backward 0
+expect web-13 o 0 web-13 o 0
+run delete_backward 0
+expect web-13 o 0 web-13 o 0
+refused toggle_task 0
+# Type in the open task, then leave its empty successor by Enter.
+select web-14 o 0 web-14 o 0
+run insert_text 0 Publish
+run split_block 0
+expect web-15 o 0 web-15 o 0
+run split_block 0
+expect web-15 o 0 web-15 o 0
+run split_block 0
+expect web-15 o 0 web-15 o 0
+refused toggle_task 0

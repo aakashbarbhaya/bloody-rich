@@ -107,6 +107,13 @@ priv const DRAW_HREFS: [str; 4] = ["/go", "https://host/é", "mailto:a@b", "tel:
 // draw_tree already puts a non-openable destination and app.data on p.
 // Sometimes give q two touching links, one split by emphasis.
 priv fn draw_link_tree(mut t: std.Tape) -> str {
+    if t.pick(3) == 0 {
+        let bullet = r#"{"id":"l","kind":"bullet"}"#
+        let task = r#"{"id":"t","kind":"task","attrs":{"checked":true},"content":[{"text":"ab","marks":["bold"]}]}"#
+        let numbered = r#"{"id":"n","kind":"numbered","attrs":{"indent":2},"content":[{"text":"n"}]}"#
+        let open = r#"{"id":"o","kind":"task","attrs":{"indent":1}}"#
+        return with_blocks("$bullet,$task,$numbered,$open,$TYPE_RULE,$TYPE_CODE")
+    }
     if t.bool() {
         let heading = r#"{"id":"h","kind":"heading","attrs":{"level":3},"content":[{"text":"A","marks":["bold"]},{"kind":"break"},{"text":"b"}]}"#
         let code = r#"{"id":"c","kind":"code","content":[{"text":"x\ny","marks":["0.m"]}]}"#
@@ -213,6 +220,8 @@ priv struct CellBlock {
     id: BlockId
     kind: str = "paragraph"
     level: u8 = 0
+    indent: u8 = 0
+    checked: bool = false
     cells: Vec<ScalarCell> = []
 }
 
@@ -220,21 +229,29 @@ priv fn cell_blocks(doc: Document) -> Vec<CellBlock> {
     let blocks: Vec<CellBlock> = []
     for block in doc.blocks() {
         let level: u8 = if block.heading_level() is .Some(n) { n.get() } else { 0 }
-        blocks.push(CellBlock { level, id: block.id().to_owned(), kind: block.kind().name().as_str().to_owned(), cells: cells_of(block) })
+        blocks.push(CellBlock { level, indent: block.indent().get(), checked: block.is_checked(),
+            id: block.id().to_owned(), kind: block.kind().name().as_str().to_owned(), cells: cells_of(block) })
     }
     blocks
 }
 
+priv fn model_list(kind: str) -> bool {
+    kind == "bullet" || kind == "numbered" || kind == "task"
+}
+
 priv fn model_text(kind: str) -> bool {
-    kind == "paragraph" || kind == "heading" || kind == "quote" || kind == "code"
+    model_list(kind) || kind == "paragraph" || kind == "heading" || kind == "quote" || kind == "code"
 }
 
 priv fn draw_type(mut t: std.Tape) -> BlockType {
-    match t.pick(5) {
+    match t.pick(8) {
         0 => .Paragraph
         1 => .Heading(HeadingLevel { value: (1 + t.pick(6)).to_u8() })
         2 => .Quote
         3 => .Code
+        4 => .Bullet
+        5 => .Numbered
+        6 => .Task
         _ => .Divider
     }
 }
@@ -278,6 +295,8 @@ priv fn model_blocks(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), k
         if divider && a == h && model_text(blocks[j].kind) && blocks[j].cells.is_empty() {
             blocks[j].kind = "divider"
             blocks[j].level = 0
+            blocks[j].indent = 0
+            blocks[j].checked = false
             return .Some(Selection.caret(Position.after(blocks[j].id)))
         }
         let id = BlockId.from_str("b-0")?
@@ -290,11 +309,16 @@ priv fn model_blocks(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), k
         .Heading(_) => "heading"
         .Quote => "quote"
         .Code => "code"
+        .Bullet => "bullet"
+        .Numbered => "numbered"
+        .Task => "task"
         .Divider => "divider"
     }
     for i in std.num.min(a.0, h.0)..=j {
         if !model_text(blocks[i].kind) && blocks[i].kind != "divider" { continue }
         if (blocks[i].kind == "code") != (name == "code") { model_convert(mut blocks[i].cells, name == "code", br) }
+        if !model_list(name) { blocks[i].indent = 0 }
+        if name != "task" { blocks[i].checked = false }
         blocks[i].kind = name.clone()
         blocks[i].level = if to is .Heading(level) { level.get() } else { 0 }
     }
@@ -381,6 +405,11 @@ priv fn splice_cells(mut blocks: Vec<CellBlock>, start: (u64, u64), end: (u64, u
 priv fn model_key(mut blocks: Vec<CellBlock>, i: u64, byte: u64, back: bool, br: Inline) -> Option<Selection> fails { NotFound } {
     if back && byte == 0 && model_text(blocks[i].kind) && blocks[i].kind != "paragraph" {
         if blocks[i].kind == "code" { model_convert(mut blocks[i].cells, false, br) }
+        if blocks[i].indent > 0 {
+            blocks[i].indent -= 1
+            return .Some(span(blocks[i].id, 0, 0))
+        }
+        blocks[i].checked = false
         blocks[i].kind = "paragraph"
         blocks[i].level = 0
         return .Some(span(blocks[i].id, 0, 0))
@@ -444,8 +473,35 @@ priv fn type_cells(mut cells: Vec<ScalarCell>, byte: u64, kind: Command.Id, text
     caret
 }
 
+// Index the selected cells directly, independently of the document walk.
+priv fn model_items(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), kind: Command.Id) -> Option<Selection> {
+    let items: Vec<u64> = []
+    let all_done = true
+    for i in std.num.min(a.0, h.0)..=std.num.max(a.0, h.0) {
+        if !model_list(blocks[i].kind) || kind == .ToggleTask && blocks[i].kind != "task" { continue }
+        items.push(i)
+        if !blocks[i].checked { all_done = false }
+    }
+    if items.is_empty() { return .None }
+    let first = items[0]
+    if kind == .Indent {
+        if first == 0 || !model_list(blocks[first - 1].kind) { return .None }
+        let target = blocks[first].indent + 1
+        if target > 8 || target > blocks[first - 1].indent + 1 { return .None }
+    }
+    let old = blocks.clone()
+    for i in items {
+        if kind == .ToggleTask { blocks[i].checked = !all_done }
+        else if kind == .Indent { blocks[i].indent = std.num.min(8, blocks[i].indent + 1) }
+        else if blocks[i].indent != 0 { blocks[i].indent -= 1 }
+    }
+    if old == blocks { return .None }
+    .Some(Selection { anchor: cell_position(blocks, a), head: cell_position(blocks, h) })
+}
+
 priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), kind: Command.Id,
     to: BlockType, mark: Mark, text: str, items: [Inline], extra: OpaqueMark, mut pending: Option<Marks>) -> Option<Selection> fails { NotFound, InvalidBlockId } {
+    if kind is .Indent | .Outdent | .ToggleTask { return model_items(mut blocks, a, h, kind) }
     if kind is .SetBlockType | .InsertDivider | .InsertParagraph {
         return model_blocks(mut blocks, a, h, kind, to, items[2])?
     }
@@ -520,15 +576,21 @@ priv fn model_command(mut blocks: Vec<CellBlock>, a: (u64, u64), h: (u64, u64), 
             if line { "\n" } else { text }, items, formatting, true)?
         return .Some(span(blocks[k].id, byte, byte))
     } else if kind == .SplitBlock {
-        if blocks[k].kind == "quote" && blocks[k].cells.is_empty() {
-            blocks[k].kind = "paragraph"
+        if (blocks[k].kind == "quote" || model_list(blocks[k].kind)) && blocks[k].cells.is_empty() {
+            if blocks[k].indent > 0 { blocks[k].indent -= 1 }
+            else {
+                blocks[k].kind = "paragraph"
+                blocks[k].checked = false
+            }
             return .Some(span(blocks[k].id, 0, 0))
         }
         let cut = cell_index(blocks[k].cells, byte)
         let suffix = blocks[k].cells.slice(cut, blocks[k].cells.len())
         blocks[k].cells.truncate(cut)
         let right = if blocks[k].kind == "heading" && suffix.is_empty() { CellBlock { id: fresh } }
-            else { CellBlock { id: fresh, cells: move suffix, kind: blocks[k].kind.clone(), level: blocks[k].level } }
+            else { CellBlock { id: fresh, cells: move suffix, kind: blocks[k].kind.clone(), level: blocks[k].level,
+                indent: blocks[k].indent, checked: blocks[k].checked && cut == 0 } }
+        if cut == 0 { blocks[k].checked = false }
         blocks.insert(k + 1, move right)?
         k += 1
         byte = 0
@@ -623,7 +685,8 @@ test "random commands match a scalar model for availability selection marks and 
         (.InsertNode, Command.insert_node(ExtensionName.from_str("x.n")?, .None, [])),
         (.InsertBlock, Command.insert_block(inserted, ExtensionName.from_str("x.b")?, .None, [])),
         (.SetLink, Command.set_link(href)), (.InsertLink, Command.insert_link(href, text)), (.RemoveLink, Command.remove_link()),
-        (.SetBlockType, Command.set_block_type(to)), (.InsertDivider, Command.insert_divider()), (.InsertParagraph, Command.insert_paragraph())]
+        (.SetBlockType, Command.set_block_type(to)), (.InsertDivider, Command.insert_divider()), (.InsertParagraph, Command.insert_paragraph()),
+        (.Indent, Command.indent()), (.Outdent, Command.outdent()), (.ToggleTask, Command.toggle_task())]
     // Exercise a formatting command on text even when a random point
     // would have landed on the card. Keep both caret and range cases.
     let choice = if (mode == 4 || mode == 5) && (blocks[0].id == p || blocks[1].id == p) {
@@ -631,6 +694,17 @@ test "random commands match a scalar model for availability selection marks and 
         a = (i, 1)
         h = if mode == 4 { a } else { (i, 0u64) }
         if t.bool() { 4u64 } else { 6u64 }
+    } else if blocks[0].kind == "bullet" && mode >= 6 {
+        // Move a whole sub-list, leave an empty item or split a checked task.
+        if mode < 8 {
+            a = (3, 0)
+            h = (1, 1)
+            18u64
+        } else {
+            a = if mode < 10 { (0u64, 0u64) } else { (1u64, t.pick(3)) }
+            h = a
+            8u64
+        }
     } else if blocks.len() == 5 && mode >= 6 && t.bool() {
         // Put the caret at a heading/code seam. Exercise both directions
         // of conversion, crossing the seam, and Enter at a heading end.
@@ -667,14 +741,21 @@ test "random commands match a scalar model for availability selection marks and 
     let eligible = false
     let text_block = false
     let recognized = false
+    let list_target = false
     let nonempty = false
     for i in std.num.min(a.0, h.0)..=std.num.max(a.0, h.0) {
         if blocks[i].kind == "divider" { recognized = true }
+        if model_list(blocks[i].kind) && (kind != .ToggleTask || blocks[i].kind == "task") { list_target = true }
         if !model_text(blocks[i].kind) { continue }
         text_block = true
         recognized = true
         if blocks[i].kind != "code" { eligible = true }
         if !blocks[i].cells.is_empty() { nonempty = true }
+    }
+    let list_command = kind is .Indent | .Outdent | .ToggleTask
+    if list_command && !list_target {
+        assert_unavailable(state, command, .NotText, registry)
+        return
     }
     if marking && !eligible {
         assert_unavailable(state, command, if text_block { .NotAllowed } else { .NotText }, registry)
@@ -713,7 +794,7 @@ test "random commands match a scalar model for availability selection marks and 
     let before = state.clone()
     assert command.is_available(state, registry)
     let tx = command.prepare(state, registry)?
-    if kind == .SetBlockType { assert tx.selection().is_none() }
+    if list_command || kind == .SetBlockType { assert tx.selection().is_none() }
     else { assert tx.selection() is .Some(s) && s == expected }
     assert same_state(state, before)
     let prepared = state.clone()
@@ -721,7 +802,7 @@ test "random commands match a scalar model for availability selection marks and 
     assert_state_valid(prepared)
     let applied = state.run(command, registry)?
     assert same_content(prepared, state)
-    if marking { assert state.pending == pending }
+    if marking || list_command { assert state.pending == pending }
     assert_state_valid(state)
     assert state.selection() is .Some(s) && s == expected
     assert cell_blocks(state.document()) == blocks

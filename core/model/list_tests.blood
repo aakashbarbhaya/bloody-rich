@@ -1,0 +1,50 @@
+namespace bloodyrichtext
+
+priv const COUNT_N: str = r#""numbered""#
+priv const COUNT_N1: str = r#""numbered","attrs":{"indent":1}"#
+priv const COUNT_N2: str = r#""numbered","attrs":{"indent":2}"#
+priv const COUNT_N3: str = r#""numbered","attrs":{"indent":3}"#
+priv const COUNT_N8: str = r#""numbered","attrs":{"indent":8}"#
+priv const COUNT_B: str = r#""bullet""#
+priv const COUNT_B1: str = r#""bullet","attrs":{"indent":1}"#
+priv const COUNT_T1: str = r#""task","attrs":{"checked":true,"indent":1}"#
+priv const COUNT_P: str = r#""paragraph""#
+priv const COUNT_D: str = r#""divider""#
+priv const COUNT_U: str = r#""figure","attrs":{"indent":2}"#
+
+test "list counter numbers siblings, skips levels and restarts only affected counts" {
+    // Zero denotes None. Reuse the variable but start each sequence fresh.
+    let rows: Vec<(Vec<str>, Vec<u64>)> = [
+        ([COUNT_N, COUNT_N, COUNT_N], [1, 2, 3]),
+        ([COUNT_N, COUNT_N1, COUNT_N1, COUNT_N], [1, 1, 2, 2]),
+        ([COUNT_N, COUNT_B, COUNT_N], [1, 0, 1]),
+        ([COUNT_N, COUNT_B1, COUNT_N], [1, 0, 2]),
+        ([COUNT_N, COUNT_P, COUNT_N], [1, 0, 1]),
+        ([COUNT_N2, COUNT_N, COUNT_N2], [1, 1, 1]),
+        ([COUNT_N, COUNT_N1, COUNT_N2, COUNT_N1, COUNT_N2], [1, 1, 1, 2, 1]),
+        ([COUNT_N, COUNT_T1, COUNT_N1], [1, 0, 1]),
+        ([COUNT_N, COUNT_D, COUNT_N], [1, 0, 1]),
+        ([COUNT_N, COUNT_U, COUNT_N], [1, 0, 1]),
+        ([COUNT_N1, COUNT_N3, COUNT_N1], [1, 1, 2]),
+        ([COUNT_N, COUNT_N1, COUNT_T1, COUNT_N1, COUNT_N], [1, 1, 0, 1, 2]),
+        ([COUNT_N, COUNT_N1, COUNT_N8, COUNT_B1, COUNT_N8, COUNT_N1, COUNT_N], [1, 1, 1, 0, 1, 1, 2]),
+        ([COUNT_N8, COUNT_N8, COUNT_U, COUNT_N8], [1, 2, 0, 1])
+    ]
+    for other in [COUNT_B, r#""task""#, COUNT_P, COUNT_D, COUNT_U, r#""heading","attrs":{"level":3}"#, r#""quote""#, r#""code""#] {
+        rows.push(([COUNT_N1, other.clone(), COUNT_N1, COUNT_N1], [1, 0, 1, 2]))
+    }
+    let counter = ListCounter.new()
+    for (fields, expected) in rows {
+        let blocks = [key_block("i$i", fields[i], "") for i in 0..fields.len()]
+        let doc = checked_decode(with_blocks(std.text.join(blocks, ",")))?
+        for i in 0..expected.len() {
+            let ordinal = counter.next(doc.blocks()[i])
+            if expected[i] == 0 { assert ordinal.is_none() }
+            else { assert ordinal == .Some(expected[i]) }
+        }
+        counter = ListCounter.new()
+    }
+    counter.counts[8] = std.u64.MAX
+    let doc = checked_decode(with_blocks(key_block("x", COUNT_N8, "")))?
+    assert counter.next(doc.blocks()[0]) == .Some(std.u64.MAX)
+}

@@ -3,6 +3,9 @@ namespace bloodyrichtext
 pub const HEADING: Block.Kind = Block.Kind { name: Name { value: "heading" } }
 pub const QUOTE: Block.Kind = Block.Kind { name: Name { value: "quote" } }
 pub const CODE: Block.Kind = Block.Kind { name: Name { value: "code" } }
+pub const BULLET: Block.Kind = Block.Kind { name: Name { value: "bullet" } }
+pub const NUMBERED: Block.Kind = Block.Kind { name: Name { value: "numbered" } }
+pub const TASK: Block.Kind = Block.Kind { name: Name { value: "task" } }
 pub const DIVIDER: Block.Kind = Block.Kind { name: Name { value: "divider" } }
 priv const LEVEL_NAME: Name = Name { value: "level" }
 
@@ -22,7 +25,7 @@ pub fn HeadingLevel.get(level: HeadingLevel) -> u8 { level.value }
 
 /// A core kind together with the attributes it defines.
 @derive(Copy, Eq, Show)
-pub enum BlockType { Paragraph, Heading(HeadingLevel), Quote, Code, Divider }
+pub enum BlockType { Paragraph, Heading(HeadingLevel), Quote, Code, Bullet, Numbered, Task, Divider }
 
 priv fn type_kind(kind: BlockType) -> Block.Kind {
     match kind {
@@ -30,12 +33,15 @@ priv fn type_kind(kind: BlockType) -> Block.Kind {
         .Heading(_) => HEADING
         .Quote => QUOTE
         .Code => CODE
+        .Bullet => BULLET
+        .Numbered => NUMBERED
+        .Task => TASK
         .Divider => DIVIDER
     }
 }
 
 pub fn Block.Kind.is_recognized(kind: Block.Kind) -> bool {
-    kind == PARAGRAPH || kind == HEADING || kind == QUOTE || kind == CODE || kind == DIVIDER
+    kind == HEADING || simple_type(kind).is_some()
 }
 
 priv fn is_text_block(block: Block) -> bool { block.kind.is_recognized() && block.kind != DIVIDER }
@@ -56,10 +62,18 @@ pub fn Block.heading_level(block: Block) -> Option<HeadingLevel> {
 /// None for a kind outside the core vocabulary.
 pub fn Block.block_type(block: Block) -> Option<BlockType> {
     if block.kind == HEADING { return .Some(.Heading(block.heading_level()?)) }
-    if block.kind == PARAGRAPH { return .Some(.Paragraph) }
-    if block.kind == QUOTE { return .Some(.Quote) }
-    if block.kind == CODE { return .Some(.Code) }
-    if block.kind == DIVIDER { return .Some(.Divider) }
+    simple_type(block.kind)
+}
+
+// All core types except heading are determined by the kind alone.
+priv fn simple_type(kind: Block.Kind) -> Option<BlockType> {
+    if kind == PARAGRAPH { return .Some(.Paragraph) }
+    if kind == QUOTE { return .Some(.Quote) }
+    if kind == CODE { return .Some(.Code) }
+    if kind == BULLET { return .Some(.Bullet) }
+    if kind == NUMBERED { return .Some(.Numbered) }
+    if kind == TASK { return .Some(.Task) }
+    if kind == DIVIDER { return .Some(.Divider) }
     .None
 }
 

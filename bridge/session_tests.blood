@@ -3,7 +3,7 @@ namespace bloodyrichtext_bridge
 test "session decoder checks the command, parameter, UTF-8 and argument in order" {
     let cases: Vec<(u32, bloodyrichtext.Command.Id)> = [
         (2, .DeleteSelection), (3, .DeleteBackward), (4, .DeleteForward), (7, .RemoveLink), (8, .ClearFormatting), (10, .SplitBlock), (11, .InsertBreak),
-        (13, .InsertDivider), (14, .InsertParagraph)
+        (13, .InsertDivider), (14, .InsertParagraph), (15, .Indent), (16, .Outdent), (17, .ToggleTask)
     ]
     for (code, expected) in cases {
         assert decode_command(code, 0, "") is .Ok(c) && c.id() == expected
@@ -11,17 +11,18 @@ test "session decoder checks the command, parameter, UTF-8 and argument in order
         assert decode_command(code, 0, b"\xff").err() == .Some(3)
         assert decode_command(code, 0, "x").err() == .Some(13)
     }
-    for param in [0u32, 5, 6, 7, 8, 9, 10, 17, std.u32.MAX] {
+    for param in [0u32, 8, 9, 10, 17, std.u32.MAX] {
         assert decode_command(12, param, b"\xff").err() == .Some(17)
     }
     assert decode_command(12, 1, b"\xff").err() == .Some(3)
     assert decode_command(12, 1, "x").err() == .Some(13)
-    for param in [1u32, 2, 3, 4, 11, 12, 13, 14, 15, 16] {
+    for param in [1u32, 2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15, 16] {
         assert decode_command(12, param, "") is .Ok(c) && c.id() == .SetBlockType
         if param > 10 { assert core_block_type(param) is .Some(.Heading(level)) && level.get() == param - 10 }
     }
     assert core_block_type(1) == .Some(.Paragraph) && core_block_type(2) == .Some(.Quote)
     assert core_block_type(3) == .Some(.Code) && core_block_type(4) == .Some(.Divider)
+    assert core_block_type(5) == .Some(.Bullet) && core_block_type(6) == .Some(.Numbered) && core_block_type(7) == .Some(.Task)
     assert decode_command(99, 1, b"\xff").err() == .Some(14)
     assert decode_command(1, 1, b"\xff").err() == .Some(13)
     assert decode_command(1, 0, b"\xff").err() == .Some(3)
@@ -143,7 +144,7 @@ test "core block bridge preserves code on a refused mark and checks the type bef
     assert_saved(h, input)
     assert free_document(h) == 1
     let available: u32 = 77
-    assert state_available(0, 12, 5, b"\xff", mut available) == 17 && available == 77
+    assert state_available(0, 12, 8, b"\xff", mut available) == 17 && available == 77
     assert state_run(0, 12, 0, "") == 17
     assert state_new(input, mut h, mut offset) == 1
     assert state_select(h, "c", 1, 0, "c", 1, 0) == 1

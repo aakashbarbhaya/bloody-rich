@@ -191,7 +191,8 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
   const data = value => typeof value === 'string' ? utf8.encode(value) : value;
   const commands = { insert_text: 1, delete_selection: 2, delete_backward: 3, delete_forward: 4,
     toggle_mark: 5, set_link: 6, remove_link: 7, clear_formatting: 8, split_block: 10, insert_break: 11,
-    set_block_type: 12, insert_divider: 13, insert_paragraph: 14 };
+    set_block_type: 12, insert_divider: 13, insert_paragraph: 14,
+    indent: 15, outdent: 16, toggle_task: 17 };
 
   scratch(88, out => {
     const place = out + 8, offset = out + 16, id = out + 24;
@@ -320,7 +321,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
           }
           for (const [code, param, arg, status] of [
             [99, 1, bad, INVALID_COMMAND], [5, 0, bad, INVALID_MARK], [1, 1, bad, INVALID_ARGUMENT],
-            [12, 5, bad, INVALID_BLOCK_TYPE], [12, 11, bad, INVALID_UTF8], [12, 11, 'x', INVALID_ARGUMENT],
+            [12, 8, bad, INVALID_BLOCK_TYPE], [12, 11, bad, INVALID_UTF8], [12, 11, 'x', INVALID_ARGUMENT],
             [6, 0, bad, INVALID_UTF8], [6, 0, 'x', INVALID_LINK], [7, 0, 'x', INVALID_ARGUMENT],
             [1, 0, bad, INVALID_UTF8], [2, 0, bad, INVALID_UTF8], [2, 0, 'x', INVALID_ARGUMENT],
           ]) {

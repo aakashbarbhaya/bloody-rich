@@ -8,6 +8,8 @@ priv struct CoreAttrs {
     dir: Option<Direction> = .None
     href_at: u64 = 0
     level_at: u64 = 0
+    indent_at: u64 = 0
+    checked_at: u64 = 0
 }
 
 priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes) -> CoreAttrs fails { DecodeError, std.json.Bad } {
@@ -44,6 +46,8 @@ priv fn read_attrs(mut p: std.json.Pull, owner: AttrOwner, mut attrs: Attributes
             }
             if !names.insert(name.clone()) { fail DecodeError { kind: .DuplicateKey, offset } }
             if name == LEVEL_NAME { core.level_at = offset }
+            if name == INDENT_NAME { core.indent_at = offset }
+            if name == CHECKED_NAME { core.checked_at = offset }
             if name == HREF_NAME { core.href_at = offset }
             attrs.opaque.push((name, read_value(mut p, 0)?))
         }

@@ -1,0 +1,51 @@
+namespace bloodyrichtext
+
+@derive(Copy, Eq)
+priv enum ListCommand { Indent, Outdent, ToggleTask }
+
+/// Move selected items one level deeper under the preceding item.
+pub fn Command.indent() -> Command { Command { data: .List(.Indent) } }
+
+/// Move selected items one level closer to the top, keeping their kinds.
+pub fn Command.outdent() -> Command { Command { data: .List(.Outdent) } }
+
+/// Check the selected tasks, or reopen them if all are checked.
+pub fn Command.toggle_task() -> Command { Command { data: .List(.ToggleTask) } }
+
+// Enter on an empty item and Backspace at its start take the same step.
+// Other kinds, including those with an opaque indent, go straight to paragraph.
+priv fn demote(block: Block) -> Step {
+    let n = block.indent().get()
+    if n > 0 { return Step.set_indent(block.id(), Indent { value: n - 1 }) }
+    Step.set_block_type(block.id(), .Paragraph)
+}
+
+priv fn change_list(doc: Document, range: SelectionRange, action: ListCommand, mut tx: Transaction) fails { CommandError } {
+    let blocks = blocks_between(doc, range.start.block, range.end.block, true)
+    if action == .ToggleTask {
+        let check = blocks.any { block => block.block_type() == .Some(.Task) && !block.is_checked() }
+        for block in blocks {
+            if block.block_type() == .Some(.Task) && block.is_checked() != check {
+                tx.push(Step.set_checked(block.id(), check))
+            }
+        }
+        if tx.is_empty() { fail .NotText }
+        return
+    }
+    let found = false
+    for block in blocks {
+        let .Some(kind) = block.block_type() else { continue }
+        if !kind.is_list() { continue }
+        let n = block.indent().get()
+        if !found && action == .Indent {
+            let .Some(prev) = neighbour(doc, .Some(block.id()), .Backward) else { fail .NothingToChange }
+            let .Some(parent) = prev.block_type() else { fail .NothingToChange }
+            if !parent.is_list() || n > prev.indent().get() || n == MAX_INDENT { fail .NothingToChange }
+        }
+        found = true
+        if action == .Indent && n < MAX_INDENT { tx.push(Step.set_indent(block.id(), Indent { value: n + 1 })) }
+        if action == .Outdent && n > 0 { tx.push(demote(block)) }
+    }
+    if !found { fail .NotText }
+    if tx.is_empty() { fail .NothingToChange }
+}

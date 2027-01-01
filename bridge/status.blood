@@ -131,11 +131,17 @@ priv const COMMAND_INSERT_BREAK: u32 = 11
 priv const COMMAND_SET_BLOCK_TYPE: u32 = 12
 priv const COMMAND_INSERT_DIVIDER: u32 = 13
 priv const COMMAND_INSERT_PARAGRAPH: u32 = 14
+priv const COMMAND_INDENT: u32 = 15
+priv const COMMAND_OUTDENT: u32 = 16
+priv const COMMAND_TOGGLE_TASK: u32 = 17
 
 priv const BLOCK_PARAGRAPH: u32 = 1
 priv const BLOCK_QUOTE: u32 = 2
 priv const BLOCK_CODE: u32 = 3
 priv const BLOCK_DIVIDER: u32 = 4
+priv const BLOCK_BULLET: u32 = 5
+priv const BLOCK_NUMBERED: u32 = 6
+priv const BLOCK_TASK: u32 = 7
 priv const BLOCK_HEADING_1: u32 = 11
 priv const BLOCK_HEADING_2: u32 = 12
 priv const BLOCK_HEADING_3: u32 = 13

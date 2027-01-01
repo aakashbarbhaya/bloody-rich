@@ -98,6 +98,9 @@ priv fn core_block_type(code: u32) -> Option<bloodyrichtext.BlockType> {
         BLOCK_QUOTE => .Some(.Quote)
         BLOCK_CODE => .Some(.Code)
         BLOCK_DIVIDER => .Some(.Divider)
+        BLOCK_BULLET => .Some(.Bullet)
+        BLOCK_NUMBERED => .Some(.Numbered)
+        BLOCK_TASK => .Some(.Task)
         BLOCK_HEADING_1 | BLOCK_HEADING_2 | BLOCK_HEADING_3 | BLOCK_HEADING_4 | BLOCK_HEADING_5 | BLOCK_HEADING_6 => {
             let level = (try bloodyrichtext.HeadingLevel.new((code - BLOCK_HEADING_1 + 1).to_u8())).ok()?
             .Some(.Heading(level))
@@ -135,6 +138,9 @@ priv fn decode_command(code: u32, param: u32, text: [u8]) -> Result<bloodyrichte
         }
         COMMAND_INSERT_DIVIDER => without_text(param, text, bloodyrichtext.Command.insert_divider())
         COMMAND_INSERT_PARAGRAPH => without_text(param, text, bloodyrichtext.Command.insert_paragraph())
+        COMMAND_INDENT => without_text(param, text, bloodyrichtext.Command.indent())
+        COMMAND_OUTDENT => without_text(param, text, bloodyrichtext.Command.outdent())
+        COMMAND_TOGGLE_TASK => without_text(param, text, bloodyrichtext.Command.toggle_task())
         COMMAND_REMOVE_LINK => without_text(param, text, bloodyrichtext.Command.remove_link())
         COMMAND_CLEAR_FORMATTING => without_text(param, text, bloodyrichtext.Command.clear_formatting())
         COMMAND_SPLIT_BLOCK => without_text(param, text, bloodyrichtext.Command.split_block())

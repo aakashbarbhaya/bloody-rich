@@ -5,7 +5,7 @@ namespace bloodyrichtext
 pub enum Command.Id {
     InsertText, DeleteSelection, DeleteBackward, DeleteForward, ToggleMark, SetMark, ClearMark, ClearFormatting,
     InsertNode, InsertBlock, SplitBlock, InsertBreak, SetLink, InsertLink, RemoveLink,
-    SetBlockType, InsertDivider, InsertParagraph
+    SetBlockType, InsertDivider, InsertParagraph, Indent, Outdent, ToggleTask
 }
 
 /// An editing request with typed arguments, evaluated against an editor state.
@@ -16,6 +16,7 @@ priv enum CommandData {
     Edit(EditCommand)
     Mark(MarkCommand)
     SetBlockType(BlockType)
+    List(ListCommand)
     InsertDivider
     InsertParagraph
     InsertBlock(BlockId, ExtensionName, Option<str>, Vec<(ExtensionName, Value)>)
@@ -114,6 +115,11 @@ pub fn Command.insert_block(id: BlockId, kind: ExtensionName, label: Option<str>
 pub fn Command.id(command: Command) -> Command.Id {
     match command.data {
         .SetBlockType(_) => .SetBlockType
+        .List(action) => match action {
+            .Indent => .Indent
+            .Outdent => .Outdent
+            .ToggleTask => .ToggleTask
+        }
         .InsertDivider => .InsertDivider
         .InsertParagraph => .InsertParagraph
         .InsertBlock(_, _, _, _) => .InsertBlock
@@ -170,6 +176,10 @@ priv fn build_at(command: Command, state: EditorState, s: Selection, registry: R
     let pending: PendingChange = .Set(.None)
     let doc = state.document()
     let selection: Option<Selection> = match command.data {
+        .List(action) => {
+            change_list(doc, command_range(doc, s)?, action, mut tx)?
+            .None
+        }
         .SetBlockType(to) => {
             change_types(doc, command_range(doc, s)?, to, mut tx)?
             .None

@@ -132,7 +132,7 @@ priv fn delete_at(doc: Document, pos: Position, way: Motion.Way, mut tx: Transac
     let .Some(block) = doc.block(pos.block) else { fail .NotText }
     if pos.at is .Offset(at) {
         if !forward && at == 0 && block.block_type() is .Some(kind) && kind != .Paragraph {
-            tx.push(Step.set_block_type(pos.block, .Paragraph))
+            tx.push(demote(block))
             return Selection.caret(pos)
         }
         let other = if forward { block.next_cluster(at) ?? .None } else { block.prev_cluster(at) ?? .None }

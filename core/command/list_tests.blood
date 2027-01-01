@@ -1,0 +1,250 @@
+namespace bloodyrichtext
+
+priv const LIST_TOP: str = r#""bullet""#
+priv const LIST_ONE: str = r#""bullet","attrs":{"indent":1}"#
+priv const LIST_TWO: str = r#""bullet","attrs":{"indent":2}"#
+priv const LIST_SEVEN: str = r#""bullet","attrs":{"indent":7}"#
+priv const LIST_EIGHT: str = r#""bullet","attrs":{"indent":8}"#
+priv const LIST_CHECKED: str = r#""task","attrs":{"checked":true,"indent":1}"#
+priv const LIST_OPEN: str = r#""task","attrs":{"indent":1}"#
+priv const LIST_P: str = r#"{"id":"p","kind":"paragraph"}"#
+
+test "list commands at a caret need a preceding list item and stop at both bounds" {
+    let id = BlockId.from_str("i")?
+    let caret = span(id, 1, 1)
+    for (prev, target, deeper) in [
+        (LIST_TOP, LIST_TOP, LIST_ONE), (LIST_CHECKED, LIST_TOP, LIST_ONE),
+        (LIST_ONE, LIST_ONE, LIST_TWO), (LIST_SEVEN, LIST_SEVEN, LIST_EIGHT),
+        (LIST_EIGHT, LIST_SEVEN, LIST_EIGHT)] {
+        let before = key_block("p", prev, "")
+        let item = key_block("i", target, "ab")
+        let moved = key_block("i", deeper, "ab")
+        block_key("$before,$item", caret, Command.indent(), "$before,$moved", caret)?
+        block_key("$before,$moved", caret, Command.outdent(), "$before,$item", caret)?
+    }
+    for (prev, target) in [("", LIST_TOP), (r#""paragraph""#, LIST_TOP), (r#""divider""#, LIST_TOP),
+        (r#""figure""#, LIST_TOP), (LIST_TOP, LIST_ONE), (LIST_ONE, LIST_SEVEN), (LIST_EIGHT, LIST_EIGHT)] {
+        let item = key_block("i", target, "ab")
+        let before = key_block("p", prev, "")
+        let raw = if prev.is_empty() { item.clone() } else { "$before,$item" }
+        let state = EditorState.new(checked_decode(with_blocks(raw))?)
+        state.select(.Some(caret.clone()))?
+        expect_unavailable(state, Command.indent(), .NothingToChange)
+        if target == LIST_TOP { expect_unavailable(state, Command.outdent(), .NothingToChange) }
+    }
+}
+
+test "list commands move whole ranges, preserve direction, skip other blocks and leave descendants" {
+    let a = BlockId.from_str("a")?
+    let z = BlockId.from_str("z")?
+    let p = BlockId.from_str("p")?
+    let before = r#"{"id":"x","kind":"numbered"}"#
+    let first = key_block("a", LIST_TOP, "ab")
+    let deeper = key_block("a", LIST_ONE, "ab")
+    let gap = "$LIST_P,$TYPE_RULE,$BOX_U"
+    let limit = key_block("m", LIST_EIGHT, "")
+    let seven = key_block("m", LIST_SEVEN, "")
+    let last = key_block("z", LIST_CHECKED, "cd")
+    let raised = key_block("z", r#""task","attrs":{"checked":true,"indent":2}"#, "cd")
+    let top = key_block("z", r#""task","attrs":{"checked":true}"#, "cd")
+    let child = key_block("c", LIST_SEVEN, "ef")
+    let raw = "$before,$first,$gap,$limit,$last,$child"
+    for (anchor, head) in [(Position.text(a, 1), Position.text(z, 0)), (Position.text(z, 0), Position.text(a, 1))] {
+        let s = Selection { anchor: anchor.clone(), head: head.clone() }
+        block_key(raw, s, Command.indent(), "$before,$deeper,$gap,$limit,$raised,$child", s)?
+        block_key(raw, s, Command.outdent(), "$before,$first,$gap,$seven,$top,$child", s)?
+    }
+    let s = Selection { anchor: Position.text(p, 0), head: Position.text(z, 2) }
+    block_key(raw, s, Command.outdent(), "$before,$first,$gap,$seven,$top,$child", s)?
+    let state = EditorState.new(checked_decode(with_blocks(raw))?)
+    state.select(.Some(s.clone()))?
+    expect_unavailable(state, Command.indent(), .NothingToChange)
+    let max = key_block("a", LIST_EIGHT, "ab")
+    let capped = EditorState.new(checked_decode(with_blocks("$limit,$max,$last"))?)
+    capped.select(.Some(Selection { anchor: Position.text(a, 0), head: Position.text(z, 2) }))?
+    expect_unavailable(capped, Command.indent(), .NothingToChange)
+}
+
+test "list commands toggle all tasks together and clear pending formatting" {
+    let a = BlockId.from_str("a")?
+    let z = BlockId.from_str("z")?
+    let s = Selection { anchor: Position.text(z, 1), head: Position.text(a, 0) }
+    let caret = span(z, 1, 1)
+    let bullet = key_block("b", LIST_ONE, "")
+    let gap = "$bullet,$TYPE_RULE,$BOX_U,$LIST_P"
+    let first = key_block("a", r#""task""#, "ab")
+    let done = key_block("a", r#""task","attrs":{"checked":true}"#, "ab")
+    let last = key_block("z", LIST_OPEN, "cd")
+    let checked = key_block("z", LIST_CHECKED, "cd")
+    let open = "$first,$gap,$last"
+    let all = "$done,$gap,$checked"
+    let toggle = Command.toggle_task()
+    block_key(open, s, toggle, all, s)?
+    block_key(all, s, toggle, open, s)?
+    block_key("$done,$gap,$last", s, toggle, all, s)?
+    block_key("$first,$gap,$checked", s, toggle, all, s)?
+    block_key(last, caret, toggle, checked, caret)?
+    block_key(checked, caret, toggle, last, caret)?
+    for command in [Command.indent(), Command.outdent(), Command.toggle_task()] {
+        let state = EditorState.new(checked_decode(with_blocks("$bullet,$last"))?)
+        state.select(.Some(caret.clone()))?
+        history_key(mut state, Command.toggle_mark(.Bold))?
+        assert state.pending_marks().is_some()
+        history_key(mut state, command)?
+        assert_depths(state, 1, 0)
+        assert state.pending_marks().is_none() && state.selection == .Some(caret.clone())
+    }
+}
+
+test "list commands check composition, selection, targets, movement, hooks and size in order" {
+    let p = BlockId.from_str("p")?
+    let i = BlockId.from_str("i")?
+    let j = BlockId.from_str("j")?
+    let requests = [Command.indent(), Command.outdent(), Command.toggle_task()]
+    let veto = ExtensionName.from_str("app.veto")?
+    let raw = r#"{"id":"p","kind":"paragraph"},{"id":"i","kind":"bullet","attrs":{"indent":1}},{"id":"j","kind":"task","attrs":{"indent":1}}"#
+    for cmd in requests {
+        let rules = Registry.new()
+        rules.register_hook(CommandHook { name: veto.clone(), command: cmd.id(), check: { _, _ => .Veto } })?
+        let state = EditorState.new(checked_decode(with_blocks(raw))?)
+        assert_unavailable(state, cmd, .NoSelection, rules)
+        state.select(.Some(span(p, 0, 0)))?
+        assert_unavailable(state, cmd, .NotText, rules)
+        state.begin_composition()?
+        state.select(.None)?
+        assert_unavailable(state, cmd, .Composing, rules)
+        let _ = state.cancel_composition()
+        state.select(.Some(span(j, 0, 0)))?
+        assert_unavailable(state, cmd, .Vetoed(veto.clone()), rules)
+        state.select(.Some(Selection { anchor: Position.text(p, 0), head: Position.text(i, 0) }))?
+        if cmd.id() == .ToggleTask { assert_unavailable(state, cmd, .NotText, rules) }
+        if cmd.id() == .Indent { assert_unavailable(state, cmd, .NothingToChange, rules) }
+        let top = EditorState.new(checked_decode(with_blocks(r#"{"id":"i","kind":"task"}"#))?)
+        assert top.select_all()
+        if cmd.id() == .Outdent { assert_unavailable(top, cmd, .NothingToChange, rules) }
+    }
+    // Outdent cannot grow the document. Adding either attribute can overflow.
+    let base = with_blocks(r#"{"id":"i","kind":"bullet","content":[{"text":"X"}]},{"id":"j","kind":"task"}"#)
+    let full = base.replace("X", "a".repeat(MAX_DOCUMENT_BYTES + 1 - base.len()))
+    let state = EditorState.new(checked_decode(full)?)
+    state.select(.Some(span(j, 0, 0)))?
+    for cmd in [Command.indent(), Command.toggle_task()] {
+        let guarded = Registry.new()
+        guarded.register_hook(CommandHook { name: veto.clone(), command: cmd.id(), check: { _, _ => .Veto } })?
+        assert_unavailable(state, cmd, .Vetoed(veto.clone()), guarded)
+        expect_unavailable(state, cmd, .Refused(.Step(0, .DocumentTooLarge)))
+    }
+}
+
+test "list Enter at either edge, in the middle and after replacement keeps the check with the text" {
+    let p = BlockId.from_str("p")?
+    let next = BlockId.from_str("b-0")?
+    let enter = Command.split_block()
+    let rows = [
+        (LIST_TOP, LIST_TOP, r#""paragraph""#),
+        (LIST_ONE, LIST_ONE, LIST_TOP),
+        (r#""numbered""#, r#""numbered""#, r#""paragraph""#),
+        (r#""numbered","attrs":{"indent":1}"#, r#""numbered","attrs":{"indent":1}"#, r#""numbered""#),
+        (r#""task""#, r#""task""#, r#""paragraph""#),
+        (LIST_OPEN, LIST_OPEN, r#""task""#),
+        (r#""task","attrs":{"checked":true}"#, r#""task""#, r#""paragraph""#),
+        (LIST_CHECKED, LIST_OPEN, r#""task","attrs":{"checked":true}"#)
+    ]
+    for (fields, open, exit) in rows {
+        let raw = key_block("p", fields, "ab")
+        let empty = key_block("p", fields, "")
+        let left_list = key_block("p", exit, "")
+        block_key(empty, span(p, 0, 0), enter, left_list, span(p, 0, 0))?
+        block_key(raw, span(p, 2, 0), enter, left_list, span(p, 0, 0))?
+        for (start, end, left, right) in [(0u64, 0u64, "", "ab"), (1, 1, "a", "b"), (2, 2, "ab", ""),
+            (0, 1, "", "b"), (1, 2, "a", "")] {
+            let first = key_block("p", if start == 0 { open } else { fields }, left)
+            let second = key_block("b-0", if start == 0 { fields } else { open }, right)
+            block_key(raw, span(p, end, start), enter, "$first,$second", span(next, 0, 0))?
+        }
+    }
+}
+
+test "list Enter and Backspace outdent twice then exit, and the next Backspace joins" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let caret = span(p, 0, 0)
+    let before = key_block("q", LIST_TOP, "x")
+    let joined = key_block("q", LIST_TOP, "xab")
+    let plain = key_block("p", r#""paragraph""#, "ab")
+    for (two, one, top) in [
+        (LIST_TWO, LIST_ONE, LIST_TOP),
+        (r#""numbered","attrs":{"indent":2}"#, r#""numbered","attrs":{"indent":1}"#, r#""numbered""#),
+        (r#""task","attrs":{"checked":true,"indent":2}"#, LIST_CHECKED, r#""task","attrs":{"checked":true}"#)] {
+        let levels = [two.clone(), one.clone(), top.clone(), r#""paragraph""#]
+        for i in 0..3 {
+            let source = key_block("p", levels[i], "ab")
+            let target = key_block("p", levels[i + 1], "ab")
+            block_key("$before,$source", caret, Command.delete_backward(), "$before,$target", caret)?
+            block_key(key_block("p", levels[i], ""), caret, Command.split_block(), key_block("p", levels[i + 1], ""), caret)?
+        }
+        block_key("$before,$plain", caret, Command.delete_backward(), joined, span(q, 1, 1))?
+        let state = EditorState.new(checked_decode(with_blocks(key_block("p", two, "")))?)
+        state.select(.Some(caret.clone()))?
+        for i in 1..=3 {
+            history_key(mut state, Command.split_block())?
+            assert_depths(state, i, 0)
+            assert encode(state.document()) == with_blocks(key_block("p", levels[i], ""))
+        }
+    }
+}
+
+test "list joins keep the first check and indent, deleting forward selects a divider" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let d = BlockId.from_str("d")?
+    let caret = span(p, 2, 2)
+    let left = key_block("p", LIST_CHECKED, "ab")
+    let joined = key_block("p", LIST_CHECKED, "abcd")
+    let delete = Command.delete_forward()
+    for fields in [LIST_TWO, r#""paragraph""#, r#""code""#] {
+        let right = key_block("q", fields, "cd")
+        block_key("$left,$right", caret, delete, joined, caret)?
+    }
+    let code = key_block("q", r#""code""#, r"c\nd")
+    let lines = r#"{"id":"p","kind":"task","attrs":{"checked":true,"indent":1},"content":[{"text":"abc"},{"kind":"break"},{"text":"d"}]}"#
+    block_key("$left,$code", caret, delete, lines, caret)?
+    let deeper = key_block("q", LIST_EIGHT, "cd")
+    let range = Selection { anchor: Position.text(q, 1), head: Position.text(p, 1) }
+    block_key("$left,$deeper", range, Command.delete_selection(), key_block("p", LIST_CHECKED, "ad"), span(p, 1, 1))?
+    let full = Selection { anchor: Position.text(p, 0), head: Position.text(q, 2) }
+    block_key("$left,$deeper", full, Command.split_block(), key_block("p", r#""task","attrs":{"checked":true}"#, ""), span(p, 0, 0))?
+    let input = with_blocks("$left,$TYPE_RULE")
+    let state = EditorState.new(checked_decode(input)?)
+    state.select(.Some(caret.clone()))?
+    history_key(mut state, delete)?
+    assert_depths(state, 0, 0)
+    assert state.selection == .Some(Selection.block(d)) && encode(state.document()) == input
+}
+
+test "list movement and conversion across nested items preserve both endpoints" {
+    let p = BlockId.from_str("p")?
+    let q = BlockId.from_str("q")?
+    let r = BlockId.from_str("r")?
+    let first = key_block("p", LIST_TOP, "a")
+    let second = key_block("q", LIST_CHECKED, "b")
+    let third = key_block("r", LIST_TWO, "c")
+    let input = "$first,$second,$third"
+    let state = EditorState.new(checked_decode(with_blocks(input))?)
+    let stops = [Position.text(p, 0), Position.text(p, 1), Position.text(q, 0), Position.text(q, 1), Position.text(r, 0), Position.text(r, 1)]
+    for i in 1..stops.len() {
+        assert state.document().move_position(stops[i - 1], .Cluster, .Forward)? == stops[i]
+        assert state.document().move_position(stops[i], .Cluster, .Backward)? == stops[i - 1]
+    }
+    assert state.select_all()
+    assert state.selection == .Some(Selection { anchor: stops[0].clone(), head: stops[5].clone() })
+    let s = Selection { anchor: stops[5].clone(), head: stops[0].clone() }
+    let plain = r#"{"id":"p","kind":"paragraph","content":[{"text":"a"}]},{"id":"q","kind":"paragraph","content":[{"text":"b"}]},{"id":"r","kind":"paragraph","content":[{"text":"c"}]}"#
+    block_key(input, s, Command.set_block_type(.Paragraph), plain, s)?
+    for (to, name) in [(BlockType.Bullet, "bullet"), (.Numbered, "numbered"), (.Task, "task")] {
+        block_key(plain, s, Command.set_block_type(to), plain.replace("paragraph", name), s)?
+        let target = input.replace("bullet", name).replace("task", name)
+        if to != .Task { target = target.replace(r#""checked":true,"#, "") }
+        block_key(input, s, Command.set_block_type(to), target, s)?
+    }
+}

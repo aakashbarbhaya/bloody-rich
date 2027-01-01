@@ -109,7 +109,7 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         return
     }
     let choices = ["a", " ", "é", "は", "x", "two", "\n"]
-    let i = t.pick(28)
+    let i = t.pick(31)
     let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let mark = MODEL_MARKS[t.pick(5)]
     let command = if i < choices.len() { Command.insert_text(choices[i]) }
@@ -125,7 +125,10 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         else if i < 25 { Command.set_block_type(draw_type(mut t)) }
         else if i == 25 { Command.insert_divider() }
         else if i == 26 { Command.insert_paragraph() }
-        else { Command.insert_break() }
+        else if i == 27 { Command.insert_break() }
+        else if i == 28 { Command.indent() }
+        else if i == 29 { Command.outdent() }
+        else { Command.toggle_task() }
     let prepared = try command.prepare(state, registry)
     let .Ok(result) = try state.run(command, registry) else {
         assert prepared.is_err()

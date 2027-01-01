@@ -1,0 +1,56 @@
+namespace bloodyrichtext
+
+priv const INDENT_NAME: Name = Name { value: "indent" }
+priv const CHECKED_NAME: Name = Name { value: "checked" }
+pub const MAX_INDENT: u8 = 8
+
+@derive(Copy, Eq, Ord, Show)
+pub struct Indent { priv value: u8 }
+
+@derive(Copy, Eq, Show)
+pub struct InvalidIndent {}
+
+/// Zero is the top level. The wire form omits it.
+pub fn Indent.new(level: u8) -> Indent fails { InvalidIndent } {
+    if level > MAX_INDENT { fail InvalidIndent {} }
+    Indent { value: level }
+}
+
+pub fn Indent.get(indent: Indent) -> u8 { indent.value }
+
+pub fn BlockType.is_list(kind: BlockType) -> bool { kind is .Bullet | .Numbered | .Task }
+
+priv fn stored_indent(attrs: Attributes) -> Option<Indent> {
+    let value = lookup_opaque(attrs, INDENT_NAME)?
+    let .Integer(n) = value.view() else { return .None }
+    if n < 1 || n > MAX_INDENT.to_i64() { return .None }
+    .Some(Indent { value: n.to_u8() })
+}
+
+priv fn stored_check(attrs: Attributes) -> bool {
+    lookup_opaque(attrs, CHECKED_NAME) is .Some(value) && value.view() is .Bool(true)
+}
+
+/// Non-list blocks report the top level even with an opaque indent.
+pub fn Block.indent(block: Block) -> Indent {
+    if block.block_type() is .Some(kind) && kind.is_list() && stored_indent(block.attrs) is .Some(level) { return level }
+    Indent { value: 0 }
+}
+
+pub fn Block.is_checked(block: Block) -> bool { block.kind == TASK && stored_check(block.attrs) }
+
+/// Number one sequence of siblings, keeping one count per allowed level.
+pub struct ListCounter { priv counts: [u64; 9] }
+
+pub fn ListCounter.new() -> ListCounter { ListCounter { counts: [0; 9] } }
+
+/// Return the one-based ordinal of a numbered item. Every sibling affects later ordinals.
+pub fn ListCounter.next(mut counter: ListCounter, block: Block) -> Option<u64> {
+    let level = block.indent().get().to_u64()
+    let numbered = block.kind == NUMBERED
+    let reset = if numbered { level + 1 } else { level }
+    for i in reset..counter.counts.len() { counter.counts[i] = 0 }
+    if !numbered { return .None }
+    counter.counts[level] = counter.counts[level].saturating_add(1)
+    .Some(counter.counts[level])
+}

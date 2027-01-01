@@ -75,7 +75,7 @@ Each block is an object with the following members. Only `id` and `kind` are req
 | `content` | A nonempty array of inline elements in reading order |
 | `children` | A nonempty array of blocks, each following all these rules |
 
-Core blocks are flat. None allows `label` or `children`. Omit `content` for an empty text block. All five accept `dir`, `lang` and other attributes.
+Core blocks are flat. None allows `label` or `children`. Omit `content` for an empty text block. All eight accept `dir`, `lang` and other attributes.
 
 | Kind | Content | Own attributes |
 | --- | --- | --- |
@@ -83,7 +83,12 @@ Core blocks are flat. None allows `label` or `children`. Omit `content` for an e
 | `heading` | As for a paragraph | Required integer `level` from 1 through 6 |
 | `quote` | As for a paragraph. Use successive blocks for several quoted paragraphs. | None |
 | `code` | Text runs without core marks and inline nodes other than `break` | None |
+| `bullet` | As for a paragraph | Optional `indent` |
+| `numbered` | As for a paragraph | Optional `indent` |
+| `task` | As for a paragraph | Optional `indent` and `checked` |
 | `divider` | Atomic leaf. Omit `content`. | None |
+
+Consecutive list items form a list. Each item is a sibling, including an indented item. A list may start at any level and skip levels. Derive ordinals in document order with [`ListCounter`](editing.md#numbering-with-listcounter). No ordinal is stored.
 
 A code block preserves spaces, tabs and blank lines. Only U+000A (LF) ends a line. Keep every other stored terminator as text. The six marks forbidden on its runs are `bold`, `code`, `italic`, `link`, `strikethrough` and `underline`. Keep all other marks and all data on non-break nodes, including the nodes' own marks.
 
@@ -105,14 +110,16 @@ Validate these names on the indicated owners, including blocks of every kind.
 
 | Name | Where | Value |
 | --- | --- | --- |
+| `checked` | `task` | Only `true`. Omit for an open task. |
 | `dir` | Block | The string `"ltr"` or `"rtl"`. If absent, direction follows the block's text. |
 | `href` | `link` mark | A required string. Preserve even an empty string or a destination the editor would refuse to open. |
+| `indent` | `bullet`, `numbered` or `task` | Integer 1 to 8. Omit for the top level. |
 | `lang` | Document or block | A lowercase language tag. A block without one inherits the document's language. |
 | `level` | `heading` | Required integer 1 to 6. On any other owner it is an extension value. |
 
 Check only the shape of a BCP 47 tag, without consulting the IANA registry. The string contains one or more subtags joined by single hyphens, at most 64 bytes in all. Each subtag has 1 to 8 characters. The first uses only `a-z`. Later subtags may also use `0-9`. Preserve an explicit block tag even when it matches the document's.
 
-Every other well-formed name holds an [extension value](#extension-values). Keep it intact without interpretation, including `dir` on the document and both `dir` and `lang` on nodes and marks. An extension writes its own attributes under dotted names.
+Every other well-formed name holds an [extension value](#extension-values). Keep it intact without interpretation, including `indent` on a paragraph, `checked` on a bullet, `dir` on the document and both `dir` and `lang` on nodes and marks. An extension writes its own attributes under dotted names.
 
 ## Extension values
 
@@ -135,7 +142,7 @@ Each element of `content` is one object. There are two forms wherever content is
 | Text run | `text`, a nonempty string of Unicode scalars | `marks` |
 | Inline node | `kind`, a name string | `label`, a nonempty string of Unicode scalars, `attrs` and `marks` |
 
-Preserve text exactly, including a literal U+FFFC. In a paragraph, heading or quote a raw U+000A, U+000D, U+2028 or U+2029 is white space. Render it as a space. It never ends a logical line.
+Preserve text exactly, including a literal U+FFFC. In a paragraph, heading, quote or list item a raw U+000A, U+000D, U+2028 or U+2029 is white space. Render it as a space. It never ends a logical line.
 
 Outside code, for a hard line break write the bare inline node `{"kind":"break"}` without a label, attributes or marks. A reader recognizes the kind alone and preserves any label, attributes and marks already stored on it. Plain text writes one LF (`\n`) for each break in any block, regardless of its label.
 
@@ -204,12 +211,14 @@ In an extension value, an invalid number gives `InvalidNumber` at its first byte
 
 At every level, a wrong JSON type gives `WrongType` at the first byte of the value. A missing required member gives `MissingMember` at the closing brace. A repeated key gives `DuplicateKey` at the first byte of the second value, before checking that value.
 
-At a block's closing brace check for missing `id` and `kind` first. Then apply the following checks in order, even when `kind` comes last. An earlier error inside the block, including a child's closing-brace error, wins. The ordinary integer grammar therefore reports `InvalidNumber` at the first byte of `2.0` even for a heading level.
+At a block's closing brace check for missing `id` and `kind` first. Then apply the following checks in order, even when `kind` comes last. An earlier error inside the block, including a child's closing-brace error, wins. The ordinary integer grammar therefore reports `InvalidNumber` at the first byte of `2.0` even for a heading level or list indent.
 
 | Member | Refusal and byte offset |
 | --- | --- |
 | `label` | On any core block, `UnexpectedMember` at the value's opening quote. |
 | `attrs` | On a heading with no `level`, `MissingMember` at the block's closing brace. For a present value other than an integer from 1 through 6, `InvalidAttribute` at the first byte of that value. This includes strings, null, 0 and 7. |
+| `attrs.checked` | On a task, `InvalidAttribute` at the first byte of any value except `true`, including `false`, `1`, `"true"` and `null`. Check this before `indent` regardless of input order. |
+| `attrs.indent` | On a list item, `InvalidAttribute` at the first byte of any value outside integers 1 to 8, including `0`, `9`, `-1`, strings and `null`. |
 | `content` | On a divider, `UnexpectedMember` at the opening bracket. An empty array already gives `EmptyOptional` there. In code, `InvalidContent` points to the opening quote or brace of the first forbidden mark on a text run, or the opening brace of a `break` node, whichever comes first. |
 | `children` | On any core block, `UnexpectedMember` at the opening bracket. |
 
@@ -233,6 +242,12 @@ A refused newer document. Despite the unfamiliar member, the reader reports `New
 
 ```json
 {"version":2,"format":"bloodyrich","future":[]}
+```
+
+A numbered list with a nested bullet and two tasks. The last numbered item displays 2.
+
+```json
+{"format":"bloodyrich","version":1,"blocks":[{"id":"a","kind":"numbered","content":[{"text":"Plan"}]},{"id":"b","kind":"bullet","attrs":{"indent":1},"content":[{"text":"Draft"}]},{"id":"c","kind":"task","attrs":{"checked":true,"indent":2},"content":[{"text":"Review"}]},{"id":"d","kind":"task","attrs":{"indent":2},"content":[{"text":"Publish"}]},{"id":"e","kind":"numbered","content":[{"text":"Follow up"}]}]}
 ```
 
 A heading, a quote, two lines of code and a divider

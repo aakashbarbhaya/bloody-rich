@@ -8,6 +8,9 @@ priv fn block_cases() -> Vec<(BlockType, str, str)> fails { InvalidHeadingLevel 
         (.Heading(HeadingLevel.new(6)?), "heading", r#","level":6"#),
         (.Quote, "quote", ""),
         (.Code, "code", ""),
+        (.Bullet, "bullet", ""),
+        (.Numbered, "numbered", ""),
+        (.Task, "task", ""),
         (.Divider, "divider", "")
     ]
 }

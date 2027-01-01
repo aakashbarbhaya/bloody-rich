@@ -158,6 +158,9 @@ priv fn script_command(name: str, param: u64, text: str) -> Option<bloodyrichtex
                 2 => .Quote
                 3 => .Code
                 4 => .Divider
+                5 => .Bullet
+                6 => .Numbered
+                7 => .Task
                 11 | 12 | 13 | 14 | 15 | 16 => {
                     let .Ok(level) = try bloodyrichtext.HeadingLevel.new((param - 10).to_u8()) else { return .None }
                     .Heading(level)
@@ -168,6 +171,9 @@ priv fn script_command(name: str, param: u64, text: str) -> Option<bloodyrichtex
         }
         "insert_divider" => bloodyrichtext.Command.insert_divider()
         "insert_paragraph" => bloodyrichtext.Command.insert_paragraph()
+        "indent" => bloodyrichtext.Command.indent()
+        "outdent" => bloodyrichtext.Command.outdent()
+        "toggle_task" => bloodyrichtext.Command.toggle_task()
         "clear_formatting" => bloodyrichtext.Command.clear_formatting()
         "delete_selection" => bloodyrichtext.Command.delete_selection()
         "delete_backward" => bloodyrichtext.Command.delete_backward()

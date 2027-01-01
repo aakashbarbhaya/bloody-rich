@@ -1,7 +1,7 @@
 namespace bloodyrichtext
 
 test "core block shapes round trip alone, with attributes and under inert ancestors" {
-    for kind in ["heading", "quote", "code", "divider"] {
+    for kind in ["heading", "quote", "code", "bullet", "numbered", "task", "divider"] {
         let own = if kind == "heading" { r#","attrs":{"level":2}"# } else { "" }
         let level = if kind == "heading" { "2" } else { "null" }
         let attrs = r#","attrs":{"dir":"rtl","lang":"ar","level":N,"other":[],"x.a":true}"#.replace("N", level)
@@ -70,4 +70,42 @@ test "heading level contributes its exact bytes at the document limit" {
     assert encode(doc) == input && input.len() == MAX_DOCUMENT_BYTES
     assert (try doc.insert_text(0, 0, "x")).err() == .Some(.DocumentTooLarge)
     assert_valid(doc)
+}
+
+test "list items allow mixed nesting with gaps, marks, links, breaks and foreign attributes" {
+    for name in ["bullet", "numbered", "task"] {
+        for (attrs, n) in [("", 0u8), (r#","attrs":{"indent":1}"#, 1), (r#","attrs":{"indent":8}"#, 8)] {
+            let body = r#"[{"text":"go","marks":["bold",{"kind":"link","attrs":{"href":"/"}}]},{"kind":"break"}]"#
+            let block = "{\"id\":\"i\",\"kind\":\"$name\"$attrs,\"content\":$body}"
+            let raw = with_blocks(block)
+            let doc = checked_decode(raw)?
+            assert encode(doc) == raw && doc.blocks()[0].indent().get() == n
+            assert !doc.blocks()[0].is_checked()
+            assert_reads(doc)
+            let tree = with_blocks("{\"id\":\"x\",\"kind\":\"figure\",\"children\":[$block]}")
+            assert encode(checked_decode(tree)?) == tree
+        }
+    }
+    let raw = with_blocks(r#"{"id":"a","kind":"numbered","attrs":{"indent":1}},{"id":"b","kind":"task","attrs":{"checked":true,"indent":8}},{"id":"c","kind":"paragraph","attrs":{"checked":true,"indent":"opaque"}},{"id":"d","kind":"bullet","attrs":{"checked":true}},{"id":"e","kind":"numbered","attrs":{"checked":false}}"#)
+    let doc = checked_decode(raw)?
+    assert encode(doc) == raw && doc.blocks()[1].is_checked()
+    assert_reads(doc)
+}
+
+test "list item refusals use the value offset in canonical order even with kind last" {
+    for name in ["bullet", "task", "numbered"] {
+        for bad in ["0", "9", "-1", "257", r#""2""#, "null", "true", "[]", "{}"] {
+            let block = "{\"id\":\"i\",\"attrs\":{\"indent\":^$bad},\"kind\":\"$name\"}"
+            assert_rejected(with_blocks(block), .InvalidAttribute)?
+            assert_rejected(with_blocks(wrap_tree(block, 1, false)), .InvalidAttribute)?
+        }
+    }
+    for bad in ["false", "1", r#""true""#, "null", "[]", "{}"] {
+        let block = "{\"id\":\"i\",\"attrs\":{\"indent\":0,\"checked\":^$bad},\"kind\":\"task\"}"
+        assert_rejected(with_blocks(block), .InvalidAttribute)?
+        assert_rejected(with_blocks(wrap_tree(block, 1, true)), .InvalidAttribute)?
+    }
+    assert_rejected(with_blocks(r#"{"id":"x","attrs":{"indent":^2.0},"kind":"bullet"}"#), .InvalidNumber)?
+    assert_rejected(with_blocks(r#"{"id":"x","attrs":{"checked":false},"label":^"x","kind":"task"}"#), .UnexpectedMember)?
+    assert_rejected(with_blocks(r#"{"id":"x","children":[{"id":"y","kind":"paragraph"}],"attrs":{"indent":^0},"kind":"task"}"#), .InvalidAttribute)?
 }

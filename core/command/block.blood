@@ -45,12 +45,16 @@ priv fn at_end_after(doc: Document, range: SelectionRange, block: Block, at: u64
 
 priv fn enter_text(state: EditorState, range: SelectionRange, block: Block, at: u64, mut tx: Transaction) -> Selection {
     let end = at_end_after(state.document(), range, block, at)
-    if block.kind() == QUOTE && at == 0 && end {
-        tx.push(Step.set_block_type(block.id(), .Paragraph))
+    if at == 0 && end && block.block_type() is .Some(kind) && (kind == .Quote || kind.is_list()) {
+        tx.push(demote(block))
         return Selection.caret(Position.text(block.id(), 0))
     }
     let fresh = state.next_block_id()
     tx.push(Step.split_block(block.id(), at, fresh))
+    if block.is_checked() {
+        if at == 0 { tx.push(Step.set_checked(block.id(), false)) }
+        else { tx.push(Step.set_checked(fresh, false)) }
+    }
     if block.kind() == HEADING && end { tx.push(Step.set_block_type(fresh, .Paragraph)) }
     Selection.caret(Position.text(fresh, 0))
 }

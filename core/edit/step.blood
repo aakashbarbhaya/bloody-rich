@@ -30,6 +30,8 @@ priv enum BlockEdit {
     ClearFormatting(u64, u64)
     LinkRange(u64, u64, Option<Href>)
     SetType(BlockType)
+    SetIndent(Indent)
+    SetChecked(bool)
     RestoreType(SavedType)
     Break(u64)
     Range(u64, u64, Change)
@@ -159,6 +161,16 @@ pub fn Step.set_block_type(block: BlockId, to: BlockType) -> Step {
     Step { data: .Edit(block.clone(), .SetType(to)) }
 }
 
+/// Set a list item's level, removing the attribute at the top level.
+pub fn Step.set_indent(block: BlockId, indent: Indent) -> Step {
+    Step { data: .Edit(block.clone(), .SetIndent(indent)) }
+}
+
+/// Check or reopen a task.
+pub fn Step.set_checked(block: BlockId, checked: bool) -> Step {
+    Step { data: .Edit(block.clone(), .SetChecked(checked)) }
+}
+
 /// Remove a top-level block with everything in it.
 pub fn Step.remove_block(id: BlockId) -> Step { Step { data: .Remove(id.clone()) } }
 
@@ -218,6 +230,29 @@ priv fn insert_inline(mut block: Block, mut total: u64, at: u64, move node: Inli
 priv fn apply_block_edit(mut block: Block, mut total: u64, edit: BlockEdit,
     mut mapping: Mapping, limit: u64, registry: Registry, inverse: bool) -> BlockEdit fails { StepError } {
     match edit {
+        .SetIndent(indent) => {
+            let .Some(kind) = block.block_type() else { fail .UnrecognizedBlock }
+            if !kind.is_list() { fail .NotAllowed }
+            let old = block.indent()
+            if old != indent {
+                let value: Option<Value> = if indent.get() == 0 { .None }
+                    else { .Some(Value { data: .Integer(indent.get().to_i64()), encoded_len: 1 }) }
+                let _ = replace_own(mut block.attrs, INDENT_NAME, move value)
+                remeasure_block(mut block, mut total, limit)?
+            }
+            .SetIndent(old)
+        }
+        .SetChecked(checked) => {
+            let .Some(kind) = block.block_type() else { fail .UnrecognizedBlock }
+            if kind != .Task { fail .NotAllowed }
+            let old = block.is_checked()
+            if old != checked {
+                let value: Option<Value> = if checked { .Some(Value.boolean(true)) } else { .None }
+                let _ = replace_own(mut block.attrs, CHECKED_NAME, move value)
+                remeasure_block(mut block, mut total, limit)?
+            }
+            .SetChecked(old)
+        }
         .SetType(to) => convert_block(mut block, mut total, to, .None, mut mapping, limit)?
         .RestoreType(saved) => convert_block(mut block, mut total, saved.kind, .Some(saved), mut mapping, limit)?
         .Insert(at, text, marks) => {

@@ -2,15 +2,42 @@
 
 ## Core block types
 
-Use [`Block.block_type`](../core/model/block.blood) to read `Some(BlockType)` for a recognized kind or `None` for any other kind. The variants are `Paragraph`, `Heading(HeadingLevel)`, `Quote`, `Code` and `Divider`. The corresponding `Block.Kind` constants are `PARAGRAPH`, `HEADING`, `QUOTE`, `CODE` and `DIVIDER`. A multi-paragraph quotation uses consecutive quotes.
+Use [`Block.block_type`](../core/model/block.blood) to read `Some(BlockType)` for a recognized kind or `None` for any other kind. The variants are `Paragraph`, `Heading(HeadingLevel)`, `Quote`, `Code`, `Bullet`, `Numbered`, `Task` and `Divider`. The corresponding `Block.Kind` constants are `PARAGRAPH`, `HEADING`, `QUOTE`, `CODE`, `BULLET`, `NUMBERED`, `TASK` and `DIVIDER`. A multi-paragraph quotation uses consecutive quotes.
 
 `HeadingLevel.new(n)` accepts a `u8` from 1 through 6 and otherwise fails with `InvalidHeadingLevel`. Read the number with `level.get()`. Only a heading returns `Some(level)` from `block.heading_level()`. Its `level` remains in the sorted attribute list and readable with `opaque_attribute`. On any other kind that name has no meaning to the reader. Extension setters require dotted names, so only a type change can set a heading's level.
+
+[`BlockType.is_list()`](../core/model/list.blood) recognizes `Bullet`, `Numbered` and `Task`. Consecutive items are siblings. `Indent.new(level)` accepts a `u8` from 0 to `MAX_INDENT` (8). Larger values give `InvalidIndent`. Read the level with `block.indent().get()`. Zero means the top level and is also the answer for every other kind. `block.is_checked()` is true only for a checked task. The stored attributes remain readable in the sorted attribute list. An opaque `indent` or `checked` on a kind that does not define it has no effect on these reads.
+
+## Numbering with ListCounter
+
+Create one `ListCounter.new()` for each sequence of siblings. Feed every block from `doc.blocks()` to `counter.next(block)` in order, including blocks that have no number. Rendering and export can use the same single pass. Nothing is written to the document.
+
+- A numbered item at level `n` increments that level's count, clears all deeper counts and returns `Some(count)`. Counts start at zero and saturate at the maximum `u64`.
+- A bullet or task clears its own level and all deeper levels. A block of any other kind clears all nine counts. Both return `None`.
+- Shallower counts survive nested lists. A skipped level needs no placeholder. An item at a previously unused level starts at 1, even at the start of the document.
+
+Here `n`, `b`, `t` and `p` mean numbered, bullet, task and paragraph. Parentheses give the level when above zero. A dash means `None`.
+
+| Siblings | Ordinals |
+| --- | --- |
+| `n n n` | 1 2 3 |
+| `n n(1) n(1) n` | 1 1 2 2 |
+| `n b n` | 1 – 1 |
+| `n b(1) n` | 1 – 2 |
+| `n p n` | 1 – 1 |
+| `n(2) n n(2)` | 1 1 1 |
+| `n n(1) n(2) n(1) n(2)` | 1 1 1 2 1 |
+| `n t(1) n(1)` | 1 – 1 |
+| `n divider n` | 1 – 1 |
+| `n unknown n` | 1 – 1 |
+| `n(1) n(3) n(1)` | 1 1 2 |
+| `n(1) x n(1) n(1)` for any other kind `x` at level 0 | 1 – 1 2 |
 
 ## Positions
 
 A [`Position`](../core/edit/position.blood) holds a `BlockId` and a place in that block. Inserting or removing other blocks can change the block's path without changing the position. The constructors only build the value. Call `doc.check_position(position)` to check it against the current document.
 
-- `Position.text(id, n)` places the caret at UTF-8 byte offset `n` in a recognized text block (paragraph, heading, quote or code). Both 0 and `block.text_len()` are valid. Offsets must fall on Unicode scalar boundaries. Each inline node occupies the three bytes of U+FFFC, regardless of its label.
+- `Position.text(id, n)` places the caret at UTF-8 byte offset `n` in a recognized text block (paragraph, heading, quote, code or list item). Both 0 and `block.text_len()` are valid. Offsets must fall on Unicode scalar boundaries. Each inline node occupies the three bytes of U+FFFC, regardless of its label.
 - `Position.before(id)` places the caret immediately before an atomic block.
 - `Position.after(id)` places it immediately after an atomic block.
 
@@ -106,7 +133,9 @@ Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and 
 | `clear_formatting(block, start, end)` | Remove all five plain core marks and clearable registered marks on text in the range. Keep nodes, `link`, unregistered marks and protected registered marks. Join equal neighbours. | Restore the original slice. |
 | `set_block_direction`, `set_block_language`, `set_block_extension` | Set a block override or extension. Pass `None` to clear it. | Restore the old value or absence. |
 | `set_language`, `set_extension` | Set or clear the document's own value. An explicit null is a value. | Restore the old value or absence. |
-| `set_block_type(block, to)` | Change a top-level core block in place. An identical type, including level, succeeds unchanged. | Restore the previous type, any displaced level and any converted content. |
+| `set_block_type(block, to)` | Change a top-level core block in place. An identical type, including level, succeeds unchanged. | Restore the previous type, any displaced attributes and any converted content. |
+| `set_indent(block, indent)` | Set a list item's level directly. Zero removes `indent`. | Set the old level. |
+| `set_checked(block, checked)` | Set a task's `checked` to `true` or remove it for `false`. | Set the old check state. |
 | `insert_core_block(id, kind, before)` | Insert an empty block of that type, including a heading's level, before a top-level block or at the end with `None`. | Remove the block. |
 | `insert_paragraph` | Shorthand for `insert_core_block` with `Paragraph`. | Remove that paragraph. |
 | `insert_block` | Insert a registered leaf with an optional nonempty label and attributes before a top-level block or at the end. | Remove that leaf. |
@@ -115,7 +144,17 @@ Steps use UTF-8 byte offsets on scalar boundaries. Ranges include the start and 
 | `set_node_extension` | Set or clear an attribute of the registered inline node starting at the offset. | Restore the old value or absence. |
 | `remove_block` | Remove a top-level block of any kind and free every ID in its subtree. | Restore the whole subtree before its next sibling, or at the end. |
 
-A type change keeps the ID, language, direction and other attributes. It writes the chosen heading level or removes `level` for another destination, even if the previous value was opaque. Between paragraph, heading and quote, content stays byte-identical. Only a block with no content can become a divider (`NotAllowed` otherwise). A divider becomes an empty text block.
+A type change keeps the ID, language, direction and other attributes. It writes the chosen heading level or removes `level` for another destination, even if the previous value was opaque. Between paragraphs, headings, quotes and list items, content stays byte-identical. Only a block with no content can become a divider (`NotAllowed` otherwise). A divider becomes an empty text block.
+
+| Type change | List attributes |
+| --- | --- |
+| Between list kinds | Keep `indent`. An identical task keeps its check state. |
+| Into a list from another kind | Start at the top level, replacing even an opaque `indent` with absence. |
+| Out of a list | Remove `indent`. |
+| Into a task from any other kind | Start open, replacing even an opaque `checked` with absence. |
+| Out of a task | Remove `checked`. |
+
+Undo restores displaced opaque values exactly. A step that sets the existing level or check succeeds unchanged. Both list attribute steps leave positions unchanged. They require a recognized top-level block (`UnknownBlock` for a missing ID, `UnrecognizedBlock` for a nested or unrecognized block). A recognized block of the wrong kind gives `NotAllowed`. The split step copies both attributes, so both halves of a checked task are checked until the Enter command changes one.
 
 Entering code changes each `break` into an unmarked LF, removes the five plain core marks and `link` from text and merges adjacent equal runs. All other marks and nodes survive. Leaving code changes each LF into a bare break, keeping all other scalars and the marks on the text on each side. Undo restores the original slice, including decorated breaks, literal newlines and any removed marks.
 
@@ -127,7 +166,7 @@ The first applicable `StepError` wins.
 4. Inserting a block with an ID already in use at any depth gives `DuplicateId`.
 5. Each step must fit the canonical byte limit. Exceeding it gives `DocumentTooLarge`, even if a later step would shrink the document.
 
-For `split_block`, resolve the text block, check the scalar offset, check the new ID for `DuplicateId` and finally check size. The block's own ID is taken. For `join_block`, resolve the target first and the source second. Each must be a top-level text block. An atomic or nested operand gives `UnrecognizedBlock`. Then `CannotJoin` means the source does not immediately follow the target, including when both IDs are the same. Use the order and IDs left by earlier steps. Joining code to another kind in either order gives `NotAllowed`. Size comes last. A split in code makes two code blocks.
+For `split_block`, resolve the text block, check the scalar offset, check the new ID for `DuplicateId` and finally check size. The block's own ID is taken. For `join_block`, resolve the target first and the source second. Each must be a top-level text block. An atomic or nested operand gives `UnrecognizedBlock`. Then `CannotJoin` means the source does not immediately follow the target, including when both IDs are the same. Use the order and IDs left by earlier steps. Joining code to another kind in either order gives `NotAllowed`. Size comes last. A split in code makes two code blocks. A join between list items keeps the first item’s kind, level and check state, even across different levels.
 
 Code refuses `add_mark`, `set_link`, `insert_break` and any explicit insertion or saved slice that would introduce a core mark on text or a break. The step error is `NotAllowed`. A mark addition checks the offsets first. The other prohibited operations check the code rule on resolving the target. Removing a core mark or link and clearing formatting have no effect there. The index-addressed model edits also work on every text kind and adding a core mark to code gives `EditError.NotAllowed`.
 
@@ -143,7 +182,7 @@ Splitting a loaded text block copies even attributes that violate a rule. Neithe
 
 Splitting `a` at byte `k` into `a` and `b` leaves earlier offsets in `a`. Later offsets `p` move to `b` at `p - k`. Exactly at `k`, `Bias.Before` stays at the end of `a` and `Bias.After` moves to the start of `b`. A caret follows the latter rule. Joining `b` back into `a` leaves every position in `a` unchanged. With either bias, an offset `p` in `b` moves to `a` at the old length of `a` plus `p`. An invalid `Before` or `After` place on the source, or an offset that would overflow, gives `None`. Later steps act on the new block and offset, so removing `b` after a split loses positions that moved there. A hard break maps like three inserted bytes.
 
-Changing among paragraph, quote and heading preserves positions. For each break converted to LF subtract two bytes from every offset after it. For each LF converted to a break add two instead. Both biases keep a position on its original side of each replacement. Offset 0 becomes `After` on conversion to a divider. Both `Before` and `After` become offset 0 on conversion from a divider.
+Changing among paragraph, quote, heading and list kinds preserves positions. For each break converted to LF subtract two bytes from every offset after it. For each LF converted to a break add two instead. Both biases keep a position on its original side of each replacement. Offset 0 becomes `After` on conversion to a divider. Both `Before` and `After` become offset 0 on conversion from a divider.
 
 Inserting an empty block, changing marks and setting attributes preserve positions. Text edits leave other blocks and atomic carets alone. Removing a block returns `None` for every ID in its subtree, even if a later step reuses the ID. If a stale mark inverse actually replaces text with different scalar boundaries, it maps as a deletion followed by insertion so surviving positions stay valid.
 
@@ -216,7 +255,7 @@ Count 64 bytes per entry, 64 per stored step and the content held by that step:
 
 - A stored insertion or a run in a restored slice counts its UTF-8 text bytes plus the canonical encoded length of each mark other than the five plain core marks, attributes included. Every run counts its own marks, even when neighbours carry the same one. The five flags, commas between marks and the `marks` wrapper count nothing.
 - An inline node counts its whole canonical encoded length, with its label, attributes and marks.
-- A type change counts any saved level as an attribute value and converted content as a restored slice.
+- A type change counts the encoded length of each displaced attribute value. Converted content counts as a restored slice. List steps count one byte for an indent, four for a check and zero for absence.
 - A removed block counts its whole canonical encoded length, with its subtree. A joined block counts that of its emptied shell.
 - An extension value counts its canonical encoded length, a language its tag and two quotes, and a direction five bytes. An absent value counts zero.
 - IDs, names, offsets and saved selections are covered by the fixed 64 bytes.
@@ -401,6 +440,9 @@ A text, break or node insertion at an atomic site first makes a paragraph with t
 | Command | Steps | Selection afterwards |
 | --- | --- | --- |
 | `set_block_type(to)` | Visit both endpoint blocks and all blocks between in document order. Skip unrecognized and already matching blocks. Apply one step per change as one undo entry. | Map the original selection, keeping its direction. Clear pending marks. |
+| `indent()` (Tab) | Move eligible list items one level deeper. | Unchanged. Clear pending marks. |
+| `outdent()` (Shift+Tab) | Move list items one level toward the top. | Unchanged. Clear pending marks. |
+| `toggle_task()` | Check all tasks, or reopen all if every task is checked. | Unchanged. Clear pending marks. |
 | `insert_divider()` | Convert the empty text block at a collapsed caret, keeping its ID. Otherwise insert a fresh divider after the ordered range's last block, even an atomic one. Keep all selected content. | Caret at `After` on the divider. |
 | `insert_paragraph()` | Insert a fresh paragraph after the ordered range's last block without deleting anything. Use it to leave code by keyboard. | Caret at 0 in the new paragraph. |
 | `insert_text(text)` | Replace the range with text and line endings appropriate to the target. Empty input gives `NothingToChange` even over a range. | Caret after all pieces and breaks. |
@@ -434,9 +476,19 @@ let _ = state.run(bloodyrichtext.Command.insert_break(), registry)?
 assert state.selection() is .Some(s) && s.head.at == .Offset(8)
 ```
 
+### Lists and tasks
+
+The three [list commands](../core/command/list.blood) include both endpoint blocks and every block between, even when the range ends at offset 0. A caret selects only its own block. Each success is one transaction and one undo entry. Both offsets and the selection direction stay unchanged.
+
+- `indent` needs another list item immediately before the first selected item. The first item must be below level 8 and no deeper than its predecessor. Otherwise the entire command stops. When allowed, every selected list item gains one level, except items already at 8. Skip intervening blocks of other kinds.
+- `outdent` moves each selected item above level 0 up one level. Top-level items stay in the list. Neither command moves unselected descendants, even when this leaves a gap in the levels.
+- `toggle_task` skips other kinds. If any selected task is open, check all of them. Otherwise reopen all of them.
+
+Check refusals in order. `Composing` precedes `NoSelection`, then `NotText` for a range without a list item (without a task for `toggle_task`). `NothingToChange` follows for a blocked indent or an outdent with no item above level 0. Finally check `Vetoed` and `Refused`. To leave the list use Enter in an empty item or Backspace at its start.
+
 ### Enter and Backspace by block type
 
-Enter uses the block and caret left after deleting a range. Backspace here starts with a collapsed caret. At offset 0 it first changes a heading, quote or code block in place, even in the first block of a document. The next press follows the paragraph rule.
+Enter uses the block and caret left after deleting a range. Backspace here starts with a collapsed caret. At offset 0 it first demotes a heading, quote, code block or list item in place, even in the first block of a document. Once it becomes a paragraph the next press follows the paragraph rule.
 
 | Block | Enter | Backspace at the start |
 | --- | --- | --- |
@@ -444,6 +496,8 @@ Enter uses the block and caret left after deleting a range. Backspace here start
 | Heading | At the end, including empty, split and turn the new half into a paragraph without a level. Otherwise both halves keep the level. | Become a paragraph. |
 | Quote | An empty quote becomes a paragraph in place. Otherwise split into two quotes. | Become a paragraph. |
 | Code | Insert LF, as for Shift+Enter. | Become a paragraph, turning LF into breaks. |
+| Bullet, numbered item or open task | On empty, outdent one level or become a paragraph at level 0. Otherwise split and keep kind and level on both halves. | Outdent one level or become a paragraph at level 0. |
+| Checked task | On empty, follow the same exit rule. Otherwise split at the same level and reopen the empty half, or the second half when neither is empty. | Outdent one level, keeping the check. At level 0 become a paragraph and remove the check. |
 | Divider | At either outside caret, insert a paragraph there. | At `Before` use the previous neighbour. At `After` select the divider. Backspace again removes it. |
 
 ### Backspace and Delete at a caret

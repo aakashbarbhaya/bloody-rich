@@ -1,12 +1,14 @@
 namespace bloodyrichtext
 
-// Keep only the fields the change touched. A non-heading can have an
-// opaque level of any shape. A saved slice also keeps decorated breaks.
+// Keep displaced values even when they were opaque on the old kind.
+// A saved slice also keeps decorated breaks.
 @derive(Eq)
 priv struct SavedType {
     kind: BlockType
     expected: BlockType
     level: Option<Value> = .None
+    indent: Option<Value> = .None
+    checked: Option<Value> = .None
     content: Option<Vec<Inline>> = .None
 }
 
@@ -126,6 +128,16 @@ priv fn convert_block(mut block: Block, mut total: u64, to: BlockType, restore: 
     // restores even an opaque value displaced on a non-heading.
     let level = if restore is .Some(saved) { saved.level.clone() } else { level_value(to) }
     old.level = replace_own(mut block.attrs, LEVEL_NAME, move level)
+    // List-to-list keeps the same indent. Crossing an ownership boundary
+    // in either direction starts with absence, never an opaque old value.
+    if from.is_list() != to.is_list() {
+        let indent: Option<Value> = if restore is .Some(saved) { saved.indent.clone() } else { .None }
+        old.indent = replace_own(mut block.attrs, INDENT_NAME, move indent)
+    }
+    if from == .Task || to == .Task {
+        let checked: Option<Value> = if restore is .Some(saved) { saved.checked.clone() } else { .None }
+        old.checked = replace_own(mut block.attrs, CHECKED_NAME, move checked)
+    }
     if from == .Divider || to == .Divider {
         mapping.entries.push(.Atomic(block.id.clone(), to == .Divider))
     } else if from == .Code || to == .Code {
@@ -136,8 +148,12 @@ priv fn convert_block(mut block: Block, mut total: u64, to: BlockType, restore: 
         old.content = .Some(std.mem.replace(mut block.content, move next))
     }
     block.kind = type_kind(to)
+    remeasure_block(mut block, mut total, limit)?
+    .RestoreType(move old)
+}
+
+priv fn remeasure_block(mut block: Block, mut total: u64, limit: u64) fails { StepError } {
     let size = measure_block(block)
     resize(mut total, block.encoded_len, size, limit) catch { e => fail step_error(e) }
     block.encoded_len = size
-    .RestoreType(move old)
 }

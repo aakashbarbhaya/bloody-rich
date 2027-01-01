@@ -230,13 +230,11 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeMap<str, Location>, m
     p.enter_object()?
     let content: Vec<Inline> = []
     let attrs = Attributes {}
-    let lang: Option<Language> = .None
+    let core = CoreAttrs {}
     let have_attrs = false
-    let dir: Option<Direction> = .None
     let kind: Option<Block.Kind> = .None
     let label: Option<str> = .None
     let children: Vec<Block> = []
-    let level_at: u64 = 0
     let content_at: u64 = 0
     let invalid_code_at: u64 = 0
     let label_at: u64 = 0
@@ -276,10 +274,7 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeMap<str, Location>, m
         } else if std.json.key_eq(key, "attrs") {
             if have_attrs { fail DecodeError { kind: .DuplicateKey, offset } }
             have_attrs = true
-            let core = read_attrs(mut p, .Block, mut attrs)?
-            lang = move core.lang
-            dir = core.dir
-            level_at = core.level_at
+            core = read_attrs(mut p, .Block, mut attrs)?
         } else if std.json.key_eq(key, "content") {
             content_at = offset
             if !content.is_empty() { fail DecodeError { kind: .DuplicateKey, offset } }
@@ -307,14 +302,22 @@ priv fn read_block(mut p: std.json.Pull, mut ids: std.BTreeMap<str, Location>, m
     if block_kind.is_recognized() {
         if label.is_some() { fail DecodeError { kind: .UnexpectedMember, offset: label_at } }
         if block_kind == HEADING {
-            if level_at == 0 { fail missing }
-            if stored_level(attrs).is_none() { fail DecodeError { kind: .InvalidAttribute, offset: level_at } }
+            if core.level_at == 0 { fail missing }
+            if stored_level(attrs).is_none() { fail DecodeError { kind: .InvalidAttribute, offset: core.level_at } }
+        }
+        if simple_type(block_kind) is .Some(item) && item.is_list() {
+            if item == .Task && core.checked_at != 0 && !stored_check(attrs) {
+                fail DecodeError { kind: .InvalidAttribute, offset: core.checked_at }
+            }
+            if core.indent_at != 0 && stored_indent(attrs).is_none() {
+                fail DecodeError { kind: .InvalidAttribute, offset: core.indent_at }
+            }
         }
         if block_kind == DIVIDER && content_at != 0 { fail DecodeError { kind: .UnexpectedMember, offset: content_at } }
         if block_kind == CODE && invalid_code_at != 0 { fail DecodeError { kind: .InvalidContent, offset: invalid_code_at } }
         if !children.is_empty() { fail DecodeError { kind: .UnexpectedMember, offset: children_at } }
     }
-    let block = Block { id: block_id, kind: block_kind, label: label.unwrap_or(""), children, content, attrs, lang, dir, encoded_len: 0 }
+    let block = Block { id: block_id, kind: block_kind, label: label.unwrap_or(""), children, content, attrs, lang: move core.lang, dir: core.dir, encoded_len: 0 }
     block.encoded_len = measure_block(block)
     block
 }

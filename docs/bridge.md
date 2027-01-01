@@ -130,8 +130,13 @@ Both calls check the command code (14), parameter (4 for a bad mark, 17 for a ba
 | 12 | `COMMAND_SET_BLOCK_TYPE` | Block type below | Empty |
 | 13 | `COMMAND_INSERT_DIVIDER` | 0 | Empty |
 | 14 | `COMMAND_INSERT_PARAGRAPH` | 0 | Empty |
+| 15 | `COMMAND_INDENT` | 0 | Empty |
+| 16 | `COMMAND_OUTDENT` | 0 | Empty |
+| 17 | `COMMAND_TOGGLE_TASK` | 0 | Empty |
 
-Block type parameters are `BLOCK_PARAGRAPH` (1), `BLOCK_QUOTE` (2), `BLOCK_CODE` (3), `BLOCK_DIVIDER` (4) and `BLOCK_HEADING_1` through `BLOCK_HEADING_6` (11 through 16). Codes 5 through 7 are reserved for list items. Every unassigned value gives `INVALID_BLOCK_TYPE`. The editing script exercises conversions, Enter, Backspace, both insertions and refusals in code and on nonempty text.
+Block type parameters are `BLOCK_PARAGRAPH` (1), `BLOCK_QUOTE` (2), `BLOCK_CODE` (3), `BLOCK_DIVIDER` (4), `BLOCK_BULLET` (5), `BLOCK_NUMBERED` (6), `BLOCK_TASK` (7) and `BLOCK_HEADING_1` through `BLOCK_HEADING_6` (11 through 16). Every unassigned value gives `INVALID_BLOCK_TYPE`. The editing script exercises conversions, Enter, Backspace, both insertions and refusals in code and on nonempty text.
+
+The script also indents a range, changes nested items to numbered and task, toggles the task three times and leaves items by Backspace and Enter. It checks refusals for indenting the first item and toggling a paragraph. In saved JSON, read `kind`, then `attrs.indent` for list items (default 0) and `attrs.checked` for tasks (default false). For numbering, follow [the sibling traversal](editing.md#numbering-with-listcounter) over every block.
 
 Toggle and clear formatting skip code and atomic blocks. At a caret in eligible text they update [pending marks](editing.md#pending-marks) without changing the saved bytes or creating an undo entry. The [editing script](../proof/fixture/README.md#editing-script) exercises these calls through the C and JavaScript hosts and the corresponding engine operations directly on desktop. All compare with the same canonical bytes.
 
@@ -209,7 +214,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 128 | `DECODE_UNEXPECTED_MEMBER` | `UnexpectedMember` |
 | 129 | `DECODE_NEWER_VERSION` | `NewerVersion` |
 | 130 | `DECODE_OLDER_VERSION` | `OlderVersion` |
-| 131 | `DECODE_INVALID_ATTRIBUTE` | `InvalidAttribute` at the heading level value |
+| 131 | `DECODE_INVALID_ATTRIBUTE` | `InvalidAttribute` at the heading level, list indent or task check value |
 | 132 | `DECODE_INVALID_CONTENT` | `InvalidContent` at a forbidden code mark or break |
 | 200 | `EDIT_BLOCK_OUT_OF_RANGE` | `BlockOutOfRange` |
 | 201 | `EDIT_DUPLICATE_ID` | `DuplicateId` |

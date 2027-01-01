@@ -115,3 +115,48 @@ test "select all scale converts every core block to heading and code in one tran
     }
     check_paragraph_growth(times)
 }
+
+test "list scale moves ten thousand items together and numbers them in one pass" {
+    let times: Vec<(u64, u64)> = []
+    let registry = Registry.new()
+    let parent = r#"{"id":"parent","kind":"bullet"}"#
+    for n in [2500u64, 5000, 10000] {
+        let rows = [key_block("i$i", r#""numbered""#, "") for i in 0..n]
+        let items = std.text.join(rows, ",")
+        let raw = with_blocks("$parent,$items")
+        let nested = raw.replace(r#""kind":"numbered""#, r#""kind":"numbered","attrs":{"indent":1}"#)
+        let doc = checked_decode(raw)?
+        let first = BlockId.from_str("i0")?
+        let last = BlockId.from_str("i${n - 1}")?
+        let selected = Selection { anchor: Position.text(first, 0), head: Position.text(last, 0) }
+        let indent = std.u64.MAX
+        let number = std.u64.MAX
+        for _ in 0..3 {
+            let state = EditorState.new(doc.clone())
+            assert state.select_all()
+            // Select-all includes the parent, so there is no item to indent under.
+            assert (try state.run(Command.indent(), registry)).err() == .Some(.NothingToChange)
+            assert_depths(state, 0, 0)
+            state.select(.Some(selected.clone()))?
+            let start = std.perf.now_ns()
+            let changed = state.run(Command.indent(), registry)?
+            indent = std.num.min(indent, std.perf.now_ns() - start)
+            assert_depths(state, 1, 0)
+            assert changed.inverse.len() == n && state.selection == .Some(selected.clone())
+            assert encode(state.document()) == nested
+            let begin = std.perf.now_ns()
+            let counter = ListCounter.new()
+            let index: u64 = 0
+            for block in state.document().blocks() {
+                let ordinal = counter.next(block)
+                if index == 0 { assert ordinal.is_none() }
+                else { assert ordinal == .Some(index) }
+                index += 1
+            }
+            number = std.num.min(number, std.perf.now_ns() - begin)
+            assert index == n + 1
+        }
+        times.push((indent, number))
+    }
+    check_paragraph_growth(times)
+}

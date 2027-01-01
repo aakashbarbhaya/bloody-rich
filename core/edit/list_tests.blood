@@ -1,0 +1,85 @@
+namespace bloodyrichtext
+
+test "list steps set every level and check with identity mapping and exact inverse" {
+    let id = BlockId.from_str("p")?
+    let pos = Position.text(id, 1)
+    for name in ["bullet", "numbered", "task"] {
+        let top = with_blocks(key_block("p", "\"$name\"", "ab"))
+        let initial = checked_decode(top)?
+        let zero = Indent.new(0)?
+        assert_step_bytes(top, Step.set_indent(id, zero), top)?
+        for n in 1..=8 {
+            let level = Indent.new(n.to_u8())?
+            let fields = "\"$name\",\"attrs\":{\"indent\":$n}"
+            let raw = with_blocks(key_block("p", fields, "ab"))
+            let result = assert_round_trip(initial, single_step(Step.set_indent(id, level)), raw)?
+            for bias in [Bias.Before, Bias.After] { assert result.mapping.map(pos, bias) == .Some(pos.clone()) }
+            assert_step_bytes(raw, Step.set_indent(id, level), raw)?
+            assert_step_bytes(raw, Step.set_indent(id, zero), top)?
+        }
+    }
+    let open = with_blocks(r#"{"id":"p","kind":"task","attrs":{"indent":8},"content":[{"text":"ab"}]}"#)
+    let done = with_blocks(r#"{"id":"p","kind":"task","attrs":{"checked":true,"indent":8},"content":[{"text":"ab"}]}"#)
+    for before in [open.clone(), done.clone()] {
+        for (check, expected) in [(true, done.clone()), (false, open.clone())] {
+            let result = assert_round_trip(checked_decode(before)?, single_step(Step.set_checked(id, check)), expected)?
+            for bias in [Bias.Before, Bias.After] { assert result.mapping.map(pos, bias) == .Some(pos.clone()) }
+        }
+    }
+    let split = with_blocks(r#"{"id":"p","kind":"task","attrs":{"checked":true,"indent":8},"content":[{"text":"a"}]},{"id":"q","kind":"task","attrs":{"checked":true,"indent":8},"content":[{"text":"b"}]}"#)
+    assert_step_bytes(done, Step.split_block(id, 1, BlockId.from_str("q")?), split)?
+    let task = with_blocks(key_block("p", r#""task""#, "x"))
+    for step in [Step.set_checked(id, true), Step.set_indent(id, Indent.new(1)?)] {
+        assert_limited(checked_decode(task)?, single_step(step.clone()), task.len(), .Step(0, .DocumentTooLarge))
+        refuse_step_on(Document.new(), step.clone(), .UnknownBlock)
+        for kind in ["paragraph", "divider", "code", "quote", "figure"] {
+            let doc = checked_decode(with_blocks(key_block("p", "\"$kind\"", "")))?
+            refuse_step_on(doc, step.clone(), if kind == "figure" { .UnrecognizedBlock } else { .NotAllowed })
+        }
+    }
+    for kind in ["bullet", "numbered"] {
+        let doc = checked_decode(with_blocks(key_block("p", "\"$kind\"", "")))?
+        refuse_step_on(doc, Step.set_checked(id, false), .NotAllowed)
+    }
+}
+
+test "list conversions preserve nesting, discard checks and restore opaque values exactly" {
+    let id = BlockId.from_str("p")?
+    let nested = r#""bullet","attrs":{"indent":3}"#
+    let number = r#""numbered","attrs":{"indent":3}"#
+    let done = r#""task","attrs":{"checked":true,"indent":3}"#
+    let open = r#""task","attrs":{"indent":3}"#
+    let cases = [(BlockType.Bullet, nested), (.Numbered, number), (.Task, done)]
+    for (from, fields) in cases {
+        let raw = with_blocks(key_block("p", fields, "ab"))
+        for (to, target) in cases {
+            let next = if to == .Task && from != .Task { open } else { target }
+            assert_step_bytes(raw, Step.set_block_type(id, to), with_blocks(key_block("p", next, "ab")))?
+        }
+        for (to, target) in [(BlockType.Paragraph, r#""paragraph""#), (.Heading(HeadingLevel.new(2)?), r#""heading","attrs":{"level":2}"#),
+            (.Quote, r#""quote""#), (.Code, r#""code""#), (.Divider, r#""divider""#)] {
+            assert_step_bytes(with_blocks(key_block("p", fields, "")), Step.set_block_type(id, to), with_blocks(key_block("p", target, "")))?
+        }
+    }
+    let opaque = with_blocks(r#"{"id":"p","kind":"paragraph","attrs":{"checked":{"x":1},"indent":[false]}}"#)
+    let bullet = with_blocks(r#"{"id":"p","kind":"bullet","attrs":{"checked":{"x":1}}}"#)
+    let task = with_blocks(r#"{"id":"p","kind":"task"}"#)
+    assert_step_bytes(opaque, Step.set_block_type(id, .Bullet), bullet)?
+    assert_step_bytes(opaque, Step.set_block_type(id, .Task), task)?
+    assert_step_bytes(bullet, Step.set_block_type(id, .Task), task)?
+}
+
+test "list history counts the encoded bytes of displaced and restored attributes" {
+    let id = BlockId.from_str("p")?
+    let doc = checked_decode(with_blocks(r#"{"id":"p","kind":"task","attrs":{"checked":true,"indent":2}}"#))?
+    for (step, weight) in [(Step.set_indent(id, Indent.new(0)?), 129u64), (Step.set_checked(id, false), 132),
+        (Step.set_block_type(id, .Paragraph), 133)] {
+        let state = EditorState.new(doc.clone())
+        let _ = state.apply(single_step(step.clone()), Registry.new())?
+        assert_depths(state, 1, 0)
+        state.set_history_limits(HistoryLimits { bytes: weight })
+        assert_depths(state, 1, 0)
+        state.set_history_limits(HistoryLimits { bytes: weight - 1 })
+        assert_depths(state, 0, 0)
+    }
+}

@@ -269,7 +269,9 @@ priv fn step_weight(steps: [Step]) -> u64 {
             .Extension(_, value) => history_value_bytes(value)
             .Edit(_, edit) => match edit {
                 .Insert(_, text, marks) => text.len() + (if marks is .Some(m) { m.opaque_len } else { 0 })
-                .RestoreType(saved) => history_value_bytes(saved.level) +
+                .SetIndent(indent) => if indent.get() == 0 { 0 } else { 1 }
+                .SetChecked(checked) => if checked { 4 } else { 0 }
+                .RestoreType(saved) => history_value_bytes(saved.level) + history_value_bytes(saved.indent) + history_value_bytes(saved.checked) +
                     (if saved.content is .Some(items) { history_slice_bytes(items) } else { 0 })
                 .RestoreContent(_, items) => history_slice_bytes(items)
                 .RestoreMarks(_, _, items) => history_slice_bytes(items)
