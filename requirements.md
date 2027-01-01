@@ -38,9 +38,9 @@ Phases 1–4: MVP (`P0`) · Phase 5: Rich authoring (`P1`) · Phase 6: Publishin
 - [x] **Committed change events** — Emit one event per committed transaction with document ID, origin, base revision, and change ID; selection-only changes and programmatic loads never trigger save loops.
 - [x] **Save lifecycle states** — Track host save states (`edited`, `pending`, `local draft`, `confirmed`, `failed`, `conflicted`) for explicit or debounced saves; stale confirmations never clear newer edits.
 - [ ] **Failure and suspension safety** — Retain unsaved edits on error, timeout, backgrounding, or close; expose retry, save-as-copy, close-warning hooks, and a synchronous snapshot hook for best-effort host saves.
-- [ ] **Local draft recovery** — Persist and restore unsaved drafts across restarts through host storage hooks, scoped by account, document, and base revision with restore, save-as-copy, or discard actions.
-- [ ] **Conflict detection** — Require atomic base-revision checks, reject stale saves, and make retries idempotent; preserve both versions for host reload, save-as-copy, or explicit resolution.
-- [ ] **Read-only enforcement** — Block all editor, shortcut, API, and async host mutations in read-only or revoked sessions while letting the host independently authorize every durable write.
+- [x] **Local draft recovery** — Persist and restore unsaved drafts across restarts through host storage hooks, scoped by account, document, and base revision with restore, save-as-copy, or discard actions.
+- [x] **Conflict detection** — Require atomic base-revision checks, reject stale saves, and make retries idempotent; preserve both versions for host reload, save-as-copy, or explicit resolution.
+- [x] **Read-only enforcement** — Block all editor, shortcut, API, and async host mutations in read-only or revoked sessions while letting the host independently authorize every durable write.
 - [ ] **Sanitization** — Enforce allowlists for elements, styles, URLs, and embeds on paste, import, render, and export; strip scripts and unsafe URLs while keeping unknown data inert.
 - [ ] **HTML and plain text** — Import/export a defined HTML subset and extract plain text with block separators and non-text labels; report skipped or flattened items without mutating the source document.
 - [ ] **Clipboard** — Support copy, cut, paste, and plain-text paste as atomic transactions; prefer validated editor fragments, then sanitized HTML, then plain text; failed cuts leave source intact.

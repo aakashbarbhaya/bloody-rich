@@ -102,7 +102,7 @@ Authorize each write. Check the current revision and update the record **atomica
 
 ### Attempts and retries
 
-`begin(at)` refuses, in order, with `Pending`, `Conflicted`, `NotCurrent` or `NothingToSave`. A refusal consumes no number. A successful call captures the current change and starts one write. IDs start at 1 and wrap from the largest `u64` to 1. The key is the first attempt's ID and stays the same on retry, even after more typing.
+`begin(at)` refuses, in order, with `Pending`, `Conflicted`, `NotCurrent` or `NothingToSave`. A refusal consumes no number. A successful call captures the current change and starts one write. IDs start at 1 and wrap from the largest `u64` to 1. The key is the first attempt's ID and stays the same on retry, even after more typing. The store orders attempt IDs numerically. Retire the controller and use a fresh session before reusing an ID after wrap.
 
 Report `finish(attempt, outcome, state.change_id())` in the same session. The controller returns false for a stale attempt or a different epoch and changes nothing. Events can still be queued. `.Confirmed(revision)` covers only `attempt.change()` and clears the key. A later edit can leave another save due immediately.
 
@@ -226,4 +226,4 @@ The status is **LocalDraft** and the close warning is `DraftOnly`. Saving a stal
 
 **Save as copy** by storing `encode(draft.document)` under a new identity. To open the copy, replace the document, set its new ID and call `restart(state.change_id(), move copy_revision)`. The original stays in the store.
 
-**Discard** by deleting the selected record from host storage. Call `controller.draft_discarded()` when deleting the controller's draft, including after a confirmed save. Check which draft is being deleted so a late confirmation cannot delete newer edits.
+**Discard** by deleting the selected record from host storage. Call `controller.draft_discarded()` when deleting the controller's draft, including after a confirmed save. Check the account, document ID and exact stored record before deleting it. Renaming a document can change the scope of a draft without advancing the change ID. A late confirmation must leave that draft and any newer edits alone.

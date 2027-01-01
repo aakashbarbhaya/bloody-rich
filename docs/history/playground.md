@@ -240,3 +240,34 @@ On the page, `playground/main.mjs` holds one state handle. `input.mjs` is the ta
 **Testing, review and time.** PG-05 was verified and reviewed with its chunk; the checks with their counts, the fuzz campaign, the review and the time are in the chunk's section of the [Phase 3 history](phase-3.md). The implementer broke 86 conditions of the page's modules one at a time (85 caught, one equivalent in a test helper); the testing pass's sweep and the two remediations' injected bugs are counted there.
 
 **Outstanding issues.** The server and the draft are simulated in memory and vanish with the page: P3-05 decides what a draft record is and whether the page may keep one across a reload, and P3-06 gives the "conflicts" plan a real revision token and its three exits. No real screen reader has read the page; the tests observe the live regions. A refusal followed within 100 ms by another call is not announced. The Save tab's reads run on every render, also while another tab is shown (measured inside the noise of a key; the first review's suggestion R1-05 to skip them was declined to keep one render path).
+
+## PG-06 — A conflict, a draft and a read-only session
+
+**Requirement.** The standing rule that the page shows what each chunk built; here P3-05, P3-06 and P3-07.
+
+**Decision.** ADR-107: the simulated server gains revisions and applies the store's four rules; one draft record lives in `sessionStorage`, so that a reload is a restart; read-only is a switch in the Policy tab.
+
+**Considered and rejected**: a seventh tab (the three belong to the Save and Policy tabs); `localStorage` (a draft of a demo must not outlive its tab); a save rule in JavaScript (the server's check is the one place the page decides anything, and it is the store's part; every label is a read of the session's controller); a page-side composition state (the first build kept one, and a refused composition left it stuck).
+
+**Acceptance criteria.**
+
+- G1. The Save tab's server has revisions and applies the four rules; "another device saves" produces a conflict whose three exits work and are read from the core.
+- G2. A stored draft is the core's record in `sessionStorage`; after a reload the page shows the verdict and offers restore, save as copy and discard; each does what ADR-104 says.
+- G3. The Policy tab has a read-only switch; with it on, typing, every toolbar control, undo, redo and the load of a host update are refused, selection and copying work, and a save of earlier edits completes.
+- G4. Live regions announce a status change and a refusal once and nothing else (working rule 26), checked with the observer over every region while the test types in a read-only session.
+- G5. `node playground/check.mjs` and `node playground/browser-check.mjs` pass; the page is looked at in dark, light and at 360 px.
+
+**Implementation summary.** Committed as `cd969df`, corrected by `0ae1f82`. `playground/bridge.mjs` speaks ABI 6. `playground/server.mjs`: `revisionStore` keeps the simulated server's records by document ID with one revision counter and the session, key and attempt of the write that made each, and applies the four rules to every write with the base read from the core; "Another device saves" puts a newer version on the server, after trying it in a temporary core session; the three exits of a conflict are Reload the server's version, Save as a copy (the original stays on the server) and Keep mine (`state_save_rebase`, then a save). One draft record (`state_draft`, account `demo`) is kept under the `sessionStorage` key `bloodyrichtext.draft`; on start the page asks the core for the verdict (`draft_check`) and offers Restore, Save as a copy and Discard, and leaves a foreign record alone; a confirmed save removes the draft of the document it saved. The Policy tab's "Read-only session" switch (`state_set_read_only`) sends every attempt to change the text to the core and shows its refusal once; the toolbar is disabled from the read; the caret, selection, copying and a save of earlier edits keep working. Every restart drains the queue first.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| The store's four rules, both sides of each; a retry after a timeout that arrived; copies and renames; a draft of another document kept; the other device's version always loadable | `playground/check.mjs` |
+| A conflict and each exit; base and key on the page; a real reload with a current, a stale, a foreign and a corrupt record; storage failures | `playground/browser-check.mjs` |
+| Read-only: typing, paste, drop, cut, a composition (and the caret after it), toolbar, shortcuts, undo, redo, host update; the flag kept across a policy change and a trap | `playground/browser-check.mjs` |
+| What the page announces | `playground/browser-check.mjs` (`announcements()`) |
+
+**What testing and review changed.** The rolling review found two defects of the read-only session in a browser: a refused IME composition left the page's own composition state stuck, which froze the caret and typing, and a cut wrote the clipboard before the core refused. The testing pass found three in the simulated host: a confirmed save removed a stored draft of another document, Save as a copy replaced the server's only record, and the other device could publish a document past the size limit. All five are fixed in `0ae1f82` with checks seen to fail first; the page now reads an open composition from the core.
+
+**Testing, review and time.** PG-06 was verified and reviewed with its chunk; see the chunk's section of the [Phase 3 history](phase-3.md). The page's implementer injected 146 bugs into the page's modules (145 caught, one equivalent); the fix-up injected 30 more against its own checks, all caught; the final review 13 in the page, all caught.
+
+**Outstanding issues.** The server is memory and resets on a reload; the page says so. A task's checkbox in a read-only session is disabled and shows no refusal. No real screen reader has read the page; the tests observe the live regions.

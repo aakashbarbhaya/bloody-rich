@@ -11,7 +11,7 @@ Use Blood 0.0.26. The runner builds offline under `dist/proof/<target>/` once th
 ```sh
 proof/run.sh desktop
 proof/run.sh node
-proof/run.sh bun
+proof/run.sh chrome
 proof/run.sh native
 proof/run.sh native-asan
 proof/run.sh header-check
@@ -22,7 +22,7 @@ proof/run.sh reads-check
 
 For the restart proof, one desktop process writes a draft to `dist/proof/desktop/draft.json` and prints the committed document. A second process checks the scope, restores the file and prints the restored document. The runner compares the two outputs byte for byte. The JavaScript host keeps copies of the record and comparison bytes, then checks and restores in a fresh WebAssembly instance.
 
-These release proofs ran on macOS arm64 with Xcode clang, Node 26.13.0 and Bun 1.4.4. Wasm uses Homebrew LLD 23.1.8. The runner keeps a `BLOOD_WASM_LD` you set, otherwise uses the Homebrew linker if it is installed, otherwise lets `blood` find `wasm-ld` on `PATH`. Set the variable only when `wasm-ld` is not on `PATH` or an older one shadows it, such as the Android NDK's. The native library is a test of the C boundary. See the [platform matrix](platforms.md) for Linux, Rosetta, browser and mobile commands, prerequisites and results.
+The ABI 6 proof targets are macOS arm64 with Xcode clang, Node 26.13.0 and Chrome. Wasm uses Homebrew LLD 23.1.8. The runner keeps a `BLOOD_WASM_LD` you set, otherwise uses the Homebrew linker if it is installed, otherwise lets `blood` find `wasm-ld` on `PATH`. Set the variable only when `wasm-ld` is not on `PATH` or an older one shadows it, such as the Android NDK's. The native library is a test of the C boundary. See the [platform matrix](platforms.md) for Linux, Rosetta, browser and mobile commands, prerequisites and results.
 
 The [runner](../proof/run.sh) uses these builds. The native step generates the header alongside each library so declarations stay current. It adds the constants from [status.blood](../bridge/status.blood) inside the include guard before compiling the host.
 

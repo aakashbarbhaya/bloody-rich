@@ -284,3 +284,205 @@ Writing the code was an hour of it. Between 17:05 and 17:20 the lead also answer
 
 **What the chunk taught** (recorded in `docs/learnings.md`, "How the work runs", and in working rules 23 to 34). A design that two models had reviewed was still wrong in one interleaving, a confirmation answered while a host's change waited in the queue, and a random test found it in minutes: for anything fed by more than one asynchronous source the property's model is written in the design stage (rule 24). A model that reads less than the subject holds is blind there: the first model kept the server's bytes and not the draft's. Rebuilding the model found that the code and a sentence of a decision disagreed, and the remediation stopped and said so instead of changing either, because its brief asked for that. A live region is part of a page's tests (rule 26): one had re-read a line on every key since the first playground. A remediation brief that asks for an audit gets an audit; ask for the fix (a second pass of twenty minutes). Whole-suite runs in parallel fail timing tests on a loaded machine (rule 25), and the load was four stuck shells of another program, found only when the lead looked at `ps`. And most of a chunk's four hours was verification done in series and done twice, which is what rules 28 to 34 change.
 
+
+## P3-06 — Conflict detection
+
+**Requirement.** "Conflict detection — Require atomic base-revision checks, reject stale saves, and make retries idempotent; preserve both versions for host reload, save-as-copy, or explicit resolution."
+
+**Decisions.** ADR-101 (the host's revision is an opaque token and the controller's base), ADR-102 (a retry key per chain of attempts, and the store's four rules), ADR-103 (`rebase`, and the three exits of a conflict).
+
+**Considered and rejected**: a `ChangeId` as the base (it means nothing after a restart or on another device, ADR-092); a digest of the bytes as the idempotency key (a retry after an edit carries other bytes and would conflict with the session's own earlier write); a key that survives a confirmation only when the revision repeats (the reviewer's correction: a store may not reuse a revision, and the controller does not rely on it); clearing a failure in `rebase` (a failure is about the write, not about the base); the server's newer version held by the controller (it is the host's: the core has no storage, ADR-083); a strict `record` loosened so that a restart may cover events still queued (see "What testing and review changed" under proof ABI 6).
+
+**Acceptance criteria.**
+
+- C1. The surface of ADR-101 to ADR-103 exists as written: `HostRevision` (1 to 256 bytes, tested at 256 and 257 with multi-byte text, `Eq`, no `Show`); `SaveOutcome.Confirmed(HostRevision)`; `SaveAttempt.key()`; `new`, `restart`, `unsaved`, `restart_unsaved`, `saved_as_copy` with their revisions; `base()`; `rebase`.
+- C2. The base: set by `new`, `restart`, a confirmation, a copy and `rebase`; `None` only from the unsaved starts; unchanged by every failure and by `Conflicted`. The transition table of the controller reads `base()` and the attempt's key in every row.
+- C3. The key: every attempt on one base has the same key and a greater id (three retries after `Error`, `Timeout` and `Interrupted`, with and without edits between); a confirmation, a copy, both restarts and a rebase to another revision start a new key; a rebase to the same revision keeps it; a refused `begin` uses up neither.
+- C4. `rebase`: refused in flight with the controller equal to before; ends a conflict; leaves `confirmed`, the draft, the times and a failure alone; never arms autosave in `Failed`.
+- C5. The three exits of `Conflicted`, each as a scenario with a real `EditorState`: reload, save as copy, explicit resolution followed by a `begin` that carries the new base. While the conflict stands the local document is untouched.
+- C6. A refused `finish` or `saved_as_copy` leaves the controller equal to before.
+- C7. **The property** ("random saves never report a confirmed document that differs from what the host stored", extended, not doubled): a model store that is a list of revisions and applies the four rules of ADR-102 with the base the controller lent; the tape chooses local edits, another device's writes (mirrored or unseen), drains, begins, reports (a lost answer whose write did or did not arrive), late and repeated deliveries of any earlier write, rebases, drafts, copies, restarts and a restart of the process from a draft record; after every step `base()`, the key, the id, the status, the confirmed ID, the failure, the deadline and the close warning **equal the model's own** (R2-01 of the last review is closed by this), a write of the attempt in flight is accepted whenever every revision after its base is this session's own of the same key (**no self-conflict**), another device's revision is replaced only when the editor holds all of it or the user chose to (**no lost version**), and `Confirmed` or an absent close warning means some revision at or after the base holds the editor's bytes. A comment lists every field of the controller against the assertion that notices it. Each rule of ADR-102 and ADR-103 broken once is caught within 1,000 seeds, and the handoff gives how often each new path is reached.
+- C8. `docs/persistence.md` states the base, the four rules with the two conditions on the host (a revision never used twice; a session value fresh for every controller), retries and the three exits.
+
+**Implementation summary.** Committed as `bc83fe4` with P3-05; the tests the rolling review asked for in `7f56ea7`. `core/save/revision.blood` holds `HostRevision` (1 to 256 bytes, `Eq`, no `Show`). `SaveController` gains two facts: `base`, the revision the next write must be conditional on, lent by `base()`, and the key of the present chain of attempts. A confirmed state always names a revision: `new(at, base)`, `restart(at, base)`, `SaveOutcome.Confirmed(HostRevision)` and `saved_as_copy(change, at, revision)` take one, and only `unsaved` and `restart_unsaved` take an `Option`. `SaveAttempt.key()` is the number of the first attempt on the present base; a retry keeps the key with a greater number, and a confirmation, a copy, either restart and a `rebase` to another revision forget it. `rebase(revision) -> bool` sets the base and ends a conflict, is refused while a write is in flight, and leaves the confirmation, the draft, the times and a failure alone. `docs/persistence.md` states the store's part: a write carries the base, a session value that is fresh for every controller, the key and the attempt number, and the store accepts it when its current revision is the base, or was made by the same session and key with a smaller number, answers success again for the same session, key and number, and refuses everything else as stale.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| The base and the key in every row of the controller's transition table; retries, resets and `rebase` from no base and from a revision; refused calls leave the controller equal | `core/save/controller_tests.blood` |
+| The three exits of a conflict on a real `EditorState`; failures keep the base | `core/save/failure_tests.blood`, `core/save/draft_tests.blood` |
+| No sequence reports a confirmed document the store does not hold, conflicts with its own write, or replaces a version it has not seen: a model store with the four rules, another device, late and repeated deliveries, arrival apart from report, rebases, copies, restarts and reopened drafts | `core/save/property_tests.blood` ("random saves never report a confirmed document that differs from what the host stored") |
+| The same across the bridge: conditional save, retry keeping its key, conflict and each exit | `bridge/save_tests.blood`, `proof/fixture/editing.script` steps 41 to 45 on three hosts |
+
+**Outstanding issues.** The atomic comparison is the store's; the library makes a host able to do it and cannot make a store do it. The two conditions on a host (a revision is never used twice for one document; a session value is fresh for every controller) are stated in `docs/persistence.md` and carried by no type. A merge of the two versions is not offered: the exits are reload, copy and "keep mine".
+
+## P3-05 — Local draft recovery
+
+**Requirement.** "Local draft recovery — Persist and restore unsaved drafts across restarts through host storage hooks, scoped by account, document, and base revision with restore, save-as-copy, or discard actions."
+
+**Decision.** ADR-104: a draft is a versioned record the core writes and reads; the host stores it.
+
+**Considered and rejected**: three loose values a host stores as it likes (nothing could then refuse a draft written by another version of the library, or be tested across two platforms); a callback the core calls to store (the core has no storage and no callbacks, ADR-083, ADR-095); the draft keyed on a `ChangeId` (meaningless after a restart); a fixed order of the record's members (a store may re-serialize JSON); a type that makes restoring a `Foreign` draft impossible (the verdict is advice computed from values the host supplies; the host that skips it has also chosen the account).
+
+**Acceptance criteria.**
+
+- D1. The surface of ADR-104 exists as written: `AccountId`, `DraftScope`, `DraftRecord`, `DraftError`, `DraftVerdict`, `encode_draft`, `decode_draft`, `DraftScope.verdict`, `SaveController.draft_discarded`.
+- D2. `encode_draft` writes the exact bytes of ADR-104 (a literal in a test, with values that need escaping and with all three absent) and embeds the snapshot's bytes unchanged.
+- D3. `decode_draft` round-trips to an equal scope and a document equal to `load(snapshot.bytes)`, accepts the members in any order, and refuses, each with its stated error and no panic: too large at the real limit through the public function, not JSON, not an object, no `format`, another `format` (a plain document), another version, a duplicate (also spelled with escapes), an unknown, a missing or a mistyped member, an empty or oversized account, document ID or revision, trailing content, and a document that does not load. `load` of a draft record fails as a wrong format.
+- D4. The verdict is a pure function with a table over account, document and base each equal, different and absent on either side.
+- D5. **The restart scenario**: an editor with unsaved edits and a write that timed out is dropped with its controller; only the record and the store survive; a fresh state and controller restore it (`Current`), the status is `LocalDraft`, the close warning `DraftOnly`, the bytes equal, the base the draft's, and the first save is accepted; with a store that moved on the verdict is `Stale`, the restored draft's first save is `Conflicted`, and each of the three exits is taken. Save as copy and discard each leave the controller as ADR-104 says.
+- D6. `docs/persistence.md` has "Drafts": the record, the scope, the verdict, the three actions.
+
+**Implementation summary.** Committed as `bc83fe4` with P3-06; tests in `7f56ea7`. `core/save/draft.blood`: `encode_draft(snapshot, account, base) -> str` writes `{"format":"bloodyrichtext-draft","version":1,"account":…,"document_id":…,"base":…,"document":{…}}` in one allocation, with the snapshot's bytes embedded unchanged; `decode_draft(bytes) -> DraftRecord fails { DraftError }` checks the size (`MAX_DRAFT_BYTES`, the document limit plus 8,192), the syntax, the format, the version and the members in that order, accepts the members in any order, and loads the embedded document through `load`. `DraftScope.verdict(account, document, store)` answers `Current`, `Stale` (same account and document, another base) or `Foreign`. Restoring is four calls a host already has: `replace_document`, `set_document_id`, `restart_unsaved(at, draft_base, now)` and `draft_stored(at)`; a stale draft keeps its old base, so its first save is refused by the store and the exits of P3-06 apply. `draft_discarded()` forgets the draft. `AccountId` is the host's opaque string, like the document ID.
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| The exact bytes, every refusal in its order, both size edges with real sizes, each oversized member alone, one allocation with identifiers that grow sixfold, the verdict's table | `core/save/draft_tests.blood` |
+| A restart: only the record and the store survive; `Current` and `Stale`; each action | `core/save/draft_tests.blood`, the save property's `reopen_draft` (a new process, and the living controller) |
+| Across a real restart: one desktop process writes the record and a second restores it; Node across two `WebAssembly.Instance`s | `proof/run.sh desktop`, `proof/run.sh node` |
+| The page: a record under one `sessionStorage` key, a real reload, current, stale, foreign and corrupt records | `playground/check.mjs`, `playground/browser-check.mjs` |
+
+**Outstanding issues.** Durable storage is a host's: the proof hosts keep the record in a file and in a buffer, the page in `sessionStorage`. Format version 1 of the record is unreleased, like the document's.
+
+## P3-07 — Read-only enforcement
+
+**Requirement.** "Read-only enforcement — Block all editor, shortcut, API, and async host mutations in read-only or revoked sessions while letting the host independently authorize every durable write."
+
+**Decision.** ADR-105: read-only is one switch of the policy, refused at every entry that changes the document; "revoked" is the same switch thrown while a session is open.
+
+**Considered and rejected**: a check only in the applier (a command would then be built, its hooks run, and the history popped before the refusal); a host's update allowed in a read-only session (the requirement blocks "async host mutations"; a viewer that mirrors a document lifts the switch around its own update); a `Denied` save failure and a controller that reads the policy (the host authorizes every durable write itself: a save of edits made before the switch completes); `replace_document` and `load` refused (opening another document is not a change to this one); a status per family of calls across the bridge (one `READ_ONLY`).
+
+**Acceptance criteria.**
+
+- R1. The surface of ADR-105 exists as written: `Policy.set_read_only`, `is_read_only`; `ReadOnly`; the four new variants; `update_document` with its new result on `EditorState` and `Editor`.
+- R2. **One table names every public function that takes a mutable `EditorState` or `Editor`** (its row count is asserted against the API): each refused one gives its exact error and leaves the snapshot's bytes, the change ID, the selection, the queue, the history depths and the pending marks as they were; each allowed one does what it does in a writable session.
+- R3. All twenty-one commands are refused with `CommandError.ReadOnly`, `prepare` fails with it and `is_available` is false, with and without a selection and beside a disabled feature; `can_undo` and `can_redo` are false and the depths stay.
+- R4. Revocation at each moment: during a composition (dropped, nothing of it in the document, no event), inside a typing group (closed), with pending marks (cleared), with events waiting (kept), with a selection (kept).
+- R5. `update_document` refuses an equal and a different document; `replace_document` and `load` work and the session stays read-only; back to writable, every refused call works again.
+- R6. A refused call emits no event.
+- R7. Saving is independent: in a read-only session with unsaved edits the snapshot holds them and a controller begins and finishes a save.
+- R8. Every property that drives an `EditorState` switches read-only on and off from the tape and its twin follows; the handoff gives how often a refusal is reached in each.
+- R9. Each guard broken once is caught by a test, or has one line on why no test can see it.
+- R10. `docs/editing.md` has "Read-only sessions".
+
+**Implementation summary.** Committed as `0349225`; one more test and the doc comments in `f4e8306`. `Policy` gains a private flag (`set_read_only`, `is_read_only`). Refused with the state unchanged and no event, each before it looks at its arguments: `apply` and `apply_host` (`TransactionError.ReadOnly`, the first line of `apply_to_state`, the backstop under every path), `run`, `prepare` and `is_available` (`CommandError.ReadOnly`, the first check of `build_command`, before a hook runs), `undo` and `redo` (`HistoryError.ReadOnly`, before anything is popped; `can_undo` and `can_redo` are false), `begin_composition` (`CompositionError.ReadOnly`) and `update_document`, which now `fails { ReadOnly }` before it compares. `set_policy` with a read-only policy drops a composition, closes the typing group and clears the pending marks, so a read-only state never composes. Reads, `snapshot`, selection and movement, `set_policy`, `take_change`, `replace_document` and `load` stay allowed. It was built in a worktree beside P3-06 and P3-05 and merged by the lead (two of thirty-two files conflicted).
+
+| Behaviour | Where it is tested |
+| --- | --- |
+| Every public function that takes a mutable state or editor (22 and 22, counted against the API): refused with its exact error and nothing changed, or allowed | `core/edit/read_only_tests.blood` |
+| All 21 commands, with and without a selection, beside disabled features, before hooks; precedence of each refusal | `core/edit/read_only_tests.blood`, `core/command/policy_tests.blood` |
+| Revocation during a composition, inside a typing group, with pending marks; write access restored | `core/edit/read_only_tests.blood`, `core/edit/history_tests.blood` |
+| A save from a read-only session | `core/edit/read_only_tests.blood` |
+| The four properties that drive a state switch the flag from the tape, with their twins | `core/edit/property_tests.blood`, `core/edit/history_property_tests.blood`, `core/command/property_tests.blood`, `core/command/compose_property_tests.blood` |
+| Across the bridge: each of the five refused calls answers 22 with its outputs untouched | `bridge/status_tests.blood`, `bridge/exports_tests.blood`, step 48 and 49 of the script on three hosts |
+
+**Outstanding issues.** "Shortcut" is verified as the command a shortcut runs, and on the page with real keys; a Blood host with shortcuts is P4-06. A paste into a read-only session is refused like any command once P3-10 builds paste.
+
+## Proof ABI 6
+
+The bridge's part of the chunk has no line in `requirements.md`: it is what lets the three items above be verified on WebAssembly and natively and shown on the playground.
+
+**Decision.** ADR-106: the freeze of ADR-099 reopened once more, with its reason, and closed again at 6.
+
+**Acceptance criteria.**
+
+- B1. The exports of ADR-106 exist with the stated statuses; `proof/run.sh header-check` passes; `docs/bridge.md` lists them.
+- B2. `proof/fixture/editing.script` gains steps for a save made conditional on a real revision, a conflict and each of its three exits, a retry that keeps its key, a draft written, checked (`Current`, `Stale`, `Foreign`) and restored into a second session, a discarded draft, and a read-only session in which every mutating verb is refused and a save still completes; the desktop program, `proof/wasm.mjs` and `proof/native.c` produce `editing-expected.json` byte for byte.
+- B3. Every new argument is refused at its bounds on every host (an empty and a 257-byte revision and account, a confirmed outcome without a revision, a draft one byte too large), with nothing changed.
+- B4. **Across a restart on each target**: the desktop program writes a draft record to a file in one process and restores it in a second; the Node host does the same across two instantiations of the module.
+- B5. `proof/run.sh` passes for `desktop`, `node`, `chrome`, `native`, `native-asan`, `header-check` and `reads-check`.
+
+**Implementation summary.** Committed as `f1c2ba2`, corrected by `f4e8306`. A session's controller starts unsaved with no base; the host says how the document stands with `state_save_restart(saved, has_base, base, now)`. New exports beside it: `state_save_base`, `state_save_rebase`, `state_save_draft_discard`, `state_draft_length` and `state_draft`, `draft_check` (no handle), `state_draft_restore` (atomic), `state_set_read_only` and `state_read_only`; `state_save_begin` also writes the retry key, and `state_save_finish` and `state_save_copy` take a revision. 62 exports in all. Statuses `READ_ONLY` 22, `INVALID_HOST_REVISION` 23, `INVALID_ACCOUNT_ID` 24, `DRAFT_TOO_LARGE` 800 to `DRAFT_MALFORMED` 803; verdicts 1 to 3. `proof/fixture/editing.script` grows from 40 to 49 steps and 52 verbs, and the desktop program, `proof/wasm.mjs` and `proof/native.c` still produce `editing-expected.json` byte for byte.
+
+**What testing and review changed.** The first build let `state_save_restart` cover change events that were still queued and recorded only the rest of a folded event afterwards, a rule the brief had not asked for and the implementer added to both hosts. The rolling review built the sequence that breaks it: at a full queue a later host change folds into an earlier local entry and keeps its local origin (ADR-094), so the controller was told of a local edit that never happened, cleared a failure, armed autosave and turned a confirmed document unsaved. The rule was removed, not repaired: `state_save_restart` refuses with `SAVE_NOT_CURRENT` while events are queued, `SaveController.record` stays strict, and a Blood host drains before it restarts (`f4e8306`, ADR-106's last sentences). The same review found the controller's start time and the C host's `reject 22` unpinned.
+
+**Outstanding issues.** The surface is frozen at 6 until the real bridge (AR1-08) unless a decision reopens it.
+
+## The eighth architectural review, P3-06, P3-05, P3-07, proof ABI 6 and PG-06 — the chunk, reviewed item by item
+
+The seventh chunk worked under rule 13 of the tracker, the second of Phase 3, and the first worked by `.agent/prompts/PROTOCOL.md` (working rules 28 to 34): each item reviewed while the next was built, two implementers side by side, one slim testing pass, fuzzing only what a change can reach. PG-06's entry is in the [playground history](playground.md). The eighth architectural review ran in the design stage; its outcome is in the tracker's table of reviews.
+
+**What the design stage decided.** The three items are one subject, what a host may write and when. The controller of the last chunk carries drafts and conflicts by gaining two facts (the host's revision as the base of the next write, and the key of the present chain of attempts) and two calls (`rebase`, `draft_discarded`); a draft is a versioned record the core writes and reads and the host stores; read-only is one flag of the policy and five early refusals. Decided as ADR-101 to ADR-107. The property's model and its invariants were written and walked by hand before the first brief (rule 3 of the protocol), and the lead probed the controller's new rules with a small tape-driven test in a scratch copy. Nothing was cut from the chunk.
+
+**Acceptance criteria.**
+
+- X1. `blood test` and `blood test --release` (whole workspace), `blood check`, `blood lint` with zero findings; the proof targets of B5; the playground build and both checks.
+- X2. Every property fuzzed for five minutes on the final Blood sources.
+- X3. An injected-bug sweep over every condition, early return, guard and fallback in the non-test code the chunk changed (Blood, C, JavaScript): every survivor has a test or a one-line reason.
+- X4. The engine measurements of the typing path against `.agent/measure/a265b99/`: no shared row slower by more than 20% after a rerun.
+- X5. `docs/comparison.md` regenerated, with rows for drafts, conflicts and read-only.
+- X6. Neon's final review: every dimension at 9 or more, no open finding, `APPROVED`.
+
+**Verification.** Input hashes of the final tree (`430cb90`): Blood sources `d6e0350802faf5236071ffeec004439caa82172f913b8f25c61b23725dc8fb03`, proof inputs `8a748ce74e9da43e0ac04ab88bd41bab317d07bb5943f0dfacb032a632507761`, playground `a5f9c6f47cba24d447d4f8cd47fa2a8e6d669ac57b931f5d8479b212b393b92a`. The baseline at `e9fcedf` was not rerun: its three hashes equalled the ones the chunk before had verified (534 tests, 1,949 and 2,646 checks).
+
+| Check | Result | Ran on |
+| --- | --- | --- |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test --release` | 575 of 575 | the final tree (the lead, and the final review in its own copy) |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test` | 575 of 575 in the testing pass; on the final tree 574 of 575 in a parallel run beside a fuzz job, the review and another program's tests (the timing test "select all scale converts every core block to heading and code in one transaction"), whose file then passed alone, 11 of 11, with `BLOOD_JOBS=1` | the tree of the testing pass and the final tree; between them only `core/save/property_tests.blood` changed |
+| `blood check`, `blood lint` | clean, 0 findings | the final tree (the lead) |
+| `proof/run.sh desktop`, `node`, `chrome`, `header-check`, `reads-check`, `native`, `native-asan` | pass | the tree of the testing pass, whose proof inputs equal the final tree's, and again by the final review on the frozen copy; `reads-check` once more by the lead |
+| `playground/build.sh`, `node playground/check.mjs`, `node playground/browser-check.mjs` | pass; 2,320 and 3,040 checks | the final tree (the lead, and the final review) |
+| `git diff --check` | clean | the final tree |
+| The page in headless Chrome: a conflict, a stored draft and the read-only switch, each in dark and light at 1,280 px and 360 px | looked at by the lead (three of the twelve pictures) | the final tree |
+
+Not run, by ADR-031: `desktop-x64`, `native-x64`, `bun`, `firefox`, `ios-sim`, `android`, `linux-arm64`, `linux-x64`; no Docker, simulator or emulator.
+
+**The fuzz campaign** ran once over every property, five minutes each, four at a time on a frozen copy, as soon as the Blood sources were still (beside the page's implementation and the testing pass), on sources `ea45f29f…`. Another program's test runs shared the machine for the whole chunk (load average 15 to 70), so the cases are about two thirds of the last chunk's:
+
+| Property | Cases | Result |
+| --- | ---: | --- |
+| a migration chain yields what its steps describe or changes nothing | 3,123 | pass |
+| arbitrary bytes and mutated documents decode safely | 3,354 | pass |
+| bridge operations match the core after each step | 1,655 | pass |
+| cluster and host reads agree with a forward walk and scalar counts | 3,170 | pass |
+| constructed extension values round trip with fixed canonical bytes | 1,209 | pass |
+| edit sequences match IDs, text, marks and canonical JSON after each step | 351 | pass |
+| escape spellings preserve every key and string in a tree | 1,443 | pass |
+| member order and whitespace preserve trees and locate forbidden values | 844 | pass |
+| random commands match a scalar model for availability selection marks and undo | 489 | pass |
+| random composition keeps bytes in step with outside edits and one command per commit | 58 | pass |
+| random history replays each retained snapshot across branches grouping and limits | 69 | pass |
+| random navigation agrees with model stops and preserves every document and anchor | 151 | pass |
+| random saves never report a confirmed document that differs from what the host stored | 927 | pass |
+| random transactions agree with sequential edits check inverse redo and all mapped positions | 283 | pass |
+| registry random registrations and validation agree with a JSON oracle | 254 | pass |
+| replacement agrees with decode on generated, mutated and arbitrary bytes | 1,589 | pass |
+| schema errors are reported exactly and only for well-formed JSON | 8,284 | pass |
+| small limits accept exactly the edits whose canonical bytes fit | 473 | pass |
+| small load limits count input bytes and canonical encoding never grows | 1,370 | pass |
+| unrecognized content survives edits and refusals byte for byte | 206 | pass |
+
+20 of 20 passed, 29,302 cases. After it only test files changed. `properties.py` against the campaign's tree listed one property, the save property, whose own file the last fix-up changed; it ran again alone for five minutes on the final sources (`d6e03508…`): 1,454 cases, pass. The other nineteen results stand.
+
+**The rolling reviews** (a fresh reviewer per item, on an export of the staged tree, while the next item was built) and what each found:
+
+| Item | Findings | Closed in |
+| --- | --- | --- |
+| P3-06 and P3-05 in the core | No defect in the code. The save property could not draw an arrival before its report, a repeated arrival, or a restart from a draft on a living controller (Medium); three unpinned cases | `7f56ea7`, test-only, at once in a worktree |
+| P3-07 in the core | No leak. The bridge's read-only statuses were unpinned (Medium); nothing showed that the refusal comes before a command's hooks (Low) | `f1c2ba2` (steered into the implementer then writing the bridge), `f4e8306` |
+| Proof ABI 6 | **High**: a restart that covered queued events, and a fold sliced afterwards, told the controller of a local edit that never happened. Two unpinned statuses | `f4e8306` |
+| PG-06 | **High**: a refused composition in a read-only session froze the caret and typing. Medium: a cut wrote the clipboard before the core refused. Seven unpinned behaviours. The testing pass added three defects of the simulated host | `0ae1f82` |
+
+Both Highs were found within fifteen minutes of the item landing and fixed before the final review started, which is what the rolling review is for: the final review then found nothing.
+
+**Injected bugs.** The lead, by exact replacement against the test files that name each behaviour: 24 in `core/save/` (22 caught, 2 equivalent), 21 in the read-only checks (all caught), 29 in the bridge (28 caught, one equivalent in code since removed). The fix-ups: 8 controller mutants against the strengthened property, 39 on the bridge (38 caught, one equivalent), 30 on the page, 4 against the read-only save property, all caught. The page's implementer: 146 (145 caught, one equivalent). The testing pass: 985 over every condition, early return, guard and fallback in the non-test code of the chunk (Blood, C and JavaScript): 933 caught, 7 refused by a compiler and retried in another form, 45 survivors of which 24 got a test or a stronger check and 21 are equivalent or unobservable, each with its reason. The final review: 71 of its own (69 caught, 2 equivalent in a test host's own assertions) and 12 against the properties alone, all caught.
+
+**Measurements** (release mode on the development Mac; the full tables are in `docs/comparison.md`, the raw runs in `.agent/measure/cd969df/`). Of 239 native rows shared with the last chunk's saved run, 15 moved by more than 20% in the first run; each was rerun three times on both trees, alternating. One was then still slower, redoing a group of 16,000 Backspaces (4.208 against 6.208 µs); seven more alternating runs on each tree gave 3.7 to 6.6 µs on the old tree and 3.6 to 6.9 µs on the new one (medians 6.292 and 5.209), so it is the row's own spread and no shared row is slower.
+
+| What | Note | Article | Report |
+| --- | ---: | ---: | ---: |
+| A typed key, before (`a265b99`) | 1.041 µs | 1.291 µs | 1.667 µs |
+| A typed key, after | 0.959 µs | 1.292 µs | 1.625 µs |
+| A key refused in a read-only session | 12 ns | 12 ns | 12 ns |
+| A snapshot wrapped as a draft record | 0.958 µs | 9.750 µs | 104.333 µs |
+| A draft record decoded | 4.083 µs | 40.667 µs | 555.583 µs |
+| The verdict on a draft's scope | 7 ns | 7 ns | 7 ns |
+| A save begun and confirmed with a revision | 4 ns | 5 ns | 4 ns |
+| `rebase` | 5 ns | 5 ns | 5 ns |
+
+The Wasm module is 715,879 bytes as built on the Mac (179,381 with Brotli), 6.3% more than ABI 5; the served size is in `docs/comparison.md`. A key in the page in Chrome measured between 1.0 and 3.1 ms on both the old and the new page over twelve alternating runs, by what the other program was doing at that moment; a sampling profile gave the same time in every function of both pages within 2%.
+
+**The final review** (one round, a fresh Neon on a frozen copy of the whole chunk): `APPROVED`. Every criterion met; thirteen dimensions at 9 or 10 (maintainability, readability and performance at 9, the rest at 10); no `Critical`, `High`, `Medium` or `Low` finding. One suggestion, R1-01 (a `compositionstart` in a read-only session followed by neither `input` nor `compositionend` would leave the page's note of a refusal set until the next paint): declined, since no browser sends that sequence and the next paint clears it. The review agreed with the lead's reading of the two measurements above and said to tick P3-05, P3-06 and P3-07 and to leave P3-04 open.
+
+**Checkboxes.** P3-05, P3-06 and P3-07 are ticked. P3-05: a draft is written by one process and restored by another on macOS (the desktop proof, through a file) and by a fresh WebAssembly instance and a reloaded browser tab; its weakest part is that durable storage is the host's by design. P3-06: the atomic check is the store's; the library makes a host able to do it, and the model store of the property and the page's simulated server apply it. P3-07: every command, transaction, composition, undo, redo and host update is refused; "shortcut" is a command on a Blood host (custom shortcuts are P4-06) and real keys in Chrome. P3-04 stays open until a Blood host has a lifecycle (P4-03); the draft that survives a close now exists.
+
+**Time.** 17:34 to 21:30 on 2027-01-01, against a target of two to two and a half hours. Design with the eighth review 19 minutes; implementation with its rolling reviews and fix-ups 75 (five items, two of them side by side); the testing pass 99, of which 17 with the laptop asleep under a closed lid; the gate 29 (two measurements repeated, one test-only fix-up, the review itself 16); closing 14; just under four hours in all. The design, the implementation, the gate and the closing met their targets and the one review round was enough. The testing pass did not: its sweep of 985 injected bugs ran beside another program's tests, and a finished page fix waited 75 minutes for it. What the protocol changed for the next chunk is in the tracker's chain table.
