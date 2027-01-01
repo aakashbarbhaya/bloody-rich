@@ -575,3 +575,63 @@ test "desktop text paste into an almost full document refuses without changing i
     let result = play(input, script)
     assert result == .Ok(move input)
 }
+
+test "desktop command refusals reserve the large paste code for pastes" {
+    let name = bloodyrichtext.ExtensionName.from_str("app.guard")?
+    let cases: Vec<(bloodyrichtext.CommandError, u64)> = [
+        (.ReadOnly, 22), (.Composing, 400), (.NoSelection, 401), (.SelectionSpansBlocks, 402),
+        (.NotText, 403), (.NothingToChange, 404), (.Vetoed(name), 405),
+        (.Refused(.Step(0, .UnknownBlock)), 406), (.NotAllowed, 407), (.Disabled(.Link), 408)
+    ]
+    for (reason, code) in cases {
+        assert command_code(reason, false) == code && command_code(reason, true) == code
+    }
+    let large = bloodyrichtext.CommandError.Refused(.Step(0, .DocumentTooLarge))
+    assert command_code(large, false) == 406 && command_code(large, true) == 900
+}
+
+test "desktop script preserves empty offers, drops a held clip at a caret and checks rejection fields" {
+    let input = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi"}]}]}"#
+    let start = "all\ncopy 1\nselect p o 0 p o 0\ncopy 0\n"
+    for bad in ["clip text Hi", "offer clip", "cliplosses - -", "reject 1 cut", "reject 404 cut extra",
+        "reject 404 paste extra", "paste text -", "export text - Ho", "import", "offer", "clip"] {
+        assert play(input, "$start$bad") == .Err(5)
+    }
+    let slots = Slots {}
+    assert slots.clip.is_none() && slots.fragment.is_none() && slots.html.is_none() && slots.text.is_none()
+    assert offered(.None).is_none()
+    let empty: Option<str> = .Some("")
+    assert offered(empty) is .Some(bytes) && bytes.is_empty()
+    let page = "x".repeat(bloodyrichtext.MAX_HTML_BYTES + 1)
+    assert play(input, "reject 901 import $page") == .Ok(move input)
+}
+
+test "cutting the last divider can overflow when the new paragraph has a longer ID" {
+    let template = r#"{"format":"bloodyrichtext","version":1,"attrs":{"x.pad":"X"},"blocks":[{"id":"a","kind":"divider"}]}"#
+    let input = template.replace("X", "x".repeat(bloodyrichtext.MAX_DOCUMENT_BYTES - template.len() + 1))
+    assert play(input, "all\nreject 406 cut") == .Ok(move input)
+}
+
+test "the desktop loss name for a disabled extension comes from a policy by name" {
+    let policy = bloodyrichtext.Policy.new()
+    policy.disable(.Extension(bloodyrichtext.ExtensionName.from_str("x.node")?))
+    let doc = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"kind":"x.node"}]}]}"#
+    let raw = r#"{"format":"bloodyrichtext-fragment","version":1,"open_start":true,"open_end":true,"document":DOC}"#
+    let read = bloodyrichtext.decode_fragment(raw.replace("DOC", doc))?
+    assert report_text(read.fragment.conform(policy)?.report) == "disabled_extension=1"
+}
+
+test "an invalid rejection status never runs a cut and an accepted paste cannot count as refused" {
+    let editor = bloodyrichtext.Editor.new(bloodyrichtext.Registry.new())
+    let _ = editor.run(bloodyrichtext.Command.insert_text("Hi"))?
+    let _ = editor.select_all()
+    let saver = bloodyrichtext.SaveController.unsaved(editor.state().change_id(), .None, 0)
+    let slots = Slots {}
+    let before = snapshot(editor.state())
+    let refused: Option<()> = try script_step(mut editor, mut saver, mut slots, "reject 1 cut")
+    assert refused.is_none()
+    assert snapshot(editor.state()) == before && slots.clip.is_none()
+    let input = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph"}]}"#
+    assert play(input, "all\noffer text x\nreject 404 paste") == .Err(3)
+    assert play(input, "reject 903 import") == .Err(1)
+}

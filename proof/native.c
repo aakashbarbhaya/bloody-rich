@@ -45,6 +45,200 @@ static void report_line(void) {
     } \
 } while (0)
 
+enum { SCRIPTED = 200 };
+#ifndef FAULTY_BRIDGE
+enum { fault = 0 };
+#else
+// proof/run.sh builds this host a second time and gives it one mistake of a bridge at a time. The
+// checks below must stop at it. The ordinary host calls the library directly.
+static int fault;
+static uint64_t spare[4];
+static uint8_t spare_bytes[104];
+#define EARLY(n, condition, status) if (fault == (n) && (condition)) return (status)
+#define LATE(n, condition, change) if (fault == (n) && (condition)) { change; }
+
+static int session(uint64_t h) { return bloodyrichtext_state_save_length(h, spare) == 1; }
+static int document(uint64_t h) { return bloodyrichtext_save_length(h, spare) == 1; }
+static int32_t slot(uint64_t h) { return bloodyrichtext_state_clip_losses(h, spare_bytes, 52, spare_bytes + 52, 52); }
+// A refused cut names the state the session is in.
+static int32_t standing(uint64_t h) { return bloodyrichtext_state_cut(h, spare, spare + 1, spare + 2); }
+static int32_t fill(uint64_t h) {
+    uint32_t present;
+    return bloodyrichtext_state_copy(h, &present, spare, spare + 1, spare + 2);
+}
+static int unselected(uint64_t h) {
+    uint32_t place;
+    return bloodyrichtext_state_selection(h, 1, spare_bytes, 64, spare, &place, spare + 1) == 11;
+}
+static void cancel(uint64_t h) {
+    uint32_t changed;
+    bloodyrichtext_state_cancel_composition(h, &changed);
+}
+
+static int32_t faulty_copy(uint64_t h, uint32_t *present, uint64_t *a, uint64_t *b, uint64_t *c) {
+    EARLY(1, !session(h), 1);
+    int before = slot(h) == 1;
+    const uint32_t flag = *present;
+    const uint64_t length = *a;
+    int32_t s = bloodyrichtext_state_copy(h, present, a, b, c);
+    LATE(74, s == 1 && !*present, *present = flag)
+    LATE(75, s == 1 && !*present, *a = length)
+    LATE(76, s == 1 && *present, *a = 0)
+    LATE(51, s == 1 && !*present, *present = 1)
+    LATE(52, s == 1 && !*present, *c = 5)
+    LATE(53, s == 1 && *present && !*c, *c = 1)
+    // The slot keeps something at a caret.
+    LATE(54, s == 1 && !*present && before, uint32_t changed; bloodyrichtext_state_select_all(h, &changed); fill(h))
+    return s;
+}
+
+static int32_t faulty_cut(uint64_t h, uint64_t *a, uint64_t *b, uint64_t *c) {
+    EARLY(2, !session(h), 1);
+    int32_t s = bloodyrichtext_state_cut(h, a, b, c);
+    EARLY(55, s == 22 && unselected(h), 401);
+    EARLY(56, s == 404, 401);
+    LATE(57, s == 400, cancel(h))
+    LATE(200, s == 22, fill(h))
+    LATE(201, s == 22, *a = 0)
+    return s;
+}
+
+static int32_t faulty_clip(uint64_t h, uint32_t f, uint8_t *p, size_t n, uint64_t *written) {
+    static int reads;
+    EARLY(3, !session(h), 1);
+    EARLY(10, !h && !f, 2);
+    EARLY(11, !f && slot(h) == 26, 26);
+    EARLY(12, !session(h) && f == 4 && !n, 5);
+    EARLY(100 + (int)f, session(h), 1);
+    const uint64_t length = *written;
+    int32_t s = bloodyrichtext_state_clip(h, f, p, n, written);
+    LATE(77, s == 1 && !n, *written = length)
+    // An empty flavour reads as one byte. The copy gave the same length.
+    if (fault == 53 && s == 1 && !*written) {
+        *written = n ? 1 : length;
+        if (!n) return 5;
+        *p = 'x';
+    }
+    EARLY(58, s == 26, 2);
+    EARLY(59, s == 5 && n, 1);
+    LATE(60, s == 5 && n, *p = 0)
+    LATE(61, s == 1, ++*written)
+    LATE(62, s == 1 && n && ++reads > 3, p[n - 1] ^= 1)
+    return s;
+}
+
+static int32_t faulty_clip_losses(uint64_t h, uint8_t *p, size_t n, uint8_t *q, size_t m) {
+    static int reads;
+    EARLY(4, !session(h), 1);
+    EARLY(14, !session(h) && !document(h) && h && n < 52, 2);
+    EARLY(15, !session(h) && m < 52, 2);
+    EARLY(16, n < 52 && slot(h) == 26, 26);
+    EARLY(17, m < 52 && slot(h) == 26, 26);
+    EARLY(18, n < 52 && slot(h) == 1, 1);
+    EARLY(19, m < 52 && slot(h) == 1, 1);
+    int32_t s = bloodyrichtext_state_clip_losses(h, p, n, q, m);
+    EARLY(63, s == 26, 2);
+    LATE(64, s == 1 && ++reads > 1, p[20] = 7)
+    return s;
+}
+
+static int32_t faulty_clip_discard(uint64_t h) {
+    EARLY(5, !session(h), 1);
+    EARLY(20, session(h), 1);
+    EARLY(21, slot(h) == 26, 26);
+    EARLY(202, session(h), 1);
+    EARLY(203, slot(h) == 26, fill(h));
+    return bloodyrichtext_state_clip_discard(h);
+}
+
+static int32_t faulty_paste(uint64_t h, uint32_t mask, const uint8_t *a, size_t i, const uint8_t *b, size_t j,
+                            const uint8_t *c, size_t k, uint32_t *flavour, uint8_t *q, size_t m) {
+    const size_t limit = 16777216;
+    EARLY(6, !session(h) && !mask, 1);
+    EARLY(22, mask == 8 && m < 52, 5);
+    EARLY(23, mask == 3 && m < 52, 5);
+    EARLY(24, !session(h) && mask == 4 && m < 52, 2);
+    EARLY(25, session(h) && mask == 4 && m < 52, standing(h));
+    EARLY(26, !mask && m < 52, 404);
+    EARLY(27, !session(h) && j > limit, 900);
+    EARLY(28, !session(h) && k > limit, 900);
+    EARLY(29, session(h) && j > limit, 900);
+    EARLY(30, session(h) && k > limit, 900);
+    EARLY(31, mask == 6 && i, 1);
+    EARLY(32, mask == 5 && j, 1);
+    EARLY(44, session(h) && mask == 3 && k, 1);
+    EARLY(45, session(h) && mask == 8, 404);
+    EARLY(48, session(h) && mask == 2 && j == 1, 1);
+    EARLY(204, mask == 2, 404);
+    EARLY(205, (mask & 2) && !j, 404);
+    int32_t s = bloodyrichtext_state_paste(h, mask, a, i, b, j, c, k, flavour, q, m);
+    EARLY(65, s == 900 && j, 404);
+    EARLY(66, s == 900 && i, 404);
+    EARLY(67, s == 900 && k == 2, 406);
+    LATE(68, s == 22, bloodyrichtext_state_clip_discard(h))
+    LATE(69, s == 22, bloodyrichtext_state_deselect(h))
+    LATE(78, s == 22, *flavour = 0)
+    LATE(70, s == 900 && i, bloodyrichtext_state_clip_discard(h))
+    LATE(71, s == 900 && i, bloodyrichtext_state_deselect(h))
+    LATE(72, s == 900 && k == 2, bloodyrichtext_state_clip_discard(h))
+    LATE(73, s == 900 && k == 2, bloodyrichtext_state_deselect(h))
+    LATE(206, s == 404, *flavour = 0)
+    return s;
+}
+
+static int32_t faulty_import_html(uint64_t h, const uint8_t *p, size_t n, uint8_t *q, size_t m) {
+    EARLY(7, !session(h), 1);
+    EARLY(33, !session(h) && n > 16777216 && m == 52, 2);
+    EARLY(34, !session(h) && n == 1 && m == 52, 2);
+    EARLY(35, n == 1 && m < 52, 902);
+    EARLY(36, session(h) && !n && m < 52, 1);
+    EARLY(46, session(h) && n == 1, 903);
+    EARLY(47, session(h) && n > 16777216, 900);
+    int32_t s = bloodyrichtext_state_import_html(h, p, n, q, m);
+    LATE(79, s == 901, *q = 0)
+    LATE(207, s == 903, *q = 0)
+    return s;
+}
+
+static int32_t faulty_export_length(uint64_t h, uint32_t f, uint64_t *n) {
+    EARLY(8, !session(h), 1);
+    EARLY(37, document(h) && f == 1, 2);
+    EARLY(110 + (int)f, session(h), 1);
+    return bloodyrichtext_state_export_length(h, f, n);
+}
+
+static int32_t faulty_export(uint64_t h, uint32_t f, uint8_t *p, size_t n, uint64_t *written, uint8_t *q, size_t m) {
+    EARLY(9, !session(h), 1);
+    EARLY(39, f == 1 && m < 52, 5);
+    EARLY(40, !session(h) && f == 2 && m < 52, 2);
+    EARLY(41, !session(h) && f == 2 && !n && m == 52, 5);
+    EARLY(120 + (int)f, session(h), 1);
+    EARLY(43, session(h) && f == 4 && m < 52, 1);
+    int32_t s = bloodyrichtext_state_export(h, f, p, n, written, q, m);
+    EARLY(208, s == 5 && n, 1);
+    LATE(209, s == 1, bloodyrichtext_state_deselect(h))
+    return s;
+}
+
+static int32_t faulty_composing(uint64_t h, uint32_t *composing) {
+    const uint32_t flag = *composing;
+    int32_t s = bloodyrichtext_state_composing(h, composing);
+    LATE(80, s == 1 && !*composing, *composing = flag)
+    return s;
+}
+
+#define bloodyrichtext_state_composing faulty_composing
+#define bloodyrichtext_state_copy faulty_copy
+#define bloodyrichtext_state_cut faulty_cut
+#define bloodyrichtext_state_clip faulty_clip
+#define bloodyrichtext_state_clip_losses faulty_clip_losses
+#define bloodyrichtext_state_clip_discard faulty_clip_discard
+#define bloodyrichtext_state_paste faulty_paste
+#define bloodyrichtext_state_import_html faulty_import_html
+#define bloodyrichtext_state_export_length faulty_export_length
+#define bloodyrichtext_state_export faulty_export
+#endif
+
 static void refuse_bad_pointers(uint64_t h) {
     uint64_t before = 0, n = 0;
     EXPECT(bloodyrichtext_save_length(h, &before), BLOODYRICHTEXT_OK);
@@ -778,7 +972,8 @@ static void document_step(uint64_t h, Field op, Field line) {
 }
 
 #define LOSS_BYTES BLOODYRICHTEXT_LOSS_RECORD_BYTES
-typedef struct { Field part[3]; uint8_t losses[2][LOSS_BYTES]; } Clip;
+// The flavours come last, so that a read of a fourth one leaves the object and ASan sees it.
+typedef struct { uint8_t losses[2][LOSS_BYTES]; Field part[3]; } Clip;
 typedef struct { Field part[3]; uint32_t mask; } Offer;
 
 static const Code flavours[] = {
@@ -986,6 +1181,16 @@ static void check_refusal_order(void) {
 }
 
 static void check_interchange(void) {
+    // A numeric policy cannot disable an extension by name. Include all four
+    // bytes so that a read of only the low byte cannot pass.
+    const uint8_t record[LOSS_BYTES] = {[44] = 1, [45] = 2, [46] = 3, [47] = 4};
+    uint8_t spelling[] = "disabled_extension=67305985";
+    expect_report(record, (Field){spelling, sizeof spelling - 1});
+    Offer offer = {0};
+    offer_bytes(&offer, 2, (Field){0});
+    CHECK(offer.mask == 4 && !offer.part[2].p && !offer.part[2].n);
+    clear_offer(&offer);
+    CHECK(!offer.mask);
     check_refusal_order();
     Outputs out;
     uint64_t h = open_state(TEXT("{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[{\"id\":\"a\",\"kind\":\"divider\"},"
@@ -994,9 +1199,12 @@ static void check_interchange(void) {
     EXPECT(bloodyrichtext_state_select(h, TEXT("a"), 3, 0, TEXT("b"), 2, 0), BLOODYRICHTEXT_OK);
     Clip empty = capture(h, 0, 1);
     CHECK(!empty.part[2].n);
+    CHECK(!empty.part[2].p);
     release_clip(&empty);
+    for (size_t i = 0; i < 3; ++i) CHECK(!empty.part[i].p && !empty.part[i].n);
     EXPECT(bloodyrichtext_state_select(h, TEXT("p"), 1, 0, TEXT("p"), 1, 0), BLOODYRICHTEXT_OK);
-    capture(h, 0, 0);
+    Clip absent = capture(h, 0, 0);
+    for (size_t i = 0; i < 3; ++i) CHECK(!absent.part[i].p && !absent.part[i].n);
     EXPECT(bloodyrichtext_state_select_all(h, &out.place), BLOODYRICHTEXT_OK);
     Clip clip = capture(h, 0, 1);
     EXPECT(bloodyrichtext_state_set_read_only(h, 1), BLOODYRICHTEXT_OK);
@@ -1029,7 +1237,8 @@ static void check_interchange(void) {
     size_t limit = 16777216;
     uint8_t *large = malloc(limit + 1025);
     CHECK(large);
-    memset(large, 'x', limit + 1025);
+    // Whitespace at the HTML limit would fit the resulting document.
+    memset(large, ' ', limit + 1025);
     REFUSE(bloodyrichtext_state_import_html(h, large, limit + 1, out.losses, 52), HTML_TOO_LARGE);
     REFUSE(bloodyrichtext_state_paste(h, 2, NULL, 0, large, limit + 1, NULL, 0, &out.place, out.losses, 52), PASTE_TOO_LARGE);
     REFUSE(bloodyrichtext_state_paste(h, 1, large, limit + 1025, NULL, 0, NULL, 0, &out.place, out.losses, 52), PASTE_TOO_LARGE);
@@ -1568,7 +1777,25 @@ static void check_editing(const char *path, const char *script, const char *expe
     }
 }
 
+// Mistakes from SCRIPTED on only show in the script, the others only in the checks.
+static void check_bridge(char **argv, uint64_t freed) {
+    if (!fault || fault >= SCRIPTED) check_editing(argv[5], argv[6], argv[7], freed);
+    if (fault < SCRIPTED) {
+        bad_state(0);
+        check_interchange();
+    }
+}
+
 int main(int argc, char **argv) {
+#ifdef FAULTY_BRIDGE
+    // The eighth argument is the mistake, or 0 for none.
+    CHECK(argc == 9);
+    fault = atoi(argv[8]);
+    EXPECT(blood_thread_enter(), 0);
+    check_bridge(argv, 0);
+    leave_thread();
+    return 0;
+#endif
     CHECK(argc == 8);
     EXPECT(blood_thread_enter(), 0);
     uint32_t version = 0;
@@ -1589,7 +1816,6 @@ int main(int argc, char **argv) {
     uint64_t session = open_state(input, len);
     free(input);
     CHECK(h != 0 && offset == 72);
-    bad_state(0);
     bad_state(h);
     bad_document(session);
     const offset_call reads[] = {bloodyrichtext_host_offset, bloodyrichtext_byte_offset, bloodyrichtext_cluster_boundary};
@@ -1639,8 +1865,7 @@ int main(int argc, char **argv) {
     CHECK(n == 74);
     EXPECT(bloodyrichtext_free(h), BLOODYRICHTEXT_INVALID_HANDLE);
     check_clusters(argv[3], argv[4]);
-    check_editing(argv[5], argv[6], argv[7], session);
-    check_interchange();
+    check_bridge(argv, session);
     leave_thread();
     return 0;
 }

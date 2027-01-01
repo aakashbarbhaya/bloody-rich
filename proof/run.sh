@@ -213,6 +213,20 @@ if [[ "$target" == desktop || "$target" == node || "$target" == native ]]; then
     reject_step 'reject 400 paste' 'reject 22 paste'
     reject_step 'reject 404 cut' 'reject 401 cut'
     reject_step 'reject 903 import' "$(sed -n 's/^reject 903 import/reject 902 import/p' "$script")"
+    # Require each field independently, including byte mismatches of equal length.
+    reject_step 'copy 1' 'copy'
+    reject_step 'clip text ing' 'clip text abcdefg'
+    reject_step 'cliplosses unsafe_url' 'cliplosses - -'
+    reject_step 'cliplosses unsafe_url' 'cliplosses unsafe_url=1 - extra'
+    reject_step 'unclip' $'unclip\ncliplosses - -' 1
+    reject_step 'unclip' $'unclip\nclip text' 1
+    reject_step 'unclip' $'unclip\noffer clip' 1
+    reject_step 'offer clip' 'offer other'
+    reject_step 'paste fragment -' 'paste fragment - extra'
+    reject_step 'export text - F' 'export text - X'
+    reject_step 'export html - ' 'export html - wrong'
+    reject_step 'reject 404 cut' 'reject 404 cut extra'
+    reject_step 'reject 404 paste' 'reject 404 paste extra'
     reject_step '' 'create b'
     reject_step '' "docid $(printf '%0257d' 0)"
     reject_step '' 'docids missing'
@@ -330,5 +344,132 @@ if [[ "$target" == node || "$target" == native ]]; then
         echo "Expected a final byte mismatch after the script (exit $rc)" >&2
         exit 1
     fi
+fi
+# A correct bridge passes even if a host has lost a check. Give the native host one mistake of a
+# bridge at a time. The Node and browser hosts do the same themselves.
+if [[ "$target" == native ]]; then
+    cc=${CC:-clang}
+    if ! command -v "$cc" >/dev/null; then cc=cc; fi
+    "$cc" -std=c11 -O2 -Wall -Wextra -Werror -pthread -DFAULTY_BRIDGE proof/native.c \
+        -I"$out" -L"$out" -lbloodyrichtext "-Wl,-rpath,$PWD/$out" -o "$out/faulty"
+    "$out/faulty" "${fixtures[@]}" 0
+    # Each row names the mistake, then the failed check after "=", or the call, its status, the
+    # status wanted and the line of the script it must stop at.
+    while read -r number call got wanted step; do
+        rc=0
+        "$out/faulty" "${fixtures[@]}" "$number" 2> "$out/fault.txt" || rc=$?
+        found=$(< "$out/fault.txt")
+        if [[ "$call" == = ]]; then
+            call="failed: $got${wanted:+ $wanted}${step:+ $step}" got= step=
+        else
+            call="_$call(" got=" returned $got (expected $wanted)"
+        fi
+        if [[ -n "$step" ]]; then
+            line=${found#*failed at line } line=${line%%[!0-9]*}
+            [[ "$(sed -n "${line:-0}p" "$script")" == "$step" ]] || found=
+        fi
+        if ((rc != 1)) || [[ "$found" != *"$call"*"$got"* ]]; then
+            echo "Mistake $number of the bridge exited $rc, not at: $call$got $step" >&2
+            cat "$out/fault.txt" >&2
+            exit 1
+        fi
+    done << 'FAULTS'
+1 copy 1 2
+2 cut 1 2
+3 clip 1 2
+4 clip_losses 1 2
+5 clip_discard 1 2
+6 paste 1 2
+7 import_html 1 2
+8 export_length 1 2
+9 export 1 2
+10 clip 2 25
+11 clip 26 25
+12 clip 5 2
+14 clip_losses 2 5
+15 clip_losses 2 5
+16 clip_losses 26 5
+17 clip_losses 26 5
+18 clip_losses 1 5
+19 clip_losses 1 5
+20 clip 5 26
+21 clip_discard 26 1
+22 paste 5 25
+23 paste 5 13
+24 paste 2 5
+25 paste 22 5
+26 paste 404 5
+27 paste 900 2
+28 paste 900 2
+29 paste 900 22
+30 paste 900 22
+31 paste 1 13
+32 paste 1 13
+33 import_html 2 901
+34 import_html 2 902
+35 import_html 902 5
+36 import_html 1 5
+37 export_length 2 25
+39 export 5 25
+40 export 2 5
+41 export 5 2
+43 export 1 5
+44 paste 1 13
+45 paste 404 25
+46 import_html 903 902
+47 import_html 900 901
+48 paste 1 404
+51 = present == expected
+52 = !lengths[0] && !lengths[1] && !lengths[2]
+53 = !empty.part[2].n
+54 clip 5 26
+55 cut 401 22
+56 cut 401 404
+57 = composing == (i == 1)
+58 clip 2 26
+59 clip 1 5
+60 = p[i] == 0xa5
+61 = out.len == n
+62 = actual.n == expected.n && (!actual.n || !memcmp(actual.p, expected.p, actual.n))
+63 clip_losses 2 26
+64 = !memcmp(again.losses, clip->losses, sizeof again.losses)
+65 paste 404 900
+66 paste 404 900
+67 paste 406 900
+68 clip 26 5
+69 = memcmp(&before.anchor, &after.anchor, sizeof before.anchor) == 0
+70 clip 26 5
+71 = memcmp(&before.anchor, &after.anchor, sizeof before.anchor) == 0
+72 clip 26 5
+73 = memcmp(&before.anchor, &after.anchor, sizeof before.anchor) == 0
+74 = present == expected
+75 = !lengths[0] && !lengths[1] && !lengths[2]
+76 = lengths[0]
+77 = out.len == n
+78 = bytes[i] == 0xa5
+79 = bytes[i] == 0xa5
+80 = composing == (i == 1)
+100 clip 1 25
+103 clip 1 25
+108 clip 1 25
+110 export_length 1 25
+111 export_length 1 25
+113 export_length 1 25
+118 export_length 1 25
+120 export 1 25
+121 export 1 25
+123 export 1 25
+128 export 1 25
+200 clip 5 26 reject 22 cut
+201 = bytes[i] == 0xa5
+202 clip 5 26 copy 1
+203 clip 5 26 unclip
+204 paste 404 1 paste html script=1
+205 paste 404 1 paste text -
+206 = bytes[i] == 0xa5
+207 = bytes[i] == 0xa5
+208 export 1 5 export text - ing\nBL
+209 = memcmp(&before.anchor, &after.anchor, sizeof before.anchor) == 0
+FAULTS
 fi
 finished=1

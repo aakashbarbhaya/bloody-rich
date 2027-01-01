@@ -187,6 +187,9 @@ In the loss reports of steps 50, 53, 56 and 57 no two kinds that occur have the 
 55. Check exact cut and paste refusals for read-only, composition, missing selection, a caret and unusable offers.
 56. Open HTML while read-only. Check five losses, the direction and language of the first, a middle and the last paragraph, the IDs and the same reset as replacement. Refuse 257 nested elements. Paste the same HTML over a blank paragraph, where only the first paragraph loses its direction and language.
 57. Export unknown content, labels and a divider. An unrecognized mark counts on each run and an unrecognized block once with all its children. Reopen the HTML, check stable output and empty exports, then restore the original fixture for the final byte comparison.
+58. In `b`, open HTML with a timer set, copy and cut it, then offer the clip with an unreadable fragment and with empty HTML, so that the paste falls back to HTML and then to text. Copy an empty text between two dividers and return to `a`.
+
+After the script the JavaScript and native hosts run their clipboard, import and export checks against a bridge with one mistake at a time, such as a refused cut that empties the slot. Each mistake must stop the host at the check that is meant to find it. The list is in `checkFaults` in [wasm.mjs](../wasm.mjs) and, for a second build of the C host with `-DFAULTY_BRIDGE`, in the `faulty_` functions in [native.c](../native.c) and the table at the end of [run.sh](../run.sh). Only `proof/run.sh native` runs the second build. A new check of a refusal needs a mistake that only it notices.
 
 From the workspace root, `blood test -k 'core derives'` checks both expected documents. After deliberately extending the script, regenerate its output through the desktop core and inspect the change before running the proofs.
 

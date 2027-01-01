@@ -55,6 +55,14 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
     const offset = result + 8;
     equal(api.bloodyrichtext_abi_version(result), OK);
     equal(view().getUint32(result, true), 7);
+    const functions = WebAssembly.Module.exports(module)
+      .filter(entry => entry.kind === 'function' && entry.name.startsWith('bloodyrichtext_'))
+      .map(entry => entry.name);
+    equal(functions.length, 71);
+    for (const name of ['state_copy', 'state_cut', 'state_clip', 'state_clip_losses', 'state_clip_discard',
+      'state_paste', 'state_import_html', 'state_export_length', 'state_export']) {
+      if (!functions.includes('bloodyrichtext_' + name)) throw new Error('Missing export bloodyrichtext_' + name);
+    }
 
     function reject(data, status, at) {
       for (const load of [api.bloodyrichtext_load, api.bloodyrichtext_state_new]) {
@@ -224,12 +232,13 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
     set_block_type: 12, insert_divider: 13, insert_paragraph: 14,
     indent: 15, outdent: 16, toggle_task: 17, insert_link: 18 };
 
-  return scratch(192, out => {
+  const outputBytes = 192;
+  return scratch(outputBytes, out => {
     const place = out + 8, offset = out + 16, id = out + 24;
     function reject(status, call) {
-      bytes(out, 192).fill(0xa5);
+      bytes(out, outputBytes).fill(0xa5);
       equal(call(), status);
-      equal(bytes(out, 192).every(b => b === 0xa5), true);
+      equal(bytes(out, outputBytes).every(b => b === 0xa5), true);
     }
 
     function open(json) {
@@ -431,6 +440,7 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
       'unknown_block', 'disabled_mark', 'disabled_link', 'disabled_block', 'disabled_extension', 'code_target'];
     const flavours = { fragment: 1, html: 2, text: 4 };
     const losses = out + 88, htmlLosses = losses + 52;
+    equal(htmlLosses + 52, out + outputBytes);
     function reportAt(p) {
       return names.flatMap((name, i) => {
         const count = read32(p + i * 4);
@@ -491,7 +501,8 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
     // At least two checks fail in each call here, and the one documented first must answer. An
     // oversized offer must not change the answer for a bad handle or for the session's state.
     function checkRefusalOrder() {
-      const text = data('{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi"}]}]}');
+      // The slot's two reports must differ when read back after a refusal.
+      const text = data('{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi","marks":["x.m"]}]}]}');
       const freed = open(text);
       equal(state.free(freed), OK);
       input(text, (p, n) => equal(api.bloodyrichtext_load(p, n, out, offset), OK));
@@ -564,6 +575,39 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
     }
 
     function checkInterchange() {
+      // Numeric policies cannot disable a named extension. Exercise its record
+      // directly, including the high byte of a little-endian count.
+      bytes(losses, 52).fill(0);
+      bytes(losses + 44, 4).set([1, 2, 3, 4]);
+      equal(reportAt(losses), 'disabled_extension=67305985');
+
+      // The real exports accept any pointer for a zero-length slice.
+      // Observe the arguments of the host reader before returning zero.
+      readFlavour(0, (p, n) => {
+        equal(p, 0);
+        equal(n, 0);
+        equal(read64(out), 99n);
+        write64(out, 0n);
+        return OK;
+      });
+      // Check the last byte of each sentinel and a wrong successful length.
+      expectThrow(Error, () => reject(SHORT, () => {
+        bytes(htmlLosses, 52)[51] = 0;
+        return SHORT;
+      }));
+      expectThrow(Error, () => readFlavour(2, (p, n) => {
+        if (n < 2) {
+          bytes(p, n)[0] = 0;
+          return SHORT;
+        }
+        write64(out, 2n);
+        return OK;
+      }));
+      expectThrow(Error, () => readFlavour(2, (p, n) => {
+        if (n < 2) return SHORT;
+        write64(out, 1n);
+        return OK;
+      }));
       checkRefusalOrder();
       const h = open(data('{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"divider"},{"id":"p","kind":"paragraph"},{"id":"b","kind":"divider"}]}'));
       try {
@@ -601,7 +645,10 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
           });
           for (const [n, status] of [[1, 902], [16_777_217, 901]]) {
             const page = new Uint8Array(n);
+            // At the limit this collapses to no content. A large text run
+            // could fail the document bound and hide a missing input check.
             if (n === 1) page[0] = 255;
+            else page.fill(0x20);
             input(page, (p, size) => {
               reject(status, () => state.import_html(h, p, size, losses, 52));
               reject(n === 1 ? 404 : 900, () => state.paste(h, 2, 0, 0, p, size, 0, 0, out, losses, 52));
@@ -625,6 +672,200 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
       } finally {
         equal(state.free(h), OK);
       }
+    }
+
+    // Run the checks above against a bridge with one mistake at a time. A check that passes on a
+    // correct bridge only proves something if it stops here. The message tells which one stopped.
+    function checkFaults(runScript) {
+      const real = { ...state };
+      const limit = 16_777_216;
+      scratch(112, spare => {
+        const session = h => real.save_length(h, spare) === OK;
+        const document = h => api.bloodyrichtext_save_length(h, spare) === OK;
+        const holds = h => real.clip_losses(h, spare, 52, spare + 52, 52) === OK;
+        const empty = h => session(h) && !holds(h);
+        const caret = h => real.available(h, 2, 0, 0, 0, spare) === OK && read32(spare) === 0;
+        const unselected = h =>
+          real.selection(h, 1, spare, 64, spare + 64, spare + 72, spare + 80) === NO_SELECTION;
+        // A refused cut names the state the session is in.
+        const standing = h => real.cut(h, spare, spare + 8, spare + 16);
+
+        // [export, the status it answers too early or false, the status the check wants]
+        const early = [
+          ['clip', (h, f) => h === 0n && f === 0 && 2, 25],
+          ['clip', (h, f) => empty(h) && f === 0 && 26, 25],
+          ['clip', (h, f, p, n) => !session(h) && f === 4 && n === 0 && 5, 2],
+          ['clip_losses', (h, p, n) => !session(h) && !document(h) && h !== 0n && n < 52 && 2, SHORT],
+          ['clip_losses', (h, p, n, q, m) => !session(h) && m < 52 && 2, SHORT],
+          ['clip_losses', (h, p, n) => empty(h) && n < 52 && 26, SHORT],
+          ['clip_losses', (h, p, n, q, m) => empty(h) && m < 52 && 26, SHORT],
+          ['clip_losses', (h, p, n) => holds(h) && n < 52 && OK, SHORT],
+          ['clip_losses', (h, p, n, q, m) => holds(h) && m < 52 && OK, SHORT],
+          ['export_length', (h, f) => document(h) && f === 1 && 2, 25],
+          ['export', (h, f, p, n, w, q, m) => f === 1 && m < 52 && 5, 25],
+          ['export', (h, f, p, n, w, q, m) => !session(h) && f === 2 && m < 52 && 2, SHORT],
+          ['export', (h, f, p, n, w, q, m) => !session(h) && f === 2 && n === 0 && m === 52 && 5, 2],
+          ['export', (h, f, p, n, w, q, m) => session(h) && f === 4 && m < 52 && OK, SHORT],
+          ['import_html', (h, p, n, q, m) => !session(h) && n > limit && m === 52 && 2, 901],
+          ['import_html', (h, p, n, q, m) => !session(h) && n === 1 && m === 52 && 2, 902],
+          ['import_html', (h, p, n, q, m) => n === 1 && m < 52 && 902, SHORT],
+          ['import_html', (h, p, n, q, m) => session(h) && n === 0 && m < 52 && OK, SHORT],
+          ['import_html', (h, p, n) => session(h) && n === 1 && 903, 902],
+          ['import_html', (h, p, n) => session(h) && n > limit && 900, 901],
+          ['paste', (h, mask, a, i, b, j, c, k, f, q, m) => mask === 8 && m < 52 && 5, 25],
+          ['paste', (h, mask, a, i, b, j, c, k, f, q, m) => mask === 3 && m < 52 && 5, INVALID_ARGUMENT],
+          ['paste', (h, mask, a, i, b, j, c, k, f, q, m) => !session(h) && mask === 4 && m < 52 && 2, SHORT],
+          ['paste', (h, mask, a, i, b, j, c, k, f, q, m) => session(h) && mask === 4 && m < 52 && standing(h), SHORT],
+          ['paste', (h, mask, a, i, b, j, c, k, f, q, m) => mask === 0 && m < 52 && 404, SHORT],
+          ['paste', (h, mask, a, i, b, j) => !session(h) && j > limit && 900, 2],
+          ['paste', (h, mask, a, i, b, j, c, k) => !session(h) && k > limit && 900, 2],
+          ['paste', (h, mask, a, i, b, j) => session(h) && j > limit && 900, 22],
+          ['paste', (h, mask, a, i, b, j, c, k) => session(h) && k > limit && 900, 22],
+          ['paste', (h, mask, a, i) => mask === 6 && i > 0 && OK, INVALID_ARGUMENT],
+          ['paste', (h, mask, a, i, b, j) => mask === 5 && j > 0 && OK, INVALID_ARGUMENT],
+          ['paste', (h, mask, a, i, b, j, c, k) => session(h) && mask === 3 && k > 0 && OK, INVALID_ARGUMENT],
+          ['paste', (h, mask) => session(h) && mask === 8 && 404, 25],
+          ['paste', (h, mask, a, i, b, j) => session(h) && mask === 2 && j === 1 && OK, 404],
+          ['clip_discard', h => session(h) && OK, 26],
+          ['clip_discard', h => empty(h) && 26, OK],
+        ];
+        for (const bad of [0, 1, 3, 8]) {
+          if (bad !== 1) early.push(['clip', (h, f) => session(h) && f === bad && OK, 25]);
+          early.push(['export_length', (h, f) => session(h) && f === bad && OK, 25]);
+          early.push(['export', (h, f) => session(h) && f === bad && OK, 25]);
+        }
+        // The real call runs first. Each row then changes its answer, its outputs or the session.
+        const late = [
+          ['clip', s => s === 26 ? 2 : s, 'expected 26, got 2'],
+          ['clip_losses', s => s === 26 ? 2 : s, 'expected 26, got 2'],
+          ['paste', (s, h, mask, a, i, b, j) => s === 900 && j ? 404 : s, 'expected 900, got 404'],
+          ['paste', (s, h, mask, a, i) => s === 900 && i ? 404 : s, 'expected 900, got 404'],
+          ['paste', (s, h, mask, a, i, b, j, c, k) => s === 900 && k === 2 ? 406 : s, 'expected 900, got 406'],
+          // Read-only and no selection at once.
+          ['cut', (s, h) => s === 22 && unselected(h) ? 401 : s, 'expected 22, got 401'],
+          ['cut', s => s === 404 ? 401 : s, 'expected 404, got 401'],
+          // A caret copies nothing, writes four zeros and empties the slot.
+          ['copy', (s, h, p) => { if (!read32(p)) view().setUint32(p, 1, true); return s; }, 'expected 0, got 1'],
+          ['copy', (s, h, p, a, b, c) => { if (!read32(p)) write64(c, 5n); return s; }, 'expected 0, got 5'],
+          ['copy', (s, h, p, a, b, c) => { if (read32(p) && !read64(c)) write64(c, 1n); return s; },
+            'expected 5, got 1'],
+          ['clip', (s, h, f, p, n) => s === SHORT && n ? OK : s, 'expected 5, got 1'],
+          ['clip', (s, h, f, p, n) => { if (s === SHORT && n) bytes(p, 1)[0] = 0; return s; },
+            'expected true, got false'],
+          ['clip', (s, h, f, p, n, w) => { if (s === OK) write64(w, read64(w) + 1n); return s; }, 'expected '],
+          // A refusal leaves the session and the slot alone.
+          ['cut', (s, h) => { if (s === 400) real.cancel_composition(h, spare); return s; }, 'expected 1, got 0'],
+          ['paste', (s, h) => { if (s === 22) real.clip_discard(h); return s; }, 'expected 5, got 26'],
+          ['paste', (s, h) => { if (s === 22) real.deselect(h); return s; }, 'expected true, got false'],
+          ['paste', (s, h, mask, a, i) => { if (s === 900 && i) real.clip_discard(h); return s; },
+            'expected 5, got 26'],
+          ['paste', (s, h, mask, a, i) => { if (s === 900 && i) real.deselect(h); return s; },
+            'expected true, got false'],
+          ['paste', (s, h, mask, a, i, b, j, c, k) => { if (s === 900 && k === 2) real.clip_discard(h); return s; },
+            'expected 5, got 26'],
+          ['paste', (s, h, mask, a, i, b, j, c, k) => { if (s === 900 && k === 2) real.deselect(h); return s; },
+            'expected true, got false'],
+        ];
+        // Reading the same clip again gives other bytes or another report.
+        let reads = 0;
+        late.push(['clip', (s, h, f, p, n) => {
+          if (s === OK && n && ++reads > 3) bytes(p, n)[n - 1] ^= 1;
+          return s;
+        }, 'expected -1, got ']);
+        let reports = 0;
+        late.push(['clip_losses', (s, h, p) => {
+          if (s === OK && ++reports > 1) bytes(p, 52)[20] = 7;
+          return s;
+        }, 'expected -, got unknown_mark=7']);
+
+        function notices(name, broken, message, check) {
+          state[name] = broken;
+          let error;
+          try {
+            check();
+          } catch (e) {
+            error = e;
+          } finally {
+            state[name] = real[name];
+          }
+          const text = error?.cause?.message ?? error?.message;
+          if (!text?.startsWith(message)) {
+            throw new Error(`broken ${name}: wanted "${message}", got ${error}`, { cause: error });
+          }
+        }
+        for (const name of ['copy', 'cut', 'clip', 'clip_losses', 'clip_discard', 'paste', 'import_html',
+          'export_length', 'export']) {
+          notices(name, (h, ...args) => session(h) ? real[name](h, ...args) : OK, 'expected 2, got 1',
+            () => badState(0n));
+        }
+        for (const [name, answer, wanted] of early) {
+          notices(name, (...args) => answer(...args) || real[name](...args), `expected ${wanted}, got `,
+            checkInterchange);
+        }
+        for (const [name, change, message] of late) {
+          notices(name, (...args) => change(real[name](...args), ...args), message, checkInterchange);
+        }
+
+        const fill = h => real.copy(h, spare, spare + 8, spare + 16, spare + 24);
+        // The slot keeps something at a caret.
+        notices('copy', (h, ...outputs) => {
+          const held = holds(h), status = real.copy(h, ...outputs);
+          if (held && caret(h)) {
+            real.select_all(h, spare);
+            fill(h);
+          }
+          return status;
+        }, 'expected 26, got ', checkInterchange);
+
+        // These need the script: what an offer's mask holds, and a slot that fills again.
+        const played = [
+          ['paste', (h, mask) => mask === 2 && 404, 'expected 1, got 404', 'paste html script=1'],
+          ['paste', (h, mask, a, i, b, j) => (mask & 2) !== 0 && !j && 404, 'expected 1, got 404', 'paste text -'],
+          ['cut', (h, ...outputs) => {
+            const status = real.cut(h, ...outputs);
+            if (status === 22) fill(h);
+            return status;
+          }, 'expected 26, got ', 'reject 22 cut'],
+          ['clip_discard', h => session(h) && OK, 'expected 26, got ', 'copy 1'],
+          ['clip_discard', h => empty(h) && fill(h), 'expected 26, got ', 'unclip'],
+          ['cut', (h, ...outputs) => {
+            const status = real.cut(h, ...outputs);
+            if (status === 22) write64(outputs[0], 0n);
+            return status;
+          }, 'expected true, got false', 'reject 22 cut'],
+          ['paste', (...args) => {
+            const status = real.paste(...args);
+            if (status === 404) view().setUint32(args[8], 0, true);
+            return status;
+          }, 'expected true, got false', 'reject 404 paste'],
+          ['import_html', (...args) => {
+            const status = real.import_html(...args);
+            if (status === 903) bytes(args[3], 1)[0] = 0;
+            return status;
+          }, 'expected true, got false', 'reject 903 import'],
+          ['export', (h, f, p, n, ...outputs) => {
+            const status = real.export(h, f, p, n, ...outputs);
+            return status === SHORT && n ? OK : status;
+          }, 'expected 5, got 1', 'export text - ing'],
+          ['export', (h, ...args) => {
+            const status = real.export(h, ...args);
+            if (status === OK) real.deselect(h);
+            return status;
+          }, 'expected true, got false', 'export text - F'],
+        ];
+        const lines = decode(script).split(/\r?\n/);
+        for (const [name, answer, message, step] of played) {
+          notices(name, (...args) => answer(...args) || real[name](...args), message, () => {
+            try {
+              runScript();
+            } catch (e) {
+              const at = lines[/line (\d+)$/.exec(e.message)?.[1] - 1];
+              if (!at?.startsWith(step)) throw new Error(`stopped at ${at}, not at ${step}`);
+              throw e;
+            }
+          });
+        }
+      });
     }
 
     function badState(h) {
@@ -858,19 +1099,23 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
       for (const handle of handles) equal(state.free(handle), OK);
     }
 
-    const sessions = { a: open(editing), b: undefined };
-    try {
-      badState(h);
-      play();
-      equal(Boolean(sessions.a), true);
-      sameBytes(saved(sessions.a), edited);
-    } finally {
-      for (const handle of Object.values(sessions)) {
-        if (handle) equal(state.free(handle), OK);
+    function runScript() {
+      const sessions = { a: open(editing), b: undefined };
+      try {
+        badState(h);
+        play(sessions);
+        equal(Boolean(sessions.a), true);
+        sameBytes(saved(sessions.a), edited);
+      } finally {
+        for (const handle of Object.values(sessions)) {
+          if (handle) equal(state.free(handle), OK);
+        }
       }
     }
+    runScript();
 
     checkInterchange();
+    checkFaults(runScript);
     console.info('Wasm bytes after interchange bounds', api.memory.buffer.byteLength);
 
     // Only owned copies of the record and comparison bytes cross instances.
@@ -886,7 +1131,7 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
       equal(state.free(writer), OK);
     }
 
-    function play() {
+    function play(sessions) {
       const slots = new Map();
       function record(slot) {
         if (slot === 'large') return new Uint8Array(16_777_216 + 8192 + 1);

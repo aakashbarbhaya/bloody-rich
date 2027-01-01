@@ -1016,3 +1016,33 @@ import -
 export html -
 export text -
 draftrestore original 6303
+
+# 58. Use the other editor and fall back through the held flavours one by one.
+session b
+policy 0 0
+timing 10 -
+import - <p><strong>Two</strong></p>
+due 9 0 10
+all
+copy 1
+clip text Two
+offer clip
+offer fragment bad
+paste html -
+export html - <p><strong>Two</strong></p>
+all
+cut
+clip text Two
+offer clip
+offer fragment bad
+offer html
+unclip
+paste text -
+export html - <p>Two</p>
+reject 404 paste
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"divider"},{"id":"p","kind":"paragraph"},{"id":"b","kind":"divider"}]}
+select a a 0 b b 0
+copy 1
+clip text
+unclip
+session a

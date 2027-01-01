@@ -299,7 +299,10 @@ test "a loss record writes thirteen independent little endian counts and saturat
         for _ in 0..=i { report.merge(sources[i]) }
     }
     let bytes: [u8; 53] = [91; 53]
+    // The record is reserved at its full size. Growing would allocate twice.
+    let before = std.perf.heap_allocs()
     write_losses(report, mut bytes)
+    assert std.perf.heap_allocs() - before == 1
     for i in 0..13 {
         assert bytes[4 * i].to_u64() == i + 1
         for j in 1..4 { assert bytes[4 * i + j] == 0 }
@@ -475,4 +478,62 @@ test "opening HTML keeps the direction and language of every block and pasting i
     assert state_paste(h, 2, "", page, "", mut used, mut losses) == OK && used == 2 && losses == [0; 52]
     assert session_json(h) == .Some(blocks(r#"{"id":"b-0","kind":"paragraph","content":[{"text":"שלום"}]},{"id":"b-1","kind":"paragraph","attrs":{"dir":"ltr","lang":"fr"},"content":[{"text":"salut"}]},{"id":"b-2","kind":"paragraph","attrs":{"dir":"rtl","lang":"ar"},"content":[{"text":"سلام"}]}"#))
     assert state_free(h) == OK
+}
+
+test "free invalidates an occupied clip and leaves the other session's clip readable" {
+    let a: u64 = 0
+    let b: u64 = 0
+    let fragment: u64 = 0
+    let html: u64 = 0
+    let text: u64 = 0
+    let present: u32 = 0
+    let out: [u8; 2] = [0; 2]
+    assert state_new(TYPED, mut a, mut text) == OK
+    assert state_new(TYPED.replace("Hi", "Yo"), mut b, mut text) == OK
+    for h in [a, b] {
+        assert state_select_all(h, mut present) == OK
+        assert state_copy(h, mut present, mut fragment, mut html, mut text) == OK
+        assert present == 1 && text == 2
+    }
+    assert state_deselect(a) == OK
+    assert state_clip(a, 4, mut out, mut text) == OK && out == [72, 105]
+    assert state_free(a) == OK
+    text = 77
+    assert state_clip(a, 4, mut out, mut text) == INVALID_HANDLE && text == 77 && out == [72, 105]
+    assert state_clip(b, 4, mut out, mut text) == OK && text == 2 && out == [89, 111]
+    assert state_free(b) == OK
+}
+
+test "import resets pending marks and the ID counter but keeps the prefix and history limits" {
+    let h: u64 = 0
+    let losses: [u8; 52] = [7; 52]
+    let limits = bloodyrichtext.HistoryLimits { depth: 3, bytes: 4096 }
+    assert state_create(mut h) == OK
+    let configured = with_session(h) { mut s =>
+        s.state.set_history_limits(limits)
+        OK
+    }
+    assert configured == OK
+    assert state_seed_block_ids(h, "page") == OK
+    assert state_run(h, COMMAND_SPLIT_BLOCK, 0, "") == OK
+    assert state_run(h, COMMAND_TOGGLE_MARK, MARK_BOLD, "") == OK
+    assert state_begin_composition(h) == OK
+    assert observe(h) is .Some(before) && before.pending && before.composing
+    assert state_import_html(h, "New", mut losses) == OK
+    let .Some(after) = observe(h) else { fail NotFound {} }
+    assert !after.pending && !after.composing && !after.undo && !after.redo && after.selection.is_none()
+    assert after.origin.is_none() && after.queued == 0 && after.saved.change.epoch == 1 && after.saved.change.revision == 0
+    let retained = std.hot.try_with_box<Session, bool>(h) { s =>
+        let next = s.state.next_block_id()
+        s.state.history_limits() == limits && next.as_str() == "page-0"
+    }
+    assert retained == .Some(true)
+    assert state_free(h) == OK
+}
+
+test "the bridge forwards empty flavours according to the mask" {
+    for bit in [1u32, 2, 4] {
+        assert offered(0, bit, "").is_none()
+        assert offered(bit, bit, "") is .Some(bytes) && bytes.is_empty()
+    }
 }
