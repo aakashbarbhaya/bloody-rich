@@ -102,7 +102,10 @@ function toolbar(range = current()) {
   $('revision').textContent = `Revision ${revision} · ${originName.get(origin)}`;
   const link = bridge.link(handle).value;
   $('link').setAttribute('aria-pressed', String(Boolean(link)));
-  panel.update({ range, block, coverage, link, revision, origin, history, composing: composition === codes.OK, policy });
+  const composing = Boolean(bridge.composing(handle).value);
+  // A host update can remove the composing range before compositionend.
+  if (composition === codes.OK && !composing) composition = undefined;
+  panel.update({ range, block, coverage, link, revision, origin, history, composing, policy });
 }
 
 // Selection-only changes reuse the existing nodes, including during a drag.

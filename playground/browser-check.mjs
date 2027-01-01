@@ -1022,6 +1022,7 @@ async function scenarios() {
   await movement();
   await pointer();
   await clipboard();
+  await hostDuringComposition();
   await compositions();
   await rendering();
   await clean();
@@ -1543,6 +1544,35 @@ async function keyWhileComposing() {
   }), [true, true, 'state_update_composition → OK']);
 }
 
+async function hostDuringComposition() {
+  await loadSource(note('abc'));
+  await focusView();
+  await select([0, 2]);
+  // Keep focus in the view. A real click in Load would first end the IME session.
+  await evaluate(() => {
+    document.getElementById('state-title').click();
+    document.getElementById('view').dispatchEvent(new CompositionEvent('compositionstart'));
+  });
+  const composing = () => evaluate(() => [...document.querySelectorAll('#state dt')]
+    .find(e => e.textContent === 'Composing').nextElementSibling.textContent);
+  const update = source => evaluate(data => {
+    document.getElementById('source').value = data;
+    document.getElementById('host').click();
+  }, source);
+  await update(note('abcd'));
+  equal(await evaluate(() => readState().composing), true);
+  equal(await composing(), 'true');
+  await evaluate(() => document.getElementById('view')
+    .dispatchEvent(new CompositionEvent('compositionupdate', { data: 'x' })));
+  equal(await text('#call'), 'state_update_composition → OK');
+  await update(note('a'));
+  equal(await evaluate(() => readState().composing), false);
+  equal(await composing(), 'false', 'the host update removed the composition place');
+  await select([0, 1]);
+  await insert('b', note('ab'));
+  await evaluate(() => document.getElementById('saved-title').click());
+}
+
 async function compositions() {
   const ime = async (text, expected) => {
     await chrome.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
@@ -1594,6 +1624,10 @@ async function compositions() {
     const view = document.getElementById('view');
     for (const type of ['compositionstart', 'compositionupdate', 'compositionend']) {
       view.dispatchEvent(new CompositionEvent(type, { data: 'not inserted' }));
+      if (type === 'compositionupdate') {
+        // Even after a refused start, provisional input must not become a command.
+        view.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', cancelable: true }));
+      }
     }
   });
   equal((await invariant(documentOf())).call, 'state_begin_composition → COMPOSITION_NO_SELECTION');
