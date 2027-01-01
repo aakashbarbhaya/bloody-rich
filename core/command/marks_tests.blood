@@ -172,6 +172,12 @@ test "large repeated marks keep the first failing step and hook precedence" {
     let state = EditorState.new(checked_decode(with_blocks(std.text.join(rows, ",")))?)
     assert state.select_all()
     let set = Command.set_mark(name, [(ExtensionName.from_str("x.big")?, Value.string(big.clone()))])
+    // Stop at the first impossible prefix, even before checking the steps.
+    let (planned, _) = build_command(set, state, registry)?
+    assert planned.len() == 4
+    let link = Command.set_link(Href.from_str("/$big")?)
+    let (links, _) = build_command(link, state, registry)?
+    assert links.len() == 4
     assert_unavailable(state, set, .Refused(.Step(3, .DocumentTooLarge)), registry)
     let veto = ExtensionName.from_str("x.guard")?
     registry.register_hook(CommandHook { name: veto.clone(), command: .SetMark, check: { _, _ => .Veto } })?
@@ -216,4 +222,10 @@ test "every toggle widens both ends of a backward cross block selection and skip
         history_key(mut state, toggle)?
         assert state.mark_coverage(mark) == .Inactive && encode(state.document()) == input
     }
+}
+
+test "every middle piece of a multiline insertion keeps the first piece's emphasis" {
+    let input = with_runs(r#"{"text":"a","marks":["bold"]}"#)
+    let expected = with_runs(r#"{"text":"ab","marks":["bold"]},{"kind":"break"},{"text":"c","marks":["bold"]},{"kind":"break"},{"text":"d","marks":["bold"]}"#)
+    expect_command(input, 1, 1, Command.insert_text("b\nc\nd"), expected, 10, 10)?
 }

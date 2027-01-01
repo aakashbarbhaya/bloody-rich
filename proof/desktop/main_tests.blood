@@ -24,6 +24,8 @@ test "the core derives the exact editing fixture from the script" {
     assert play(input, script.replace("expect p1 o 24 p1 o 20", "expect p1 o 24 p1 o 21")).is_err()
     assert play(input, script.replace("refused delete_forward", "run delete_forward")).is_err()
     assert play(input, "select p1 o 0 p1 o 0\nrefused insert_text 0 x") == .Err(2)
+    // A successful caret toggle leaves the bytes and selection unchanged.
+    assert play(input, "select p1 o 0 p1 o 0\nrefused toggle_mark 1") == .Err(2)
     assert play(input, "refused unknown 0") == .Err(1)
     assert play(input, "refused insert_text 1").is_ok()
     assert play(input, "refused delete_selection 0 x").is_ok()
@@ -34,6 +36,14 @@ test "the core derives the exact editing fixture from the script" {
     for bad in ["run", "move word forward 2", "undo extra", "select", "select p1 o +1 p1 o 0", "unknown"] {
         assert play(input, "# comment\n\n$bad") == .Err(3)
     }
+    for bad in ["move cluster backward", "move bad forward 0", "move word bad 1", "seed",
+        "select p1 x 0 p1 o 0", "select ! o 0 p1 o 0", "select p1 o 0 p1 o -1",
+        "select p1 o 0 p1 o 18446744073709551616", "expect x1 a 1 x1 b 0",
+        "expect x1 b 0 x1 a 1", "run toggle_mark 6", "run set_block_type 8"] {
+        assert play(input, bad) == .Err(1)
+    }
+    assert play("{}", "all") == .Err(0)
+    assert play(input, "select p1 o 0 p1 o 0\nrefused insert_text 1 x\nrefused delete_forward 0 x").is_ok()
     assert argument(r"update  a\nb\\nc", 7) == " a\nb\\nc"
 }
 

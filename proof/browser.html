@@ -5,6 +5,9 @@
   async function bytes(path) {
     const response = await fetch(path);
     if (!response.ok) throw new Error(`${path} returned ${response.status}`);
+    if (path === 'editing.script' && response.headers.get('Content-Type') !== 'text/plain') {
+      throw new Error('Expected a plain-text editing script');
+    }
     return new Uint8Array(await response.arrayBuffer());
   }
 

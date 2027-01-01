@@ -23,9 +23,9 @@ priv fn sample_block(name: str, level: str, content: str) -> str {
 
 test "core block conversion matrix preserves foreign attributes nodes and marks with exact inverses" {
     let id = BlockId.from_str("p")?
-    let rich = r#"{"text":"a","marks":["bold",{"kind":"x.m","attrs":{"x.a":2}}]},{"kind":"break"},{"kind":"app.node","marks":["bold"]}"#
-    let code = r#"{"text":"a","marks":[{"kind":"x.m","attrs":{"x.a":2}}]},{"text":"\n"},{"kind":"app.node","marks":["bold"]}"#
-    let plain = r#"{"text":"a","marks":[{"kind":"x.m","attrs":{"x.a":2}}]},{"kind":"break"},{"kind":"app.node","marks":["bold"]}"#
+    let rich = r#"{"text":"a","marks":["bold",{"kind":"x.m","attrs":{"x.a":2}}]},{"kind":"break"},{"kind":"app.node","marks":["bold"]},{"text":"z"}"#
+    let code = r#"{"text":"a","marks":[{"kind":"x.m","attrs":{"x.a":2}}]},{"text":"\n"},{"kind":"app.node","marks":["bold"]},{"text":"z"}"#
+    let plain = r#"{"text":"a","marks":[{"kind":"x.m","attrs":{"x.a":2}}]},{"kind":"break"},{"kind":"app.node","marks":["bold"]},{"text":"z"}"#
     let cases = block_cases()?
     for (from, name, level) in cases {
         for (to, target, own) in cases {
@@ -80,6 +80,10 @@ test "core block mapping preserves both edges of each replacement and distinguis
     for (a, b) in [(0u64, 0u64), (1, 3), (2, 6), (8, 12), (9, 15)] {
         assert back.mapping.map(Position.text(id, a), .After) == .Some(Position.text(id, b))
     }
+    assert back.mapping.map(Position.text(id, std.u64.MAX), .Before).is_none()
+    // With no marks to copy, only the breaks can exhaust this budget.
+    let bare = checked_decode(code)?
+    assert (try from_code(bare.blocks()[0].content(), 0)).err() == .Some(.DocumentTooLarge)
     assert_limited(source, tx, rich.len() - 1, .Step(0, .DocumentTooLarge))
     let divider = with_blocks(r#"{"id":"p","kind":"divider"}"#)
     let empty = with_blocks(r#"{"id":"p","kind":"quote"}"#)
@@ -157,6 +161,10 @@ test "core block code rules guard steps, saved inverses, model edits and both jo
 }
 
 test "core block history weighs converted content including large attributed marks" {
+    let heading = EditorState.new(checked_decode(with_blocks(r#"{"id":"p","kind":"heading","attrs":{"level":6}}"#))?)
+    assert heading.select_all()
+    history_key(mut heading, Command.set_block_type(.Paragraph))?
+    assert heading.history.undo.weight == 129
     let mark = r#"{"kind":"x.big","attrs":{"v":"PAYLOAD"}}"#.replace("PAYLOAD", "a".repeat(65536))
     let raw = with_blocks("{\"id\":\"x\",\"kind\":\"code\",\"content\":[{\"text\":\"a\",\"marks\":[$mark]}]}")
     for (source, to) in [(raw.clone(), BlockType.Paragraph), (raw.replace("code", "paragraph"), .Code)] {
@@ -187,6 +195,8 @@ test "core block stale inverses cannot carry formatted content into code or inva
     assert_valid(rich)
     let state = EditorState.new(checked_decode(with_blocks(r#"{"id":"p","kind":"code","content":[{"text":"longer"}]}"#))?)
     state.select(.Some(span(id, 5, 5)))?
+    let quote = checked_decode(with_blocks(r#"{"id":"p","kind":"quote"}"#))?
+    assert_refusal(quote, into_code.inverse, .Step(0, .NotAllowed))
     let _ = state.apply(into_code.inverse, registry)?
     assert_state_valid(state)
     assert state.selection == .Some(span(id, 2, 2))
@@ -204,4 +214,13 @@ test "core block divider model attributes are editable but its content stays ato
     assert_valid(doc)
     assert (try doc.insert_text(0, 0, "a")).err() == .Some(.UnrecognizedBlock)
     assert encode(doc) == with_blocks(r#"{"id":"d","kind":"divider","attrs":{"dir":"rtl","lang":"ar","x.a":null}}"#)
+}
+
+test "a registered opaque block cannot take core block or list attributes" {
+    let id = BlockId.from_str("p")?
+    let doc = checked_decode(with_blocks(r#"{"id":"p","kind":"x.b"}"#))?
+    let registry = editing_registry()?
+    for step in [Step.set_block_type(id, .Paragraph), Step.set_indent(id, Indent.new(1)?), Step.set_checked(id, true)] {
+        assert_registered_refusal(doc, single_step(step.clone()), .Step(0, .UnrecognizedBlock), registry)
+    }
 }

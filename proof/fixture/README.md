@@ -14,7 +14,9 @@ Keep the core marks `link` and `underline` on all four fragments of the original
 Keep the poll, both children, and the opaque attributes on the document and
 title intact. Keep the final `e` and combining acute accent separate. Compare the saved
 bytes with [expected.json](expected.json), including the absence of a final
-newline. From the workspace root, `blood test -k 'core derives'` checks the
+newline. 21. Exercise Delete with and without a selection, undoing its edit. Move by logical line and block through code and into `Tail`. Delete the backwards selection and undo. Toggle and clear italic, visit headings 2 through 5 and return to paragraph. Refuse invalid parameters and an extra argument. Insert a literal backslash followed by `n`, check the two-byte advance and undo.
+
+From the workspace root, `blood test -k 'core derives'` checks the
 file against the desktop program's edits and the core encoder.
 
 ## Cluster reads
@@ -57,7 +59,7 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 
 `select` sets the anchor then head. `expect` checks both ends in that order. Use `o` for a UTF-8 byte offset, `b` for before an atomic block and `a` for after it. Write 0 for either atomic offset. `move` takes an extend flag, with 1 keeping the anchor. `all` selects the document. `close` ends a history group. `begin`, `update`, `commit` and `cancel` drive composition.
 
-`run` requires success. `refused` requires a refusal for any reason (any status other than `OK` on the bridge, including `INVALID_LINK` 16, or any error including `InvalidHref` on desktop), identical saved bytes and an identical selection, including absence. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `set_link`, `remove_link`, `clear_formatting`, `split_block`, `insert_break`, `set_block_type`, `insert_divider`, `insert_paragraph`, `indent`, `outdent` and `toggle_task`. `insert_text` takes text. `set_link` (6) takes a destination. `remove_link` (7) takes no argument. For `toggle_mark` use 1 for bold, 2 for italic, 3 for underline, 4 for strikethrough or 5 for code. Clear formatting is command 8 with parameter 0 and no argument. For `set_block_type` (12), use 1 for paragraph, 2 for quote, 3 for code, 4 for divider, 5 for bullet, 6 for numbered, 7 for task or 11 through 16 for headings 1 through 6. Use parameter 0 for `insert_divider` (13), `insert_paragraph` (14), `indent` (15), `outdent` (16) and `toggle_task` (17). All six block commands take no argument.
+`run` requires success. `refused` requires a refusal for any reason (any status other than `OK` on the bridge, including `INVALID_LINK` 16, or any error including `InvalidHref` on desktop), identical saved bytes and an identical selection, including absence. An unknown command on a `refused` line fails the script. Desktop, Node and native C check that separately. Use unsigned decimal numbers. The commands are `insert_text`, `delete_selection`, `delete_backward`, `delete_forward`, `toggle_mark`, `set_link`, `remove_link`, `clear_formatting`, `split_block`, `insert_break`, `set_block_type`, `insert_divider`, `insert_paragraph`, `indent`, `outdent` and `toggle_task`. `insert_text` takes text. `set_link` (6) takes a destination. `remove_link` (7) takes no argument. For `toggle_mark` use 1 for bold, 2 for italic, 3 for underline, 4 for strikethrough or 5 for code. Clear formatting is command 8 with parameter 0 and no argument. For `set_block_type` (12), use 1 for paragraph, 2 for quote, 3 for code, 4 for divider, 5 for bullet, 6 for numbered, 7 for task or 11 through 16 for headings 1 through 6. Use parameter 0 for `insert_divider` (13), `insert_paragraph` (14), `indent` (15), `outdent` (16) and `toggle_task` (17). All six block commands take no argument.
 
 1. Seed IDs with `web` and type a word in `p1`. In `p2` type `é` after the flag. A cluster move and Backspace cross the whole family emoji, from byte 12 to 37 and back.
 2. Check both sides of `x1`. Replace from inside `p1` to inside `p3`, removing `p2` and the entire unrecognized leaf and joining the ends.
@@ -79,6 +81,7 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 18. Indent the second and third together with a backwards selection. Indent the third again, then outdent it once. Keep both at level 1 when changing the second to numbered and the third to task.
 19. Check, reopen and check `Review` again. Enter adds an open task. Indent `Finish`, then press Backspace twice at its start to return it to paragraph. Refuse a task toggle there.
 20. Type `Publish` in the open task and split at its end. Enter outdents the empty item, then Enter again makes it a paragraph without changing its ID. Refuse a task toggle there.
+21. Exercise Delete with and without a selection, undoing its edit. Move by logical line and block through code and into `Tail`. Delete the backwards selection and undo. Toggle and clear italic, visit headings 2 through 5 and return to paragraph. Refuse invalid parameters and an extra argument. Insert a literal backslash followed by `n`, check the two-byte advance and undo.
 
 From the workspace root, `blood test -k 'core derives'` checks both expected documents. After deliberately extending the script, regenerate its output through the desktop core and inspect the change before running the proofs.
 

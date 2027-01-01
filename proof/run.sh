@@ -129,4 +129,36 @@ case "$target" in
         awk -f proof/reads-check.awk "$out/map.txt" core/reads_tests.blood
         ;;
 esac
+# An unknown name is a broken script even on a line expecting a refusal.
+# Append it after all the edits so a silent no-op would pass the byte comparison.
+if [[ "$target" == node || "$target" == native ]]; then
+    if [[ "$target" == node ]]; then
+        host=(node proof/cli.mjs "$out/bloodyrichtext.wasm")
+        message="Editing script failed at line"
+    else
+        host=("$out/native")
+        message="Unknown editing script name"
+    fi
+    cp "$script" "$out/unknown.script"
+    printf '\nclose\r\nrefused unknown 0\n' >> "$out/unknown.script"
+    rc=0
+    "${host[@]}" "$input" "$expected" "$clusters" "$table" "$editing" "$out/unknown.script" "$edited" \
+        2> "$out/unknown.txt" || rc=$?
+    if ((rc != 1)) || ! grep -Fq "$message" "$out/unknown.txt"; then
+        echo "Unknown command exited $rc without the expected script error" >&2
+        exit 1
+    fi
+    # The text decoder must leave a leading BOM in the operation name.
+    if [[ "$target" == node ]]; then
+        printf '\357\273\277# comment\n' > "$out/bom.script"
+        cat "$script" >> "$out/bom.script"
+        rc=0
+        "${host[@]}" "$input" "$expected" "$clusters" "$table" "$editing" "$out/bom.script" "$edited" \
+            2> "$out/bom.txt" || rc=$?
+        if ((rc != 1)) || ! grep -Fq 'Editing script failed at line 1' "$out/bom.txt"; then
+            echo "Expected an invalid operation at the start of the script" >&2
+            exit 1
+        fi
+    fi
+fi
 finished=1

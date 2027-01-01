@@ -319,3 +319,16 @@ test "block commands prefer veto to size refusal and leave an oversized conversi
     assert_unavailable(state, cmd, .Vetoed(name.clone()), guarded)
     expect_unavailable(state, cmd, .Refused(.Step(0, .DocumentTooLarge)))
 }
+
+test "Enter after deleting a divider uses the surviving heading edge" {
+    let d = BlockId.from_str("d")?
+    let h = BlockId.from_str("h")?
+    let next = BlockId.from_str("b-0")?
+    let empty = key_block("h", r#""heading","attrs":{"level":2}"#, "")
+    let suffix = TYPE_HEAD.replace(r#""h""#, r#""b-0""#)
+    block_key("$TYPE_RULE,$TYPE_HEAD", Selection.block(d), Command.split_block(), "$empty,$suffix", span(next, 0, 0))?
+    block_key("$TYPE_HEAD,$TYPE_RULE", Selection.block(d), Command.split_block(), "$TYPE_HEAD,$BLANK", span(next, 0, 0))?
+    let range = Selection { anchor: Position.text(h, 1), head: Position.after(d) }
+    let prefix = TYPE_HEAD.replace("ab", "a")
+    block_key("$TYPE_HEAD,$TYPE_RULE", range, Command.split_block(), "$prefix,$BLANK", span(next, 0, 0))?
+}

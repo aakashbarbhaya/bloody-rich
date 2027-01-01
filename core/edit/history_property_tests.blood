@@ -94,12 +94,42 @@ priv fn model_record(mut model: HistoryModel, move before: HistoryPoint, state: 
     model.open = kind
 }
 
+// Bias a few turns towards list operations that need a particular selection.
+// Keep the usual snapshot, inverse, history-limit and branching checks for them.
+priv fn list_turn(doc: Document, choice: u64) -> Option<(Selection, u64)> {
+    let blocks = doc.blocks()
+    for i in 0..blocks.len() {
+        let block = blocks[i]
+        let .Some(kind) = block.block_type() else { continue }
+        if !kind.is_list() { continue }
+        if choice == 0 && i > 0 && i + 1 < blocks.len() &&
+            blocks[i - 1].block_type() is .Some(parent) && parent.is_list() &&
+            blocks[i + 1].block_type() is .Some(next) && next.is_list() &&
+            block.indent() <= blocks[i - 1].indent() && block.indent().get() < MAX_INDENT &&
+            blocks[i + 1].indent().get() < MAX_INDENT {
+            let a = Position.text(block.id(), 0)
+            let b = Position.text(blocks[i + 1].id(), 0)
+            return .Some((Selection { anchor: a, head: b }, 28))
+        }
+        if choice == 1 && block.text_len() == 0 && block.indent().get() == 0 ||
+            choice == 2 && block.is_checked() && block.text_len() > 0 {
+            return .Some((Selection.caret(Position.text(block.id(), block.text_len())), 12))
+        }
+    }
+    .None
+}
+
 priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: HistoryModel, turn: u64)
-    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound, InvalidHref } {
+    needs { std.r#test.Asserts } fails { InvalidBlockId, NotFound, InvalidHref, PositionError } {
+    let target: Option<(Selection, u64)> = if t.pick(5) == 0 { list_turn(state.document(), t.pick(3)) } else { .None }
+    if target is .Some((selection, _)) && state.selection != .Some(selection.clone()) {
+        state.select(.Some(selection.clone()))?
+        model.open = .None
+    }
     let saved = state.clone()
     let before = history_point(state)
     let registry = Registry.new()
-    if t.pick(6) == 0 {
+    if target.is_none() && t.pick(6) == 0 {
         let tx = draw_outside(mut t, state.document(), before.selection, turn)?
         if (try state.apply(tx, registry)).is_err() {
             assert same_state(state, saved)
@@ -109,7 +139,7 @@ priv fn draw_history_edit(mut t: std.Tape, mut state: EditorState, mut model: Hi
         return
     }
     let choices = ["a", " ", "é", "は", "x", "two", "\n"]
-    let i = t.pick(31)
+    let i = if target is .Some((_, index)) { index } else { t.pick(31) }
     let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let mark = MODEL_MARKS[t.pick(5)]
     let command = if i < choices.len() { Command.insert_text(choices[i]) }

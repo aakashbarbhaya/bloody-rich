@@ -210,3 +210,41 @@ expect web-15 o 0 web-15 o 0
 run split_block 0
 expect web-15 o 0 web-15 o 0
 refused toggle_task 0
+
+# Exercise the remaining script selectors without changing the saved fixture.
+select web-6 o 3 web-6 o 3
+move line backward 0
+expect web-6 o 2 web-6 o 2
+move block forward 0
+expect web-6 o 6 web-6 o 6
+move block forward 0
+expect web-7 o 4 web-7 o 4
+move line backward 1
+expect web-7 o 4 web-7 o 0
+run delete_selection 0
+expect web-7 o 0 web-7 o 0
+undo
+expect web-7 o 4 web-7 o 0
+run toggle_mark 2
+run clear_formatting 0
+run set_block_type 12
+run set_block_type 13
+run set_block_type 14
+run set_block_type 15
+run set_block_type 1
+refused set_block_type 8
+refused toggle_mark 0
+refused delete_selection 1
+refused remove_link 0 extra
+select web-7 o 4 web-7 o 4
+run insert_text 0 \\n
+expect web-7 o 6 web-7 o 6
+undo
+expect web-7 o 4 web-7 o 4
+deselect
+refused delete_forward 0
+select web-7 o 0 web-7 o 0
+run delete_forward 0
+expect web-7 o 0 web-7 o 0
+undo
+expect web-7 o 0 web-7 o 0

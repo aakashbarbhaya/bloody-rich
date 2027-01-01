@@ -54,8 +54,8 @@ test "link extents prefer the left at a caret and the inside of a range" {
 
 test "link commands widen only touched links keep extra attributes and preserve selection direction" {
     let u = Href.from_str("/u")?
-    let old = r#"{"text":"abcd","marks":[{"kind":"link","attrs":{"href":"/old","x":1}}]}"#
-    let next = r#"{"text":"abcd","marks":[{"kind":"link","attrs":{"href":"/u","x":1}}]}"#
+    let old = r#"{"text":"abcd","marks":[{"kind":"link","attrs":{"href":"/old","item":2,"x":1}}]}"#
+    let next = r#"{"text":"abcd","marks":[{"kind":"link","attrs":{"href":"/u","item":2,"x":1}}]}"#
     let input = with_runs("{\"text\":\"xy\"},$old,{\"text\":\"z\"}")
     let output = with_runs("{\"text\":\"xy\"},$next,{\"text\":\"z\"}")
     let plain = with_runs(r#"{"text":"xyabcdz"}"#)
@@ -71,7 +71,7 @@ test "link commands widen only touched links keep extra attributes and preserve 
     expect_command(input, 5, 7, Command.remove_link(), plain, 2, 7)?
     let pair = with_runs("$old,$next")
     expect_command(pair, 4, 4, Command.set_link(u),
-        with_runs(r#"{"text":"abcdabcd","marks":[{"kind":"link","attrs":{"href":"/u","x":1}}]}"#), 0, 4)?
+        with_runs(r#"{"text":"abcdabcd","marks":[{"kind":"link","attrs":{"href":"/u","item":2,"x":1}}]}"#), 0, 4)?
     expect_command(pair, 4, 5, Command.remove_link(), with_runs("$old,{\"text\":\"abcd\"}"), 4, 8)?
     expect_command(pair, 3, 4, Command.remove_link(), with_runs("{\"text\":\"abcd\"},$next"), 0, 4)?
 }
@@ -227,4 +227,16 @@ test "link refusals check composition selection eligibility and effect before ho
     let veto = Registry.new()
     veto.register_hook(CommandHook { name: hook.clone(), command: .SetLink, check: { _, _ => .Veto } })?
     assert_unavailable(large, big, .Vetoed(hook.clone()), veto)
+}
+
+test "a gap between nodes has no link even when both nodes bear the same link" {
+    let p = BlockId.from_str("b1")?
+    let node = r#"{"kind":"chip","marks":[{"kind":"link","attrs":{"href":"/go"}}]}"#
+    let state = EditorState.new(checked_decode(with_runs("$node,$node"))?)
+    for at in [0u64, 3, 6] {
+        state.select(.Some(span(p, at, at)))?
+        assert state.document().link_at(Position.text(p, at))?.is_none()
+        assert state.selected_link().is_none()
+        expect_unavailable(state, Command.remove_link(), .NothingToChange)
+    }
 }

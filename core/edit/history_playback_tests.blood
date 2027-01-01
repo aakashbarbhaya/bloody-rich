@@ -218,5 +218,7 @@ test "history merges contiguous insertions only when the first marks suffice" {
     assert merge_group([text_step(id, 2, "b", .Some(bold.clone())), Step.insert_text(id, 1, "a")]).is_none()
     assert merge_group([text_step(id, 2, "b", .Some(Marks {})), first.clone()]).is_none()
     assert merge_group([Step.insert_text(id, 3, "b"), first.clone()]).is_none()
+    assert merge_group([first.clone(), Step.delete_text(id, 1, 2)]).is_none()
+    assert merge_group([first.clone(), Step.delete_text(id, 1, 2), first.clone()]).is_none()
     assert merge_group([Step.insert_text(BlockId.from_str("b2")?, 2, "b"), first]).is_none()
 }
