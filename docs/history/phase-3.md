@@ -268,7 +268,7 @@ Nothing changed after approval but the documents.
 
 **Checkboxes.** Ticked: **P3-01**, **P3-02**, **P3-03** and **P2-05** (a composition raises no event before its commit, on both targets). Open: **P3-04**, until a Blood host has a lifecycle to background and close (P4-03) and a draft survives a close (P3-05); **P2-11**, until the real bridge carries host transactions (AR1-08), though two sessions' events, IDs, statuses and timings are now shown isolated on WebAssembly. Both review rounds judged each of the six.
 
-**Time.** About four hours, from 13:36 to 17:38 on 2027-01-01, with two review rounds.
+**Time.** About four hours, from 13:36 to 17:34 on 2027-01-01, with two review rounds.
 
 | Stage | From | To | Minutes |
 | --- | --- | --- | ---: |
@@ -278,7 +278,7 @@ Nothing changed after approval but the documents.
 | Review round 1, beside the first campaign (15:59 to 16:34) | 16:02 | 16:20 | 18 |
 | Remediation, two passes | 16:25 | 16:55 | 30 |
 | Review round 2, beside the second campaign (16:55 to 17:31) | 16:56 | 17:14 | 18 |
-| Record, commit, push, the live page, the next prompt | 17:15 | 17:38 | 23 |
+| Record, commit, push, the live page, the next prompt | 17:15 | 17:34 | 19 |
 
 Writing the code was an hour of it. Between 17:05 and 17:20 the lead also answered the owner's question of that afternoon, why a chunk takes four hours, from the transcripts of five chunks, and rewrote the way of working on the owner's word ("I'll rely on your judgement"): `.agent/prompts/PROTOCOL.md`, working rules 28 to 34 and the tools in `.agent/tools/`. The next chunk is the first to run that way, with a target of two to two and a half hours.
 

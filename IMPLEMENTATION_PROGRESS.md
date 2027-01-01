@@ -350,7 +350,7 @@ Work runs as a chain of threads (working rule 15). Each thread's mission is a fi
 | `P2-03-P2-04-P2-05-P2-10.md` | The fourth architectural review, P2-03, P2-04 (with AR1-07), P2-05, P2-10, CMP-01 | Completed |
 | `P2-06-P2-07-P2-08-P2-09.md` | The fifth architectural review, PG-02, P2-06, P2-07, P2-08, P2-09 | Completed |
 | `P2-11-P2-12-PG-03.md` | The sixth architectural review (it closed Phase 2), P2-11, P2-12, PG-03, and the owner's two requests of that day, PG-04 and FMT-01 | Completed (recorded in `c01e33b`) |
-| `P3-01-P3-02-P3-03-P3-04.md` | The seventh architectural review, P3-01, P3-02, P3-03, P3-04, proof ABI 5 and PG-05 | Completed: 13:36 to 17:38 on 2027-01-01 (about four hours), two review rounds. Design 17 minutes, implementation 60, the testing pass 64, review 18, remediation 30, second review 18, closing 23 (with the speed study and the new setup). It wrote `PROTOCOL.md` |
+| `P3-01-P3-02-P3-03-P3-04.md` | The seventh architectural review, P3-01, P3-02, P3-03, P3-04, proof ABI 5 and PG-05 | Completed: 13:36 to 17:34 on 2027-01-01 (about four hours), two review rounds (recorded in `c8d45f7`). Design 17 minutes, implementation 60, the testing pass 64, review 18, remediation 30, second review 18, closing 19 (with the speed study and the new setup). It wrote `PROTOCOL.md` |
 | `P3-05-P3-06-P3-07.md` (with `PROTOCOL.md`) | The eighth architectural review, P3-05, P3-06, P3-07 and the page's part of them | Next: started by the thread that completed the chunk before it. The first chunk under working rules 28 to 34; target two to two and a half hours |
 
 After it come P3-08 to P3-11, in the tracker's order, which close Phase 3.
