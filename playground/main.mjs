@@ -43,8 +43,12 @@ let handle, saved, blocks, map, policy, block;
 let composition, announcement;
 const saves = savePanel(run, toolbar, report, data => {
   source.value = decoder.decode(data);
-  return load(false, data);
-});
+  load(false, data, true);
+}, data => {
+  source.value = decoder.decode(data);
+  clearError();
+  showDocument();
+}, announce);
 
 function report(text, status) {
   const call = $('call');
@@ -77,13 +81,17 @@ function current() {
 
 function readPolicy() {
   policy = bridge.policy(handle).value;
+  policy.readOnly = Boolean(bridge.readOnly(handle).value);
+  $('read-only').checked = policy.readOnly;
+  view.setAttribute('aria-readonly', String(policy.readOnly));
+  $('indent').disabled = $('outdent').disabled = policy.readOnly;
   const controls = new Map(switches(policy).map(row => [row.name, row]));
   function apply(element, name) {
     const { enabled, shown } = controls.get(name);
     element.hidden = !shown;
-    element.disabled = !enabled;
+    element.disabled = policy.readOnly || !enabled;
     element.dataset.title ??= element.title;
-    element.title = element.dataset.title + (enabled ? '' : ' · Disabled by policy');
+    element.title = element.dataset.title + (element.disabled ? ' · Disabled by policy' : '');
   }
   for (const id of [...marks, 'link', 'divider']) apply($(id), id);
   for (const id of lists) apply($(id), id + '_list');
@@ -102,7 +110,7 @@ function toolbar(range = current()) {
     $(mark).setAttribute('aria-pressed', pressed.get(value));
   }
   block = blockState(blocks, map.index, range);
-  blockMenu.disabled = !range;
+  blockMenu.disabled = policy.readOnly || !range;
   blockMenu.title = range ? 'Block type (Ctrl/Cmd+Alt+1–6 for headings)' : 'Select a block to change its type';
   blockMenu.value = block.menu;
   for (const list of lists) $(list).setAttribute('aria-pressed', String(block.type === list));
@@ -172,6 +180,7 @@ function run(action) {
       composition = undefined;
       dialog.close();
       bridge.setPolicy(handle, policy.disabled, policy.hidden);
+      bridge.setReadOnly(handle, policy.readOnly);
       refresh();
       report(reason + ' Restored the last saved document in a new instance. Selection and undo history lost.');
     } catch {
@@ -205,7 +214,7 @@ function showOffset(offset) {
   source.setSelectionRange(index, index + (text.codePointAt(index) > 0xffff ? 2 : 1));
 }
 
-function load(host = false, data = encoder.encode(source.value)) {
+function load(host = false, data = encoder.encode(source.value), fromServer = false) {
   clearError();
   const { status, offset, changed } = host ? bridge.hostUpdate(handle, data) : bridge.replace(handle, data);
   const name = host ? 'state_update' : 'state_replace';
@@ -224,7 +233,11 @@ function load(host = false, data = encoder.encode(source.value)) {
     return;
   }
   panel.clear();
-  saves.replaced(data);
+  saves.replaced(data, fromServer);
+  showDocument();
+}
+
+function showDocument() {
   composition = undefined;
   const previous = document.activeElement;
   const focus = [$('load'), menu, document.body, source].includes(previous);
@@ -237,7 +250,6 @@ function load(host = false, data = encoder.encode(source.value)) {
     view.focus({ preventScroll: true });
     view.closest('section').scrollIntoView({ block: 'nearest' });
   }
-  return true;
 }
 
 function select({ anchor, head }) {
@@ -331,7 +343,7 @@ dialog.onclose = () => run(() => {
 });
 
 function act(action, text = '', extend = false, clipboard) {
-  if (action === 'link') return openLink();
+  if (action === 'link') return policy.readOnly ? command('remove_link') : openLink();
   if (action.startsWith('heading_')) return command('set_block_type', '', blockCode(action));
   if (lists.includes(action)) return command('set_block_type', '', blockCode(listTarget(block.type, action)));
   if (action === 'insert_paragraph' && block.tasks) return command('toggle_task');
@@ -355,6 +367,7 @@ function act(action, text = '', extend = false, clipboard) {
     return refresh();
   }
   if (op === 'word' || op === 'line') {
+    if (policy.readOnly) return command('delete_selection');
     let range = current();
     if (range && same(range.anchor, range.head)) {
       move(op, unit, true);
@@ -392,7 +405,8 @@ listen(view, run, {
   act, capture, update,
   modal: () => dialog.open,
   composing: () => composition !== undefined,
-  unsupported: type => report('Not supported here: ' + type),
+  readOnly: () => policy.readOnly,
+  unsupported: type => policy.readOnly ? command('insert_text') : report('Not supported here: ' + type),
   rtl() {
     const index = map.index.get(current()?.head.id);
     const block = view.children[index];
@@ -436,6 +450,32 @@ listen(view, run, {
     refresh();
   },
 });
+
+// Keep focus in the editing host until the switch has revoked any open
+// composition. Otherwise the browser commits it on blur before change.
+$('read-only').closest('label').onmousedown = event => event.preventDefault();
+$('read-only').onchange = () => run(() => {
+  const value = $('read-only').checked;
+  report(`state_set_read_only(${Number(value)})`, bridge.setReadOnly(handle, value));
+  if (composition) {
+    composition = undefined;
+    refresh();
+  } else {
+    readPolicy();
+    toolbar();
+  }
+});
+
+// Disabled controls do not fire click. A pointer attempt still reaches the
+// same core command as a shortcut, so the strip can show the refusal.
+$('toolbar').onpointerdown = event => {
+  const button = event.target.closest('button, select');
+  if (!policy.readOnly || !button?.disabled) return;
+  run(() => {
+    if (button === blockMenu) return command('set_block_type', '', codes.BLOCK_PARAGRAPH);
+    act(button.id === 'divider' ? 'insert_divider' : button.id);
+  });
+};
 
 new ResizeObserver(() => run(() => {
   if (!composition && document.activeElement === view && selection.matches()) sync(false);

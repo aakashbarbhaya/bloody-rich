@@ -131,13 +131,17 @@ export function listen(view, run, editor) {
     event.preventDefault();
     if (editor.composing()) return;
     const action = inputs.get(event.inputType);
-    if (!action) return editor.unsupported(event.inputType);
+    if (!action) return run(() => editor.unsupported(event.inputType));
     if (action === handled) return;
     run(() => {
       editor.capture();
       const data = event.dataTransfer?.getData('text/plain') ?? event.data ?? '';
       editor.act(action, data, false, event.dataTransfer);
     });
+  });
+  on('drop', event => {
+    event.preventDefault();
+    run(() => editor.unsupported('insertFromDrop'));
   });
   on('paste', event => {
     event.preventDefault();
@@ -157,7 +161,7 @@ export function listen(view, run, editor) {
   });
   // On a non-cancellable edit the browser may have changed the DOM after beforeinput.
   on('input', () => {
-    if (!editor.composing()) run(editor.repair);
+    if (!editor.composing() || editor.readOnly()) run(editor.repair);
   });
   on('compositionstart', () => run(editor.begin));
   on('compositionupdate', event => run(() => editor.update(event.data)));

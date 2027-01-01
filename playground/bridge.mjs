@@ -37,7 +37,7 @@ export function createBridge(module) {
   }
 
   const version = scratch(4, ptr => {
-    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 5) {
+    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 6) {
       throw new Error('Unsupported bridge ABI');
     }
     return view().getUint32(ptr, true);
@@ -67,6 +67,32 @@ export function createBridge(module) {
       const status = call(out);
       return status === codes.OK ? { status, value: unpack(out) } : { status };
     });
+  }
+
+  function optional(value, use) {
+    return input(encoder.encode(value ?? ''), (p, n) => use(Number(value !== null), p, n));
+  }
+
+  function readName(call, handle) {
+    return outputs(272, p => call(handle, p + 16, 256, p, p + 8),
+      p => read32(p + 8) ? idDecoder.decode(bytes(p + 16, Number(read(p)))) : null);
+  }
+
+  function readBytes(measure, copy, ...args) {
+    return scratch(8, out => {
+      const status = measure(...args, out);
+      if (status !== codes.OK) return { status };
+      const length = Number(read(out));
+      return scratch(length, ptr => {
+        const status = copy(...args, ptr, length, out);
+        if (status !== codes.OK) return { status };
+        return { status, data: bytes(ptr, Number(read(out))).slice() };
+      });
+    });
+  }
+
+  function withRevision(call, token, ...args) {
+    return input(encoder.encode(token), (p, n) => flag(call)(...args, p, n));
   }
 
   function endpoint(handle, end) {
@@ -100,11 +126,8 @@ export function createBridge(module) {
       if (status !== codes.OK) return { status };
       return { status, value: { revision: read(out), origin: read32(out + 8) } };
     }),
-    setDocumentId: (handle, id) => input(encoder.encode(id ?? ''), (ptr, length) =>
-      api.bloodyrichtext_state_set_document_id(handle, Number(id !== null), ptr, length)),
-    documentId: handle => outputs(272,
-      p => api.bloodyrichtext_state_document_id(handle, p + 16, 256, p, p + 8),
-      p => read32(p + 8) ? idDecoder.decode(bytes(p + 16, Number(read(p)))) : null),
+    setDocumentId: (handle, id) => optional(id, (...args) => api.bloodyrichtext_state_set_document_id(handle, ...args)),
+    documentId: handle => readName(api.bloodyrichtext_state_document_id, handle),
     change: handle => outputs(24,
       p => api.bloodyrichtext_state_change(handle, p, p + 8, p + 16),
       p => ({ epoch: decimal(p), revision: decimal(p + 8), queued: Number(read(p + 16)) })),
@@ -122,12 +145,27 @@ export function createBridge(module) {
       p => ({ due: Boolean(read32(p)), at: read32(p + 4) ? read(p + 8) : null })),
     saveTiming: (handle, quiet, max) => api.bloodyrichtext_state_save_timing(handle,
       Number(quiet !== null), BigInt(quiet ?? 0), Number(max !== null), BigInt(max ?? 0)),
-    saveBegin: handle => outputs(24,
-      p => api.bloodyrichtext_state_save_begin(handle, p, p + 8, p + 16),
-      p => ({ attempt: decimal(p), epoch: decimal(p + 8), revision: decimal(p + 16) })),
-    saveFinish: (handle, attempt, outcome) => flag(api.bloodyrichtext_state_save_finish)(handle, BigInt(attempt), outcome),
+    saveRestart: (handle, saved, base, now) => optional(base, (...args) =>
+      api.bloodyrichtext_state_save_restart(handle, Number(saved), ...args, BigInt(now))),
+    saveBase: handle => readName(api.bloodyrichtext_state_save_base, handle),
+    saveBegin: handle => outputs(32,
+      p => api.bloodyrichtext_state_save_begin(handle, p, p + 8, p + 16, p + 24),
+      p => ({ attempt: decimal(p), key: decimal(p + 8), epoch: decimal(p + 16), revision: decimal(p + 24) })),
+    saveFinish: (handle, attempt, outcome, token = '') =>
+      withRevision(api.bloodyrichtext_state_save_finish, token, handle, BigInt(attempt), outcome),
     saveDraft: (handle, { epoch, revision }) => flag(api.bloodyrichtext_state_save_draft)(handle, BigInt(epoch), BigInt(revision)),
-    saveCopy: (handle, { epoch, revision }) => flag(api.bloodyrichtext_state_save_copy)(handle, BigInt(epoch), BigInt(revision)),
+    saveCopy: (handle, { epoch, revision }, token) =>
+      withRevision(api.bloodyrichtext_state_save_copy, token, handle, BigInt(epoch), BigInt(revision)),
+    saveRebase: (handle, token) => withRevision(api.bloodyrichtext_state_save_rebase, token, handle),
+    discardDraft: handle => api.bloodyrichtext_state_save_draft_discard(handle),
+    draft: (handle, account) => optional(account, (...args) =>
+      readBytes(api.bloodyrichtext_state_draft_length, api.bloodyrichtext_state_draft, handle, ...args)),
+    draftCheck: (data, account, id, token) => input(data, (p, n) => optional(account, (...a) =>
+      optional(id, (...d) => optional(token, (...r) => flag(api.bloodyrichtext_draft_check)(p, n, ...a, ...d, ...r))))),
+    restoreDraft: (handle, data, now) => input(data, (p, n) =>
+      api.bloodyrichtext_state_draft_restore(handle, p, n, BigInt(now))),
+    setReadOnly: (handle, value) => api.bloodyrichtext_state_set_read_only(handle, Number(value)),
+    readOnly: flag(api.bloodyrichtext_state_read_only),
     setPolicy: (handle, disabled, hidden) => api.bloodyrichtext_state_set_policy(handle, disabled, hidden),
     policy: handle => scratch(8, out => {
       const status = api.bloodyrichtext_state_policy(handle, out, out + 4);
@@ -193,18 +231,7 @@ export function createBridge(module) {
     },
     closeGroup: handle => api.bloodyrichtext_state_close_history_group(handle),
     seed: (handle, data) => input(data, (p, n) => api.bloodyrichtext_state_seed_block_ids(handle, p, n)),
-    save(handle) {
-      return scratch(8, out => {
-        const status = api.bloodyrichtext_state_save_length(handle, out);
-        if (status !== codes.OK) return { status };
-        const length = Number(read(out));
-        return scratch(length, ptr => {
-          const status = api.bloodyrichtext_state_save(handle, ptr, length, out);
-          if (status !== codes.OK) return { status };
-          return { status, data: bytes(ptr, Number(read(out))).slice() };
-        });
-      });
-    },
+    save: handle => readBytes(api.bloodyrichtext_state_save_length, api.bloodyrichtext_state_save, handle),
     free: handle => api.bloodyrichtext_state_free(handle),
   };
 }

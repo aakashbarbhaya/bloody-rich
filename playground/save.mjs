@@ -1,6 +1,6 @@
 import c from './status.mjs';
 import { statusName } from './bridge.mjs';
-import { simulatedHost, changeId, statusWord, explanation, failureWord, closeWarning, recordLine } from './server.mjs';
+import { account, simulatedHost, changeId, statusWord, explanation, failureWord, closeWarning, recordLine } from './server.mjs';
 
 const $ = id => document.getElementById(id);
 const refusal = status => status === c.OK ? '' : `Refused · ${statusName(status)} (${status})`;
@@ -32,8 +32,28 @@ function milliseconds(field) {
   return field.value === '' ? null : field.valueAsNumber;
 }
 
-export function savePanel(run, toolbar, report, replace) {
+export function savePanel(run, toolbar, report, replace, restored, announce) {
   let host;
+  show('account', account);
+
+  function recovery(offer) {
+    const panel = $('recovery');
+    const opening = panel.hidden;
+    panel.hidden = !offer;
+    $('store-draft').disabled = Boolean(offer);
+    if (!offer) return;
+    const message = {
+      [c.VERDICT_CURRENT]: 'A draft of this document from before the reload.',
+      [c.VERDICT_STALE]: 'A draft of this document. The server has a newer version.',
+      [c.VERDICT_FOREIGN]: 'A draft of another document or account. Left alone.',
+    }[offer.value] ?? 'Refused · ' + statusName(offer.status);
+    show('found', message);
+    const foreign = offer.value === c.VERDICT_FOREIGN;
+    $('restore').hidden = $('draft-copy').hidden = foreign || offer.status !== c.OK;
+    $('discard').hidden = foreign;
+    if (opening) announce('Save tab · ' + message);
+  }
+
   const timers = new Set();
   const act = action => () => run(() => {
     $('save-error').textContent = '';
@@ -78,14 +98,21 @@ export function savePanel(run, toolbar, report, replace) {
   $('save-now').onclick = act(begin);
   $('interrupt').onclick = act(() => host.interrupt());
   $('store-draft').onclick = act(() => host.storeDraft());
+  $('another').onclick = act(() => host.anotherDevice());
+  $('keep').onclick = act(() => host.keep(milliseconds($('delay'))));
+  $('discard').onclick = act(() => host.discard());
+  for (const id of ['restore', 'draft-copy']) $(id).onclick = act(() => {
+    const opened = host.restore(id === 'draft-copy');
+    if (opened) {
+      recordReplacement(opened.epoch);
+      restored(opened.data);
+    }
+  });
   $('save-copy').onclick = act(() => {
     host.copy();
     reset();
   });
-  $('reload').onclick = act(() => {
-    const { data, id } = host.server;
-    if (replace(data)) name(id);
-  });
+  $('reload').onclick = act(() => replace(host.server.data));
   for (const id of ['autosave', 'quiet', 'max']) $(id).onchange = act(timing);
   $('clear-events').onclick = () => events.replaceChildren();
 
@@ -105,6 +132,12 @@ export function savePanel(run, toolbar, report, replace) {
     readName();
   }
 
+  function recordReplacement(epoch) {
+    reset();
+    events.querySelectorAll('.replacement')[99]?.remove();
+    append(`— document replaced, epoch ${epoch} —`).className = 'replacement';
+  }
+
   return {
     bind(bridge, handle) {
       for (const timer of timers) clock.clear(timer);
@@ -112,11 +145,8 @@ export function savePanel(run, toolbar, report, replace) {
       if ($('autosave').checked) timing();
       reset();
     },
-    replaced(data) {
-      const epoch = host.replaced(data);
-      reset();
-      events.querySelectorAll('.replacement')[99]?.remove();
-      append(`— document replaced, epoch ${epoch} —`).className = 'replacement';
+    replaced(data, fromServer) {
+      recordReplacement(host.replaced(data, fromServer, logChange));
     },
     update() {
       const facts = host.read(logChange, begin);
@@ -130,9 +160,13 @@ export function savePanel(run, toolbar, report, replace) {
       show('queued', String(change.queued));
       show('save-now', status === c.STATUS_FAILED ? 'Retry' : 'Save now');
       $('interrupt').disabled = status !== c.STATUS_PENDING;
-      $('reload').disabled = !server;
+      recovery(facts.offer);
+      $('conflict').hidden = status !== c.STATUS_CONFLICTED;
+      show('base', facts.base ?? 'none');
+      $('retry-key').hidden = $('retry-key').previousElementSibling.hidden = facts.key === null;
+      show('retry-key', facts.key ?? '');
       show('server', recordLine(server));
-      show('draft', recordLine(draft));
+      show('draft', facts.offer ? 'see stored draft above' : recordLine(draft));
       return { change: changeId(change), documentId: id ?? 'none' };
     },
   };

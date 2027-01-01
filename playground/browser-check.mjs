@@ -30,10 +30,34 @@ const text = selector => evaluate(q => document.querySelector(q).textContent, se
 // page replaces its instance when an operation throws, and `live` the documents the last one holds.
 function instrument(codes) {
   window.violations = [];
+  window.spoken = [];
+  document.addEventListener('DOMContentLoaded', () => {
+    for (const region of document.querySelectorAll('[role=status], [role=alert], [aria-live]')) {
+      const id = region.id || region.closest('[role=tabpanel]').id;
+      new MutationObserver(() => {
+        if (region.textContent && region.checkVisibility()) spoken.push([id, region.textContent]);
+      }).observe(region, { childList: true, characterData: true, subtree: true });
+    }
+  });
   // Trap even transient writes, including localStorage[key] and document.cookie.
-  for (const key of ['localStorage', 'sessionStorage', 'indexedDB', 'caches', 'cookieStore']) {
+  for (const key of ['localStorage', 'indexedDB', 'caches', 'cookieStore']) {
     Object.defineProperty(window, key, { get() { usedStorage(key); throw new Error(key); } });
   }
+  const local = window.sessionStorage;
+  const denied = name => { usedStorage(String(name)); throw new Error('Unexpected storage access'); };
+  const guarded = new Proxy(local, {
+    get(target, name) {
+      if (!['getItem', 'setItem', 'removeItem'].includes(name)) return denied(name);
+      return (key, ...args) => {
+        if (key !== 'bloodyrichtext.draft') return denied(key);
+        if (window.failStore === name) throw new DOMException('Storage unavailable');
+        return target[name](key, ...args);
+      };
+    },
+    set: (_, key) => denied(key),
+    deleteProperty: (_, key) => denied(key),
+  });
+  Object.defineProperty(window, 'sessionStorage', { get() { return guarded; } });
   Object.defineProperty(document, 'cookie', { set() { usedStorage('cookie'); } });
   window.instances = 0;
   window.calls = [];
@@ -924,7 +948,7 @@ async function permissions() {
   await tap('#policy-title');
   const policy = async (disabled, hidden) => {
     equal(await evaluate(() => readState().policy), [disabled, hidden]);
-    equal(await evaluate(() => [...document.querySelectorAll('#policy input')].map(input => [input.ariaLabel, input.checked])),
+    equal(await evaluate(() => [...document.querySelectorAll('#policy tbody input')].map(input => [input.ariaLabel, input.checked])),
       items.flatMap(([name], i) => [[name + ' Enabled', !(disabled & (1 << i))], [name + ' Shown', !(hidden & (1 << i))]]));
   };
   await policy(0, 0);
@@ -1008,6 +1032,8 @@ async function saving() {
     equal([facts.status, facts.failure, facts.queued], [status, failure, '0']);
     equal(facts.change, facts.core);
     equal(facts.disabled, status !== 'PENDING');
+    equal(await evaluate(() => ['retry-key', 'conflict'].map(id => document.getElementById(id).checkVisibility())),
+      [status === 'PENDING', status === 'CONFLICTED']);
     await invariant(json, false, true);
   };
   const waitFor = (selector, word) => evaluate(async (selector, word) => {
@@ -1051,7 +1077,7 @@ async function saving() {
   const { nodes } = await chrome.send('Accessibility.getFullAXTree');
   const names = nodes.map(node => node.name?.value);
   for (const name of ['Document ID', 'Set', 'Clear document ID', 'Save now', 'Next save', 'after ms',
-    'Interrupt', 'Autosave', 'quiet ms', 'max ms', 'Store draft', 'Save as copy', 'Reload from server', 'Clear events']) {
+    'Interrupt', 'Autosave', 'quiet ms', 'max ms', 'Store draft', 'Another device saves', 'Clear events']) {
     equal(names.includes(name), true, 'accessible name: ' + name);
   }
   equal(await text('#warning'), 'nothing to lose');
@@ -1059,8 +1085,9 @@ async function saving() {
   equal(await unload(), false);
   await hide();
   equal(await text('#draft'), 'nothing stored');
-  equal(await text('#server'), 'nothing stored');
-  equal(await evaluate(() => document.getElementById('reload').disabled), true);
+  equal(await text('#server'), `none, state 2.0, ${Buffer.byteLength(empty)} bytes, revision r2`);
+  equal(await text('#base'), 'r2');
+  equal(await evaluate(() => document.getElementById('conflict').hidden), true);
   equal(await evaluate(() => document.querySelector('#save [role=status]').ariaLive), 'polite');
   equal([await value('#delay'), await value('#quiet'), await value('#max')], ['800', '1000', '']);
   await tap('#clear-events');
@@ -1133,12 +1160,14 @@ async function saving() {
   await tap('#save-now');
   await saved('PENDING', first);
   equal(await text('#save-meaning'), 'Save 1 is in flight.');
+  equal(await text('#retry-key'), '1');
+  equal(await text('#base'), 'r4');
   await tap('#save-now');
   equal(await text('#save-error'), 'Refused · SAVE_PENDING (700)');
   await waitFor('#save-status', 'CONFIRMED');
   await saved('CONFIRMED', first);
   equal(await unload(), false);
-  equal(await text('#server'), `note, state 4.2, ${Buffer.byteLength(first)} bytes, by save 1`);
+  equal(await text('#server'), `note, state 4.2, ${Buffer.byteLength(first)} bytes, by save 1, revision r5`);
   await tap('#save-now');
   equal(await text('#save-error'), 'Refused · SAVE_NOTHING_TO_SAVE (703)');
   await saved('CONFIRMED', first);
@@ -1160,7 +1189,7 @@ async function saving() {
   await saved('PENDING', third);
   await waitFor('#save-status', 'EDITED');
   await saved('EDITED', third);
-  const earlier = `note, state 4.3, ${Buffer.byteLength(second)} bytes, by save 2`;
+  const earlier = `note, state 4.3, ${Buffer.byteLength(second)} bytes, by save 2, revision r6`;
   equal(await text('#server'), earlier);
   await plan('fails');
   await tap('#save-now');
@@ -1180,7 +1209,7 @@ async function saving() {
   await tap('#save-now');
   await waitFor('#failure', 'timeout');
   await saved('FAILED', fourth, 'timeout');
-  equal(await text('#server'), `note, state 4.5, ${Buffer.byteLength(fourth)} bytes, by save 5`);
+  equal(await text('#server'), `note, state 4.5, ${Buffer.byteLength(fourth)} bytes, by save 5, revision r8`);
   await waitFor('#call', 'stale report ignored');
   await saved('FAILED', fourth, 'timeout');
   await tap('#calls-title');
@@ -1197,7 +1226,9 @@ async function saving() {
   await tap('#save-now');
   equal(await text('#save-error'), 'Refused · SAVE_CONFLICTED (701)');
   await saved('CONFLICTED', fifth);
+  equal(await text('#base'), 'r7');
   await tap('#reload');
+  equal(await text('#base'), 'r9');
   const remote = documentOf(editable('p0', 'hosté234'), editable('server-1', 'Edited elsewhere.'));
   await saved('CONFIRMED', remote);
   equal(await text('#change-id'), '5.0');
@@ -1211,11 +1242,16 @@ async function saving() {
   equal(await text('#draft'), `none, state 6.1, ${Buffer.byteLength(note('a'))} bytes`);
   equal(await text('#warning'), 'a draft holds the edits');
   equal(await unload(), true);
+  await tap('#another');
+  await plan('succeeds');
+  await tap('#save-now');
+  await waitFor('#save-status', 'CONFLICTED');
+  await saved('CONFLICTED', note('a'));
   await tap('#save-copy');
   await saved('CONFIRMED', note('a'));
   equal(await value('#document-id'), 'document-copy-1');
   equal((await evaluate(() => readState())).id, 'document-copy-1');
-  equal(await text('#server'), `document-copy-1, state 6.1, ${Buffer.byteLength(note('a'))} bytes`);
+  equal(await text('#server'), `document-copy-1, state 6.1, ${Buffer.byteLength(note('a'))} bytes, revision r12`);
   await plan('succeeds');
   await type('b', note('ab'));
   await tap('#save-now');
@@ -1224,7 +1260,7 @@ async function saving() {
   await type('c', note('abc'));
   await tap('#save-now');
   await visibility(false);
-  equal((await text('#draft')).includes('state 6.1'), true);
+  equal(await text('#draft'), 'nothing stored');
   await visibility(true);
   await saved('PENDING', note('abc'));
   equal(await text('#warning'), 'a draft holds the edits');
@@ -1238,8 +1274,9 @@ async function saving() {
   equal(await text('#warning'), 'a draft holds the edits');
   equal((await text('#draft')).includes('state 6.4'), true);
   await hide();
-  equal(await text('#call'), 'state_save_finish(9, 4) → OK');
-  await tap('#save-copy');
+  equal(await text('#call'), 'state_save_finish(10, 4) → OK');
+  await tap('#save-now');
+  await waitFor('#save-status', 'CONFIRMED');
   await saved('CONFIRMED', note('abcd'));
   await field('#quiet', '200');
   await tap('#autosave');
@@ -1281,7 +1318,7 @@ async function saving() {
   await key(' ', 0, note('abcdefgh'));
   await saved('PENDING', note('abcdefgh'));
   for (const id of ['plan', 'delay', 'interrupt', 'autosave', 'quiet', 'max',
-    'store-draft', 'save-copy', 'reload', 'clear-events']) {
+    'store-draft', 'another', 'clear-events']) {
     await key('Tab');
     equal(await active(), id);
     equal(await evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
@@ -1327,7 +1364,7 @@ async function saving() {
   await waitFor('#save-status', 'PENDING');
   await waitFor('#save-status', 'CONFIRMED');
   await saved('CONFIRMED', note('xy'));
-  equal(await text('#server'), `none, state 0.1, ${Buffer.byteLength(note('xy'))} bytes, by save 1`);
+  equal(await text('#server'), `none, state 0.1, ${Buffer.byteLength(note('xy'))} bytes, by save 1, revision r2`);
   equal(await evaluate(index => finishes.slice(index), reports), [2], 'only the new instance finishes a save');
   await clean(2);
 }
@@ -1357,12 +1394,6 @@ async function announcements() {
     window.deadlines = [];
     const watch = (node, note) => new MutationObserver(note)
       .observe(node, { childList: true, characterData: true, subtree: true });
-    for (const region of document.querySelectorAll('[role=status], [role=alert], [aria-live]')) {
-      const id = region.id || region.closest('[role=tabpanel]').id;
-      watch(region, () => {
-        if (region.textContent && region.checkVisibility()) spoken.push([id, region.textContent]);
-      });
-    }
     const due = document.getElementById('due');
     watch(due, () => deadlines.push(due.textContent));
   });
@@ -1412,6 +1443,21 @@ async function announcements() {
     await field('#document-id', 'x'.repeat(257));
     await tap('#set-id');
   }, 'refusal', 'state_set_document_id(1, 257 bytes) → INVALID_DOCUMENT_ID');
+  await tap('#policy-title');
+  await tap('#read-only');
+  await focusView();
+  await twice(() => insert('x', empty), 'refusal', 'state_run(insert_text, "x") → READ_ONLY');
+  await tap('#read-only');
+  await tap('#save-title');
+  await field('#delay', '0');
+  await focusView();
+  await insert('a');
+  equal(await heard(() => tap('#store-draft')), [['save', 'LOCAL DRAFTA local draft holds the edits. Server confirmation is missing.']]);
+  equal(await heard(() => tap('#another')), []);
+  equal(await heard(() => tap('#save-now')), [['save', 'PENDINGSave 1 is in flight.'],
+    ['save', 'CONFLICTEDThe server has a newer version. Your edits are still here.']]);
+  equal(await heard(() => tap('#keep')), [['save', 'PENDINGSave 2 is in flight.'],
+    ['save', 'CONFIRMEDEvery committed edit is saved.']]);
   // The page outside a modal dialog is inert, so the dialog has a region of its own.
   await focusView();
   await key('k', mod);
@@ -1423,6 +1469,266 @@ async function announcements() {
     'Restored the last saved document in a new instance. Selection and undo history lost.']], 'a trap');
   await evaluate(() => { window.trap = false; });
   await clean(2);
+}
+
+const draftKey = 'bloodyrichtext.draft';
+const stored = () => evaluate(key => sessionStorage.getItem(key), draftKey);
+const visible = selector => evaluate(q => document.querySelector(q).checkVisibility(), selector);
+
+async function tabThrough(ids) {
+  for (const id of ids) {
+    await key('Tab');
+    equal(await active(), id);
+    equal(await evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
+  }
+}
+
+async function fitsPanel() {
+  for (const scheme of ['dark', 'light']) {
+    await media(scheme);
+    await width(360);
+    equal(await evaluate(() => {
+      const panel = document.querySelector('[role=tabpanel]:not([hidden])');
+      return document.documentElement.scrollWidth <= innerWidth && panel.scrollWidth <= panel.clientWidth &&
+        [...panel.querySelectorAll('button, input, select')].filter(e => e.checkVisibility()).every(e => {
+          const r = e.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.height >= 24 && r.width >= 24;
+        });
+    }), true, scheme + ' 360 px');
+  }
+  await width(1280);
+}
+
+async function drafts() {
+  const reload = async () => {
+    const loaded = chrome.next('Page.loadEventFired');
+    await chrome.send('Page.reload');
+    await loaded;
+    await started();
+    await tap('#save-title');
+    await evaluate(() => new Promise(resolve => setTimeout(resolve, 150)));
+    await clean();
+  };
+  const actions = () => evaluate(() => [...document.querySelectorAll('#recovery button')]
+    .filter(button => button.checkVisibility()).map(button => button.textContent));
+  const set = raw => evaluate((key, raw) => sessionStorage.setItem(key, raw), draftKey, raw);
+  const status = () => text('#save-status');
+  const shortDelay = () => field('#delay', '0');
+  await loadSource(empty);
+  await insert('draft 🌏', note('draft 🌏'));
+  await tap('#save-title');
+  await evaluate(() => { window.failStore = 'setItem'; });
+  await tap('#store-draft');
+  equal(await text('#call'), 'Refused · Cannot access the draft in session storage.');
+  equal(await status(), 'EDITED');
+  equal(await stored(), null);
+  await evaluate(() => { window.failStore = undefined; });
+  await tap('#store-draft');
+  const raw = await stored();
+  const data = JSON.parse(raw);
+  equal(data, { format: 'bloodyrichtext-draft', version: 1, account: 'demo', document_id: null,
+    base: 'r2', document: JSON.parse(note('draft 🌏')) });
+  equal(await text('#account'), data.account);
+  equal(await text('#retry-key'), '');
+  equal(await visible('#retry-key'), false);
+  await reload();
+  equal(await text('#base'), 'r2');
+  equal(await text('#found'), 'A draft of this document from before the reload.');
+  equal(await text('#draft'), 'see stored draft above');
+  equal(await evaluate(() => spoken), [['refusal', 'Save tab · A draft of this document from before the reload.']]);
+  equal(await actions(), ['Restore', 'Save as a copy', 'Discard']);
+  equal(await evaluate(() => {
+    const region = document.getElementById('recovery');
+    return [region.tagName, document.getElementById(region.getAttribute('aria-labelledby')).tagName,
+      region.closest('[role=status], [role=alert], [aria-live]')];
+  }), ['SECTION', 'H2', null]);
+  await fitsPanel();
+  await tap('#save-title');
+  await tabThrough(['restore', 'draft-copy', 'discard']);
+  await tap('#restore');
+  equal(await visible('#recovery'), false);
+  equal(await status(), 'LOCAL DRAFT');
+  equal(await stored(), raw);
+  await invariant(note('draft 🌏'), false, true);
+  await shortDelay();
+  await tap('#save-now');
+  equal(await status(), 'CONFIRMED');
+  equal(await text('#base'), 'r3');
+  equal(await stored(), null);
+  equal(await text('#draft'), 'nothing stored');
+
+  // A create-only draft and an existing sample cannot have the same base.
+  await set(JSON.stringify({ ...data, base: null }));
+  await reload();
+  equal(await text('#found'), 'A draft of this document. The server has a newer version.');
+  equal(await actions(), ['Restore', 'Save as a copy', 'Discard']);
+  await tap('#restore');
+  equal(await text('#base'), 'none');
+  await shortDelay();
+  await tap('#save-now');
+  equal(await status(), 'CONFLICTED');
+  await invariant(note('draft 🌏'), false, true);
+  await fitsPanel();
+  await tap('#save-title');
+  await tabThrough(['reload', 'save-copy', 'keep']);
+  await key(' ');
+  await settled();
+  equal(await status(), 'CONFIRMED');
+  equal(await text('#base'), 'r2');
+  equal(await stored(), null);
+  await invariant(note('draft 🌏'), false, true);
+  await set(raw);
+  await reload();
+  await evaluate(() => { window.spoken = []; });
+  await tap('#another');
+  await evaluate(() => new Promise(resolve => setTimeout(resolve, 150)));
+  equal(await evaluate(() => spoken), [], 'a visible draft panel does not announce a second time');
+  equal(await text('#found'), 'A draft of this document. The server has a newer version.');
+  await tap('#draft-copy');
+  equal(await status(), 'CONFIRMED');
+  equal(await value('#document-id'), 'document-copy-1');
+  equal(await text('#base'), 'r4');
+  equal(await stored(), null);
+  await invariant(note('draft 🌏'), false, true);
+  const foreign = raw.replace('demo', 'another');
+  await set(foreign);
+  await reload();
+  equal(await text('#found'), 'A draft of another document or account. Left alone.');
+  equal(await actions(), []);
+  await focusView();
+  await insert('x');
+  await evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  equal(await stored(), foreign);
+  await shortDelay();
+  await tap('#save-now');
+  equal(await status(), 'CONFIRMED');
+  equal(await stored(), foreign);
+
+  for (const [record, refusal] of [['{', 'DRAFT_MALFORMED'], [JSON.stringify({ ...data,
+    document: { ...data.document, version: 2 } }), 'DECODE_NEWER_VERSION']]) {
+    await set(record);
+    await reload();
+    equal(await text('#found'), 'Refused · ' + refusal);
+    equal(await actions(), ['Discard']);
+    await evaluate(() => { window.failStore = 'removeItem'; });
+    await tap('#discard');
+    equal(await stored(), record);
+    equal(await visible('#recovery'), true);
+    await evaluate(() => { window.failStore = undefined; });
+    await tap('#discard');
+    equal(await stored(), null);
+    equal(await visible('#recovery'), false);
+  }
+  await set(raw);
+  await reload();
+  await tap('#discard');
+  equal(await stored(), null);
+  equal(await status(), 'CONFIRMED');
+  await clean();
+}
+
+async function readOnlySession() {
+  const original = note('a');
+  await loadSource(empty);
+  await insert('a', original);
+  await tap('#save-title');
+  await field('#delay', '700');
+  await tap('#save-now');
+  await tap('#policy-title');
+  await tabThrough(['read-only']);
+  await evaluate(() => { window.beforeToggle = document.querySelector('#view p'); });
+  await key(' ');
+  equal(await active(), 'read-only');
+  equal(await evaluate(() => beforeToggle === document.querySelector('#view p')), true,
+    'without a composition the switch preserves the rendered selection');
+  equal(await evaluate(() => [document.getElementById('read-only').checked, document.getElementById('view').ariaReadOnly,
+    [...document.querySelectorAll('#toolbar button, #block')].every(e => e.disabled)]), [true, 'true', true]);
+  await changeFeature('Bold', 'Enabled');
+  equal(await evaluate(() => document.getElementById('read-only').checked), true);
+  await fitsPanel();
+  const refused = async () => {
+    equal((await text('#call')).endsWith(' → READ_ONLY'), true, await text('#call'));
+    await invariant(original, false, true);
+  };
+  await evaluate(() => document.getElementById('toolbar').dispatchEvent(new PointerEvent('pointerdown')));
+  await tap('#divider');
+  equal(await text('#call'), 'state_run(insert_divider) → READ_ONLY');
+  await tap('#italic');
+  equal(await text('#call'), 'state_run(toggle_mark, italic) → READ_ONLY');
+  await refused();
+  await tap('#block');
+  equal(await text('#call'), 'state_run(set_block_type, 1) → READ_ONLY');
+  await refused();
+  await focusView();
+  await insert('x', original);
+  await refused();
+  for (const [k, flags] of [['b', mod], ['k', mod], ['z', mod], ['z', mod + shift], ['Backspace', word]]) {
+    await key(k, flags, original);
+    await refused();
+  }
+  equal((await invariant(original)).head, ['p0', 1], 'refused word deletion keeps the caret');
+  for (const type of ['insertText', 'insertFromPaste', 'insertFromDrop', 'deleteByDrag']) {
+    await key('End', ctrl);
+    await input(type, 'wrong', original);
+    await refused();
+  }
+  for (const type of ['paste', 'drop']) {
+    equal(await evaluate(type => {
+      const data = new DataTransfer();
+      data.setData('text/plain', 'wrong');
+      const event = type === 'paste' ? new ClipboardEvent(type, { clipboardData: data, cancelable: true }) :
+        new DragEvent(type, { dataTransfer: data, cancelable: true });
+      return !document.getElementById('view').dispatchEvent(event);
+    }, type), true);
+    await refused();
+  }
+  await key('Home', ctrl);
+  equal((await key('ArrowRight', shift)).head, ['p0', 1]);
+  equal(await evaluate(() => getSelection().toString()), 'a');
+  equal(await evaluate(() => {
+    let copied;
+    document.addEventListener('copy', event => { event.preventDefault(); copied = getSelection().toString(); }, { once: true });
+    document.execCommand('copy');
+    return copied;
+  }), 'a');
+  await tap('#state-title');
+  await checkState('paragraph', '1 · command');
+  await tap('#load-title');
+  await field('#source', note('from host'));
+  await tap('#host');
+  await refused();
+  equal(await text('#problem'), 'READ_ONLY. The current document is unchanged.');
+  await evaluate(async () => {
+    const started = performance.now();
+    while (document.getElementById('save-status').textContent === 'PENDING' && performance.now() - started < 2000) {
+      await new Promise(requestAnimationFrame);
+    }
+  });
+  equal(await text('#save-status'), 'CONFIRMED');
+  await tap('#policy-title');
+  await tap('#read-only');
+  equal(await states(), [true, false]);
+  await focusView();
+  await key('End', ctrl);
+  await chrome.send('Input.imeSetComposition', { text: '候補', selectionStart: 2, selectionEnd: 2 });
+  await invariant(original, true);
+  await tap('#read-only');
+  equal(await evaluate(() => readState().composing), false);
+  await invariant(original);
+  await focusView();
+  await chrome.send('Input.imeSetComposition', { text: '漢', selectionStart: 1, selectionEnd: 1 });
+  equal(await text('#view'), 'a', 'a refused composition leaves no provisional DOM');
+  await chrome.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+  await refused();
+  await pickSample('Release checklist');
+  equal(await evaluate(() => [...document.querySelectorAll('#view input')].every(e => e.disabled)), true);
+  await tap('#read-only');
+  equal(await evaluate(() => document.getElementById('bold').disabled), true);
+  await changeFeature('Bold', 'Enabled');
+  await focusView();
+  await insert('yes');
+  await loadSource(empty);
+  await clean();
 }
 
 async function scenarios() {
@@ -2473,8 +2779,13 @@ async function run() {
   word = mac ? 1 : ctrl;
   const fetched = requests.length;
   atLeast(fetched, 1, 'observed the playground requests');
+  await drafts();
+  await readOnlySession();
+  await navigate();
+  await started();
+  const beforeSaving = requests.length;
   await saving();
-  equal(requests.slice(fetched), [], 'the simulated host sends no requests');
+  equal(requests.slice(beforeSaving), [], 'the simulated host sends no requests');
   // Synthetic pagehide events cannot carry a trusted event's disposal flag.
   // Exercise the registered handlers at the end of this page's lifetime.
   equal(await evaluate(() => {
@@ -2522,7 +2833,7 @@ async function run() {
   await started();
   equal(requests.filter(url => !url.startsWith(page)), [], 'only playground assets requested');
   await policy();
-  equal(storage, [], 'no browser storage access during any page lifetime');
+  equal(storage, [], 'only the session draft key is used');
   return timing + ', ' + times;
 }
 

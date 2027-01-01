@@ -1,6 +1,6 @@
 # Playground
 
-A static page that shows what the core can do today, in a browser, at <https://aakashbarbhaya.github.io/bloody-rich-text/>. It loads the core as WebAssembly through the [proof ABI](bridge.md) and shows the document above its saved JSON. Both come from the bytes the core saves. The header reports the proof ABI version and the number of bytes fetched for the WebAssembly module. It has no dependencies, makes no requests to other sites and stores nothing.
+A static page that shows what the core can do today, in a browser, at <https://aakashbarbhaya.github.io/bloody-rich-text/>. It loads the core as WebAssembly through the [proof ABI](bridge.md) and shows the document above its saved JSON. Both come from the bytes the core saves. The header reports the proof ABI version and the number of bytes fetched for the WebAssembly module. It has no dependencies and makes no requests to other sites. One draft can survive a reload in the same tab.
 
 ## Run it
 
@@ -17,7 +17,7 @@ node playground/serve.mjs           # serves the build on a loopback port and pr
 
 ## Type in the document
 
-Choose **Samples** in the toolbar or paste document JSON into **Load** in the inspector. Reloading the page discards your work.
+Choose **Samples** in the toolbar or paste document JSON into **Load** in the inspector. Reloading opens the first sample. Look in **Save** for a draft from before the reload.
 
 Click to place the caret. Drag, double-click, triple-click or Shift+click to select. The position line shows the core’s anchor and head in that order, with block IDs and UTF-8 byte offsets. A divider or unknown block has two positions, **Before** and **After**. A selected box is outlined. Typing beside one creates a paragraph. Selecting the whole box and typing replaces it.
 
@@ -35,8 +35,26 @@ Use Left, Right, Home and End on the tab row to switch panels. The panels scroll
 - **State** shows the anchor and head, block type, coverage of each mark, the selected link’s byte range and whether it can open, revision, origin, change ID, document ID, undo and redo availability, composition and both policy masks.
 - **Calls** shows the newest 100 attempts to change the session, newest first, with running numbers, arguments and status names and numbers. For a document ID, Calls shows only its presence flag and UTF-8 byte count, even on refusal. **Clear** empties this log and leaves the last call in the status strip.
 - **Load** accepts a document in the [saved format](format.md). **Replace** resets history, revision, selection and the log, then places the caret at the first position if there is one. Choosing a sample does the same. **Update as host** keeps both selection endpoints when valid and clears the selection otherwise. An active composition continues only while its endpoints stay valid and in order. If the update removes its position, State shows that composition ended and the page accepts new input. A changed document clears history and advances the revision with origin **host**. An equal document reports **unchanged** and preserves history. Both buttons keep the session policy. A decode refusal highlights the offending character and leaves the current document and history intact.
-- **Policy** sets **Enabled** and **Shown** independently for each of the thirteen features. Disable a feature to refuse commands that name it, including shortcuts. Hide it to remove its controls while keeping shortcuts working. Both settings preserve existing content. For example, hiding tasks keeps a read-only marker. See [feature policies](editing.md#feature-policies).
-- **Save** shows the [save controller](persistence.md#save-states), the close warning, the next deadline and the newest 100 committed changes. Set a document ID, choose a result and delay, then use **Save now** or enable **Autosave**. Type during a save to see why a confirmation can leave the document **EDITED**. Try **Interrupt** and **Retry**, or choose **conflicts** and compare **Reload from server** with **Save as copy**. **Store draft** keeps a local snapshot.
+- **Policy** sets **Enabled** and **Shown** independently for each of the thirteen features. Disable a feature to refuse commands that name it, including shortcuts. Hide it to remove its controls while keeping shortcuts working. Both settings preserve existing content. For example, hiding tasks keeps a read-only marker. Turn on **Read-only session** to refuse edits, including shortcuts, undo, redo and host updates. This drops any unfinished composition. Selection, copy, replacing the document and saving earlier edits still work. See [feature policies](editing.md#feature-policies).
+- **Save** shows the [save controller](persistence.md#save-states), the close warning, the next deadline and the newest 100 committed changes. Set a document ID, choose a result and delay, then use **Save now** or enable **Autosave**. Type during a save to see why a confirmation can leave the document **EDITED**. Try **Interrupt** and **Retry**. Watch the base revision and the retry key during a write.
+
+### Simulated server
+
+Opening a sample or replacing a document starts it saved at a new revision. **Save now** sends the committed bytes with the controller’s base. A successful write advances the server’s revision. With **times out**, the write arrives but its confirmation is late. Retry with **succeeds**, with or without editing first. The [server’s check](persistence.md#the-stores-check) recognizes the same key and accepts the retry.
+
+Choose **Another device saves** to add “Edited elsewhere.” on the server. Edit locally and save. The **conflicts** plan also makes another device save before your write arrives. The server refuses the stale write and keeps both versions available until you choose an exit.
+
+- **Reload the server’s version** opens the other text and resets selection and history.
+- **Save as a copy** keeps your edits under a new ID.
+- **Keep mine** adopts the server revision as the new base, then saves your text over that version. Another change during the delay can cause another conflict.
+
+### One draft per tab
+
+**Store draft** writes the [core’s record](persistence.md#drafts) for account `demo` to `sessionStorage` under `bloodyrichtext.draft`. Hiding or leaving the page also stores unsaved edits synchronously. Storage can be disabled or full. A refusal leaves the previous record and the controller’s draft unchanged.
+
+Reload and open **Save**. The simulated server starts again with the sample and uses a matching draft’s revision counter when available. To see a stale draft, choose **Another device saves** before restoring. **Restore** opens the draft on its original base, so saving a stale draft will conflict. **Save as a copy** opens a saved copy with a new ID. **Discard** deletes the record. A successful save removes the draft it covers and leaves newer edits alone.
+
+A draft for another account or document is left alone. If you set a document ID before storing, set that ID again to check the draft against it. A record the core cannot read shows the refusal name and offers only **Discard**.
 
 ## Keyboard
 
@@ -98,8 +116,8 @@ Bring the page up to date after every work item, in the same change or the one a
 
 ## Limits of the page
 
-- The page uses the [proof ABI 5](bridge.md#editing-sessions) state calls. It renders the committed document from a full save. Selection and history are session state and stay out of the JSON. The browser owns provisional text only while an input method is composing.
-- The server and local draft exist only in page memory. No save sends a request or writes to browser storage. A timeout stores the snapshot and sends a late confirmation, visible in **Calls** as a stale report. A conflict adds “Edited elsewhere.” to the server’s version. Hiding the page takes an unsaved draft synchronously. Leaving also interrupts a pending save. The browser can warn before closing with unsaved edits or only a draft. Even a confirmed save disappears on a real unload.
+- The page uses the [proof ABI 6](bridge.md#editing-sessions) state calls. It renders the committed document from a full save. Selection and history are session state and stay out of the JSON. The browser owns provisional text only while an input method is composing.
+- Only the draft survives a reload. The server lives in page memory. No save sends a request. The browser can warn before closing with unsaved edits or only a draft. Leaving interrupts a pending save. Closing the tab ends its storage session.
 - Stored link labels are inert in the document. Only the dialog can offer a checked destination. The page derives [numbering](editing.md#numbering-with-listcounter) and plain text for cut from the saved blocks.
 - Paste takes only plain text. Drag and drop, rich paste and [extension registration](extensions.md) are unavailable. Unsupported input types are cancelled and named in the status line.
 - The view and JSON preview show only the beginning of a large document. Block and chip labels share the view limit. A clipped chip still occupies one U+FFFC and shows its kind if no label fits. The position line flags an endpoint outside the preview. Typing still uses the real selection. Visual movement needs a rendered position. Copy JSON always copies the full document.

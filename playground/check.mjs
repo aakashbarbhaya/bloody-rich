@@ -12,7 +12,7 @@ import { samples, invalid } from '../dist/playground/samples.mjs';
 
 import { blockCode, blockState, listTarget, originName, masks, switches, insertLink, linkMode } from '../dist/playground/controls.mjs';
 
-import { simulatedHost, newerVersion, statusWord, failureWord, closeWarning, changeId, explanation,
+import { revisionStore, draftKey, account, simulatedHost, newerVersion, statusWord, failureWord, closeWarning, changeId, explanation,
   dueSentence, eventLine, recordLine } from '../dist/playground/server.mjs';
 
 let checks = 0;
@@ -530,7 +530,7 @@ for (const method of ['selection', 'save', 'history', 'undo', 'redo', 'commit', 
 }
 equal(type(handle, 'x'), codes.INVALID_HANDLE);
 
-equal(bridge.version, 5);
+equal(bridge.version, 6);
 for (const [kinds, type, menu, tasks] of [
   [['paragraph'], 'paragraph', 'paragraph', false],
   [['quote', 'quote'], 'quote', 'quote', false],
@@ -694,6 +694,15 @@ for (const [data, id] of [[blank, 'server-1'], [remote, 'server-2'], [nestedServ
   equal(bridge.free(loaded), OK);
 }
 
+function localStore() {
+  const values = new Map();
+  return {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, text) => values.set(key, text),
+    removeItem: key => values.delete(key),
+  };
+}
+
 function simulation() {
   let now = 10, attempt = '0', id = null;
   const pending = new Map(), reports = [], log = [];
@@ -708,7 +717,12 @@ function simulation() {
     documentId: () => success(id),
     setDocumentId(h, value) { id = value; return OK; },
     save: () => ({ status: OK, data: remote.slice() }),
-    saveBegin() { attempt = exact; return success({ ...change, attempt }); },
+    saveBegin() { attempt = exact; return success({ ...change, attempt, key: '1' }); },
+    saveRestart: () => OK,
+    saveBase: () => success('r1'),
+    draft: () => ({ status: OK, data: remote }),
+    discardDraft: () => OK,
+    draftCheck: () => success(codes.VERDICT_FOREIGN),
     saveStatus: () => success({ attempt }),
     saveFinish(h, number, code) {
       reports.push([now, number, code]);
@@ -721,7 +735,8 @@ function simulation() {
     takeChange: () => success(null),
     saveDue: () => success({ at: null, due: false }),
   };
-  const host = simulatedHost(fake, 1n, clock, (text, status) => log.push([text, status]));
+  const local = localStore();
+  const host = simulatedHost(fake, 1n, clock, (text, status) => log.push([text, status]), () => local);
   host.replaced(blank);
   return {
     host, fake, log, reports, times: () => [...pending.values()],
@@ -749,14 +764,14 @@ function simulation() {
 }
 
 for (const [plan, outcome, stored] of [
-  ['succeeds', codes.OUTCOME_CONFIRMED, remote], ['fails', codes.OUTCOME_ERROR, undefined],
+  ['succeeds', codes.OUTCOME_CONFIRMED, remote], ['fails', codes.OUTCOME_ERROR, blank],
   ['times out', codes.OUTCOME_TIMEOUT, remote], ['conflicts', codes.OUTCOME_CONFLICTED, remote],
 ]) {
   const { host, times, fire, reports, log } = simulation();
   equal(host.begin(plan, 30), OK);
   equal(times(), [40]);
   equal(reports, []);
-  equal(host.server?.data, plan === 'conflicts' ? remote : undefined);
+  equal(host.server?.data, plan === 'conflicts' ? remote : blank);
   fire(40);
   equal(reports, [[40, exact, outcome]]);
   equal(host.server?.data, stored);
@@ -777,7 +792,7 @@ for (const [plan, outcome, stored] of [
   host.interrupt();
   equal(times(), []);
   equal(reports, [[10, exact, codes.OUTCOME_INTERRUPTED]]);
-  equal(host.server, undefined);
+  equal(host.server.data, blank);
   host.storeDraft();
   equal(host.read().draft.data, remote);
   equal(recordLine(host.read().draft), `none, state 3.4, ${remote.length} bytes`);
@@ -790,18 +805,19 @@ for (const [plan, outcome, stored] of [
   equal(host.id(), '🌐'.repeat(62) + '-copy-3');
   host.begin('conflicts', 5);
   equal(host.server.data, newerVersion(remote));
-  equal(recordLine(host.server), `${host.id()}, server edit of state 3.4, ${host.server.data.length} bytes`);
+  equal(recordLine(host.server), `${host.id()}, server edit of state 3.4, ${host.server.data.length} bytes, revision r5`);
   host.interrupt();
   fake.saveBegin = () => ({ status: codes.SAVE_CONFLICTED });
   equal(host.begin('succeeds', 5), codes.SAVE_CONFLICTED);
   equal(times(), []);
 }
 {
-  const { host, fire } = simulation();
+  const { host, fire, fake } = simulation();
   // Trimming a full ID to append a suffix could recreate the original ID.
   host.name('x'.repeat(249) + '-copy-1');
   host.copy();
   equal(host.id(), 'x'.repeat(249) + '-copy-2');
+  fake.saveBase = () => success(host.server.token);
   host.name('document-copy-3');
   host.begin('succeeds', 0);
   fire(10);
@@ -832,6 +848,307 @@ for (const [plan, outcome, stored] of [
   equal(times(), [45]);
 }
 
+// The transport can deliver a write twice, out of order or from a new
+// controller whose attempt numbers start over. The server sees all of it.
+{
+  const session = Symbol();
+  const first = { session, key: '1', attempt: '9', data: blank };
+  for (const [present, base, changes, expected] of [
+    [false, null, {}, 'r1'], [false, 'r1', {}, null],
+    [true, 'r1', { session: Symbol() }, 'r2'],
+    [true, null, { attempt: '10' }, 'r2'],
+    [true, 'stale', { attempt: '10', key: '2' }, null],
+    [true, 'stale', { attempt: '10', session: Symbol() }, null],
+    [true, 'stale', {}, 'r1'], [true, 'stale', { attempt: '8' }, null],
+    [true, 'stale', { key: '2' }, null], [true, 'stale', { session: Symbol() }, null],
+  ]) {
+    const store = revisionStore();
+    if (present) equal(store.deliver(null, first), 'r1');
+    const write = { ...first, ...changes, data: remote };
+    equal(store.deliver(base, write), expected);
+    const accepted = expected && (!present || expected === 'r2');
+    equal(store.record?.data, accepted ? remote : present ? blank : undefined);
+    equal(store.record?.token, expected ?? (present ? 'r1' : undefined));
+  }
+  const store = revisionStore();
+  equal(store.open({}, 'r17'), 'r17');
+  equal(store.open({}, 'r17'), 'r18');
+  equal(store.deliver('r17', first), null);
+}
+
+function demo(local = localStore()) {
+  const client = createBridge(module);
+  const h = client.load(blank).handle;
+  const actions = new Set(), calls = [];
+  const clock = {
+    now: () => 42, clear: action => actions.delete(action),
+    set(action) { actions.add(action); return action; },
+  };
+  const host = simulatedHost(client, h, clock, (...args) => calls.push(args), () => local);
+  host.replaced(blank);
+  function edit() {
+    equal(client.hostUpdate(h, remote), { status: OK, changed: true });
+    host.read(() => {});
+    equal(client.select(h, at('server-1')), OK);
+    typeHere('café');
+  }
+  function typeHere(text) {
+    equal(client.run(h, codes.COMMAND_INSERT_TEXT, 0, encode(text)), OK);
+    host.read(() => {});
+  }
+  return {
+    host, client, h, edit, local, calls, typeHere,
+    close: () => equal(client.free(h), OK),
+    fire() {
+      const [action] = actions;
+      equal(actions.delete(action), true);
+      action();
+    },
+  };
+}
+
+for (const more of [false, true]) {
+  const { host, edit, fire, typeHere, close, client, h } = demo();
+  edit();
+  equal(host.begin('times out', 1), OK);
+  equal(host.read().key, '1');
+  fire();
+  equal([host.read().base, host.read().key, host.server.token], ['r1', null, 'r2']);
+  if (more) typeHere('!');
+  const expected = client.save(h).data;
+  equal(decode(expected).includes('café!'), more);
+  equal(host.begin('succeeds', 1), OK);
+  equal([host.read().key, host.read().attempt], ['1', '2']);
+  fire(); // Late confirmation for the first attempt.
+  equal(host.status().status, codes.STATUS_PENDING);
+  fire();
+  equal(host.server.data, expected);
+  equal([host.read().base, host.server.token, host.status().status], ['r3', 'r3', codes.STATUS_CONFIRMED]);
+  close();
+}
+
+for (const exit of ['reload', 'copy', 'keep']) {
+  const { host, client, h, edit, fire, close, calls } = demo();
+  edit();
+  const ours = client.save(h).data;
+  host.begin('succeeds', 1);
+  host.anotherDevice();
+  const starts = calls.filter(([name]) => name === 'state_save_begin()').length;
+  host.keep(0); // No rebase over an outstanding write.
+  equal(calls.filter(([name]) => name === 'state_save_begin()').length, starts);
+  equal(host.read().base, 'r1');
+  fire();
+  equal(host.status().status, codes.STATUS_CONFLICTED);
+  equal(host.server.data, remote);
+  equal(client.save(h).data, ours);
+  if (exit === 'reload') {
+    equal(client.replace(h, host.server.data), { status: OK });
+    host.replaced(host.server.data, true);
+    equal(client.save(h).data, remote);
+  } else {
+    if (exit === 'copy') host.copy();
+    else {
+      host.keep(1);
+      equal([host.read().base, host.read().key], ['r2', '2']);
+      fire();
+    }
+    equal(host.id(), exit === 'copy' ? 'document-copy-1' : null);
+    equal(host.server.data, ours);
+  }
+  equal(host.read().base, exit === 'reload' ? 'r2' : 'r3');
+  equal(host.status().status, codes.STATUS_CONFIRMED);
+  close();
+}
+
+{
+  const { host, edit, local, client, h, close, typeHere, fire } = demo();
+  edit();
+  host.storeDraft();
+  const raw = local.getItem(draftKey);
+  equal(raw, decode(client.draft(h, account).data));
+  const saved = client.save(h).data;
+  equal(JSON.parse(raw), { format: 'bloodyrichtext-draft', version: 1, document_id: null,
+    account: 'demo', base: 'r1', document: JSON.parse(decode(saved)) });
+  host.begin('succeeds', 0);
+  typeHere('newer');
+  host.storeDraft();
+  fire();
+  equal(host.status().status, codes.STATUS_LOCAL_DRAFT);
+  equal(JSON.parse(local.getItem(draftKey)).base, 'r1');
+  host.begin('succeeds', 0);
+  fire();
+  equal(local.getItem(draftKey), null);
+  close();
+
+  for (const asCopy of [true, false]) {
+    local.setItem(draftKey, raw);
+    const next = demo(local);
+    equal(next.host.read().offer, success(codes.VERDICT_CURRENT));
+    next.host.anotherDevice();
+    equal(next.host.read().offer, success(codes.VERDICT_STALE));
+    equal(next.host.restore(asCopy).data, saved);
+    equal(next.host.read().base, asCopy ? 'r3' : 'r1');
+    equal(next.host.id(), asCopy ? 'document-copy-1' : null);
+    equal(next.host.status().status, asCopy ? codes.STATUS_CONFIRMED : codes.STATUS_LOCAL_DRAFT);
+    equal(local.getItem(draftKey), asCopy ? null : raw);
+    if (!asCopy) {
+      next.host.begin('succeeds', 0);
+      next.fire();
+      equal(next.host.status().status, codes.STATUS_CONFLICTED);
+    }
+    next.close();
+  }
+  for (const other of ['', '{}', raw.replace('demo', 'other'), raw.replace('null', '"other"')]) {
+    local.setItem(draftKey, other);
+    const next = demo(local);
+    const foreign = other.includes('other');
+    equal(next.host.read().offer, foreign ? success(codes.VERDICT_FOREIGN) :
+      { status: other ? codes.DRAFT_NOT_A_DRAFT : codes.DRAFT_MALFORMED });
+    equal(next.host.restore(false), undefined);
+    next.host.storeDraft();
+    equal(local.getItem(draftKey), other);
+    next.host.discard();
+    equal(local.getItem(draftKey), foreign ? other : null);
+    next.close();
+  }
+}
+
+{
+  const { host, local, edit, close, calls, client } = demo();
+  edit();
+  const denied = () => { throw new Error('Quota'); };
+  const put = local.setItem;
+  local.setItem = denied;
+  host.storeDraft();
+  equal(host.status().warning, codes.WARNING_UNSAVED);
+  equal(local.getItem(draftKey), null);
+  local.setItem = put;
+  host.storeDraft();
+  const raw = local.getItem(draftKey);
+  local.removeItem = denied;
+  host.discard();
+  equal(host.status().warning, codes.WARNING_DRAFT_ONLY);
+  equal(local.getItem(draftKey), raw);
+  local.setItem(draftKey, 'other');
+  host.discard();
+  host.storeDraft();
+  equal(calls.slice(-2).map(([line]) => line), Array(2).fill('Refused · The stored draft changed. Reload the page.'));
+  equal(local.getItem(draftKey), 'other');
+  client.draft = () => ({ status: codes.INVALID_ACCOUNT_ID });
+  host.storeDraft();
+  equal(calls.at(-1), ['state_draft()', codes.INVALID_ACCOUNT_ID]);
+  host.name('new');
+  equal(host.status().warning, codes.WARNING_UNSAVED);
+  equal(host.read().offer, success(codes.VERDICT_FOREIGN));
+  close();
+}
+
+{
+  const h = bridge.create().handle;
+  equal(bridge.saveBase(h), success(null));
+  equal(bridge.takeChange(h, 0), success(null));
+  equal(bridge.saveRestart(h, true, null, 0), codes.INVALID_ARGUMENT);
+  equal(bridge.takeChange(h, 0), success(null));
+  equal(bridge.saveRestart(h, false, null, 5), OK);
+  equal(bridge.takeChange(h, 0), success(null));
+  equal(bridge.saveRestart(h, true, '', 0), codes.INVALID_HOST_REVISION);
+  equal(bridge.takeChange(h, 0), success(null));
+  equal(bridge.saveRestart(h, true, '\ufeff🌍', 0), OK);
+  equal(bridge.saveBase(h), success('\ufeff🌍'));
+  equal(bridge.draft(h, ''), { status: codes.INVALID_ACCOUNT_ID });
+  equal(bridge.setDocumentId(h, 'café'), OK);
+  equal(bridge.readOnly(h), success(0));
+  equal(type(h, 'x'), OK);
+  bridge.takeChange(h, 1);
+  equal(bridge.begin(h), OK);
+  equal(bridge.update(h, encode('candidate')), OK);
+  const data = bridge.draft(h, null).data;
+  equal(bridge.draftCheck(data, null, 'café', '\ufeff🌍'), success(codes.VERDICT_CURRENT));
+  equal(bridge.draftCheck(data, null, 'café', null), success(codes.VERDICT_STALE));
+  equal(bridge.draftCheck(data, '', 'café', null), { status: codes.INVALID_ACCOUNT_ID });
+  equal(bridge.setReadOnly(h, true), OK);
+  equal(bridge.composing(h), success(0));
+  equal(bridge.setPolicy(h, 1, 2), OK);
+  equal(bridge.readOnly(h), success(1));
+  const prior = save(h);
+  equal(type(h, 'no'), codes.READ_ONLY);
+  equal(bridge.begin(h), codes.READ_ONLY);
+  for (const method of ['undo', 'redo']) equal(bridge[method](h), { status: codes.READ_ONLY });
+  equal(bridge.hostUpdate(h, blank), { status: codes.READ_ONLY });
+  equal(bridge.history(h), success({ undo: false, redo: false }));
+  equal(bridge.takeChange(h, 1), success(null));
+  equal(bridge.restoreDraft(h, encode('{'), 0), codes.DRAFT_MALFORMED);
+  equal(save(h), prior);
+  equal(bridge.restoreDraft(h, data, 5), OK);
+  equal(save(h), prior);
+  equal(bridge.readOnly(h), success(1));
+  equal(bridge.setReadOnly(h, false), OK);
+  equal(bridge.policy(h), success({ disabled: 1, hidden: 2 }));
+  equal(bridge.free(h), OK);
+}
+
+// Exercise failures after binding as well as failure to read on startup.
+{
+  const local = localStore();
+  local.getItem = () => { throw new Error('Storage disabled'); };
+  const { calls, host, close } = demo(local);
+  equal(calls.at(-1)[0], 'Refused · Cannot access the draft in session storage.');
+  equal(host.status().status, codes.STATUS_CONFIRMED);
+  close();
+}
+{
+  const { host, edit, fire, local, close } = demo();
+  equal(host.restore(false), undefined);
+  edit();
+  host.storeDraft();
+  equal(host.name(''), codes.INVALID_DOCUMENT_ID);
+  equal(host.status().warning, codes.WARNING_DRAFT_ONLY);
+  host.name(null);
+  equal(host.read().offer, undefined);
+  host.begin('times out', 0);
+  fire();
+  fire();
+  equal(host.status().warning, codes.WARNING_DRAFT_ONLY);
+  const raw = local.getItem(draftKey);
+  equal(JSON.parse(raw).base, 'r1');
+  close();
+  const record = raw.replace('"r1"', '"r27"');
+  local.setItem(draftKey, record);
+  const next = demo(local);
+  equal(next.host.read().base, 'r27');
+  next.client.restoreDraft = () => codes.DRAFT_MALFORMED;
+  equal(next.host.restore(true), undefined);
+  equal(next.host.read().offer, success(codes.VERDICT_CURRENT));
+  next.host.copy();
+  equal(local.getItem(draftKey), record); // A copy cannot discard an unopened draft.
+  next.close();
+  local.setItem(draftKey, record.replace('demo', 'foreign'));
+  const other = demo(local);
+  equal(other.host.read().base, 'r1');
+  other.close();
+}
+{
+  const { host, close } = demo();
+  host.name('x'.repeat(256));
+  host.copy();
+  equal(host.id(), 'x'.repeat(249) + '-copy-1');
+  close();
+}
+
+{
+  const { host, fake, log } = simulation();
+  const pending = [{ ...largeChange, count: '3' }, null];
+  fake.takeChange = () => success(pending.shift());
+  fake.saveRestart = () => {
+    equal(pending.length, 0);
+    return codes.SAVE_NOT_CURRENT;
+  };
+  const events = [];
+  host.replaced(blank, false, line => events.push(line));
+  equal(events, ['undo · 9007199254740990 → 9007199254740993 · epoch 4 ×3 · 10 ms']);
+  equal(log.at(-1), ['state_save_restart()', codes.SAVE_NOT_CURRENT]);
+}
+
 const saving = load(samples[0].source);
 for (const id of ['\ufeffa', '界'.repeat(85) + 'x', null]) {
   equal(bridge.setDocumentId(saving, id), OK);
@@ -851,13 +1168,13 @@ equal(bridge.saveTiming(saving, 5, 0), OK);
 equal(bridge.saveDue(saving, 0), success({ due: true, at: 0n }));
 equal(bridge.saveTiming(saving, null, null), OK);
 equal(bridge.saveDue(saving, 10), success({ due: false, at: null }));
-equal(bridge.saveBegin(saving), success({ attempt: '1', epoch: '0', revision: '1' }));
+equal(bridge.saveBegin(saving), success({ attempt: '1', key: '1', epoch: '0', revision: '1' }));
 equal(bridge.saveStatus(saving), success({ status: codes.STATUS_PENDING, failure: codes.FAILURE_NONE,
   warning: codes.WARNING_UNSAVED, attempt: '1' }));
 equal(bridge.saveFinish(saving, '1', codes.OUTCOME_ERROR), success(1));
-equal(bridge.saveFinish(saving, '1', codes.OUTCOME_CONFIRMED), success(0));
+equal(bridge.saveFinish(saving, '1', codes.OUTCOME_CONFIRMED, 'r2'), success(0));
 equal(bridge.saveDraft(saving, largeChange), success(0));
-equal(bridge.saveCopy(saving, largeChange), success(0));
+equal(bridge.saveCopy(saving, largeChange, 'r3'), success(0));
 equal(bridge.free(saving), OK);
 for (const method of ['documentId', 'change', 'takeChange', 'saveBegin', 'saveStatus', 'saveDue']) {
   equal(bridge[method](saving, 0), { status: codes.INVALID_HANDLE });
@@ -903,7 +1220,7 @@ function balanced(expected, call) {
   equal([allocations, held.size], [expected, 0]);
   return result;
 }
-for (const [version, status] of [[0, OK], [1, OK], [2, OK], [3, OK], [4, OK], [6, OK], [5, codes.INVALID_HANDLE]]) {
+for (const [version, status] of [[0, OK], [1, OK], [2, OK], [3, OK], [4, OK], [5, OK], [7, OK], [6, codes.INVALID_HANDLE]]) {
   replaced.version = (out, exports) => {
     new DataView(exports.memory.buffer).setUint32(out, version, true);
     return status;
@@ -915,23 +1232,25 @@ const counted = balanced(1, () => createBridge(module));
 const document = balanced(2, () => counted.load(encode(samples[0].source))).handle;
 balanced(2, () => counted.save(document));
 // The controller can outlive the range of exact JavaScript integers.
-// Detach the old memory view before writing the three distinct outputs.
-replaced.saveBegin = (h, attempt, epoch, revision, exports) => {
+// Detach the old memory view before writing the four distinct outputs.
+replaced.saveBegin = (h, attempt, key, epoch, revision, exports) => {
   exports.memory.grow(1);
   const view = new DataView(exports.memory.buffer);
   view.setBigUint64(attempt, 18446744073709551615n, true);
+  view.setBigUint64(key, 9007199254740994n, true);
   view.setBigUint64(epoch, 9007199254740993n, true);
   view.setBigUint64(revision, 9007199254740995n, true);
   return OK;
 };
 const large = balanced(1, () => counted.saveBegin(document));
-equal(large, success({ attempt: '18446744073709551615', epoch: exact, revision: '9007199254740995' }));
-replaced.saveFinish = (h, attempt, outcome, applied, exports) => {
+equal(large, success({ attempt: '18446744073709551615', key: '9007199254740994', epoch: exact, revision: '9007199254740995' }));
+replaced.saveFinish = (h, attempt, outcome, p, n, applied, exports) => {
+  equal(decode(new Uint8Array(exports.memory.buffer, p, n)), 'r🌍');
   equal([attempt, outcome], [18446744073709551615n, codes.OUTCOME_CONFIRMED]);
   new DataView(exports.memory.buffer).setUint32(applied, 1, true);
   return OK;
 };
-equal(balanced(1, () => counted.saveFinish(document, large.value.attempt, codes.OUTCOME_CONFIRMED)), success(1));
+equal(balanced(2, () => counted.saveFinish(document, large.value.attempt, codes.OUTCOME_CONFIRMED, 'r🌍')), success(1));
 replaced.create = () => codes.HANDLE_UNAVAILABLE;
 equal(balanced(1, () => counted.create()), { status: codes.HANDLE_UNAVAILABLE });
 replaced.destination = () => codes.BUFFER_TOO_SMALL;

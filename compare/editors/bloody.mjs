@@ -7,7 +7,7 @@ const file = name => pathToFileURL(join(process.env.PLAYGROUND, name));
 const { createBridge, statusName } = await import(file('bridge.mjs'));
 const { default: codes } = await import(file('status.mjs'));
 const bridge = createBridge(await WebAssembly.compile(readFileSync(file('bloodyrichtext.wasm'))));
-if (bridge.version !== 5) throw new Error('Expected proof ABI 5');
+if (bridge.version !== 6) throw new Error('Expected proof ABI 6');
 const encode = new TextEncoder();
 const decode = new TextDecoder('utf-8', { fatal: true });
 

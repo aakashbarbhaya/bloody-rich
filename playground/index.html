@@ -111,6 +111,7 @@
                     aria-describedby="problem" placeholder="Paste document JSON here"></textarea>
         </div>
         <div role="tabpanel" id="policy" aria-labelledby="policy-title" hidden>
+          <label class="lock"><input id="read-only" type="checkbox"> Read-only session</label>
           <p>Enabled permits commands. Shown displays controls. Neither removes content.</p>
           <table>
             <thead><tr><th>Feature</th><th>Enabled</th><th>Shown</th></tr></thead>
@@ -118,13 +119,33 @@
           </table>
         </div>
         <div role="tabpanel" id="save" aria-labelledby="save-title" hidden>
+          <section id="recovery" aria-labelledby="draft-title" hidden>
+            <h2 id="draft-title">Stored draft</h2>
+            <p id="found"></p>
+            <p>The server is simulated. Reloading starts it again from the sample.</p>
+            <div class="save-line">
+              <button id="restore">Restore</button>
+              <button id="draft-copy">Save as a copy</button>
+              <button id="discard">Discard</button>
+            </div>
+          </section>
           <div class="save-summary">
             <div role="status" aria-live="polite" aria-atomic="true"><h2 id="save-status"></h2><p id="save-meaning"></p></div>
             <dl>
+              <dt>Base</dt><dd id="base"></dd>
+              <dt hidden>Retry key</dt><dd id="retry-key" hidden></dd>
               <dt>Failure</dt><dd id="failure"></dd>
               <dt>On close</dt><dd id="warning"></dd>
               <dt>Autosave</dt><dd id="due"></dd>
             </dl>
+          </div>
+          <div id="conflict" hidden>
+            <div><button id="reload" aria-describedby="reload-help">Reload the server’s version</button>
+              <p id="reload-help">Replace your edits with the server’s text.</p></div>
+            <div><button id="save-copy" aria-describedby="copy-help">Save as a copy</button>
+              <p id="copy-help">Open your edits under a new ID.</p></div>
+            <div><button id="keep" aria-describedby="keep-help">Keep mine</button>
+              <p id="keep-help">Replace the server’s text with yours.</p></div>
           </div>
           <div class="save-line identity">
             <span>Change ID <strong id="change-id"></strong></span>
@@ -138,7 +159,7 @@
           <div class="host-controls">
             <div class="save-line">
               <h2>Simulated host</h2>
-              <span>Server and drafts disappear when you leave this page.</span>
+              <span>The server resets on reload. One draft stays in this tab.</span>
             </div>
             <div class="save-line">
               <button id="save-now" aria-describedby="save-error">Save now</button>
@@ -161,8 +182,8 @@
             </div>
             <div class="save-line">
               <button id="store-draft">Store draft</button>
-              <button id="save-copy">Save as copy</button>
-              <button id="reload" disabled>Reload from server</button>
+              <span>Account <strong id="account"></strong></span>
+              <button id="another">Another device saves</button>
             </div>
             <p>Server: <span id="server"></span></p>
             <p>Local draft: <span id="draft"></span></p>

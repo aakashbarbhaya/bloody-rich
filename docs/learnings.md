@@ -189,6 +189,11 @@ What the threads that built this learned about working in a language no model wa
 - **A design reviewed by two models can still be wrong in the interleavings.** The seventh architectural review corrected seven rules of the controller and missed the order above; the random test found it in minutes. For anything fed by two asynchronous sources, the property is part of the design, not of the testing.
 - **A sleeping laptop and four foreign shells.** Read `pmset -g log | grep -E " (Sleep|Wake) "` when a delegate is late, and `ps -Ao pid,pcpu,etime,comm -r | head` before measuring. A number that moved by more than 20% is rerun three times on both trees, alternating.
 
+- **The caret can leave the editor while a save finishes.** After entering a delay and clicking Save now, `invariant()` reported “wrong DOM block” for an unchanged document. Run `node playground/browser-check.mjs` with the outside flag removed from the stale-draft check. Use `invariant(expected, false, true)` while a field owns the browser selection. It still checks the committed bytes, rendered blocks, JSON and the core’s position label.
+
+- **A refused composition can still put text in Chrome’s DOM.** In a scratch copy remove `|| editor.readOnly()` from the `input` handler in `playground/input.mjs`. Run `playground/build.sh`, then `node playground/browser-check.mjs`. The view contains “a漢” while the committed text is still “a”. Check before sending the empty composition that ends the attempt. Waiting for `compositionend` hides the bug.
+- **Keep the sources and checks of an injected bug together.** A sweep prepared mutations of a module in memory but copied the checks from disk for each build. A new check for draining before restart then caught an older module regardless of its mutation. Inspect the failed assertion in each scratch copy’s `node playground/check.mjs` log and rebuild affected cases from the same revision.
+
 ### What worked
 
 - **Probe, then decide, then brief.** A scratch copy with the riskiest types and a second package using them, `blood check`, `blood bench` against the base. The probe for this chunk settled the queue's cost (within noise), the controller in a `std.hot` box and a nine-parameter export before any brief was written.

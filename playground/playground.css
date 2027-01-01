@@ -264,6 +264,13 @@ dialog .row { margin-top: 16px; }
 #cancel-link { margin-inline-start: auto; }
 #problem:not(:empty), #link-error:not(:empty), #unsafe { padding: 8px; }
 #save { overflow-wrap: anywhere; }
+.lock { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+#recovery, #conflict { padding: 16px; border-bottom: 1px solid var(--line); }
+#recovery .save-line, #conflict p { margin-top: 8px; }
+#recovery p + p, #conflict p { color: var(--muted); }
+#conflict { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 32ch), 1fr)); gap: 16px; }
+#base, #retry-key { color: var(--ink); }
+
 .save-summary, .save-line, .save-line label {
   display: flex;
   align-items: center;
@@ -306,7 +313,7 @@ dialog .row { margin-top: 16px; }
   th, td { padding-inline: 4px; }
   dl { grid-template-columns: 14ch minmax(0, 1fr); }
   textarea, dialog input, #save input { font-size: 16px; }
-  .save-summary, .identity, .host-controls, #events { padding: 8px; }
+  #recovery, #conflict, .save-summary, .identity, .host-controls, #events { padding: 8px; }
   .identity label, .host-controls label:has(input[type=number]) { flex-basis: 100%; }
   #document-id { flex-basis: 12ch; }
   .host-controls label input[type=number] { margin-inline-start: auto; }
