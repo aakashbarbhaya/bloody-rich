@@ -596,6 +596,8 @@ async function movement() {
     [[2, 5], 'ArrowUp', shift, [1, 0]], [[2, 10], 'ArrowRight', shift, [2, 10]],
     [[2, 5], 'ArrowUp', mod + shift, 0], [5, 'ArrowDown', mod, [2, 10]],
     [5, 'End', ctrl + shift, [2, 10]], [[2, 5], 'Home', ctrl, 0],
+    ...(mod === ctrl ? [] : [[5, 'ArrowLeft', mod, 0], [5, 'ArrowRight', mod, 13], [5, 'ArrowLeft', mod + shift, 0],
+      [5, 'ArrowRight', mod + shift, 13], [[2, 5], 'ArrowUp', mod, 0]]),
   ]) {
     await loadSource(original);
     const pos = n => Array.isArray(n) ? n : [0, n];

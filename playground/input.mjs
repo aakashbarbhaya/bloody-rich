@@ -50,13 +50,14 @@ export function keyAction(event, mac, rtl) {
   const key = event.key.toLowerCase();
   const mod = mac ? meta : ctrl;
   const word = mac ? alt : ctrl;
-  if (key === 'tab') return shift ? 'outdent' : 'indent';
+  if (key === 'tab' && !ctrl && !alt && !meta) return shift ? 'outdent' : 'indent';
   if (ctrl && key === 'y') return 'redo';
   if (ctrl && key === 'home') return 'move document backward';
   if (ctrl && key === 'end') return 'move document forward';
   if (key === 'arrowleft' || key === 'arrowright') {
-    const forward = (key === 'arrowright') !== rtl;
-    return 'move ' + (word ? 'word ' : 'cluster ') + (forward ? 'forward' : 'backward');
+    const way = (key === 'arrowright') !== rtl ? 'forward' : 'backward';
+    if (mac && meta && !alt) return 'visual lineboundary ' + way;
+    return 'move ' + (word ? 'word ' : 'cluster ') + way;
   }
   if (key === 'backspace' || key === 'delete') {
     const way = key === 'delete' ? 'forward' : 'backward';

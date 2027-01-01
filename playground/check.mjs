@@ -84,6 +84,22 @@ for (const mac of [false, true]) {
     equal(keyAction({ ...word, key }, mac, false), 'move word ' + action);
     equal(keyAction({ key }, mac, true), 'move cluster ' + (action === 'forward' ? 'backward' : 'forward'));
   }
+  equal([false, true].map(shiftKey => keyAction({ key: 'Tab', shiftKey }, mac)), ['indent', 'outdent']);
+  for (const held of ['ctrlKey', 'altKey', 'metaKey']) {
+    for (const shiftKey of [false, true]) equal(keyAction({ key: 'Tab', shiftKey, [held]: true }, mac), undefined);
+  }
+  for (const shiftKey of [false, true]) {
+    const line = (key, rtl) => keyAction({ key, metaKey: true, shiftKey }, mac, rtl);
+    const [home, end] = ['Home', 'End'].map(key => keyAction({ key, shiftKey }, mac, false));
+    equal([home, end], ['visual lineboundary backward', 'visual lineboundary forward']);
+    // Left is the start of a left-to-right line and the end of a right-to-left one.
+    const sides = mac ? [home, end] : ['move cluster backward', 'move cluster forward'];
+    equal(['ArrowLeft', 'ArrowRight'].map(key => line(key, false)), sides);
+    equal(['ArrowRight', 'ArrowLeft'].map(key => line(key, true)), sides);
+    equal(['ArrowUp', 'ArrowDown'].map(key => line(key, false)),
+      mac ? ['move document backward', 'move document forward'] : ['visual line backward', 'visual line forward']);
+  }
+  equal(keyAction({ key: 'ArrowLeft', metaKey: true, altKey: true }, mac, false), 'move ' + (mac ? 'word' : 'cluster') + ' backward');
   equal(keyAction({ key: 'c', ...mod }, mac), undefined);
   equal(keyAction({ key: 'e', ...mod, altKey: true }, mac), undefined);
   equal(keyAction({ key: 'a', metaKey: !mac, ctrlKey: mac }, mac), undefined);

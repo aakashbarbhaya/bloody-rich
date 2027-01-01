@@ -37,7 +37,7 @@ Mod means Command on macOS and Control elsewhere. Hold Shift with a movement key
 | Backspace, Delete | Delete a range or one cluster. At a block boundary the core can join text, demote a block or select an atomic block for a second press. See [the rules by type](editing.md#enter-and-backspace-by-block-type). |
 | Word or line deletion | With a caret, extend by one word or to the logical line boundary, then delete. A hard break or LF in code delimits a logical line. With a range, delete just that range. |
 | Cut | Copy plain text, including chip labels and line breaks, and delete the selection. |
-| Tab, Shift+Tab | Indent or outdent list items. The first item needs a preceding item to indent. |
+| Tab, Shift+Tab | Indent or outdent list items. The first item needs a preceding item to indent. With Ctrl, Alt or Cmd held the key stays with the browser. |
 | Escape, then Tab | Leave the editor. |
 | Mod+B, Mod+I, Mod+U, Mod+Shift+X, Mod+E | Toggle bold, italic, underline, strikethrough or inline code. |
 | Mod+Z | Undo. Consecutive letters form one undo step. |
@@ -45,6 +45,7 @@ Mod means Command on macOS and Control elsewhere. Hold Shift with a movement key
 | Mod+A | Select the entire document. |
 | Left, Right | Move one cluster. Left moves forward in a right-to-left block. |
 | Option+Left or Right on macOS, Ctrl+Left or Right elsewhere | Move by word. |
+| Cmd+Left or Right on macOS | Move to the left or right end of the visual line, as Home and End do. |
 | Mod+Up or Down, Ctrl+Home or End | Move to the start or end of the document. |
 | Up, Down, Home, End, PageUp, PageDown | Use the browser’s visual lines and page height, then store the result in the core. |
 
