@@ -1,4 +1,5 @@
 import codes, { names } from './status.mjs';
+import { lossKinds } from './interchange.mjs';
 
 export function statusName(status) {
   return names.get(status) ?? `UNKNOWN_STATUS(${status})`;
@@ -14,6 +15,7 @@ export function createBridge(module) {
   const bytes = (ptr, length) => new Uint8Array(api.memory.buffer, ptr, length);
 
   function scratch(size, call) {
+    if (!size) return call(0);
     const ptr = api.blood_alloc(size, 16) >>> 0;
     if (!ptr) throw new Error('Wasm allocation failed');
     let result;
@@ -29,7 +31,7 @@ export function createBridge(module) {
   }
 
   function input(data, call) {
-    if (!data.length) return call(0, 0);
+    if (!data?.length) return call(0, 0);
     return scratch(data.length, ptr => {
       bytes(ptr, data.length).set(data);
       return call(ptr, data.length);
@@ -37,7 +39,7 @@ export function createBridge(module) {
   }
 
   const version = scratch(4, ptr => {
-    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 6) {
+    if (api.bloodyrichtext_abi_version(ptr) !== codes.OK || view().getUint32(ptr, true) !== 7) {
       throw new Error('Unsupported bridge ABI');
     }
     return view().getUint32(ptr, true);
@@ -78,16 +80,85 @@ export function createBridge(module) {
       p => read32(p + 8) ? idDecoder.decode(bytes(p + 16, Number(read(p)))) : null);
   }
 
+  function readSized(out, copy, ...args) {
+    const length = Number(read(out));
+    return scratch(length, ptr => {
+      const status = copy(...args, ptr, length, out);
+      if (status !== codes.OK) return { status };
+      return { status, data: bytes(ptr, Number(read(out))).slice() };
+    });
+  }
+
   function readBytes(measure, copy, ...args) {
     return scratch(8, out => {
       const status = measure(...args, out);
+      return status === codes.OK ? readSized(out, copy, ...args) : { status };
+    });
+  }
+
+  const size = codes.LOSS_RECORD_BYTES;
+  function losses(ptr) {
+    const result = {};
+    for (const [i, [name]] of lossKinds.entries()) {
+      const count = read32(ptr + i * 4);
+      if (count) result[name] = count;
+    }
+    return result;
+  }
+
+  function capture(handle, cut) {
+    return scratch(32 + 2 * size, out => {
+      const lengths = [out, out + 8, out + 16];
+      const status = cut ? api.bloodyrichtext_state_cut(handle, ...lengths)
+        : api.bloodyrichtext_state_copy(handle, out + 24, ...lengths);
       if (status !== codes.OK) return { status };
-      const length = Number(read(out));
-      return scratch(length, ptr => {
-        const status = copy(...args, ptr, length, out);
-        if (status !== codes.OK) return { status };
-        return { status, data: bytes(ptr, Number(read(out))).slice() };
-      });
+      let trapped = false;
+      try {
+        if (!cut && !read32(out + 24)) return { status, clip: null };
+        const clip = {};
+        for (const [i, name] of ['fragment', 'html', 'text'].entries()) {
+          const flavour = codes['FLAVOUR_' + name.toUpperCase()];
+          const part = readSized(lengths[i], api.bloodyrichtext_state_clip, handle, flavour);
+          if (part.status !== codes.OK) return part;
+          clip[name] = part.data;
+        }
+        const a = out + 32, b = a + size;
+        const reports = api.bloodyrichtext_state_clip_losses(handle, a, size, b, size);
+        if (reports !== codes.OK) return { status: reports };
+        return { status, clip, losses: losses(a), htmlLosses: losses(b) };
+      } catch (error) {
+        trapped = error instanceof WebAssembly.RuntimeError;
+        throw error;
+      } finally {
+        // After a trap the entire instance, including its slot, is abandoned (ADR-022).
+        if (!trapped) api.bloodyrichtext_state_clip_discard(handle);
+      }
+    });
+  }
+
+  function paste(handle, { fragment = null, html = null, text = null }) {
+    const mask = (fragment !== null ? codes.FLAVOUR_FRAGMENT : 0) |
+      (html !== null ? codes.FLAVOUR_HTML : 0) | (text !== null ? codes.FLAVOUR_TEXT : 0);
+    return scratch(4 + size, out => {
+      const status = input(fragment, (...a) => input(html, (...b) => input(text, (...c) =>
+        api.bloodyrichtext_state_paste(handle, mask, ...a, ...b, ...c, out, out + 4, size))));
+      return status === codes.OK ? { status, mask, flavour: read32(out), losses: losses(out + 4) } : { status, mask };
+    });
+  }
+
+  function importHTML(handle, html) {
+    return scratch(size, out => {
+      const status = input(html, (p, n) => api.bloodyrichtext_state_import_html(handle, p, n, out, size));
+      return status === codes.OK ? { status, losses: losses(out) } : { status };
+    });
+  }
+
+  function exportDocument(handle, flavour) {
+    return scratch(size, out => {
+      const result = readBytes(api.bloodyrichtext_state_export_length,
+        (...args) => api.bloodyrichtext_state_export(...args, out, size), handle, flavour);
+      if (result.status === codes.OK) result.losses = losses(out);
+      return result;
     });
   }
 
@@ -115,6 +186,9 @@ export function createBridge(module) {
 
   return {
     version,
+    copy: handle => capture(handle, false),
+    cut: handle => capture(handle, true),
+    paste, importHTML, exportDocument,
     create: () => scratch(8, out => {
       const status = api.bloodyrichtext_state_create(out);
       return status === codes.OK ? { status, handle: read(out) } : { status };

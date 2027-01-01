@@ -2,7 +2,8 @@
 // beforeinput, but some hosts deliver both before the matching keyup.
 export const inputs = new Map(Object.entries({
   insertText: 'insert_text',
-  insertFromPaste: 'insert_text',
+  insertFromPaste: 'paste',
+  insertFromPasteAsQuotation: 'paste',
   insertParagraph: 'split_block',
   insertLineBreak: 'insert_break',
   deleteContentBackward: 'delete_backward',
@@ -95,6 +96,44 @@ export function visualMove(view, unit, way, extend) {
   }
 }
 
+const fragmentType = 'application/x-bloodyrichtext-fragment';
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+function offer(data, plain, fallback) {
+  const read = type => data.types.includes(type) ? encoder.encode(data.getData(type)) : null;
+  if (!data) return { text: fallback == null ? null : encoder.encode(fallback) };
+  return {
+    fragment: plain ? null : read(fragmentType),
+    html: plain ? null : read('text/html'),
+    text: read('text/plain'),
+  };
+}
+
+export function writeClip(data, clip) {
+  data.setData('text/plain', decoder.decode(clip.text));
+  data.setData('text/html', decoder.decode(clip.html));
+  data.setData(fragmentType, decoder.decode(clip.fragment));
+}
+
+export async function writeClipboard(clip) {
+  const parts = {
+    'text/plain': new Blob([clip.text], { type: 'text/plain' }),
+    'text/html': new Blob([clip.html], { type: 'text/html' }),
+  };
+  const custom = 'web ' + fragmentType;
+  if (ClipboardItem.supports?.(custom)) {
+    parts[custom] = new Blob([clip.fragment], { type: fragmentType });
+    try {
+      return await navigator.clipboard.write([new ClipboardItem(parts)]);
+    } catch (error) {
+      if (error.name !== 'NotSupportedError' && error.name !== 'DataError' && error.name !== 'TypeError') throw error;
+      delete parts[custom];
+    }
+  }
+  await navigator.clipboard.write([new ClipboardItem(parts)]);
+}
+
 export function listen(view, run, editor) {
   const mac = navigator.platform.startsWith('Mac');
   let escape = false;
@@ -115,6 +154,10 @@ export function listen(view, run, editor) {
       return;
     }
     escape = event.key === 'Escape';
+    // Let the browser raise paste. Chrome already filters pasteAndMatchStyle to text.
+    if (event.shiftKey && (mac ? event.metaKey : event.ctrlKey) && event.key.toLowerCase() === 'v') {
+      handled = 'plain paste';
+    }
     run(() => {
       editor.capture();
       const action = keyAction(event, mac, editor.rtl());
@@ -135,28 +178,25 @@ export function listen(view, run, editor) {
     if (action === handled) return;
     run(() => {
       editor.capture();
-      const data = event.dataTransfer?.getData('text/plain') ?? event.data ?? '';
-      editor.act(action, data, false, event.dataTransfer);
+      if (action === 'paste') return editor.paste(offer(event.dataTransfer, handled === 'plain paste', event.data));
+      if (action === 'cut') return editor.copy(true);
+      editor.act(action, event.data ?? '');
     });
   });
   on('drop', event => {
     event.preventDefault();
     run(() => editor.unsupported('insertFromDrop'));
   });
-  on('paste', event => {
+  for (const type of ['paste', 'copy', 'cut']) on(type, event => {
     event.preventDefault();
     if (editor.composing()) return;
     run(() => {
       editor.capture();
-      editor.act('insert_text', event.clipboardData.getData('text/plain'));
-    });
-  });
-  on('cut', event => {
-    event.preventDefault();
-    if (editor.composing()) return;
-    run(() => {
-      editor.capture();
-      editor.act('cut', '', false, event.clipboardData);
+      if (type === 'paste') editor.paste(offer(event.clipboardData, handled === 'plain paste'));
+      else editor.copy(type === 'cut', event.clipboardData);
+      // A context-menu action has no matching keyup. Suppress only its immediate echo.
+      handled = type;
+      setTimeout(() => { if (handled === type) handled = undefined; });
     });
   });
   // On a non-cancellable edit the browser may have changed the DOM after beforeinput.

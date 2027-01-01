@@ -17,7 +17,7 @@
         <a href="https://github.com/aakashbarbhaya/bloody-rich-text">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
-    <p>Edit in WebAssembly, inspect JSON and simulate saves. Rich paste, drag and drop and the extension registry are still to come.</p>
+    <p>Edit in WebAssembly, inspect JSON, import and export HTML and simulate saves. Drag and drop and the extension registry are still to come.</p>
   </header>
   <main>
     <noscript>Enable JavaScript to run the playground.</noscript>
@@ -53,7 +53,7 @@
               <button id="outdent" title="Outdent (Shift+Tab)">Outdent</button>
             </div>
             <button id="divider" title="Insert divider">Divider</button>
-            <select id="samples" aria-label="Samples" title="Replace with a sample">
+            <select id="samples" aria-label="Samples" title="Open a document or fill the HTML box">
               <option value="" disabled selected>Samples</option>
             </select>
           </div>
@@ -70,7 +70,7 @@
             <span id="refusal" role="status" aria-atomic="true"></span>
             <details>
               <summary id="keys">Keys</summary>
-              <p id="hint">Ctrl/Cmd+K opens Link. Ctrl/Cmd+Enter checks tasks or adds a paragraph. Ctrl/Cmd+Alt+1–6 sets a heading. Enter splits a block. Shift+Enter adds a line break. Tab and Shift+Tab change list depth. Press Escape, then Tab to leave. Up, Down, Home and End follow the browser’s lines. Line deletion stops at a hard break or code newline.</p>
+              <p id="hint">Ctrl/Cmd+C copies, Ctrl/Cmd+X cuts and Ctrl/Cmd+V pastes. Ctrl/Cmd+Shift+V pastes plain text. Ctrl/Cmd+K opens Link. Ctrl/Cmd+Enter checks tasks or adds a paragraph. Ctrl/Cmd+Alt+1–6 sets a heading. Enter splits a block. Shift+Enter adds a line break. Tab and Shift+Tab change list depth. Press Escape, then Tab to leave. Up, Down, Home and End follow the browser’s lines. Line deletion stops at a hard break or code newline.</p>
             </details>
           </div>
         </div>
@@ -107,8 +107,25 @@
             <button id="host" title="Keep valid selection positions, clear history on change">Update as host</button>
           </div>
           <p id="problem"></p>
-          <textarea id="source" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off"
+          <textarea id="source" rows="6" spellcheck="false" autocapitalize="off" autocomplete="off"
                     aria-describedby="problem" placeholder="Paste document JSON here"></textarea>
+          <div class="row">
+            <label for="html">HTML</label>
+            <button id="open-html" title="Reset selection and history">Open as document</button>
+            <button id="paste-html">Paste at the selection</button>
+          </div>
+          <p id="html-problem" class="error"></p>
+          <textarea id="html" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off"
+                    aria-describedby="html-problem" placeholder="Paste HTML here or choose an HTML sample"></textarea>
+          <div class="row">
+            <label for="format">Export</label>
+            <select id="format"><option value="html">HTML</option><option value="text">Plain text</option></select>
+            <span id="export-copied" role="status"></span>
+            <button id="copy-export" aria-label="Copy export">Copy</button>
+          </div>
+          <p id="export-report" class="notice"></p>
+          <textarea id="export" rows="5" readonly spellcheck="false" aria-label="Document export"
+                    aria-describedby="export-report"></textarea>
         </div>
         <div role="tabpanel" id="policy" aria-labelledby="policy-title" hidden>
           <label class="lock"><input id="read-only" type="checkbox"> Read-only session</label>

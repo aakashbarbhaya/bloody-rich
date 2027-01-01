@@ -3,19 +3,23 @@ import codes from './status.mjs';
 import { showFailure } from './boot.mjs';
 import { cut, toIndex } from './offsets.mjs';
 import { count, excerpt, marks, renderDocument, viewModel, viewNotice } from './render.mjs';
-import { listen, visualMove } from './input.mjs';
-import { mapping, display, first, same, clipboardText } from './selection.mjs';
+import { listen, visualMove, writeClip, writeClipboard } from './input.mjs';
+import { mapping, display, first, same } from './selection.mjs';
 import { blockNames, blockCode, blockState, lists, listTarget, switches, originName, linkMode, insertLink } from './controls.mjs';
 import { savePanel } from './save.mjs';
 import { inspector } from './inspector.mjs';
-import { samples, invalid } from './samples.mjs';
+import { describeLosses, exchangeLog, flavourName } from './interchange.mjs';
+import { samples, invalid, htmlSamples } from './samples.mjs';
 
 const $ = id => document.getElementById(id);
 const view = $('view');
 const source = $('source');
 const menu = $('samples');
+const html = $('html');
+const exportField = $('export');
+let exported;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const markCode = mark => codes['MARK_' + mark.toUpperCase()];
 const pressed = new Map([
   [codes.COVERAGE_ACTIVE, 'true'],
@@ -38,7 +42,7 @@ const panel = inspector(({ disabled, hidden }) => run(() => {
   report(`state_set_policy(${disabled}, ${hidden})`, bridge.setPolicy(handle, disabled, hidden));
   readPolicy();
   toolbar();
-}));
+}), explicit => run(() => showExport(explicit)));
 let handle, saved, blocks, map, policy, block;
 let announcement;
 // The browser owns text whose composition the core refused to start. An open composition is
@@ -55,21 +59,27 @@ const saves = savePanel(run, toolbar, report, record => {
   showDocument();
 }, announce);
 
-function report(text, status) {
+function report(text, status, { log = text, message = '', speak = false } = {}) {
   const call = $('call');
   call.classList.toggle('error', status !== codes.OK);
   call.textContent = text;
   if (status !== undefined) {
-    panel.record(text, status);
+    panel.record(log, status);
     call.append(' → ');
     const result = document.createElement(status === codes.OK ? 'strong' : 'span');
     result.textContent = statusName(status);
     call.append(result);
   }
-  announce(status === codes.OK ? '' : call.textContent);
+  if (message) {
+    const words = document.createElement('span');
+    words.className = 'report';
+    words.textContent = message;
+    call.append(' · ', words);
+  }
+  announce(status !== codes.OK ? call.textContent : speak ? message : '');
 }
 
-// The one announcement of a refusal. A screen reader may repeat the same line only if it finds the
+// The one announcement of a refusal or a loss report. A screen reader may repeat the same line only if it finds the
 // region empty in between. An open dialog makes the region inert and announces its own error.
 function announce(line) {
   clearTimeout(announcement);
@@ -159,7 +169,8 @@ function refresh(initial = false) {
   map = mapping(view, blocks, bridge, handle);
   if (initial && blocks.length) bridge.select(handle, first(blocks[0]));
   paint();
-  panel.document(text);
+  const changed = panel.document(text);
+  if (changed && !$('loader').hidden) showExport(false);
   $('size').textContent = `${count(result.data.length)} of 16,777,216 bytes`;
   $('copied').textContent = '';
   saved = result.data;
@@ -193,6 +204,7 @@ function run(action) {
       dialog.close();
       $('save').inert = $('policy').inert = true;
       $('load').disabled = $('host').disabled = menu.disabled = true;
+      $('open-html').disabled = $('paste-html').disabled = $('format').disabled = $('copy-export').disabled = true;
       showFailure(reason + ' Recovery failed. Copy the saved JSON before retrying.');
     }
   }
@@ -243,7 +255,7 @@ function load(host = false, data = encoder.encode(source.value), stored) {
 
 function showDocument() {
   const previous = document.activeElement;
-  const focus = [$('load'), menu, document.body, source].includes(previous);
+  const focus = [$('load'), $('open-html'), menu, document.body, source].includes(previous);
   refresh(true);
   if (!focus) previous.focus({ preventScroll: true });
   view.parentElement.scrollTop = 0;
@@ -345,7 +357,7 @@ dialog.onclose = () => run(() => {
   sync();
 });
 
-function act(action, text = '', extend = false, clipboard) {
+function act(action, text = '', extend = false) {
   if (action === 'link') return policy.readOnly ? command('remove_link') : openLink();
   if (action.startsWith('heading_')) return command('set_block_type', '', blockCode(action));
   if (lists.includes(action)) return command('set_block_type', '', blockCode(listTarget(block.type, action)));
@@ -379,26 +391,107 @@ function act(action, text = '', extend = false, clipboard) {
     }
     return command('delete_selection', '');
   }
-  if (op === 'cut') {
-    if (policy.readOnly) return command('delete_selection');
-    const range = current();
-    if (!range || same(range.anchor, range.head)) return;
-    const plain = clipboardText(blocks, map, range);
-    if (clipboard) {
-      if (command('delete_selection') === codes.OK) clipboard.setData('text/plain', plain);
-      return;
-    }
-    // This write can be denied after the event. Delete only text the clipboard holds.
-    const before = saved;
-    Promise.resolve().then(() => navigator.clipboard.writeText(plain)).then(() => run(() => {
-      const next = current();
-      if (before === saved && next && same(next.anchor, range.anchor) && same(next.head, range.head)) {
-        command('delete_selection');
-      }
-    }), () => report('Cut blocked. Allow clipboard access and try again.'));
+  command(action, text);
+}
+
+function copy(cut, data) {
+  if (cut && !data && !policy.readOnly) return cutAfterWrite();
+  const name = cut ? 'cut' : 'copy';
+  const result = bridge[name](handle);
+  if (data && result.clip) writeClip(data, result.clip);
+  const message = clipReport(result);
+  report('state_' + name, result.status, { log: exchangeLog(name, result), message, speak: Boolean(message) });
+  if (cut && result.status === codes.OK) refresh();
+}
+
+function clipReport(result) {
+  const common = describeLosses(result.losses);
+  const html = describeLosses(result.htmlLosses);
+  return [common, html && 'HTML only. ' + html].filter(Boolean).join(' ');
+}
+
+// A cut from beforeinput alone has no writable clipboard event. Never undo a failed write.
+function cutAfterWrite() {
+  const before = saved, range = current();
+  const result = bridge.copy(handle);
+  report('state_copy', result.status, { log: exchangeLog('copy', result) });
+  if (!result.clip) return;
+  writeClipboard(result.clip).then(() => run(() => {
+    if (before !== saved || provisional() || dialog.open) return;
+    // The browser may have moved the selection before delivering selectionchange.
+    capture();
+    const next = current();
+    if (!next || !same(next.anchor, range.anchor) || !same(next.head, range.head)) return;
+    const message = clipReport(result);
+    const status = bridge.run(handle, codes.COMMAND_DELETE_SELECTION);
+    report('state_run(delete_selection)', status, { message, speak: Boolean(message) });
+    if (status === codes.OK) refresh();
+    else sync();
+  }), () => report('Cut blocked. Allow clipboard access and try again.'));
+}
+
+function paste(parts) {
+  const result = bridge.paste(handle, parts);
+  const losses = describeLosses(result.losses);
+  const message = result.status === codes.OK ? [`Pasted ${flavourName.get(result.flavour)}.`, losses].filter(Boolean).join(' ')
+    : result.status === codes.PASTE_TOO_LARGE ? 'Too large to paste.' : '';
+  report('state_paste', result.status, { log: exchangeLog('paste', result, parts), message, speak: Boolean(losses) });
+  if (result.status === codes.OK) refresh();
+  else sync();
+}
+
+function clearHTMLProblem() {
+  html.removeAttribute('aria-invalid');
+  $('html-problem').textContent = '';
+}
+
+function openHTML() {
+  const bytes = encoder.encode(html.value);
+  const result = bridge.importHTML(handle, bytes);
+  const log = exchangeLog('import_html', result, { html: bytes });
+  if (result.status !== codes.OK) {
+    const message = {
+      [codes.HTML_TOO_DEEP]: 'HTML is nested too deeply.',
+      [codes.HTML_TOO_LARGE]: 'HTML is too large to open.',
+      [codes.HTML_NOT_UTF8]: 'HTML is not valid UTF-8.',
+    }[result.status] ?? 'Could not open HTML.';
+    report('state_import_html', result.status, { log, message });
+    html.setAttribute('aria-invalid', 'true');
+    $('html-problem').textContent = message + ' The current document is unchanged.';
+    html.focus();
     return;
   }
-  command(action, text);
+  clearHTMLProblem();
+  clearError();
+  panel.clear();
+  const losses = describeLosses(result.losses);
+  report('state_import_html', result.status, { log, message: ('Opened HTML. ' + losses).trim(), speak: Boolean(losses) });
+  const json = bridge.save(handle).data;
+  source.value = decoder.decode(json);
+  saves.replaced(json);
+  showDocument();
+}
+
+function showExport(explicit = true) {
+  const key = $('format').value;
+  const flavour = key === 'html' ? codes.FLAVOUR_HTML : codes.FLAVOUR_TEXT;
+  const result = bridge.exportDocument(handle, flavour);
+  const log = exchangeLog('export', { ...result, flavour }, { [key]: result.data });
+  $('export-copied').textContent = '';
+  $('copy-export').disabled = result.status !== codes.OK;
+  if (result.status !== codes.OK) {
+    exported = undefined;
+    exportField.value = $('export-report').textContent = '';
+    return report('state_export', result.status, { log });
+  }
+  panel.record(log, result.status);
+  exported = decoder.decode(result.data);
+  exportField.value = exported;
+  const losses = describeLosses(result.losses);
+  const field = $('export-report');
+  // An automatic refresh must never replace the edit's own announcement.
+  if (explicit && losses && losses !== field.textContent) announce('Exported HTML. ' + losses);
+  field.textContent = losses;
 }
 
 function update(text) {
@@ -407,7 +500,7 @@ function update(text) {
 }
 
 listen(view, run, {
-  act, capture, update,
+  act, capture, update, copy, paste,
   modal: () => dialog.open,
   composing: provisional,
   refused: () => refused,
@@ -516,6 +609,19 @@ view.addEventListener('click', event => {
 $('load').onclick = () => run(load);
 $('host').onclick = () => run(() => load(true));
 source.oninput = clearError;
+html.oninput = clearHTMLProblem;
+$('open-html').onclick = () => run(openHTML);
+$('paste-html').onclick = () => run(() => paste({ html: encoder.encode(html.value) }));
+$('format').onchange = () => run(showExport);
+$('copy-export').onclick = async () => {
+  const text = exported;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (text === exported) $('export-copied').textContent = 'Copied';
+  } catch {
+    if (text === exported) $('export-copied').textContent = 'Copy blocked. Select the export and copy manually.';
+  }
+};
 $('copy').onclick = async () => {
   const data = saved;
   try {
@@ -528,16 +634,24 @@ $('copy').onclick = async () => {
   }
 };
 
-const options = [...samples, ...invalid];
-for (const [label, group] of [['Documents', samples], ['Refused loads', invalid]]) {
+const options = [...samples, ...invalid, ...htmlSamples];
+for (const [label, group] of [['Documents', samples], ['Refused loads', invalid], ['HTML', htmlSamples]]) {
   const list = document.createElement('optgroup');
   list.label = label;
   for (const sample of group) list.append(new Option(sample.name, options.indexOf(sample)));
   menu.append(list);
 }
 menu.onchange = () => {
-  source.value = options[menu.value].source;
+  const sample = options[menu.value];
   menu.value = '';
+  if (sample.html !== undefined) {
+    html.value = sample.html;
+    clearHTMLProblem();
+    panel.show('loader');
+    html.focus();
+    return;
+  }
+  source.value = sample.source;
   run(load);
 };
 

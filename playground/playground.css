@@ -217,6 +217,7 @@ code, pre { font: 1rem/1.6 var(--mono); }
 .strip { border-top: 1px solid var(--line); gap: 8px 24px; }
 #call { color: var(--ink); white-space: pre-wrap; max-height: 6.5rem; overflow: auto; }
 #refusal { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#call:has(.report) { max-height: none; }
 #call.error, .error, #problem, #link-error, #unsafe { color: var(--red); }
 details { margin-inline-start: auto; }
 details[open] { flex-basis: 100%; }
@@ -262,7 +263,7 @@ dialog label, dialog input { display: block; width: 100%; margin-top: 16px; }
 dialog input { margin-top: 4px; }
 dialog .row { margin-top: 16px; }
 #cancel-link { margin-inline-start: auto; }
-#problem:not(:empty), #link-error:not(:empty), #unsafe { padding: 8px; }
+#problem:not(:empty), #html-problem:not(:empty), #link-error:not(:empty), #unsafe { padding: 8px; }
 #save { overflow-wrap: anywhere; }
 .lock { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
 #recovery, #conflict { padding: 16px; border-bottom: 1px solid var(--line); }
@@ -297,7 +298,8 @@ dialog .row { margin-top: 16px; }
   [role=tabpanel] { height: 24lh; overflow: auto; }
   #saved, #calls, #loader { display: flex; flex-direction: column; }
   pre, #log, textarea { flex: 1; min-height: 0; }
-  textarea { resize: none; }
+  textarea { resize: none; min-height: 4lh; }
+  #loader .row { flex-shrink: 0; }
 }
 @media (max-width: 760px) {
   body { padding-block-start: 16px; }
@@ -317,6 +319,10 @@ dialog .row { margin-top: 16px; }
   .identity label, .host-controls label:has(input[type=number]) { flex-basis: 100%; }
   #document-id { flex-basis: 12ch; }
   .host-controls label input[type=number] { margin-inline-start: auto; }
+}
+@media (max-width: 480px) {
+  #loader label:not([for=format]) { flex-basis: 100%; }
+  #loader .row:has(#open-html) button { flex: 1; }
 }
 @media (scripting: none) {
   #startup { display: none; }

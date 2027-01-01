@@ -21,11 +21,17 @@ Choose **Samples** in the toolbar or paste document JSON into **Load** in the in
 
 Click to place the caret. Drag, double-click, triple-click or Shift+click to select. The position line shows the core’s anchor and head in that order, with block IDs and UTF-8 byte offsets. A divider or unknown block has two positions, **Before** and **After**. A selected box is outlined. Typing beside one creates a paragraph. Selecting the whole box and typing replaces it.
 
-The five formatting buttons show what the next character will take at a caret. A dashed button means part of a selection has that mark. Code blocks refuse formatting. The status strip shows the revision, the origin of the last committed change, the last operation and its [bridge result](bridge.md#status-numbers). A screen reader hears that line once when the operation is refused, and the save status when it changes. Successful calls and the autosave countdown are not announced. Expand **Keys** for a reminder.
+The five formatting buttons show what the next character will take at a caret. A dashed button means part of a selection has that mark. Code blocks refuse formatting. The status strip shows the revision, the origin of the last committed change, the last operation and its [bridge result](bridge.md#status-numbers). The page announces a refusal once, a loss report once and the save status when it changes. An ordinary success and the autosave countdown are silent. Expand **Keys** for a reminder.
 
 Use the block menu for paragraphs, six heading levels, quotes and code. **Mixed** means the selected blocks differ or the menu cannot offer their type, such as a list item, divider or unknown block. **Divider** inserts a rule. **Bullet**, **Numbered** and **Task** apply a list type to every touched block. Press the active list button again for paragraphs. **Indent** and **Outdent** change depth. Click a task box or press Space with the box focused to toggle it. Focus returns to that box, with the caret at the start of its text.
 
 **Link** opens a dialog. At a caret enter the destination and label. With text selected enter just the destination. Inside a link you can change the address or remove the link. Only a destination the core returns as safe gets an **Open** link to a new tab. An unsafe stored link can still be edited or removed. A refused save keeps the dialog open with the status name. Escape cancels.
+
+## Clipboard
+
+Select text or whole blocks and copy or cut. The page writes the [editor fragment, HTML and plain text](interchange.md#the-clipboard) together. At a caret, copy leaves the clipboard alone. A refused cut keeps the selection and clipboard intact. When the browser asks to cut without a writable clipboard event, the page copies first. It deletes only after the browser accepts the write and the document and selection still match.
+
+Paste into the document. The core tries the editor fragment, HTML and plain text in that order. The strip names the flavour used and counts what was skipped or changed. For example, a table becomes paragraphs and an image is skipped. Paste as plain text to offer only text. A cut or paste makes one undo step. The editor ignores clipboard events during composition. In other fields the browser handles them.
 
 ## Inspector
 
@@ -33,10 +39,18 @@ Use Left, Right, Home and End on the tab row to switch panels. The panels scroll
 
 - **JSON** opens first. It formats the saved bytes for reading. **Copy JSON** copies the complete canonical bytes, including attributes the page does not understand.
 - **State** shows the anchor and head, block type, coverage of each mark, the selected link’s byte range and whether it can open, revision, origin, change ID, document ID, undo and redo availability, composition and both policy masks.
-- **Calls** shows the newest 100 attempts to change the session, newest first, with running numbers, arguments and status names and numbers. For a document ID, Calls shows only its presence flag and UTF-8 byte count, even on refusal. **Clear** empties this log and leaves the last call in the status strip.
-- **Load** accepts a document in the [saved format](format.md). **Replace** resets history, revision, selection and the log, then places the caret at the first position if there is one. Choosing a sample does the same. **Update as host** keeps both selection endpoints when valid and clears the selection otherwise. An active composition continues only while its endpoints stay valid and in order. If the update removes its position, State shows that composition ended and the page accepts new input. A changed document clears history and advances the revision with origin **host**. An equal document reports **unchanged** and preserves history. Both buttons keep the session policy. A decode refusal highlights the offending character and leaves the current document and history intact.
+- **Calls** shows the newest 100 attempts to change the session, newest first, with running numbers, arguments and status names and numbers. Clipboard, import and export entries show available or chosen flavours, byte lengths and loss counts. They omit the content. For a document ID, Calls shows only its presence flag and UTF-8 byte count, even on refusal. **Clear** empties this log and leaves the last call in the status strip.
+- **Load** accepts a document in the [saved format](format.md). **Replace** resets history, revision, selection and the log, then places the caret at the first position if there is one. Choosing a document sample does the same. **Update as host** keeps both selection endpoints when valid and clears the selection otherwise. An active composition continues only while its endpoints stay valid and in order. If the update removes its position, State shows that composition ended and the page accepts new input. A changed document clears history and advances the revision with origin **host**. An equal document reports **unchanged** and preserves history. Both buttons keep the session policy. A decode refusal highlights the offending character and leaves the current document and history intact.
 - **Policy** sets **Enabled** and **Shown** independently for each of the thirteen features. Disable a feature to refuse commands that name it, including shortcuts. Hide it to remove its controls while keeping shortcuts working. Both settings preserve existing content. For example, hiding tasks keeps a read-only marker. Turn on **Read-only session** to refuse edits, including shortcuts, undo, redo and host updates. This drops any unfinished composition. A refused cut leaves the clipboard alone. Selection, copy, replacing the document and saving earlier edits still work. See [feature policies](editing.md#feature-policies).
 - **Save** shows the [save controller](persistence.md#save-states), the close warning, the next deadline and the newest 100 committed changes. Set a document ID, choose a result and delay, then use **Save now** or enable **Autosave**. Type during a save to see why a confirmation can leave the document **EDITED**. Try **Interrupt** and **Retry**. Watch the base revision and the retry key during a write.
+
+### HTML in Load
+
+Paste source into the **HTML** box or choose **Travel page**, **Packing tasks** or **Right-to-left paragraph** under **HTML** in Samples. These samples fill the box and leave the editor alone.
+
+- **Open as document** reads the [HTML](interchange.md#html) and starts a saved document as Replace does, even in a read-only session. It keeps the first paragraph’s direction and language. A refusal beside the box leaves the document in place.
+- **Paste at the selection** inserts the HTML at the editor’s last selection under the current policy. A pasted paragraph can continue the target block and take its direction and language.
+- **Export** shows the whole document as HTML source or plain text. The field updates while Load is open. Look above it for the writer’s losses, for example an unrecognized mark removed from HTML. **Copy** copies the source or text. Export leaves the document and revision unchanged.
 
 ### Simulated server
 
@@ -62,7 +76,10 @@ Mod means Command on macOS and Control elsewhere. Hold Shift with a movement key
 
 | Key or action | Result |
 | --- | --- |
-| Type or paste | Replace the selection with plain text. Each line ending becomes a hard break, or LF in code. |
+| Type | Replace the selection with text. Each line ending becomes a hard break, or LF in code. |
+| Mod+C, Mod+X | Copy or cut the selection in three flavours. |
+| Mod+V | Paste the first usable flavour the core finds. |
+| Mod+Shift+V | Paste plain text. Each line becomes a paragraph, or a line in code. |
 | Input method | The browser displays candidates. Cancel to keep the saved bytes unchanged or commit to make one undo step. |
 | Enter | Split the block. At the end of a heading start a paragraph. In code insert LF. In an empty quote or top-level list item return to a paragraph. An empty nested item moves up one level. |
 | Shift+Enter | Insert a hard break or LF in code. |
@@ -71,7 +88,6 @@ Mod means Command on macOS and Control elsewhere. Hold Shift with a movement key
 | Mod+Alt+1 through 6 | Apply a heading level. |
 | Backspace, Delete | Delete a range or one cluster. At a block boundary the core can join text, demote a block or select an atomic block for a second press. See [the rules by type](editing.md#enter-and-backspace-by-block-type). |
 | Word or line deletion | With a caret, extend by one word or to the logical line boundary, then delete. A hard break or LF in code delimits a logical line. With a range, delete just that range. |
-| Cut | Copy plain text, including chip labels and line breaks, and delete the selection. |
 | Tab, Shift+Tab | Indent or outdent list items. The first item needs a preceding item to indent. With Ctrl, Alt or Cmd held the key stays with the browser. |
 | Escape, then Tab | Leave the editor. |
 | Mod+B, Mod+I, Mod+U, Mod+Shift+X, Mod+E | Toggle bold, italic, underline, strikethrough or inline code. |
@@ -116,9 +132,9 @@ Bring the page up to date after every work item, in the same change or the one a
 
 ## Limits of the page
 
-- The page uses the [proof ABI 6](bridge.md#editing-sessions) state calls. It renders the committed document from a full save. Selection and history are session state and stay out of the JSON. The browser owns provisional text only while an input method is composing.
+- The page uses the [proof ABI 7](bridge.md#editing-sessions) state calls. It renders the committed document from a full save. Selection and history are session state and stay out of the JSON. The browser owns provisional text only while an input method is composing.
 - Only the draft survives a reload. The server lives in page memory. No save sends a request. The browser can warn before closing with unsaved edits or only a draft. Leaving interrupts a pending save. Closing the tab ends its storage session.
-- Stored link labels are inert in the document. Only the dialog can offer a checked destination. The page derives [numbering](editing.md#numbering-with-listcounter) and plain text for cut from the saved blocks.
-- Paste takes only plain text. Drag and drop, rich paste and [extension registration](extensions.md) are unavailable. Unsupported input types are cancelled and named in the status line.
+- Stored link labels are inert in the document. Only the dialog can offer a checked destination. The page derives [numbering](editing.md#numbering-with-listcounter) from the saved blocks.
+- Drag and drop and [extension registration](extensions.md) are unavailable. The policy controls only built-in features, so the page cannot show losses from disabling an extension. Unsupported input types are cancelled and named in the status line.
 - The view and JSON preview show only the beginning of a large document. Block and chip labels share the view limit. A clipped chip still occupies one U+FFFC and shows its kind if no label fits. The position line flags an endpoint outside the preview. Typing still uses the real selection. Visual movement needs a rendered position. Copy JSON always copies the full document.
 - After a WebAssembly trap the page replaces the instance and restores the last saved bytes and the last policy it read (ADR-022). The selection and undo history are lost. Click in the document to start again.

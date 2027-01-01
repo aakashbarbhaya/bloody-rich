@@ -1,5 +1,5 @@
 import codes from '../dist/playground/status.mjs';
-import { samples, invalid } from '../dist/playground/samples.mjs';
+import { samples, invalid, htmlSamples } from '../dist/playground/samples.mjs';
 import assert from 'node:assert/strict';
 import { openChrome } from './chrome.mjs';
 import { serve } from './serve.mjs';
@@ -268,6 +268,17 @@ function instrument(codes) {
           }
           window.offsets?.push([Number(block), Number(index), unit]);
           return exports.bloodyrichtext_byte_offset(handle, block, index, unit, out);
+        },
+        bloodyrichtext_state_cut(...args) {
+          if (window.refuseDelete) return codes.COMMAND_REFUSED;
+          return exports.bloodyrichtext_state_cut(...args);
+        },
+        bloodyrichtext_state_clip(handle, flavour, ptr, length, written) {
+          const status = exports.bloodyrichtext_state_clip(handle, flavour, ptr, length, written);
+          if (status === codes.OK && window.parts) {
+            parts[flavour] = [...new Uint8Array(exports.memory.buffer, ptr, length)];
+          }
+          return status;
         },
         bloodyrichtext_state_run(handle, command, param, ptr, length) {
           if (window.refuseTask && command === codes.COMMAND_TOGGLE_TASK) return codes.COMMAND_DISABLED;
@@ -927,7 +938,8 @@ async function callsAndLoad() {
   equal((await invariant(note('new text'))).head, ['p0', 0]);
   equal(await text('#revision'), 'Revision 0 · none');
   await tap('#calls-title');
-  equal(await log(), []);
+  // Replace clears earlier calls. The visible Load tab then reads the new export.
+  equal((await log()).map(([, line]) => line), ['state_export(flavour=HTML, html=15 bytes) → OK (1)']);
   await click('#bold');
   await pickSample('Release checklist');
   equal(await log(), []);
@@ -1370,16 +1382,17 @@ async function saving() {
   await clean(2);
 }
 
+const pause = () => new Promise(resolve => setTimeout(resolve, 150));
+async function heard(action) {
+  await evaluate(() => { window.spoken = []; });
+  await action();
+  await pause();
+  return evaluate(() => spoken);
+}
+
 // What a screen reader would say: each change of a shown live region that leaves it holding text.
 // Typing and moving must stay silent apart from the save status. Every refusal is said once.
 async function announcements() {
-  const pause = () => new Promise(resolve => setTimeout(resolve, 150));
-  const heard = async action => {
-    await evaluate(() => { window.spoken = []; });
-    await action();
-    await pause();
-    return evaluate(() => spoken);
-  };
   const edit = async () => {
     for (const letter of 'abcd') {
       await chrome.send('Input.insertText', { text: letter });
@@ -1676,16 +1689,13 @@ async function readOnlySession() {
     await input(type, 'wrong', original);
     await refused();
   }
-  for (const type of ['paste', 'drop']) {
-    equal(await evaluate(type => {
-      const data = new DataTransfer();
-      data.setData('text/plain', 'wrong');
-      const event = type === 'paste' ? new ClipboardEvent(type, { clipboardData: data, cancelable: true }) :
-        new DragEvent(type, { dataTransfer: data, cancelable: true });
-      return !document.getElementById('view').dispatchEvent(event);
-    }, type), true);
-    await refused();
-  }
+  equal(await evaluate(() => {
+    const data = new DataTransfer();
+    data.setData('text/plain', 'wrong');
+    const event = new DragEvent('drop', { dataTransfer: data, cancelable: true });
+    return !document.getElementById('view').dispatchEvent(event);
+  }), true);
+  await refused();
   await evaluate(() => { window.beforeUndo = document.querySelector('#view p'); });
   for (const [id, line] of [['undo', 'state_undo'], ['redo', 'state_redo']]) {
     await tap('#' + id);
@@ -1694,33 +1704,34 @@ async function readOnlySession() {
   equal(await evaluate(() => beforeUndo === document.querySelector('#view p')), true, 'a refused undo keeps the nodes');
   await focusView();
   await key('Home', ctrl);
-  equal((await cutWith('cut')).concat(await text('#call')), ['', 'state_run(delete_selection) → READ_ONLY'], 'cut at a caret');
+  await clipboardKey('cut');
+  equal(await text('#call'), 'state_cut → READ_ONLY', 'cut at a caret');
   equal((await key('ArrowRight', shift)).head, ['p0', 1]);
   equal(await evaluate(() => getSelection().toString()), 'a');
-  for (const type of ['cut', 'beforeinput']) {
-    await key('ArrowRight', 0, original);
-    await key('ArrowLeft', shift, original);
-    equal(await cutWith(type), [''], 'a refused ' + type + ' leaves the clipboard alone');
-    equal(await text('#call'), 'state_run(delete_selection) → READ_ONLY');
+  await clipboardKey('copy');
+  equal(await text('#call'), 'state_copy → OK');
+  const beforeCut = await readClipboard();
+  equal(beforeCut['text/plain'], 'a');
+  await focusView();
+  await select([0, 0], [0, 1]);
+  for (const type of ['paste', 'cut']) {
+    equal(await heard(() => clipboardKey(type)), [['refusal', 'state_' + type + ' → READ_ONLY']]);
     await refused();
   }
+  equal(await readClipboard(), beforeCut);
+  await focusView();
+  await select([0, 0], [0, 1]);
   await evaluate(() => {
     window.written = [];
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
-      writeText: async text => { written.push(text); throw new Error('clipboard denied'); },
+      write: async items => { written.push(items); throw new Error('clipboard denied'); },
     } });
   });
   await input('deleteByCut', null, original);
   await settled();
   equal(await evaluate(() => written), [], 'the core refuses before the clipboard is asked');
-  equal(await text('#call'), 'state_run(delete_selection) → READ_ONLY');
+  equal(await text('#call'), 'state_cut → READ_ONLY');
   await evaluate(() => { delete navigator.clipboard; });
-  equal(await evaluate(() => {
-    let copied;
-    document.addEventListener('copy', event => { event.preventDefault(); copied = getSelection().toString(); }, { once: true });
-    document.execCommand('copy');
-    return copied;
-  }), 'a');
   await tap('#state-title');
   await checkState('paragraph', '1 · command');
   await tap('#load-title');
@@ -1840,6 +1851,7 @@ async function scenarios() {
   await movement();
   await pointer();
   await clipboard();
+  await interchange();
   await hostDuringComposition();
   await compositions();
   await rendering();
@@ -2262,13 +2274,187 @@ async function pointer() {
   await evaluate(() => document.getElementById('saved-title').click());
 }
 
-// Cuts through an event that carries a clipboard, and returns what the page put there.
-const cutWith = type => evaluate(type => {
-  const data = new DataTransfer();
-  document.getElementById('view').dispatchEvent(type === 'cut' ? new ClipboardEvent(type, { clipboardData: data, cancelable: true }) :
-    new InputEvent(type, { inputType: 'deleteByCut', dataTransfer: data, cancelable: true }));
-  return [data.getData('text/plain')];
-}, type);
+const fragmentType = 'application/x-bloodyrichtext-fragment';
+
+// Dispatch real editing commands. Observe the event after the target has handled it.
+async function clipboardKey(command, editor = true, modifiers = mod) {
+  const type = command === 'pasteAndMatchStyle' ? 'paste' : command;
+  const key = { copy: 'c', cut: 'x', paste: 'v' }[type];
+  await evaluate(type => {
+    window.transfer = null;
+    document.addEventListener(type, event => {
+      const data = event.clipboardData;
+      window.transfer = {
+        trusted: event.isTrusted, prevented: event.defaultPrevented,
+        types: Object.fromEntries(Array.from(data.types, name => [name, data.getData(name)])),
+      };
+    }, { once: true });
+  }, type);
+  await chrome.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, modifiers, commands: [command] });
+  await chrome.send('Input.dispatchKeyEvent', { type: 'keyUp', key, modifiers });
+  const result = await evaluate(() => transfer);
+  equal([result?.trusted, result?.prevented], [true, editor], command);
+  return result.types;
+}
+
+async function readClipboard() {
+  await evaluate(() => {
+    const target = document.createElement('textarea');
+    target.id = 'receiver';
+    document.body.append(target);
+    target.focus();
+  });
+  const parts = await clipboardKey('paste', false);
+  equal(await value('#receiver'), parts['text/plain']);
+  await evaluate(() => document.getElementById('receiver').remove());
+  return parts;
+}
+
+function selectPage() {
+  const make = (tag, ...children) => {
+    const node = document.createElement(tag);
+    node.append(...children);
+    return node;
+  };
+  const link = make('a', 'guide');
+  link.href = 'https://example.org/kyoto';
+  const rtl = make('p', make('strong', 'صباح'), ' ', link);
+  rtl.dir = 'rtl';
+  const check = make('input');
+  check.type = 'checkbox';
+  check.setAttribute('checked', '');
+  const table = make('table', make('tbody', make('tr', make('td', 'Osaka'), make('td', 'Kyoto'))));
+  const page = make('div', make('h2', 'Journey'), rtl, make('ul', make('li', check, 'Pack')),
+    make('pre', 'a\n  b'), table, make('img'));
+  page.id = 'article';
+  document.body.append(page);
+  getSelection().selectAllChildren(page);
+}
+
+async function richClipboard() {
+  await loadSource(empty);
+  await evaluate(selectPage);
+  await clipboardKey('copy', false);
+  await evaluate(() => document.getElementById('article').remove());
+  await click('#view p');
+  const losses = 'Pasted HTML. Skipped 1 embedded object. Flattened 1 table.';
+  equal(await heard(() => clipboardKey('paste')), [['refusal', losses]]);
+  equal(await text('#call'), 'state_paste → OK · ' + losses);
+  const link = { kind: 'link', attrs: { href: 'https://example.org/kyoto' } };
+  const blocks = () => invariant().then(({ saved }) => JSON.parse(saved).blocks.map(({ id, ...block }) => block));
+  equal(await blocks(), [
+    { kind: 'heading', attrs: { level: 2 }, content: [marked('Journey', 'bold')] },
+    { kind: 'paragraph', attrs: { dir: 'rtl' }, content: [marked('صباح', 'bold'), { text: ' ' }, marked('guide', link)] },
+    { kind: 'task', attrs: { checked: true }, content: [{ text: 'Pack' }] },
+    { kind: 'code', content: [{ text: 'a\n  b' }] },
+    { kind: 'paragraph', content: [{ text: 'Osaka' }] },
+    { kind: 'paragraph', content: [{ text: 'Kyoto' }] },
+  ]);
+  await key('z', mod, empty);
+  await tap('#calls-title');
+  const log = await text('#log');
+  equal(/state_paste\(mask=6, flavour=HTML, html=\d+ bytes, text=\d+ bytes, embed=1, table=1\)/.test(log), true, log);
+  equal(/Journey|example|صباح|Pack|Kyoto|<h2/.test(log), false);
+  await tap('#saved-title');
+
+  const runs = [marked('Café', 'bold'), marked('guide', link)];
+  const original = documentOf(editable('a', runs), block('quote', 'Notes', undefined, 'b'));
+  await loadSource(original);
+  await focusView();
+  await key('a', mod);
+  await evaluate(() => { window.parts = {}; });
+  equal(await heard(() => clipboardKey('copy')), []);
+  const copied = await readClipboard();
+  equal(Object.keys(copied).sort(), [fragmentType, 'text/html', 'text/plain']);
+  for (const [type, flavour] of [[fragmentType, codes.FLAVOUR_FRAGMENT], ['text/html', codes.FLAVOUR_HTML],
+    ['text/plain', codes.FLAVOUR_TEXT]]) {
+    equal([...Buffer.from(copied[type])], await evaluate(f => parts[f], flavour), type);
+  }
+  await evaluate(() => { delete window.parts; });
+  equal(copied['text/plain'], 'Caféguide\nNotes');
+  await focusView();
+  await select([0, 0]);
+  await clipboardKey('copy');
+  equal(await readClipboard(), copied, 'copy at a caret preserves the clipboard');
+  await focusView();
+  await key('a', mod);
+  await clipboardKey('cut');
+  equal(await text('#call'), 'state_cut → OK');
+  await invariant(documentOf(editable('a')));
+  equal(await readClipboard(), copied);
+  await loadSource(empty);
+  equal(await heard(() => clipboardKey('paste')), []);
+  equal(await text('#call'), 'state_paste → OK · Pasted editor fragment.');
+  equal(await blocks(), [{ kind: 'paragraph', content: runs }, { kind: 'quote', content: [{ text: 'Notes' }] }]);
+  await key('z', mod, empty);
+  for (const command of ['pasteAndMatchStyle', 'paste']) {
+    const offered = await clipboardKey(command, true, mod + shift);
+    equal(Object.keys(offered).length, command === 'paste' ? 3 : 1);
+    equal(await text('#call'), 'state_paste → OK · Pasted plain text.');
+    equal(await blocks(), ['Caféguide', 'Notes'].map(text => ({ kind: 'paragraph', content: [{ text }] })));
+    await key('z', mod, empty);
+  }
+
+  // Fields outside the editor keep the browser's native paste.
+  await tap('#link');
+  await clipboardKey('paste', false);
+  equal((await value('#destination')).replace(/\s/g, ''), 'CaféguideNotes');
+  await tap('#cancel-link');
+  await tap('#load-title');
+  for (const id of ['source', 'html']) {
+    await evaluate(id => document.getElementById(id).select(), id);
+    await clipboardKey('paste', false);
+    equal(await value('#' + id), copied['text/plain']);
+  }
+  await invariant(empty, false, true);
+  await tap('#saved-title');
+  await focusView();
+
+  // A transfer can claim an empty flavour and return bytes for an unadvertised one.
+  equal(await evaluate(fragmentType => {
+    const data = new DataTransfer();
+    data.setData(fragmentType, 'unadvertised');
+    data.setData('text/plain', 'private fallback');
+    Object.defineProperty(data, 'types', { value: ['text/plain', 'text/html'] });
+    const event = new ClipboardEvent('paste', { clipboardData: data, cancelable: true });
+    return !document.getElementById('view').dispatchEvent(event);
+  }, fragmentType), true);
+  await invariant(note('private fallback'));
+  await tap('#calls-title');
+  equal((await text('#log')).includes('state_paste(mask=6, flavour=plain text, html=0 bytes, text=16 bytes)'), true);
+  equal((await text('#log')).includes('private fallback'), false);
+  await tap('#saved-title');
+
+  await evaluate(() => {
+    const article = document.createElement('div');
+    const heading = document.createElement('h1');
+    const link = document.createElement('a');
+    link.href = 'https://example.org/kyoto';
+    const strong = document.createElement('strong');
+    strong.textContent = 'Café';
+    link.append(strong);
+    heading.append(link);
+    article.append(heading);
+    article.id = 'article';
+    document.body.append(article);
+    getSelection().selectAllChildren(article);
+  });
+  await clipboardKey('copy', false);
+  await evaluate(() => document.getElementById('article').remove());
+  await loadSource(empty);
+  await tap('#policy-title');
+  const toggle = async () => {
+    for (const label of ['Bold', 'Link', 'Heading']) await changeFeature(label, 'Enabled');
+  };
+  await toggle();
+  await focusView();
+  const disabled = 'Pasted HTML. Removed 1 disabled mark. Removed 1 disabled link. Flattened 1 disabled block.';
+  equal(await heard(() => clipboardKey('paste')), [['refusal', disabled]]);
+  equal(await blocks(), [{ kind: 'paragraph', content: [{ text: 'Café' }] }]);
+  await toggle();
+  await tap('#saved-title');
+  await focusView();
+}
 
 async function clipboard() {
   for (const op of ['deleteWord', 'deleteSoftLine', 'deleteHardLine']) {
@@ -2291,63 +2477,79 @@ async function clipboard() {
   const line = [{ text: 'a' }, { kind: 'break' }, { text: 'b' }];
   await loadSource(note(line));
   await input('deleteHardLineForward', null, note(line.slice(1)));
+  await richClipboard();
   const paste = 'a\r\nb\nc\rd\u2028e\u2029f';
   for (const kind of ['paragraph', 'code']) {
-    const expected = kind === 'code' ? doc(kind, 'a\nb\nc\nd\ne\nf') :
-      doc(kind, [...'abcdef'].flatMap((text, i) => i ? [{ kind: 'break' }, { text }] : [{ text }]));
-    for (const type of ['beforeinput', 'paste']) {
-      await loadSource(doc(kind));
-      equal(await evaluate((type, paste) => {
-        const data = new DataTransfer();
-        data.setData('text/plain', paste);
-        data.setData('text/html', '<b>ignored</b>');
-        const event = type === 'paste' ? new ClipboardEvent(type, { clipboardData: data, cancelable: true }) :
-          new InputEvent(type, { inputType: 'insertFromPaste', dataTransfer: data, cancelable: true });
-        return !document.getElementById('view').dispatchEvent(event);
-      }, type, paste), true);
-      await invariant(expected);
-    }
+    await loadSource(doc(kind));
+    const { saved } = await input('insertFromPaste', paste);
+    equal(JSON.parse(saved).blocks.map(b => b.content), kind === 'code' ?
+      [[{ text: 'a\nb\nc\nd\ne\nf' }]] : [...'abcdef'].map(text => [{ text }]));
   }
-  for (const type of ['cut', 'beforeinput']) {
-    await loadSource(note([...line, { kind: 'app.user', label: '@Zoë' }], 'word'));
-    await select([1, 2], [0, 0]);
-    equal(await evaluate(type => {
-      const data = new DataTransfer();
-      const event = type === 'cut' ? new ClipboardEvent(type, { clipboardData: data, cancelable: true }) :
-        new InputEvent(type, { inputType: 'deleteByCut', dataTransfer: data, cancelable: true });
-      return [!document.getElementById('view').dispatchEvent(event), data.getData('text/plain')];
-    }, type), [true, 'a\nb@Zoë\nwo']);
-    await invariant(note('rd'));
-  }
-  await loadSource(note('rd'));
+  await loadSource(empty);
   equal(await evaluate(() => {
     const data = new DataTransfer();
-    data.setData('text/plain', 'keep');
-    document.getElementById('view').dispatchEvent(new ClipboardEvent('cut', { clipboardData: data, cancelable: true }));
-    return data.getData('text/plain');
-  }), 'keep', 'cut at a caret leaves the clipboard alone');
+    data.setData('text/html', '<strong>rich</strong>');
+    data.setData('text/plain', 'other');
+    const event = new InputEvent('beforeinput', { inputType: 'insertFromPaste', dataTransfer: data, cancelable: true });
+    return !document.getElementById('view').dispatchEvent(event);
+  }), true);
+  await invariant(note([marked('rich', 'bold')]));
+  await loadSource(note([...line, { kind: 'app.user', label: '@Zoë' }], 'word'));
+  await select([1, 2], [0, 0]);
+  equal(await heard(() => clipboardKey('cut')), [['refusal', 'HTML only. Flattened 1 unrecognized inline node.']]);
   await invariant(note('rd'));
+  const previous = await readClipboard();
+  equal(previous['text/plain'], 'a\nb@Zoë\nwo');
+  await focusView();
+  await select([0, 0]);
+  await clipboardKey('cut');
+  equal(await text('#call'), 'state_cut → COMMAND_NOTHING_TO_CHANGE');
+  equal(await readClipboard(), previous);
+  await focusView();
   await select([0, 0], [0, 1]);
   await evaluate(() => { window.refuseDelete = true; });
-  equal(await cutWith('cut'), [''], 'any refused cut leaves the clipboard alone');
+  await clipboardKey('cut');
   await evaluate(() => { window.refuseDelete = false; });
-  equal((await invariant(note('rd'))).call, 'state_run(delete_selection) → COMMAND_REFUSED');
+  equal((await invariant(note('rd'))).call, 'state_cut → COMMAND_REFUSED');
+  equal(await readClipboard(), previous);
+  await focusView();
+  await select([0, 0], [0, 1]);
+  equal(await heard(() => input('deleteByCut', null, note('rd'))),
+    [['refusal', 'Cut blocked. Allow clipboard access and try again.']]);
+  await invariant(note('rd'));
   await evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
-      writeText: text => new Promise(resolve => { window.cut = { text, resolve }; }),
+      write: ([item]) => new Promise(resolve => { window.cut = { item, resolve }; }),
     } });
   });
-  await select([0, 0], [0, 1]);
+  const readWrite = () => evaluate(async () => Object.fromEntries(await Promise.all(
+    cut.item.types.map(async type => [type, await (await cut.item.getType(type)).text()]))));
   await input('deleteByCut', null, note('rd'));
-  equal(await evaluate(() => cut.text), 'r');
+  const write = await readWrite();
+  equal(write['text/plain'], 'r');
+  equal(write['text/html'], '<p>r</p>');
+  equal(JSON.parse(write['web ' + fragmentType]).document.blocks, [editable('p0', 'r')]);
   await evaluate(() => cut.resolve());
   await invariant(note('d'));
   await key('z', mod, note('rd'));
   await select([0, 0], [0, 1]);
+  await evaluate(() => { window.supports = ClipboardItem.supports; ClipboardItem.supports = () => false; });
+  await input('deleteByCut', null, note('rd'));
+  equal(await readWrite(), { 'text/plain': 'r', 'text/html': '<p>r</p>' });
+  await evaluate(() => { getSelection().collapseToEnd(); cut.resolve(); });
+  await settled();
+  await invariant(note('rd'));
+  await select([0, 0], [0, 1]);
   await input('deleteByCut', null, note('rd'));
   await select([0, 1], [0, 2]);
-  await evaluate(() => { cut.resolve(); delete navigator.clipboard; });
+  await evaluate(() => cut.resolve());
   await invariant(note('rd'));
+  await input('deleteByCut', null, note('rd'));
+  await loadSource(note('ab'));
+  await select([0, 1], [0, 2]);
+  await evaluate(() => { cut.resolve(); ClipboardItem.supports = supports; delete navigator.clipboard; });
+  await invariant(note('ab'));
+  await loadSource(note('rd'));
   for (const type of ['insertFromDrop', 'deleteByDrag', 'insertReplacementText', 'formatIndent']) {
     equal((await input(type, 'wrong', note('rd'))).call, 'Not supported here: ' + type);
   }
@@ -2359,16 +2561,142 @@ async function clipboard() {
   await invariant(note('rd'));
 }
 
+async function interchange() {
+  const source = note('aZb');
+  await loadSource(source);
+  await select([0, 1], [0, 2]);
+  await tap('#load-title');
+  await tabThrough(['load', 'host', 'source', 'open-html', 'paste-html', 'html', 'format', 'copy-export', 'export']);
+  equal(await evaluate(() => document.getElementById('export').readOnly), true);
+  equal(await value('#export'), '<p>aZb</p>');
+  await field('#html', '<b>X</b><img>');
+  const pasted = note([{ text: 'a' }, marked('X', 'bold'), { text: 'b' }]);
+  for (let i = 0; i < 2; i++) {
+    equal(await heard(() => tap('#paste-html')), [['refusal', 'Pasted HTML. Skipped 1 embedded object.']]);
+    equal(await value('#export'), '<p>a<strong>X</strong>b</p>');
+    await invariant(pasted);
+    if (!i) await key('z', mod, source);
+  }
+  await tap('#calls-title');
+  const log = await text('#log');
+  equal(log.includes('state_paste(mask=2, flavour=HTML, html=13 bytes, embed=1)'), true, log);
+  equal(log.includes('<b>'), false);
+  const before = await evaluate(() => readState());
+  for (const sample of htmlSamples) {
+    await evaluate(name => {
+      const menu = document.getElementById('samples');
+      menu.value = [...menu.options].find(option => option.text === name).value;
+      menu.dispatchEvent(new Event('change'));
+    }, sample.name);
+    equal(await value('#html'), sample.html);
+    equal(await active(), 'html');
+    equal(await visible('#loader'), true);
+    await invariant(pasted, false, true);
+  }
+  equal(await evaluate(() => readState()), before);
+  await tap('#open-html');
+  await invariant(documentOf(editable('f1', 'صباح الخير يا مونتريال!', { dir: 'rtl', lang: 'ar' })));
+  equal(await value('#export'), htmlSamples[2].html);
+  const priorBase = await text('#base');
+  await field('#html', htmlSamples[0].html);
+  const losses = 'Opened HTML. Skipped 1 script or style. Skipped 1 embedded object. Flattened 1 table. Removed 1 unsafe link.';
+  equal(await heard(() => tap('#open-html')), [['refusal', losses]]);
+  equal(await text('#call'), 'state_import_html → OK · ' + losses);
+  const opened = documentOf(block('heading', 'Train to Kyoto', { level: 2 }, 'f1'), editable('f2', 'Timetable'),
+    editable('f3', 'Osaka'), editable('f4', '08:30'));
+  equal((await invariant(opened)).head, ['f1', 0]);
+  equal(await value('#source'), opened);
+  equal(await states(), [false, false]);
+  equal(await text('#save-status'), 'CONFIRMED');
+  equal(await text('#revision'), 'Revision 0 · none');
+  const base = await text('#base');
+  equal(base === priorBase, false);
+  equal((await text('#server')).endsWith('revision ' + base), true);
+  const exported = '<h2>Train to Kyoto</h2><p>Timetable</p><p>Osaka</p><p>08:30</p>';
+  equal(await value('#export'), exported);
+  await tap('#calls-title');
+  const cleared = await text('#log');
+  equal(cleared.includes('state_paste'), false);
+  equal(cleared.includes('state_import_html(html=' + Buffer.byteLength(htmlSamples[0].html) +
+    ' bytes, script=1, embed=1, table=1, unsafe_url=1)'), true, cleared);
+  equal(/Kyoto|javascript:|showMap|<p>/.test(cleared), false);
+  await tap('#load-title');
+  const format = name => evaluate(name => {
+    const field = document.getElementById('format');
+    field.value = name;
+    field.dispatchEvent(new Event('change'));
+  }, name);
+  const state = await evaluate(() => readState());
+  await format('text');
+  const plain = 'Train to Kyoto\nTimetable\nOsaka\n08:30';
+  equal(await value('#export'), plain);
+  equal(await evaluate(async () => {
+    let output;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { output = text; } } });
+    await document.getElementById('copy-export').onclick();
+    delete navigator.clipboard;
+    return output;
+  }), plain);
+  equal(await text('#export-copied'), 'Copied');
+  await format('html');
+  equal(await value('#export'), exported);
+  equal(await text('#export-copied'), '');
+  equal(await evaluate(() => readState()), state);
+  await invariant(opened, false, true);
+  await field('#html', '<div>'.repeat(257));
+  const error = 'HTML is nested too deeply.';
+  equal(await heard(() => tap('#open-html')), [['refusal', 'state_import_html → HTML_TOO_DEEP · ' + error]]);
+  equal(await text('#html-problem'), error + ' The current document is unchanged.');
+  equal(await active(), 'html');
+  equal(await evaluate(() => readState()), state);
+  await invariant(opened, false, true);
+  for (const [action, line] of [['open-html', 'state_import_html → HTML_TOO_LARGE · HTML is too large to open.'],
+    ['paste-html', 'state_paste → PASTE_TOO_LARGE · Too large to paste.']]) {
+    equal(await heard(() => evaluate((action, size) => {
+      const html = document.getElementById('html');
+      html.value = 'x'.repeat(size);
+      document.getElementById(action).click();
+      html.value = '';
+    }, action, LIMIT + 1)), [['refusal', line]]);
+    equal(await text('#call'), line);
+    await invariant(opened, false, true);
+  }
+  await field('#html', htmlSamples[1].html);
+  equal(await text('#html-problem'), '');
+  await tap('#open-html');
+  equal(await evaluate(() => [...document.querySelectorAll('#view input')].map(el => el.checked)), [true, false]);
+
+  await tap('#saved-title');
+  const opaque = documentOf(editable('p', [marked('A', 'app.pin'), { kind: 'app.user', label: 'Zoë' }]),
+    { id: 'card', kind: 'app.card', label: 'Map' });
+  await loadSource(opaque);
+  const report = 'Removed 1 unrecognized mark. Flattened 1 unrecognized inline node. Flattened 1 unrecognized block.';
+  equal(await heard(() => tap('#load-title')), [['refusal', 'Exported HTML. ' + report]]);
+  equal(await value('#export'), '<p>AZoë</p><p>Map</p>');
+  equal(await text('#export-report'), report);
+  await fitsPanel();
+  await format('text');
+  equal(await text('#export-report'), '');
+  equal(await value('#export'), 'AZoë\nMap');
+  await invariant(opaque, false, true);
+  await format('html');
+  await tap('#saved-title');
+  // A refused load shows Load, refreshing a previously hidden export with different losses.
+  const markedOnly = note([marked('A', 'app.pin')]);
+  await loadSource(markedOnly);
+  equal(await heard(() => loadSource('?')), [['refusal', 'state_replace(1 bytes) → DECODE_MALFORMED_JSON']]);
+  equal(await text('#export-report'), 'Removed 1 unrecognized mark.');
+  await invariant(markedOnly, false, true);
+  await tap('#saved-title');
+  await focusView();
+}
+
 async function keyWhileComposing() {
+  for (const type of ['copy', 'cut', 'paste']) await clipboardKey(type);
   equal(await evaluate(() => {
     const view = document.getElementById('view');
     const original = view.firstChild;
     const allowed = view.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
-    for (const type of ['paste', 'cut']) {
-      const clipboardData = new DataTransfer();
-      clipboardData.setData('text/plain', 'no');
-      view.dispatchEvent(new ClipboardEvent(type, { clipboardData, cancelable: true }));
-    }
     document.getElementById('bold').click();
     view.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'no', cancelable: true }));
     return [allowed, original === view.firstChild, document.getElementById('call').textContent];

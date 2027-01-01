@@ -30,5 +30,5 @@ writeFileSync('dist/playground/status.mjs', 'export default ' + JSON.stringify(c
   ';\nexport const names = new Map(' + JSON.stringify(names, null, 2) + ');\n');
 JS
 
-cp playground/{index.html,icon.svg,playground.css,boot.mjs,main.mjs,controls.mjs,inspector.mjs,save.mjs,server.mjs,input.mjs,bridge.mjs,offsets.mjs,render.mjs,selection.mjs,samples.mjs} "$out/"
+cp playground/{index.html,icon.svg,playground.css,boot.mjs,main.mjs,controls.mjs,inspector.mjs,save.mjs,server.mjs,input.mjs,interchange.mjs,bridge.mjs,offsets.mjs,render.mjs,selection.mjs,samples.mjs} "$out/"
 echo "Built $out/"

@@ -141,3 +141,16 @@ export const invalid = [
   sample('False check', [{ id: 'item', kind: 'task', attrs: { checked: false } }]),
   sample('Link without href', [paragraph('bad', [{ text: 'here', marks: [{ kind: 'link', attrs: { title: 'Map' } }] }])]),
 ];
+
+// These fill a field. Only Open as document or Paste at the selection applies them.
+export const htmlSamples = [
+  { name: 'Travel page', html: `<h2>Train to Kyoto</h2>
+<p><a href="javascript:void(0)">Timetable</a></p>
+<table><tr><td>Osaka</td><td>08:30</td></tr></table>
+<img alt="Station"><script>showMap()</script>` },
+  { name: 'Packing tasks', html: `<ul>
+  <li><input type="checkbox" checked>Pack a bag</li>
+  <li><input type="checkbox">Find the tickets</li>
+</ul>` },
+  { name: 'Right-to-left paragraph', html: '<p dir="rtl" lang="ar">صباح الخير يا مونتريال!</p>' },
+];

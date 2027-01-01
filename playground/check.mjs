@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import codes from '../dist/playground/status.mjs';
-import { mapping, first, clipboardText } from '../dist/playground/selection.mjs';
+import { mapping, first } from '../dist/playground/selection.mjs';
 import { keyAction, inputs } from '../dist/playground/input.mjs';
+import { describeLosses, exchangeLog, lossKinds } from '../dist/playground/interchange.mjs';
 import { createBridge, statusName } from '../dist/playground/bridge.mjs';
 import { cut, toIndex } from '../dist/playground/offsets.mjs';
 import {
@@ -22,6 +23,20 @@ function equal(actual, expected) {
 }
 
 const read = path => readFile(new URL(path, import.meta.url));
+// No markup from a document or clipboard goes to a browser HTML parser, even in checks.
+const sinks = [
+  'inner' + 'HTML', 'insertAdjacent' + 'HTML', 'outer' + 'HTML', 'DOM' + 'Parser',
+  'createContextual' + 'Fragment', 'set' + 'HTMLUnsafe', 'parse' + 'HTMLUnsafe',
+  'src' + 'doc', 'document' + '.write',
+];
+for (const entry of await readdir(import.meta.dirname, { recursive: true, withFileTypes: true })) {
+  if (!entry.isFile()) continue;
+  const file = entry.parentPath + '/' + entry.name;
+  const text = (await readFile(file, 'utf8')).toLowerCase();
+  for (const sink of sinks) assert.ok(!text.includes(sink.toLowerCase()), file + ' uses ' + sink);
+  checks++;
+}
+
 const source = (await read('../bridge/status.blood')).toString();
 for (const line of source.split('\n')) {
   if (!/^\s*(?:(?:priv|pub)\s+)?const\b/.test(line)) continue;
@@ -112,7 +127,8 @@ for (const mac of [false, true]) {
   equal(keyAction({ key: 'Backspace', ...word }, mac), 'word backward');
   equal(keyAction({ key: 'Backspace', metaKey: true }, mac), mac ? 'line backward' : 'delete_backward');
 }
-equal(inputs.size, 19);
+equal(inputs.size, 20);
+for (const type of ['insertFromPaste', 'insertFromPasteAsQuotation']) equal(inputs.get(type), 'paste');
 
 const plain = (...texts) => texts.map(text => ({ runs: text ? [{ text }] : [] }));
 const length = ({ blocks }) => blocks.flatMap(block => block.runs).reduce((sum, run) => sum + run.text.length, 0);
@@ -473,11 +489,16 @@ equal(map.point(at('poll', 0, codes.PLACE_AFTER)), [view, 4]);
 equal(map.point(at('title', 15)), [elements[0].children[1].firstChild, 1]);
 equal(map.point(at('title', 16)), [elements[0].children[2].firstChild, 1]);
 equal(mapping({ children: [] }, model, bridge, handle).point(end), null);
-equal(clipboardText(model, map, { anchor: at('poll', 0, codes.PLACE_AFTER), head: end }),
-  '🌍é@Zoë fin\n\nمرحبا\nCafé\nvote');
-equal(clipboardText(model, map, { anchor: at('title', 15), head: end }), '🌍é@Zoë');
-equal(clipboardText(model, map, { anchor: at('title', 15), head: at('title', 16) }), ' ');
-equal(clipboardText(model, map, { anchor: start, head: end }), 'Café');
+function copiedText(handle, anchor, head) {
+  equal(bridge.select(handle, anchor, head), OK);
+  const result = bridge.copy(handle);
+  equal(result.status, OK);
+  return result.clip ? decode(result.clip.text) : '';
+}
+equal(copiedText(handle, at('poll', 0, codes.PLACE_AFTER), end), '🌍é@Zoë fin\n\nمرحبا\nCafé\nvote');
+equal(copiedText(handle, at('title', 15), end), '🌍é@Zoë');
+equal(copiedText(handle, at('title', 15), at('title', 16)), ' ');
+equal(copiedText(handle, start, end), 'Café');
 const clipboardDoc = JSON.stringify({ format: 'bloodyrichtext', version: 1, blocks: [
   { id: 'first', kind: 'paragraph', content: [{ kind: 'tag' }, { text: 'text' }, { kind: 'break' }] },
   { id: 'rule', kind: 'divider' },
@@ -485,16 +506,14 @@ const clipboardDoc = JSON.stringify({ format: 'bloodyrichtext', version: 1, bloc
   { id: 'last', kind: 'code', content: [{ text: 'αβ' }] },
 ] });
 const clip = load(clipboardDoc);
-const clipBlocks = viewModel(clipboardDoc);
-const clipMap = mapping(view, clipBlocks, bridge, clip);
-const copy = (anchor, head) => clipboardText(clipBlocks, clipMap, { anchor, head });
+const copy = (anchor, head) => copiedText(clip, anchor, head);
 const beforeRule = at('rule', 0, codes.PLACE_BEFORE);
 const afterRule = at('rule', 0, codes.PLACE_AFTER);
 const beforeNote = at('note', 0, codes.PLACE_BEFORE);
 const afterNote = at('note', 0, codes.PLACE_AFTER);
-equal(copy(at('first'), at('last', 2)), 'tagtext\n\n\nLunch\nα');
-equal(copy(beforeRule, afterNote), '\nLunch');
-equal(copy(afterNote, beforeRule), '\nLunch');
+equal(copy(at('first'), at('last', 2)), 'tagtext\n\n---\nLunch\nα');
+equal(copy(beforeRule, afterNote), '---\nLunch');
+equal(copy(afterNote, beforeRule), '---\nLunch');
 equal(copy(beforeNote, afterRule), '');
 equal(copy(afterNote, beforeNote), 'Lunch');
 equal(copy(afterRule, at('last', 2)), 'Lunch\nα');
@@ -530,7 +549,104 @@ for (const method of ['selection', 'save', 'history', 'undo', 'redo', 'commit', 
 }
 equal(type(handle, 'x'), codes.INVALID_HANDLE);
 
-equal(bridge.version, 6);
+// The two byte views and the envelope come from the same selected range.
+{
+  const { FLAVOUR_FRAGMENT: fragment, FLAVOUR_HTML: html, FLAVOUR_TEXT: text } = codes;
+  const content = [{ text: 'Café', marks: ['bold'] }, { text: 'B', marks: [{ kind: 'link', attrs: { href: '/private' } }] }];
+  const doc = { format: 'bloodyrichtext', version: 1, blocks: [{ id: 'a', kind: 'paragraph', content }] };
+  const h = load(JSON.stringify(doc));
+  const before = save(h);
+  equal(bridge.cut(h), { status: codes.COMMAND_NO_SELECTION });
+  equal(bridge.copy(h), { status: OK, clip: null });
+  equal(bridge.select(h, at('a')), OK);
+  equal(bridge.cut(h), { status: codes.COMMAND_NOTHING_TO_CHANGE });
+  equal(bridge.copy(h), { status: OK, clip: null });
+  equal(bridge.select(h, at('a'), at('a', 6)), OK);
+  const result = bridge.copy(h);
+  const envelope = { format: 'bloodyrichtext-fragment', version: 1, open_start: true, open_end: true, document: doc };
+  const clip = { fragment: encode(JSON.stringify(envelope)), html: encode('<p><strong>Café</strong><a href="/private">B</a></p>'),
+    text: encode('CaféB') };
+  equal(result, { status: OK, clip, losses: {}, htmlLosses: {} });
+  equal(save(h), before);
+  equal(bridge.begin(h), OK);
+  equal(bridge.cut(h), { status: codes.COMMAND_COMPOSING });
+  equal(bridge.cancel(h), success(1));
+  equal(bridge.setReadOnly(h, true), OK);
+  equal(bridge.copy(h), result);
+  equal(bridge.cut(h), { status: codes.READ_ONLY });
+  equal(bridge.paste(h, clip), { status: codes.READ_ONLY, mask: 7 });
+  equal(save(h), before);
+  equal(bridge.setReadOnly(h, false), OK);
+  equal(bridge.cut(h), result);
+  equal(JSON.parse(save(h)).blocks, [{ id: 'a', kind: 'paragraph' }]);
+  equal(bridge.undo(h), success(1));
+  equal(save(h), before);
+  const other = bridge.create().handle;
+  for (const [mask, flavour] of [null, fragment, html, fragment, text, fragment, html, fragment].entries()) {
+    const parts = { fragment: mask & fragment ? clip.fragment : null, html: mask & html ? clip.html : null,
+      text: mask & text ? clip.text : null };
+    const paste = bridge.paste(other, parts);
+    if (!mask) {
+      equal(paste, { status: codes.COMMAND_NOTHING_TO_CHANGE, mask });
+      continue;
+    }
+    equal(paste, { status: OK, mask, flavour, losses: {} });
+    equal(JSON.parse(save(other)).blocks[0].content, flavour === text ? [{ text: 'CaféB' }] : content);
+    if (mask === 7) {
+      equal(exchangeLog('paste', paste, parts),
+        `state_paste(mask=7, flavour=editor fragment, fragment=${clip.fragment.length} bytes, html=${clip.html.length} bytes, text=6 bytes)`);
+    }
+    equal(bridge.undo(other), success(1));
+  }
+  equal(bridge.paste(other, { fragment: encode('bad'), html: encode(''), text: clip.text }),
+    { status: OK, mask: 7, flavour: text, losses: {} });
+  equal(bridge.paste(other, { html: encode('') }), { status: codes.COMMAND_NOTHING_TO_CHANGE, mask: html });
+  const tooLarge = new Uint8Array(16777217);
+  equal(bridge.paste(other, { text: tooLarge }), { status: codes.PASTE_TOO_LARGE, mask: text });
+  const prior = save(other);
+  for (const [data, status] of [[tooLarge, codes.HTML_TOO_LARGE], [Uint8Array.of(255), codes.HTML_NOT_UTF8],
+    [encode('<div>'.repeat(257)), codes.HTML_TOO_DEEP]]) {
+    equal(bridge.importHTML(other, data), { status });
+    equal(save(other), prior);
+  }
+  const sample = encode('<script>x</script><img><img>' + '<custom></custom>'.repeat(3) +
+    '<p>a</p>' + '<table></table>'.repeat(3) + '<table><tr><td>B</td></tr></table>' +
+    '<a href="javascript:x"></a>'.repeat(4) + '<a href="javascript:x">C</a>');
+  equal(bridge.importHTML(other, sample), { status: OK,
+    losses: { script: 1, embed: 2, element: 3, table: 4, unsafe_url: 5 } });
+  equal(bridge.exportDocument(other, text), { status: OK, data: encode('a\nB\nC'), losses: {} });
+  equal(bridge.exportDocument(other, fragment), { status: codes.INVALID_FLAVOUR });
+  const paragraph = { id: 'p', kind: 'paragraph', content: [
+    { text: 'A', marks: ['app.mark', { kind: 'link', attrs: { href: 'javascript:x' } }] },
+    { kind: 'app.node', label: 'Tag' }, { kind: 'app.node', label: 'Tag' },
+  ] };
+  const blocks = [paragraph, ...['u', 'v', 'w'].map(id => ({ id, kind: 'app.card', label: 'Card' }))];
+  equal(bridge.replace(other, encode(JSON.stringify({ ...doc, blocks }))), { status: OK });
+  equal(bridge.selectAll(other), success(1));
+  const snapshot = [save(other), bridge.change(other), bridge.selection(other)];
+  const copied = bridge.copy(other);
+  equal(copied.losses, { unsafe_url: 1 });
+  equal(copied.htmlLosses, { unknown_mark: 1, unknown_node: 2, unknown_block: 3 });
+  equal(bridge.exportDocument(other, html), { status: OK, data: encode('<p>ATagTag</p>' + '<p>Card</p>'.repeat(3)),
+    losses: { ...copied.losses, ...copied.htmlLosses } });
+  equal(bridge.exportDocument(other, text), { status: OK, data: encode('ATagTag' + '\nCard'.repeat(3)), losses: {} });
+  equal([save(other), bridge.change(other), bridge.selection(other)], snapshot);
+  equal(bridge.setPolicy(h, codes.FEATURE_HEADING | codes.FEATURE_BOLD | codes.FEATURE_LINK, 0), OK);
+  equal(bridge.paste(h, { html: encode('<h1><b>A</b></h1><h2><a href="/x">B</a></h2><h3><a href="/y">C</a></h3>') }),
+    { status: OK, mask: html, flavour: html, losses: { disabled_mark: 1, disabled_link: 2, disabled_block: 3 } });
+  equal(bridge.importHTML(h, encode('<pre>code</pre>')), { status: OK, losses: {} });
+  equal(bridge.select(h, at('f1')), OK);
+  equal(bridge.paste(h, { html: encode('<p>a</p><p>b</p>') }).losses, { code_target: 2 });
+  // The proof feature masks cannot disable extensions.
+  equal(lossKinds.map(([key]) => key), ['script', 'embed', 'element', 'table', 'unsafe_url', 'unknown_mark',
+    'unknown_node', 'unknown_block', 'disabled_mark', 'disabled_link', 'disabled_block', 'disabled_extension', 'code_target']);
+  equal(lossKinds.length * 4, codes.LOSS_RECORD_BYTES);
+  equal(describeLosses({ disabled_extension: 2, code_target: 1 }), 'Skipped 2 disabled extensions. Flattened 1 block for code.');
+  equal(bridge.free(h), OK);
+  equal(bridge.free(other), OK);
+}
+
+equal(bridge.version, 7);
 for (const [kinds, type, menu, tasks] of [
   [['paragraph'], 'paragraph', 'paragraph', false],
   [['quote', 'quote'], 'quote', 'quote', false],
@@ -1345,8 +1461,11 @@ WebAssembly.Instance = class {
       bloodyrichtext_state_save: replace('save', exports.bloodyrichtext_state_save),
       bloodyrichtext_state_save_begin: replace('saveBegin', exports.bloodyrichtext_state_save_begin),
       bloodyrichtext_state_save_finish: replace('saveFinish', exports.bloodyrichtext_state_save_finish),
+      bloodyrichtext_state_clip: replace('clip', exports.bloodyrichtext_state_clip),
+      bloodyrichtext_state_clip_discard: replace('discard', exports.bloodyrichtext_state_clip_discard),
       bloodyrichtext_state_run: replace('run', exports.bloodyrichtext_state_run),
       blood_alloc(size, align) {
+        assert.ok(size > 0);
         const ptr = exports.blood_alloc(size, align);
         held.set(ptr >>> 0, size);
         allocations++;
@@ -1366,7 +1485,7 @@ function balanced(expected, call) {
   equal([allocations, held.size], [expected, 0]);
   return result;
 }
-for (const [version, status] of [[0, OK], [1, OK], [2, OK], [3, OK], [4, OK], [5, OK], [7, OK], [6, codes.INVALID_HANDLE]]) {
+for (const [version, status] of [[0, OK], [1, OK], [2, OK], [3, OK], [4, OK], [5, OK], [6, OK], [8, OK], [7, codes.INVALID_HANDLE]]) {
   replaced.version = (out, exports) => {
     new DataView(exports.memory.buffer).setUint32(out, version, true);
     return status;
@@ -1377,6 +1496,39 @@ replaced = {};
 const counted = balanced(1, () => createBridge(module));
 const document = balanced(2, () => counted.load(encode(samples[0].source))).handle;
 balanced(2, () => counted.save(document));
+{
+  const doc = { format: 'bloodyrichtext', version: 1, blocks: [
+    { id: 'a', kind: 'divider' }, { id: 'b', kind: 'paragraph' }, { id: 'c', kind: 'divider' },
+  ] };
+  const h = counted.load(encode(JSON.stringify(doc))).handle;
+  let discarded = 0;
+  replaced.discard = (handle, api) => {
+    const status = api.bloodyrichtext_state_clip_discard(handle);
+    const ptr = api.blood_alloc(8, 16);
+    equal(api.bloodyrichtext_state_clip(handle, codes.FLAVOUR_TEXT, 0, 0, ptr), codes.NO_CLIP);
+    api.blood_free(ptr, 8);
+    discarded++;
+    return status;
+  };
+  equal(counted.select(h, at('a', 0, codes.PLACE_AFTER), at('c', 0, codes.PLACE_BEFORE)), OK);
+  equal(counted.copy(h).clip.text, encode(''));
+  equal(discarded, 1);
+  replaced.clip = () => { throw new Error('read failed'); };
+  assert.throws(() => counted.copy(h), /read failed/);
+  equal([discarded, held.size], [2, 0]);
+  assert.throws(() => counted.cut(h), /read failed/);
+  equal([discarded, held.size], [3, 0]);
+  delete replaced.clip;
+  equal(counted.undo(h), success(1));
+  equal(counted.cut(h).clip.text, encode(''));
+  equal(discarded, 4);
+  equal(counted.importHTML(h, encode('')), { status: OK, losses: {} });
+  for (const flavour of [codes.FLAVOUR_TEXT, codes.FLAVOUR_HTML]) {
+    equal(counted.exportDocument(h, flavour), { status: OK, data: encode(''), losses: {} });
+  }
+  equal(counted.free(h), OK);
+  delete replaced.discard;
+}
 // The controller can outlive the range of exact JavaScript integers.
 // Detach the old memory view before writing the four distinct outputs.
 replaced.saveBegin = (h, attempt, key, epoch, revision, exports) => {

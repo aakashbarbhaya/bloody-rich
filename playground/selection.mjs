@@ -165,35 +165,3 @@ export function display(view, caret, label) {
   }
   return { show, matches };
 }
-
-// Clipboard text uses the full committed blocks, including any part beyond the preview.
-function plain(block, from = 0, to = Infinity) {
-  let at = 0;
-  const text = block.runs.map(run => {
-    const start = at;
-    at += run.text.length;
-    if (!run.kind) return run.text.slice(Math.max(0, from - start), Math.max(0, to - start));
-    if (start < from || start >= to) return '';
-    return run.kind === 'break' ? '\n' : run.label || run.kind;
-  }).join('');
-  if (block.runs.length || !atomic(block) || block.kind === 'divider') return [text];
-  return block.children.length ? [] : [block.label || block.kind];
-}
-
-export function clipboardText(blocks, map, { anchor, head }) {
-  function lines(block) {
-    return plain(block).concat(block.children.flatMap(lines));
-  }
-  const order = end => map.index.get(end.id) + Number(end.place === c.PLACE_AFTER);
-  const ends = [anchor, head].sort((a, b) =>
-    map.index.get(a.id) - map.index.get(b.id) || a.offset - b.offset || a.place - b.place);
-  const start = map.host(ends[0]), end = map.host(ends[1]);
-  const result = [];
-  for (let i = start.block; i <= end.block; i++) {
-    const block = blocks[i];
-    if (atomic(block)) {
-      if (i >= order(ends[0]) && i < order(ends[1])) result.push(...lines(block));
-    } else result.push(...plain(block, i === start.block ? start.end : 0, i === end.block ? end.end : Infinity));
-  }
-  return result.join('\n');
-}

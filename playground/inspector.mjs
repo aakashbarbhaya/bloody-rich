@@ -50,7 +50,7 @@ function policyTable(change) {
   });
 }
 
-export function inspector(changePolicy) {
+export function inspector(changePolicy, showExport) {
   const tabs = Array.from(document.querySelectorAll('[role=tab]'));
   const policy = policyTable(changePolicy);
   let active = 'saved', state, saved, json, sequence = 0;
@@ -86,7 +86,7 @@ export function inspector(changePolicy) {
     if (active === 'policy') policy(state.policy);
   }
 
-  function show(id) {
+  function show(id, explicit = false) {
     active = id;
     for (const tab of tabs) {
       const selected = tab.getAttribute('aria-controls') === id;
@@ -95,9 +95,10 @@ export function inspector(changePolicy) {
       $(tab.getAttribute('aria-controls')).hidden = !selected;
     }
     render();
+    if (active === 'loader') showExport(explicit);
   }
   for (const [index, tab] of tabs.entries()) {
-    tab.onclick = () => show(tab.getAttribute('aria-controls'));
+    tab.onclick = () => show(tab.getAttribute('aria-controls'), true);
     const next = new Map([['Home', 0], ['End', tabs.length - 1],
       ['ArrowLeft', (index + tabs.length - 1) % tabs.length], ['ArrowRight', (index + 1) % tabs.length]]);
     tab.onkeydown = event => {
@@ -121,8 +122,10 @@ export function inspector(changePolicy) {
       if (active === 'calls') render();
     },
     document(text) {
+      const changed = text !== saved;
       saved = text;
       json = undefined;
+      return changed;
     },
     complete: () => json.complete,
     update(snapshot) {
