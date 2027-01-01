@@ -1,0 +1,42 @@
+namespace bloodyrichtext
+
+test "HTML named references have 253 sorted entries with known scalars" {
+    assert HTML_ENTITIES.len() == 253
+    for i in 0..HTML_ENTITIES.len() {
+        let row = HTML_ENTITIES[i]
+        if i > 0 { assert HTML_ENTITIES[i - 1].name < row.name }
+        let text = ""
+        if std.text.Char.check(row.scalar) is .Some(c) { std.text.push_char(mut text, c) }
+        assert !text.is_empty()
+        html_plain("&${row.name};", text, .Element, 0)?
+    }
+    html_plain("&amp;&lt;&gt;&quot;&apos;&nbsp;&copy;&mdash;&hellip;&euro;&Alpha;&alpha;", "&<>\"' ©—…€Αα", .Element, 0)?
+    for literal in ["&", "&bogus;", "&amp", "&#;", "&#x;", "&#123", "&AMP;", "&#12z;", "&#XG;", "&#1a;", "&&"] {
+        html_plain(literal, literal, .Element, 0)?
+    }
+}
+
+test "HTML numeric references require digits and the semicolon and replace invalid scalars" {
+    let rows = [
+        ("0", "0", "�"), ("9", "9", " "), ("10", "a", " "), ("13", "D", " "),
+        ("127", "7f", "\u{7f}"), ("128", "80", "€"), ("129", "81", "\u{81}"),
+        ("159", "9F", "Ÿ"), ("160", "a0", " "), ("55295", "D7FF", "\u{d7ff}"),
+        ("55296", "d800", "�"), ("57343", "DFFF", "�"), ("57344", "e000", "\u{e000}"),
+        ("1114111", "10FFFF", "\u{10ffff}"), ("1114112", "110000", "�"),
+        ("9999999999999999999999999", "FFFFFFFFFFFFFFFFFFFFFFFFF", "�")
+    ]
+    for (decimal, hex, expected) in rows {
+        for ref in ["&#$decimal;", "&#x$hex;", "&#X$hex;"] { html_plain("a${ref}b", "a${expected}b", .Element, 0)? }
+    }
+    html_plain("x\0y", "x�y", .Element, 0)?
+    html_plain("<sc\0ript>x</sc\0ript>", "x", .Element, 1)?
+    html_plain("<a href='&#106;avascript:x'>x", "x", .UnsafeUrl, 1)?
+    html_plain("<a href='https\0://a'>x", "x", .UnsafeUrl, 1)?
+    html_case("<a href='/a\0b&amp;c'>x", r#"{"id":"f1","kind":"paragraph","content":[{"text":"x","marks":[{"kind":"link","attrs":{"href":"/a�b&c"}}]}]}"#, true, true, .Element, 0)?
+}
+
+test "HTML numeric C1 replacements include the five unmapped control characters" {
+    let input = ""
+    for n in 128..160 { input.push("&#$n;") }
+    html_plain(input, "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ", .Element, 0)?
+}

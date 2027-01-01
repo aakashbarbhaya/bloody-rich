@@ -1,0 +1,182 @@
+namespace bloodyrichtext
+
+pub const MAX_HTML_BYTES: u64 = MAX_DOCUMENT_BYTES
+pub const MAX_HTML_DEPTH: u64 = 256
+
+/// Why HTML could not be read. It never holds text.
+@derive(Copy, Eq, Show)
+pub enum HtmlError { TooLarge, NotUtf8, TooDeep }
+
+priv fn html_end(mut b: HtmlBuilder, name: str) {
+    let i = b.stack.len()
+    let boundary = false
+    while i > 0 {
+        i -= 1
+        if html_boundary(b.stack[i].role) { boundary = true }
+        if b.stack[i].name == name {
+            if boundary { html_finish(mut b) }
+            b.stack.truncate(i)
+            return
+        }
+    }
+}
+
+priv fn html_implied(mut b: HtmlBuilder, role: HtmlRole) {
+    html_finish(mut b)
+    let i = b.stack.len()
+    while i > 0 {
+        i -= 1
+        if !html_boundary(b.stack[i].role) { continue }
+        if b.stack[i].role == .Paragraph { b.stack.truncate(i) }
+        break
+    }
+    if role != .Item { return }
+    i = b.stack.len()
+    while i > 0 {
+        i -= 1
+        if b.stack[i].role == .List { return }
+        if b.stack[i].role == .Item {
+            b.stack.truncate(i)
+            return
+        }
+    }
+}
+
+priv fn html_checkbox(mut b: HtmlBuilder, tag: HtmlTag) -> bool {
+    if !(tag.input is .Some(value) && value.eq_ignore_ascii_case("checkbox")) { return false }
+    let i = b.stack.len()
+    while i > 0 {
+        i -= 1
+        if b.stack[i].role != .Item { continue }
+        if b.stack[i].started || b.stack[i].task.is_some() { return false }
+        b.stack[i].task = .Some(tag.checked)
+        return true
+    }
+    false
+}
+
+priv fn html_start(mut b: HtmlBuilder, tag: HtmlTag) fails { HtmlError } {
+    let role = tag.role
+    if html_boundary(role) { html_implied(mut b, role) }
+    let format = html_format(b.stack)
+    match role {
+        .Void => return
+        .Input => {
+            if !html_checkbox(mut b, tag) { note_loss(mut b.report, .Embed, 1) }
+            return
+        }
+        .Embed => {
+            note_loss(mut b.report, .Embed, 1)
+            return
+        }
+        .Divider => {
+            let block = empty_core_block(html_id(b.doc), .Divider)
+            block.dir = html_direction(tag)
+            block.lang = html_language(tag)
+            return html_push(mut b.doc, move block)?
+        }
+        .Break => {
+            html_begin(mut b)?
+            html_commit_break(mut b)?
+            b.space = .None
+            b.line = .Some(format)
+            return
+        }
+        .Table => note_loss(mut b.report, .Table, 1)
+        .Unknown | .Flatten => note_loss(mut b.report, .Element, 1)
+        .Pre => format.keep = true
+        .Mark(mark) => set_mark(mut format.core, mark, true)
+        .Link => if tag.href is .Some(value) {
+            match try Href.from_str(value) {
+                .Ok(href) => {
+                    format.link = .Some(b.links.len())
+                    b.links.push(link_mark(href))
+                }
+                .Err(_) => {
+                    format.link = .None
+                    note_loss(mut b.report, .UnsafeUrl, 1)
+                }
+            }
+        }
+        _ => {}
+    }
+    if b.stack.len() >= MAX_HTML_DEPTH { fail .TooDeep }
+    if tag.style is .Some(style) { html_style(mut format, style) }
+    let frame = HtmlFrame { name: tag.name.clone(), role, format }
+    if html_boundary(role) {
+        frame.dir = html_direction(tag)
+        frame.lang = html_language(tag)
+    }
+    b.stack.push(move frame)
+}
+
+priv fn html_read(s: str, mut b: HtmlBuilder) fails { HtmlError } {
+    let skip = ""
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '<' {
+            let end = std.text.find_byte_in(s, i, s.len(), '<')
+            if depth == 0 { html_text(mut b, html_decode(s[i..end]))? }
+            i = end
+            continue
+        }
+        let closing = s[i..].starts_with("</")
+        let start = if closing { i + 2 } else { i + 1 }
+        if start >= s.len() || !std.text.is_ascii_alpha(s.byte(start)) {
+            if closing || s[i..].starts_with("<!") || s[i..].starts_with("<?") {
+                i = html_comment(s, i)
+            } else {
+                if depth == 0 { html_text(mut b, "<")? }
+                i += 1
+            }
+            continue
+        }
+        i = start
+        let .Some(tag) = html_tag(s, mut i, closing) else { break }
+        if tag.closing {
+            if depth == 0 { html_end(mut b, tag.name) }
+            else if tag.name == skip { depth -= 1 }
+            continue
+        }
+        let role = tag.role
+        if role is .Raw | .Script | .Plain {
+            if depth == 0 { note_loss(mut b.report, if role == .Script { .Script } else { .Embed }, 1) }
+            if role == .Plain { break }
+            i = html_raw(s, i, tag.name)
+            continue
+        }
+        let closed = role == .Foreign && tag.slash
+        if depth > 0 {
+            if !closed && tag.name == skip { depth += 1 }
+        } else if role is .Head | .Skip | .Foreign {
+            if role != .Head { note_loss(mut b.report, .Embed, 1) }
+            if !closed {
+                skip = move tag.name
+                depth = 1
+            }
+        } else {
+            html_start(mut b, tag)?
+            if role == .Pre && i < s.len() && s.byte(i) == '\n' { i += 1 }
+        }
+    }
+    html_finish(mut b)
+}
+
+/// Read HTML into a fragment of core blocks and marks. Count skipped or flattened content.
+pub fn import_html(bytes: [u8]) -> Sanitized fails { HtmlError } {
+    if bytes.len() > MAX_HTML_BYTES { fail .TooLarge }
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail HtmlError.NotUtf8 }
+    let start: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    let b = HtmlBuilder { doc: Document.new(), report: LossReport.new() }
+    if text.contains("\r") || text.contains("\0") {
+        let normalized = text.replace("\r\n", "\n").replace("\r", "\n").replace("\0", "�")
+        html_read(normalized[start..], mut b)?
+    } else { html_read(text[start..], mut b)? }
+    let n = b.doc.blocks.len()
+    let left = n > 0 && b.doc.blocks[0].kind == PARAGRAPH
+    let right = n > 0 && b.doc.blocks[n - 1].kind == PARAGRAPH
+    index_lines(mut b.doc.index, 0, n)
+    let fragment = seal(move b.doc, left, right, mut b.report)
+    Sanitized { fragment, report: b.report }
+}

@@ -1,0 +1,55 @@
+namespace bloodyrichtext
+
+priv fn html_numeric(s: str, mut i: u64) -> Option<u32> {
+    let base: u32 = 10
+    if i < s.len() && std.text.ascii_lower(s.byte(i)) == 'x' {
+        base = 16
+        i += 1
+    }
+    let start = i
+    let n: u32 = 0
+    while i < s.len() && s.byte(i) != ';' {
+        let b = std.text.ascii_lower(s.byte(i))
+        let digit = if std.text.is_ascii_digit(b) { b - '0' }
+            else if base == 16 && b >= 'a' && b <= 'f' { b - 'a' + 10 }
+            else { return .None }
+        if n <= 0x10ffff { n = n * base + digit.to_u32() }
+        i += 1
+    }
+    if i == start || i == s.len() { return .None }
+    if n >= 128 && n <= 159 { return .Some(HTML_C1[(n - 128).to_u64()]) }
+    .Some(n)
+}
+
+priv fn html_scalar(s: str, mut i: u64) -> Option<u32> {
+    if i < s.len() && s.byte(i) == '#' {
+        i += 1
+        return html_numeric(s, mut i)
+    }
+    let start = i
+    while i < s.len() && std.text.is_ascii_alnum(s.byte(i)) { i += 1 }
+    if i == s.len() || s.byte(i) != ';' { return .None }
+    let name = s[start..i]
+    let at = HTML_ENTITIES.partition_point { entry => entry.name < name }
+    if at == HTML_ENTITIES.len() || HTML_ENTITIES[at].name != name { return .None }
+    .Some(HTML_ENTITIES[at].scalar)
+}
+
+// Failed references consume only the ampersand. Neither scan crosses another one.
+priv fn html_decode(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    while start < s.len() {
+        let amp = std.text.find_byte_in(s, start, s.len(), '&')
+        out.push(s[start..amp])
+        if amp == s.len() { break }
+        start = amp + 1
+        let i = start
+        if html_scalar(s, mut i) is .Some(n) {
+            if n != 0 && std.text.Char.check(n) is .Some(c) { std.text.push_char(mut out, c) }
+            else { out.push("�") }
+            start = i + 1
+        } else { out.push("&") }
+    }
+    out
+}

@@ -111,4 +111,108 @@ The [ordinary refusals](editing.md#refusals-and-coverage) apply, starting with `
 
 ## HTML
 
+`import_html(bytes)` returns a fragment and a [loss report](#loss-reports). The [reader](../core/html/import.blood) builds only core blocks and marks. Its [tables](../core/html/allowlist.blood) decide what a tag or style can do. There are no embeds. [Href](editing.md#links) decides which links survive. The reader never copies arbitrary attributes or interprets scripts. Rendering belongs to Phase 4 views (ADR-112). A view can already read checked link destinations and fallback labels for unknown content.
+
+### Limits and tokens
+
+The reader first rejects more than `MAX_HTML_BYTES` (16,777,216) with `HtmlError.TooLarge`, then rejects invalid UTF-8 anywhere with `NotUtf8`. Opening a 257th element on the stack exceeds `MAX_HTML_DEPTH` (256) and gives `TooDeep`. While building blocks the reader counts canonical document bytes, including the new IDs. Exceeding the [format limit](format.md#limits) gives `TooLarge`. No refusal returns partial content or carries user text.
+
+A leading byte order mark goes. CR LF and lone CR become LF. Every raw NUL becomes U+FFFD, including in a name or an attribute. A tag starts at `<` or `</` followed by an ASCII letter. Names end at ASCII white space, slash or `>`. Names of tags and attributes ignore ASCII case. A value can have single quotes, double quotes or no quotes. An unquoted value ends at white space or `>`, so the slash in `href=/x/>` belongs to the value. The first spelling of each attribute wins. Only `href`, `style`, `type`, `checked`, `dir` and `lang` matter. There is no attribute count limit. A tag cut short by the end of the input goes.
+
+Comments run from `<!--` to `-->` or the end of input. Both `<!-->` and `<!--->` are complete. Other declarations, processing instructions and malformed closing tags run from `<!`, `<?` or `</` through the next `>`. None counts as a loss. Other less-than signs are literal.
+
+Text and attribute values decode decimal `&#38;`, hexadecimal `&#x26;` or `&#X26;` and 253 case-sensitive named references. All require a semicolon. A missing semicolon, missing digits or unknown name leaves the spelling intact. Zero, surrogates and numbers above U+10FFFF become U+FFFD. Numbers 128 through 159 use the HTML Windows-1252 replacements. Other scalar values stand, including a referenced CR.
+
+### Elements
+
+| Elements | Reading and loss |
+| --- | --- |
+| `p div` | Block boundary. A paragraph unless an enclosing element gives the block a type. |
+| `h1 h2 h3 h4 h5 h6` | Heading of the given level. |
+| `blockquote` | Quote blocks. |
+| `pre` | Code. Keep white space, drop one initial LF, turn breaks into LF and ignore marks and links. |
+| `ul ol li` | Lists and items. The nearest list decides bullet or numbered. A checkbox can make a task. |
+| `hr br` | Divider and hard break respectively. |
+| `b strong`, `i em`, `u ins`, `s strike del`, `code kbd samp tt` | Bold, italic, underline, strikethrough and inline code respectively. |
+| `a` | The innermost anchor with an `href` decides. A rejected destination suppresses the link inside and counts one `UnsafeUrl`. An anchor without `href` changes nothing. |
+| `table caption colgroup thead tbody tfoot tr td th` | Boundaries around the caption, cells and other parts. One `Table` per table. |
+| `html body section article main header footer nav aside` | Boundaries without loss. |
+| `span font meta link base wbr col basefont bgsound keygen` | No boundary or loss. |
+| `address center dd details dl dt fieldset figcaption figure form summary` | Boundaries. Keep content and count one `Element` each. |
+| `script style` | Skip raw text. One `Script` each. |
+| `head` | Skip the entire subtree without counting anything. |
+| `iframe noembed noframes textarea title xmp plaintext` | Skip raw text. One `Embed` each. |
+| `img embed frame input` | Drop and count one `Embed`, except a task checkbox. |
+| `applet audio canvas datalist frameset map math noscript object picture select svg template video` | Skip the subtree and count one `Embed`. |
+| `area param source track` | Drop without counting. |
+| Other tags | Keep content without a boundary and count one `Element` per start. |
+
+The void elements `area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr` never enter the stack. A slash before `>` closes only `svg` and `math` among other elements. A skipped subtree counts nested starts and ends of its own name, except self-closing ones. It uses no stack slots and nothing inside adds a loss. Raw text ends at the matching closing name followed by white space, slash or `>`, through the next `>`. Missing ends and `plaintext` consume the rest of the input.
+
+### Styles and blocks
+
+Apply an element's meaning first, then its style. For example, `<b style="font-weight:normal">` turns bold off. Split declarations at semicolons and each property from its value at the first colon. Trim both sides, ignore ASCII case and a trailing `!important`. Ignore other properties and values without counting them.
+
+| Property | Effect |
+| --- | --- |
+| `font-weight` | `bold bolder 600 700 800 900` turn bold on. `normal lighter 100 200 300 400 500` turn it off. |
+| `font-style` | `italic oblique` turn italic on. `normal` turns it off. |
+| `text-decoration`, `text-decoration-line` | Read words in order. `underline` and `line-through` add their marks. `none` clears both. |
+| `white-space` | `pre pre-wrap break-spaces` preserve white space. `normal nowrap pre-line` collapse it. |
+
+Each open element carries the formatting of its parent with its own changes. A boundary start closes a `p` with only inline elements above it. An `li` start closes the previous `li` unless a list intervenes. An end tag closes the nearest match and everything above it. Unmatched ends do nothing. Formatting elements stay closed once popped. At the end of input all elements close.
+
+Content between boundaries becomes a block when it has text or a break. The innermost open `pre`, heading, `li` or `blockquote` gives its type. Otherwise it is a paragraph. Only the innermost boundary supplies `dir` and `lang`, including `hr` for its own divider. Lowercase the values and keep only `ltr`, `rtl` and valid language tags. IDs run from `f1` in order. Each end of the fragment is open exactly when its block is a paragraph.
+
+A list item takes the number of open lists less one as its indent, clamped to 0–8. Outside a list it is a bullet. The first `input type="checkbox"` before any text or break of the item's first block makes the item a task. The presence of `checked` marks it done. Multiple paragraphs become separate items with that state.
+
+In normal flow, spaces, tabs, LF, form feed and CR collapse to one space with the marks at the start of the run, even across tags. Omit that space at block edges and beside breaks. A nonbreaking space survives. A break takes the surrounding marks. Drop one final `br` per block, including in code, so `<p><br></p>` gives an empty paragraph and `<p></p>` gives nothing. A literal final LF in code stays.
+
+### Writing and reading back
+
+`export_html(fragment)` and `Document.to_html()` return `Exported` with `html` and `report`. Both only read the source. A document passes through the same fragment link check first. The writer checks destinations again and writes the checked spelling. It puts blocks side by side without a surrounding element. Paragraphs use `p`, headings their level, code `pre`, dividers `hr`. Consecutive quotes share a `blockquote` with one `p` each. Each block carries its own direction and language, including the inner paragraph of a quote.
+
+Lists use `ol` for numbered items and `ul` for bullets and tasks. A deeper list opens inside the parent's still-open `li`. A missing level has a list directly inside a list. Changing list kind closes the old list at that depth. A task starts with a disabled checkbox, checked when done.
+
+A block outside code gets `style="white-space:pre-wrap"` if normal flow would change its text. Each run or break uses its marks in outer-to-inner order `a strong em u s code`. Empty blocks and blocks ending in a break get a filler `br`. Code doubles an initial LF and adds the filler after a final LF. Escape ampersands, angle brackets, nonbreaking spaces and CR, and double quotes in attributes. NUL becomes U+FFFD.
+
+The round trip preserves blocks apart from IDs, with empty reports, for the editor's core vocabulary. It covers the block attributes above, heading level, indent and checked state, text without NUL, all six marks with only a checked, unchanged `href` on links, and breaks with marks but no label or attributes. The exported bytes and the canonical result with fresh IDs must both fit their import limits. Export writes the entire result even when escaping expands text by up to about six times. A larger export or a result that grows past the limit on renumbering gives `TooLarge` on import.
+
+Other block attributes, extra link attributes and labels and attributes on breaks disappear without a count. An unknown mark costs one `UnknownMark` per occurrence. An unknown node becomes its escaped fallback label and counts one `UnknownNode`. An unknown top-level block becomes one paragraph per [plain-text](#plain-text) line, counting one `UnknownBlock` for the whole tree. Document metadata, original IDs and original open flags do not travel through HTML. Use the [stored form](#stored-form) for those fragment details.
+
+### Character reference table
+
+Save this as `entities.py` and run `python3 entities.py > core/html/entities.blood` from the workspace root.
+
+```python
+# Prints core/html/entities.blood: the 252 named character references of HTML 4.01
+# (Python's html.entities.name2codepoint) plus "apos", sorted by the bytes of the name,
+# and the HTML standard's replacements for the numeric references 0x80 to 0x9F (Windows-1252).
+import html.entities as e
+names = dict(e.name2codepoint)
+names["apos"] = 39
+rows = sorted(names.items(), key=lambda kv: kv[0].encode())
+out = []
+out.append("namespace bloodyrichtext")
+out.append("")
+out.append("// Generated: python3 entities.py (see docs/interchange.md). Do not edit by hand.")
+out.append("// The 252 named character references of HTML 4.01 and `apos`, sorted by the bytes of the name.")
+out.append("priv struct HtmlEntity { name: str, scalar: u32 }")
+out.append("")
+out.append(f"priv const HTML_ENTITIES: [HtmlEntity; {len(rows)}] = [")
+for name, cp in rows:
+    out.append(f'    HtmlEntity {{ name: "{name}", scalar: {cp} }},')
+out.append("]")
+out.append("")
+c1 = []
+for b in range(0x80, 0xA0):
+    try:
+        c1.append(ord(bytes([b]).decode("cp1252")))
+    except UnicodeDecodeError:
+        c1.append(b)
+out.append("// What the HTML standard gives for the numeric references 128 to 159: Windows-1252, and the code itself where that has none.")
+out.append(f"priv const HTML_C1: [u32; {len(c1)}] = [" + ", ".join(str(x) for x in c1) + "]")
+print("\n".join(out))
+```
+
 ## The clipboard

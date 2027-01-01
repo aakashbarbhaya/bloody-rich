@@ -1,0 +1,102 @@
+namespace bloodyrichtext
+
+priv fn html_writes(blocks: str, expected: str)
+    needs { std.r#test.Asserts } fails { FragmentError, HtmlError } {
+    let input = decode_fragment(fragment_record(with_blocks(blocks), false, false))?
+    let result = export_html(input.fragment)
+    assert result.html == expected
+    html_prefixes(result.html)
+    assert input.report.is_empty() && result.report.is_empty()
+    let read = import_html(result.html)?
+    assert read.fragment.document == input.fragment.document && read.report.is_empty()
+}
+
+test "HTML writer emits bare blocks, groups quotes, escapes text and writes global attributes" {
+    html_writes("", "")?
+    html_writes(r#"{"id":"f1","kind":"paragraph"}"#, "<p><br></p>")?
+    html_writes(r#"{"id":"f1","kind":"heading","attrs":{"level":6,"lang":"en","dir":"ltr"},"content":[{"text":"title"}]}"#, "<h6 dir=\"ltr\" lang=\"en\">title</h6>")?
+    html_writes(r#"{"id":"f1","kind":"quote","attrs":{"dir":"rtl"}},{"id":"f2","kind":"quote","content":[{"text":"q"}]},{"id":"f3","kind":"divider","attrs":{"dir":"rtl","lang":"ar"}}"#, "<blockquote><p dir=\"rtl\"><br></p><p>q</p></blockquote><hr dir=\"rtl\" lang=\"ar\">")?
+    html_writes(r#"{"id":"f1","kind":"divider"},{"id":"f2","kind":"quote"}"#, "<hr><blockquote><p><br></p></blockquote>")?
+    html_writes(r#"{"id":"f1","kind":"code"}"#, "<pre><br></pre>")?
+    html_writes(r#"{"id":"f1","kind":"code","attrs":{"lang":"en"},"content":[{"text":"\n a\t\r\n"}]}"#, "<pre lang=\"en\">\n\n a\t&#13;\n<br></pre>")?
+    html_writes(r#"{"id":"f1","kind":"paragraph","content":[{"text":"<script>&amp; \" >"}]}"#, "<p>&lt;script&gt;&amp;amp;&nbsp;\" &gt;</p>")?
+    html_writes(r#"{"id":"f1","kind":"paragraph","content":[{"text":"x","marks":["bold","code","italic",{"kind":"link","attrs":{"href":"/<x>\"&"}},"strikethrough","underline"]}]}"#, "<p><a href=\"/&lt;x&gt;&quot;&amp;\"><strong><em><u><s><code>x</code></s></u></em></strong></a></p>")?
+}
+
+test "HTML writer keeps marked and linked breaks separate from the filler" {
+    html_writes(r#"{"id":"f1","kind":"paragraph","content":[{"kind":"break","marks":["bold"]}]}"#, "<p><strong><br></strong><br></p>")?
+    html_writes(r#"{"id":"f1","kind":"paragraph","content":[{"kind":"break","marks":[{"kind":"link","attrs":{"href":"/"}}]},{"text":"x"}]}"#, "<p><a href=\"/\"><br></a>x</p>")?
+    html_writes(r#"{"id":"f1","kind":"paragraph","content":[{"kind":"break","marks":["italic","underline"]},{"kind":"break"}]}"#, "<p><em><u><br></u></em><br><br></p>")?
+    html_writes(r#"{"id":"f1","kind":"paragraph","content":[{"text":"a","marks":["bold"]},{"kind":"break"},{"text":"b","marks":["bold"]}]}"#, "<p><strong>a</strong><br><strong>b</strong></p>")?
+}
+
+test "HTML writer protects only white space that would collapse" {
+    for (content, html) in [
+        (r#"{"text":" x"}"#, " x"), (r#"{"text":"x "}"#, "x "), (r#"{"text":"a  b"}"#, "a  b"),
+        (r#"{"text":"a\tb"}"#, "a\tb"), (r#"{"text":"a\nb"}"#, "a\nb"), (r#"{"text":"a\rb"}"#, "a&#13;b"),
+        (r#"{"text":"a\fb"}"#, "a\u{c}b"), (r#"{"text":"a "},{"text":" b","marks":["italic"]}"#, "a <em> b</em>"),
+        (r#"{"text":"a "},{"kind":"break"}"#, "a <br><br>"), (r#"{"kind":"break"},{"text":" b"}"#, "<br> b")] {
+        let block = r#"{"id":"f1","kind":"paragraph","content":[ITEMS]}"#
+        html_writes(block.replace("ITEMS", content), "<p style=\"white-space:pre-wrap\">$html</p>")?
+    }
+    html_writes(r#"{"id":"f1","kind":"paragraph","content":[{"text":"a "},{"text":"b","marks":["italic"]}]}"#, "<p>a <em>b</em></p>")?
+}
+
+test "HTML writer keeps list gaps, closes ancestors and switches element at one level" {
+    html_writes(r#"{"id":"f1","kind":"bullet","attrs":{"indent":3},"content":[{"text":"x"}]}"#, "<ul><ul><ul><ul><li>x</li></ul></ul></ul></ul>")?
+    html_writes(r#"{"id":"f1","kind":"bullet","attrs":{"indent":1},"content":[{"text":"a"}]},{"id":"f2","kind":"numbered","attrs":{"indent":3},"content":[{"text":"b"}]},{"id":"f3","kind":"task","attrs":{"checked":true,"dir":"rtl"},"content":[{"text":"c"}]}"#, "<ul><ul><li>a<ol><ol><li>b</li></ol></ol></li></ul><li dir=\"rtl\"><input type=\"checkbox\" disabled checked>c</li></ul>")?
+    html_writes(r#"{"id":"f1","kind":"numbered"},{"id":"f2","kind":"bullet"},{"id":"f3","kind":"task"},{"id":"f4","kind":"numbered"},{"id":"f5","kind":"paragraph"}"#, "<ol><li><br></li></ol><ul><li><br></li><li><input type=\"checkbox\" disabled><br></li></ul><ol><li><br></li></ol><p><br></p>")?
+}
+
+test "HTML writer flattens unknown data, omits extras and never changes the document" {
+    let block = r#"{"id":"p","kind":"paragraph","attrs":{"x.a":"HOSTILE"},"content":[{"text":"a","marks":[{"kind":"app.a","attrs":{"n":"HOSTILE"}},"bold",{"kind":"link","attrs":{"href":"javascript:HOSTILE"}}]},{"kind":"app.tag","label":"<tag>","attrs":{"x":"HOSTILE"}},{"text":"z","marks":["app.a","app.b"]}]}"#
+    let tree = r#"{"id":"u","kind":"app.box","label":"HOSTILE","children":[{"id":"l","kind":"app.leaf","label":"a&b\n <b>"},{"id":"d","kind":"divider"},{"id":"e","kind":"paragraph"}]}"#
+    let doc = checked_decode(with_blocks("$block,$tree"))?
+    let before = doc.clone()
+    let written = doc.to_html()
+    assert written.html == "<p><strong>a</strong>&lt;tag&gt;z</p><p>a&amp;b</p><p style=\"white-space:pre-wrap\"> &lt;b&gt;</p><p>---</p><p><br></p>"
+    assert written.report.total() == 6 && written.report.count(.UnsafeUrl) == 1
+    assert written.report.count(.UnknownBlock) == 1 && written.report.count(.UnknownNode) == 1
+    assert written.report.count(.UnknownMark) == 3 && doc == before && encode(doc) == encode(before)
+    let extras = r#"{"id":"p","kind":"paragraph","content":[{"text":"a\u0000","marks":[{"kind":"link","attrs":{"href":"/","extra":true}}]},{"kind":"break","label":"HOSTILE","attrs":{"x":2}}]}"#
+    let clean = checked_decode(with_blocks(extras))?.to_html()
+    assert clean.html == "<p><a href=\"/\">a�</a><br><br></p>" && clean.report.is_empty()
+}
+
+test "HTML writer checks destinations independently even when seal is bypassed" {
+    // Forge a fragment to pin the writer's own check, independent of seal.
+    for (href, expected) in [(" / ", "<p><a href=\"/\">x</a></p>"), ("javascript:x", "<p>x</p>")] {
+        let raw = r#"{"text":"x","marks":[{"kind":"link","attrs":{"href":"URL"}}]}"#
+        let document = checked_decode(with_runs(raw.replace("URL", href)))?
+        let forged = Fragment { document, open_start: false, open_end: false }
+        assert export_html(forged).html == expected
+    }
+}
+
+test "HTML writer flattens marked extension nodes inside code without creating a link" {
+    let raw = r#"{"id":"f1","kind":"code","content":[{"kind":"app.tag","label":"\n<x>\n","marks":["bold",{"kind":"link","attrs":{"href":"/"}}]}]}"#
+    let written = checked_decode(with_blocks(raw))?.to_html()
+    assert written.html == "<pre>\n\n&lt;x&gt;\n<br></pre>"
+    assert written.report.count(.UnknownNode) == 1 && written.report.total() == 1
+}
+
+test "HTML writer refuses incomplete forged links before writing any attribute" {
+    // The document decoder already rejects missing and non-string href values.
+    for attrs in [Attributes {}, Attributes { opaque: [(HREF_NAME, Value.boolean(true))] }] {
+        let marks = Marks {}
+        let size = opaque_mark_bytes(LINK_NAME, attrs)
+        add_named(mut marks, OpaqueMark { name: LINK_NAME, attrs: attrs.clone(), encoded_len: size })
+        let block = empty_paragraph(BlockId.from_str("p")?)
+        block.content.push(text_item(Run { text: "x", marks }))
+        let document = Document { blocks: [move block], index: [top_location(0)], encoded_len: 0 }
+        let forged = Fragment { document, open_start: false, open_end: false }
+        assert export_html(forged).html == "<p>x</p>"
+    }
+}
+
+test "HTML writer spells each plain mark separately" {
+    let block = r#"{"id":"f1","kind":"paragraph","content":[{"text":"x","marks":["MARK"]}]}"#
+    for (mark, tag) in [("bold", "strong"), ("italic", "em"), ("underline", "u"), ("strikethrough", "s"), ("code", "code")] {
+        html_writes(block.replace("MARK", mark), "<p><$tag>x</$tag></p>")?
+    }
+}

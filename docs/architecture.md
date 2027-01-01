@@ -50,6 +50,8 @@ The [fragment layer](../core/fragment/) owns the [interchange record](interchang
 
 The fragment and document writers share the same document function. The envelope writer reserves the document's cached length plus space for its header. The reader passes the embedded object to `load`. One private constructor, `seal`, checks links throughout the tree, merges runs and measures blocks from the leaves up. IDs and paths stay fixed. Plain-text import visits decimal ID suffixes in byte order to build the index in linear time.
 
+The [HTML layer](../core/html/) uses the model, codec and fragment layer only. Its iterative reader builds core content directly from the [allowlists](interchange.md#html), counts canonical bytes during construction and seals the result. The writer uses the same subset for fragments and whole documents. Neither direction depends on editing, commands, editor instances or saving (ADR-112).
+
 ## Load safety
 
 Private fields and checked constructors keep documents valid by construction. `Document.new()` creates a blank document. Strict `decode` reads only `FORMAT_VERSION` and fails with `DecodeError`. The proof bridge uses this entry. Hosts opening stored bytes use [`load`](../core/codec/load.blood), which returns a `Loaded` record with the document and its source version (ADR-038). On current input both paths check syntax and the envelope once, then read the shape without allocating migration buffers.

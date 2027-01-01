@@ -1,0 +1,42 @@
+namespace bloodyrichtext
+
+// Compare the best of three samples. Four times as many bytes cost
+// sixteen times as much on a quadratic path.
+priv fn html_scale(source: str, blocks: u64) -> u64 needs { std.r#test.Asserts } fails { HtmlError } {
+    let best = std.u64.MAX
+    for _ in 0..3 {
+        let start = std.perf.now_ns()
+        let read = import_html(source)?
+        best = std.num.min(best, std.perf.now_ns() - start)
+        assert read.fragment.blocks().len() == blocks
+    }
+    best
+}
+
+test "HTML scale for mixed markup, repeated deep trees and unmatched tags" {
+    let unit = "<p>one &amp; two <b>three</b><br><i>four</i></p>"
+    let mixed = "$unit${" ".repeat(128 - unit.len())}"
+    let deep = "${"<b>".repeat(256)}x${"</b>".repeat(256)}<div></div>"
+    let rows: Vec<(str, u64, u64)> = [(mixed, 8192, 8192), (deep, 128, 128), ("<p>", 25000, 0), ("</z>", 25000, 0)]
+    for (pattern, n, blocks) in rows {
+        let small = html_scale(pattern.repeat(n), blocks)?
+        let large = html_scale(pattern.repeat(n * 4), blocks * 4)?
+        assert small > 0 && large < small * 12
+    }
+}
+
+test "HTML scale writing ten thousand blocks" {
+    let best: Vec<u64> = []
+    for n in [2500u64, 10000] {
+        let f = Fragment.from_plain_text("${"x\n".repeat(n - 1)}x")?
+        let time = std.u64.MAX
+        for _ in 0..3 {
+            let start = std.perf.now_ns()
+            let written = export_html(f)
+            time = std.num.min(time, std.perf.now_ns() - start)
+            assert written.html.len() == n * 8
+        }
+        best.push(time)
+    }
+    assert best[0] > 0 && best[1] < best[0] * 12
+}

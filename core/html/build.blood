@@ -1,0 +1,192 @@
+namespace bloodyrichtext
+
+priv struct HtmlFrame {
+    name: str
+    role: HtmlRole
+    format: HtmlFormat
+    dir: Option<Direction> = .None
+    lang: Option<Language> = .None
+    task: Option<bool> = .None
+    started: bool = false
+}
+
+priv struct HtmlBuilder {
+    doc: Document
+    report: LossReport
+    stack: Vec<HtmlFrame> = []
+    links: Vec<OpaqueMark> = []
+    code: bool = false
+    active: bool = false
+    space: Option<HtmlFormat> = .None
+    line: Option<HtmlFormat> = .None
+    run: HtmlFormat = HtmlFormat {}
+    text: str = ""
+}
+
+priv fn html_format(stack: [HtmlFrame]) -> HtmlFormat {
+    if stack.is_empty() { return HtmlFormat {} }
+    stack[stack.len() - 1].format
+}
+
+priv fn html_global(mut block: Block, dir: Option<Direction>, lang: Option<Language>) {
+    block.dir = dir
+    block.lang = lang.clone()
+}
+
+priv fn html_direction(tag: HtmlTag) -> Option<Direction> {
+    let .Some(value) = tag.dir else { return .None }
+    if value.eq_ignore_ascii_case("rtl") { return .Some(.Rtl) }
+    if value.eq_ignore_ascii_case("ltr") { return .Some(.Ltr) }
+    .None
+}
+
+priv fn html_language(tag: HtmlTag) -> Option<Language> {
+    let .Some(value) = tag.lang else { return .None }
+    (try Language.from_str(value.ascii_lower_str())).ok()
+}
+
+priv fn html_charge(mut doc: Document, amount: u64) fails { HtmlError } {
+    doc.encoded_len += amount
+    if doc.encoded_len > MAX_DOCUMENT_BYTES { fail .TooLarge }
+}
+
+priv fn html_push(mut doc: Document, move block: Block) fails { HtmlError } {
+    let comma: u64 = if doc.blocks.is_empty() { 0 } else { 1 }
+    html_charge(mut doc, measure_block(block) + comma)?
+    doc.blocks.push(move block)
+}
+
+priv fn html_id(doc: Document) -> BlockId { BlockId { value: "f${doc.blocks.len() + 1}" } }
+
+// The stack cannot cross a boundary without finishing the active block.
+// Its type and attributes are therefore fixed at the first text or break.
+priv fn html_begin(mut b: HtmlBuilder) fails { HtmlError } {
+    if b.active { return }
+    let kind: BlockType = .Paragraph
+    let numbered = false
+    let depth: u64 = 0
+    let checked = false
+    let boundary: Option<u64> = .None
+    for i in 0..b.stack.len() {
+        let role = b.stack[i].role
+        if html_boundary(role) { boundary = .Some(i) }
+        match role {
+            .List => {
+                numbered = b.stack[i].name == "ol"
+                depth += 1
+            }
+            .Item => {
+                b.stack[i].started = true
+                if b.stack[i].task is .Some(done) {
+                    checked = done
+                    kind = .Task
+                } else if numbered { kind = .Numbered }
+                else { kind = .Bullet }
+            }
+            .Heading(n) => kind = .Heading(HeadingLevel { value: n })
+            .Pre => kind = .Code
+            .Quote => kind = .Quote
+            _ => {}
+        }
+    }
+    let block = empty_core_block(html_id(b.doc), kind)
+    if boundary is .Some(i) { html_global(mut block, b.stack[i].dir, b.stack[i].lang) }
+    if kind.is_list() {
+        if kind == .Task && checked { block.attrs.opaque.push((CHECKED_NAME, Value.boolean(true))) }
+        if depth > 1 {
+            let n = std.num.min(depth - 1, MAX_INDENT.to_u64())
+            let indent = Value.integer(n.to_i64()) catch { _ => fail HtmlError.TooLarge }
+            block.attrs.opaque.push((INDENT_NAME, move indent))
+        }
+    }
+    html_push(mut b.doc, move block)?
+    b.active = true
+    b.code = kind == .Code
+}
+
+priv fn html_marks(b: HtmlBuilder, format: HtmlFormat) -> Marks {
+    let marks = Marks { core: format.core }
+    if format.link is .Some(i) { add_named(mut marks, b.links[i].clone()) }
+    marks
+}
+
+priv fn html_flush(mut b: HtmlBuilder) {
+    if b.text.is_empty() { return }
+    let marks = html_marks(b, b.run)
+    let i = b.doc.blocks.len() - 1
+    append_run(mut b.doc.blocks[i].content, Run { text: std.mem.take(mut b.text), marks })
+}
+
+priv fn html_finish(mut b: HtmlBuilder) {
+    html_flush(mut b)
+    b.active = false
+    b.space = .None
+    b.line = .None
+}
+
+priv fn html_same_run(b: HtmlBuilder, format: HtmlFormat) -> bool {
+    if b.run.core != format.core { return false }
+    if b.run.link == format.link { return true }
+    if b.run.link is .Some(a) && format.link is .Some(z) { return b.links[a] == b.links[z] }
+    false
+}
+
+priv fn html_append(mut b: HtmlBuilder, format: HtmlFormat, text: str) fails { HtmlError } {
+    let next = if b.code { HtmlFormat {} } else { format }
+    if !b.text.is_empty() && !html_same_run(b, next) { html_flush(mut b) }
+    if b.text.is_empty() {
+        let first = b.doc.blocks[b.doc.blocks.len() - 1].content.is_empty()
+        let size = run_bytes(html_marks(b, next), next.core, first)
+        html_charge(mut b.doc, size)?
+    }
+    b.run = next
+    html_charge(mut b.doc, text_bytes(text))?
+    b.text.push(text)
+}
+
+priv fn html_break_item(move marks: Marks) -> Inline {
+    if !has_core_marks(marks) { return hard_break() }
+    let encoded_len = node_bytes(BREAK_KIND, "", Attributes {}, marks)
+    Inline { data: .Node(InlineNode { kind: BREAK_KIND, attrs: Attributes {}, marks, encoded_len }) }
+}
+
+// Delay a br until more content proves it was not the browser's filler.
+priv fn html_commit_break(mut b: HtmlBuilder) fails { HtmlError } {
+    let .Some(format) = b.line else { return }
+    b.line = .None
+    if b.code { return html_append(mut b, HtmlFormat {}, "\n")? }
+    html_flush(mut b)
+    let item = html_break_item(html_marks(b, format))
+    let i = b.doc.blocks.len() - 1
+    if item.view() is .Node(node) {
+        let size = content_prefix(b.doc.blocks[i].content.is_empty()) + node.encoded_len
+        html_charge(mut b.doc, size)?
+    }
+    b.doc.blocks[i].content.push(move item)
+}
+
+priv fn html_word(mut b: HtmlBuilder, format: HtmlFormat, text: str) fails { HtmlError } {
+    html_begin(mut b)?
+    html_commit_break(mut b)?
+    if b.space is .Some(previous) {
+        html_append(mut b, previous, " ")?
+        b.space = .None
+    }
+    html_append(mut b, format, text)?
+}
+
+priv fn html_text(mut b: HtmlBuilder, text: str) fails { HtmlError } {
+    let format = html_format(b.stack)
+    if format.keep { return html_word(mut b, format, text)? }
+    let i: u64 = 0
+    while i < text.len() {
+        if std.text.is_ascii_space(text.byte(i)) {
+            if b.active && b.line.is_none() && b.space.is_none() { b.space = .Some(format) }
+            html_spaces(text, mut i)
+        } else {
+            let start = i
+            while i < text.len() && !std.text.is_ascii_space(text.byte(i)) { i += 1 }
+            html_word(mut b, format, text[start..i])?
+        }
+    }
+}

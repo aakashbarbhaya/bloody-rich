@@ -1,0 +1,117 @@
+namespace bloodyrichtext
+
+priv fn html_draw_marks(mut t: std.Tape) -> Marks fails { InvalidHref } {
+    let marks = Marks { core: CoreMarks { bits: t.pick(32).to_u8() } }
+    if t.bool() {
+        let links = ["https://ok/a?b&c", "http://a", "mailto:a@b", "tel:123", "/", "./local", "../x", "#a", "?x", "/\"<>"]
+        add_named(mut marks, link_mark(Href.from_str(links[t.pick(links.len())])?))
+    }
+    marks
+}
+
+priv fn html_draw_text(mut t: std.Tape) -> str {
+    let alphabet = ["a", " ", "\t", "\n", "\r", "\u{c}", " ", "<", "&", "\"", "é", "😀", "\u{fffc}", ">", "ab"]
+    let text = ""
+    for _ in 0..1 + t.pick(10) { text.push(alphabet[t.pick(alphabet.len())]) }
+    text
+}
+
+// Generate the model independently of the HTML vocabulary and whitespace decisions.
+priv fn html_draw_fragment(mut t: std.Tape) -> Fragment
+    needs { std.r#test.Asserts } fails { FragmentError, ValueError, InvalidHref, InvalidLanguage } {
+    let blocks: Vec<Block> = []
+    for i in 0..t.pick(16) {
+        let kinds: [BlockType; 8] = [.Paragraph, .Code, .Quote, .Heading(HeadingLevel { value: (1 + t.pick(6)).to_u8() }),
+            .Divider, .Task, .Bullet, .Numbered]
+        let kind = kinds[t.pick(kinds.len())]
+        let block = empty_core_block(BlockId { value: "f${i + 1}" }, kind)
+        if t.bool() { block.dir = .Some(if t.bool() { .Rtl } else { .Ltr }) }
+        if t.bool() { block.lang = .Some(Language.from_str(if t.bool() { "ar" } else { "fr-ca" })?) }
+        if kind == .Task && t.bool() { block.attrs.opaque.push((CHECKED_NAME, Value.boolean(true))) }
+        let indent = t.pick(9)
+        if kind.is_list() && indent > 0 { block.attrs.opaque.push((INDENT_NAME, Value.integer(indent.to_i64())?)) }
+        if kind != .Divider {
+            for _ in 0..t.pick(7) {
+                if kind == .Code { append_run(mut block.content, Run { text: html_draw_text(mut t) }) }
+                else {
+                    let marks = html_draw_marks(mut t)?
+                    if t.pick(3) == 0 {
+                        let encoded_len = node_bytes(BREAK_KIND, "", Attributes {}, marks)
+                        block.content.push(Inline { data: .Node(InlineNode { kind: BREAK_KIND, attrs: Attributes {}, marks, encoded_len }) })
+                    } else { append_run(mut block.content, Run { text: html_draw_text(mut t), marks }) }
+                }
+            }
+        }
+        blocks.push(move block)
+    }
+    let report = LossReport.new()
+    let fragment = fragment_of(move blocks, false, false, mut report)?
+    assert report.is_empty()
+    fragment
+}
+
+priv fn html_draw_soup(mut t: std.Tape) -> str {
+    let tokens = ["<", "&", "\0", "😀", "é", "x", " ", "\r\n", "&amp;", "&#13;", "&#xD800;", "&bad;",
+        "&#x", "&nbsp", "<!--", "-->", "<!--x-->", "<b>", "<br>", "<p>", "<a href='/'>", "<a href='data:x'>",
+        "<template>x</template>", "<svg/>", "<ul><ul><ol><li>x", "<li><input type=checkbox>x", "<pre> x\n", "</pre>"]
+    let attrs = ["", " onclick='HOSTILE'", " href='javascript:x'", " href='&#47;'", " dir=rtl lang=AR",
+        " style='font-weight:bold'", " type=checkbox checked", " style='white-space:pre'", "/", " href='"]
+    let s = ""
+    for _ in 0..1 + t.pick(70) {
+        let name = HTML_ELEMENTS[t.pick(HTML_ELEMENTS.len())].name
+        match t.pick(6) {
+            0 => s.push("</$name>")
+            1 => s.push("<$name${attrs[t.pick(attrs.len())]}>")
+            2 => s.push("<unknown>")
+            _ => s.push(tokens[t.pick(tokens.len())])
+        }
+    }
+    s
+}
+
+priv fn html_core_marks(marks: Marks) needs { std.r#test.Asserts } fails { InvalidHref } {
+    for mark in marks.opaque {
+        assert mark.name == LINK_NAME && mark.attributes().len() == 1
+        let value = mark.attributes()[0].1
+        assert mark.attributes()[0].0 == HREF_NAME
+        assert value.view() is .String(text) && Href.from_str(text)?.as_str() == text
+    }
+}
+
+test "HTML random core fragments round trip and arbitrary tag soup stays in the subset" (seed: u64, mut t: std.Tape) {
+    let generated = t.bool()
+    let sample = if generated {
+        let f = html_draw_fragment(mut t)?
+        Sanitized { fragment: move f, report: LossReport.new() }
+    } else {
+        let soup = html_draw_soup(mut t)
+        import_html(soup) catch {
+            HtmlError.TooDeep => return
+            _ => ?
+        }
+    }
+    let f = sample.fragment
+    assert_valid(f.document)
+    for block in f.blocks() {
+        assert block.kind.is_recognized()
+        for item in block.content {
+            match item.view() {
+                .Text(run) => html_core_marks(run.marks)?
+                .Node(node) => {
+                    assert node.is_break()
+                    html_core_marks(node.marks)?
+                }
+            }
+        }
+    }
+    let copy = decode_fragment(encode_fragment(f))?
+    assert copy.report.is_empty() && copy.fragment == f
+    let written = export_html(f)
+    assert written.report.is_empty() && written.html.len() <= MAX_HTML_BYTES
+    let read = import_html(written.html)?
+    assert read.report.is_empty() && read.fragment.document == f.document
+    let n = f.blocks().len()
+    assert read.fragment.open_start() == (n > 0 && f.blocks()[0].kind == PARAGRAPH)
+    assert read.fragment.open_end() == (n > 0 && f.blocks()[n - 1].kind == PARAGRAPH)
+    if !generated { assert f == read.fragment }
+}

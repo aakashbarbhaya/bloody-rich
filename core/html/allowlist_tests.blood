@@ -1,0 +1,72 @@
+namespace bloodyrichtext
+
+test "HTML block and neutral elements, flattened boundaries and voids" {
+    assert HTML_ELEMENTS.len() == 100
+    for i in 1..HTML_ELEMENTS.len() { assert HTML_ELEMENTS[i - 1].name < HTML_ELEMENTS[i].name }
+    for i in 1..HTML_STYLES.len() { assert HTML_STYLES[i - 1].name < HTML_STYLES[i].name }
+    let pair = r#"{"id":"f1","kind":"paragraph","content":[{"text":"a"}]},{"id":"f2","kind":"paragraph","content":[{"text":"b"}]}"#
+    for name in ["p", "div", "caption", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th",
+        "html", "body", "section", "article", "main", "header", "footer", "nav", "aside", "ul", "ol"] {
+        html_case("a<$name>b", pair, true, true, .Element, 0)?
+        html_case("<$name>a</$name>b", pair, true, true, .Element, 0)?
+    }
+    for name in ["address", "center", "dd", "details", "dl", "dt", "fieldset", "figcaption", "figure", "form", "summary"] {
+        html_case("a<$name>b", pair, true, true, .Element, 1)?
+    }
+    for name in ["span", "font", "a"] { html_plain("a<$name>b", "ab", .Element, 0)? }
+    for name in ["meta", "link", "base", "wbr", "col", "basefont", "bgsound", "keygen", "area", "param", "source", "track"] {
+        html_plain("a<$name><$name/>b", "ab", .Element, 0)?
+    }
+    for name in ["img", "embed", "frame", "input"] {
+        html_plain("a<$name src='HOSTILE'><$name/>b", "ab", .Embed, 2)?
+    }
+    html_plain("a<unknown/>b</unknown>", "ab", .Element, 1)?
+    html_case("<p><b>a<p>b", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a","marks":["bold"]}]},{"id":"f2","kind":"paragraph","content":[{"text":"b"}]}"#, true, true, .Element, 0)?
+    html_case("<b><p>a</b>b", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a","marks":["bold"]}]},{"id":"f2","kind":"paragraph","content":[{"text":"b"}]}"#, true, true, .Element, 0)?
+}
+
+test "HTML headings, quotes, global attributes and table cells" {
+    for n in 1..=6 {
+        let heading = r#"{"id":"f1","kind":"heading","attrs":{"level":N},"content":[{"text":"x"}]}"#
+        html_case("<h$n>x</h$n>", heading.replace("N", "$n"), false, false, .Element, 0)?
+    }
+    html_case("<BLOCKQUOTE><p>a</p><h2>b</h2><ul><li>c</li></ul>d</BLOCKQUOTE>", r#"{"id":"f1","kind":"quote","content":[{"text":"a"}]},{"id":"f2","kind":"heading","attrs":{"level":2},"content":[{"text":"b"}]},{"id":"f3","kind":"bullet","content":[{"text":"c"}]},{"id":"f4","kind":"quote","content":[{"text":"d"}]}"#, false, false, .Element, 0)?
+    html_case("<table><caption>a</caption><thead><tr><th>b</th><th>c</th></tr></thead><tr><td>d<table><td>e</table>f</table>", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a"}]},{"id":"f2","kind":"paragraph","content":[{"text":"b"}]},{"id":"f3","kind":"paragraph","content":[{"text":"c"}]},{"id":"f4","kind":"paragraph","content":[{"text":"d"}]},{"id":"f5","kind":"paragraph","content":[{"text":"e"}]},{"id":"f6","kind":"paragraph","content":[{"text":"f"}]}"#, true, true, .Table, 2)?
+    html_plain("<div dir=rtl lang=en><p><span dir=rtl lang=fr>x", "x", .Element, 0)?
+    html_plain("<p dir=auto lang=x_>x", "x", .Element, 0)?
+    html_case("<p DIR=RTL dir=ltr LANG=EN-us lang=ar>x<hr>", r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"en-us"},"content":[{"text":"x"}]},{"id":"f2","kind":"divider"}"#, true, false, .Element, 0)?
+    html_case("<hr dir=RTL lang=AR/>x", r#"{"id":"f1","kind":"divider","attrs":{"dir":"rtl"}},{"id":"f2","kind":"paragraph","content":[{"text":"x"}]}"#, false, true, .Element, 0)?
+    html_case("<hr dir=RTL lang=AR />", r#"{"id":"f1","kind":"divider","attrs":{"dir":"rtl","lang":"ar"}}"#, false, false, .Element, 0)?
+}
+
+test "HTML inline aliases and all 120 orders of five marks" {
+    for (name, mark) in [("b","bold"), ("strong","bold"), ("i","italic"), ("em","italic"), ("u","underline"),
+        ("ins","underline"), ("s","strikethrough"), ("strike","strikethrough"), ("del","strikethrough"),
+        ("code","code"), ("kbd","code"), ("samp","code"), ("tt","code")] {
+        html_marked("<$name/>x</$name>", "\"$mark\"")?
+    }
+    for n in 0..120 {
+        let tags: Vec<str> = ["b", "i", "u", "s", "code"]
+        let source = ""
+        let index = n
+        while !tags.is_empty() {
+            let length = tags.len()
+            let name = tags.remove(index % length)?
+            source.push("<$name>")
+            index = index / length
+        }
+        html_marked("${source}x", r#""bold","code","italic","strikethrough","underline""#)?
+    }
+    html_case("<b><i>x</b>y</i>", r#"{"id":"f1","kind":"paragraph","content":[{"text":"x","marks":["bold","italic"]},{"text":"y"}]}"#, true, true, .Element, 0)?
+}
+
+test "HTML anchors restore the outer destination after a nested anchor" {
+    html_case("<a href='/a'>a<a href='/b'>b</a>c", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a","marks":[{"kind":"link","attrs":{"href":"/a"}}]},{"text":"b","marks":[{"kind":"link","attrs":{"href":"/b"}}]},{"text":"c","marks":[{"kind":"link","attrs":{"href":"/a"}}]}]}"#, true, true, .Element, 0)?
+    html_case("<a href='/a'>a<a href='data:x'>b</a>c", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a","marks":[{"kind":"link","attrs":{"href":"/a"}}]},{"text":"b"},{"text":"c","marks":[{"kind":"link","attrs":{"href":"/a"}}]}]}"#, true, true, .UnsafeUrl, 1)?
+    html_case("<a href='file:x'>a<a href='/b'>b</a>c", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a"},{"text":"b","marks":[{"kind":"link","attrs":{"href":"/b"}}]},{"text":"c"}]}"#, true, true, .UnsafeUrl, 1)?
+    html_case("<a href='/a'>a<a>b</a><a href='/a'>c", r#"{"id":"f1","kind":"paragraph","content":[{"text":"abc","marks":[{"kind":"link","attrs":{"href":"/a"}}]}]}"#, true, true, .Element, 0)?
+}
+
+test "HTML end tags close only the nearest matching element" {
+    html_case("<b><b>x</b>y</b>z", r#"{"id":"f1","kind":"paragraph","content":[{"text":"xy","marks":["bold"]},{"text":"z"}]}"#, true, true, .Element, 0)?
+}

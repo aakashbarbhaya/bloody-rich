@@ -1,0 +1,190 @@
+namespace bloodyrichtext
+
+@derive(Copy, Eq)
+priv enum HtmlRole {
+    Paragraph, Boundary, Quote, Pre, List, Item, Divider, Break, Link, Table,
+    Neutral, Void, Flatten, Script, Head, Raw, Plain, Embed, Input, Skip, Foreign,
+    Heading(u8), Mark(Mark), Unknown
+}
+
+priv struct HtmlElement { name: str, role: HtmlRole }
+
+priv const HTML_ELEMENTS: [HtmlElement; 100] = [
+    HtmlElement { name: "a", role: .Link },
+    HtmlElement { name: "address", role: .Flatten },
+    HtmlElement { name: "applet", role: .Skip },
+    HtmlElement { name: "area", role: .Void },
+    HtmlElement { name: "article", role: .Boundary },
+    HtmlElement { name: "aside", role: .Boundary },
+    HtmlElement { name: "audio", role: .Skip },
+    HtmlElement { name: "b", role: .Mark(.Bold) },
+    HtmlElement { name: "base", role: .Void },
+    HtmlElement { name: "basefont", role: .Void },
+    HtmlElement { name: "bgsound", role: .Void },
+    HtmlElement { name: "blockquote", role: .Quote },
+    HtmlElement { name: "body", role: .Boundary },
+    HtmlElement { name: "br", role: .Break },
+    HtmlElement { name: "canvas", role: .Skip },
+    HtmlElement { name: "caption", role: .Boundary },
+    HtmlElement { name: "center", role: .Flatten },
+    HtmlElement { name: "code", role: .Mark(.Code) },
+    HtmlElement { name: "col", role: .Void },
+    HtmlElement { name: "colgroup", role: .Boundary },
+    HtmlElement { name: "datalist", role: .Skip },
+    HtmlElement { name: "dd", role: .Flatten },
+    HtmlElement { name: "del", role: .Mark(.Strikethrough) },
+    HtmlElement { name: "details", role: .Flatten },
+    HtmlElement { name: "div", role: .Boundary },
+    HtmlElement { name: "dl", role: .Flatten },
+    HtmlElement { name: "dt", role: .Flatten },
+    HtmlElement { name: "em", role: .Mark(.Italic) },
+    HtmlElement { name: "embed", role: .Embed },
+    HtmlElement { name: "fieldset", role: .Flatten },
+    HtmlElement { name: "figcaption", role: .Flatten },
+    HtmlElement { name: "figure", role: .Flatten },
+    HtmlElement { name: "font", role: .Neutral },
+    HtmlElement { name: "footer", role: .Boundary },
+    HtmlElement { name: "form", role: .Flatten },
+    HtmlElement { name: "frame", role: .Embed },
+    HtmlElement { name: "frameset", role: .Skip },
+    HtmlElement { name: "h1", role: .Heading(1) },
+    HtmlElement { name: "h2", role: .Heading(2) },
+    HtmlElement { name: "h3", role: .Heading(3) },
+    HtmlElement { name: "h4", role: .Heading(4) },
+    HtmlElement { name: "h5", role: .Heading(5) },
+    HtmlElement { name: "h6", role: .Heading(6) },
+    HtmlElement { name: "head", role: .Head },
+    HtmlElement { name: "header", role: .Boundary },
+    HtmlElement { name: "hr", role: .Divider },
+    HtmlElement { name: "html", role: .Boundary },
+    HtmlElement { name: "i", role: .Mark(.Italic) },
+    HtmlElement { name: "iframe", role: .Raw },
+    HtmlElement { name: "img", role: .Embed },
+    HtmlElement { name: "input", role: .Input },
+    HtmlElement { name: "ins", role: .Mark(.Underline) },
+    HtmlElement { name: "kbd", role: .Mark(.Code) },
+    HtmlElement { name: "keygen", role: .Void },
+    HtmlElement { name: "li", role: .Item },
+    HtmlElement { name: "link", role: .Void },
+    HtmlElement { name: "main", role: .Boundary },
+    HtmlElement { name: "map", role: .Skip },
+    HtmlElement { name: "math", role: .Foreign },
+    HtmlElement { name: "meta", role: .Void },
+    HtmlElement { name: "nav", role: .Boundary },
+    HtmlElement { name: "noembed", role: .Raw },
+    HtmlElement { name: "noframes", role: .Raw },
+    HtmlElement { name: "noscript", role: .Skip },
+    HtmlElement { name: "object", role: .Skip },
+    HtmlElement { name: "ol", role: .List },
+    HtmlElement { name: "p", role: .Paragraph },
+    HtmlElement { name: "param", role: .Void },
+    HtmlElement { name: "picture", role: .Skip },
+    HtmlElement { name: "plaintext", role: .Plain },
+    HtmlElement { name: "pre", role: .Pre },
+    HtmlElement { name: "s", role: .Mark(.Strikethrough) },
+    HtmlElement { name: "samp", role: .Mark(.Code) },
+    HtmlElement { name: "script", role: .Script },
+    HtmlElement { name: "section", role: .Boundary },
+    HtmlElement { name: "select", role: .Skip },
+    HtmlElement { name: "source", role: .Void },
+    HtmlElement { name: "span", role: .Neutral },
+    HtmlElement { name: "strike", role: .Mark(.Strikethrough) },
+    HtmlElement { name: "strong", role: .Mark(.Bold) },
+    HtmlElement { name: "style", role: .Script },
+    HtmlElement { name: "summary", role: .Flatten },
+    HtmlElement { name: "svg", role: .Foreign },
+    HtmlElement { name: "table", role: .Table },
+    HtmlElement { name: "tbody", role: .Boundary },
+    HtmlElement { name: "td", role: .Boundary },
+    HtmlElement { name: "template", role: .Skip },
+    HtmlElement { name: "textarea", role: .Raw },
+    HtmlElement { name: "tfoot", role: .Boundary },
+    HtmlElement { name: "th", role: .Boundary },
+    HtmlElement { name: "thead", role: .Boundary },
+    HtmlElement { name: "title", role: .Raw },
+    HtmlElement { name: "tr", role: .Boundary },
+    HtmlElement { name: "track", role: .Void },
+    HtmlElement { name: "tt", role: .Mark(.Code) },
+    HtmlElement { name: "u", role: .Mark(.Underline) },
+    HtmlElement { name: "ul", role: .List },
+    HtmlElement { name: "video", role: .Skip },
+    HtmlElement { name: "wbr", role: .Void },
+    HtmlElement { name: "xmp", role: .Raw },
+]
+
+priv fn html_role(name: str) -> HtmlRole {
+    let i = HTML_ELEMENTS.partition_point { entry => entry.name < name }
+    if i < HTML_ELEMENTS.len() && HTML_ELEMENTS[i].name == name { return HTML_ELEMENTS[i].role }
+    .Unknown
+}
+
+priv fn html_boundary(role: HtmlRole) -> bool {
+    role is .Paragraph | .Boundary | .Quote | .Pre | .List | .Item | .Divider | .Table | .Flatten | .Heading(_)
+}
+
+@derive(Copy)
+priv enum HtmlProperty { Weight, Italic, Decoration, Space }
+priv struct HtmlStyle { name: str, property: HtmlProperty }
+priv const HTML_STYLES: [HtmlStyle; 5] = [
+    HtmlStyle { name: "font-style", property: .Italic },
+    HtmlStyle { name: "font-weight", property: .Weight },
+    HtmlStyle { name: "text-decoration", property: .Decoration },
+    HtmlStyle { name: "text-decoration-line", property: .Decoration },
+    HtmlStyle { name: "white-space", property: .Space }
+]
+
+// A link index keeps stack copies and pending spaces independent of URL length.
+@derive(Copy, Eq)
+priv struct HtmlFormat {
+    core: CoreMarks = CoreMarks {}
+    link: Option<u64> = .None
+    keep: bool = false
+}
+
+priv fn html_declaration(mut format: HtmlFormat, name: str, value: str) {
+    let i = HTML_STYLES.partition_point { entry => entry.name < name }
+    if i == HTML_STYLES.len() || HTML_STYLES[i].name != name { return }
+    match HTML_STYLES[i].property {
+        .Weight => match value {
+            "bold" | "bolder" | "600" | "700" | "800" | "900" => set_mark(mut format.core, .Bold, true)
+            "normal" | "lighter" | "100" | "200" | "300" | "400" | "500" => set_mark(mut format.core, .Bold, false)
+            _ => {}
+        }
+        .Italic => match value {
+            "italic" | "oblique" => set_mark(mut format.core, .Italic, true)
+            "normal" => set_mark(mut format.core, .Italic, false)
+            _ => {}
+        }
+        .Space => match value {
+            "pre" | "pre-wrap" | "break-spaces" => format.keep = true
+            "normal" | "nowrap" | "pre-line" => format.keep = false
+            _ => {}
+        }
+        .Decoration => for word in value.split_whitespace() {
+            match word {
+                "underline" => set_mark(mut format.core, .Underline, true)
+                "line-through" => set_mark(mut format.core, .Strikethrough, true)
+                "none" => {
+                    set_mark(mut format.core, .Underline, false)
+                    set_mark(mut format.core, .Strikethrough, false)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn html_style(mut format: HtmlFormat, style: str) {
+    let lower = style.ascii_lower_str()
+    let start: u64 = 0
+    while start < lower.len() {
+        let end = std.text.find_byte_in(lower, start, lower.len(), ';')
+        let colon = std.text.find_byte_in(lower, start, end, ':')
+        if colon < end {
+            let value = lower[colon + 1..end].trim_view()
+            let cut = if value.ends_with("!important") { value.len() - 10 } else { value.len() }
+            html_declaration(mut format, lower[start..colon].trim(), value[..cut].trim())
+        }
+        start = end + 1
+    }
+}

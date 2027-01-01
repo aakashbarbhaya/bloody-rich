@@ -1,0 +1,33 @@
+namespace bloodyrichtext
+
+priv fn html_marked(source: str, marks: str) needs { std.r#test.Asserts } fails { HtmlError } {
+    let block = r#"{"id":"f1","kind":"paragraph","content":[{"text":"x","marks":[MARKS]}]}"#
+    html_case(source, block.replace("MARKS", marks), true, true, .Element, 0)?
+}
+
+test "HTML style declarations override element meaning with the five allowed properties" {
+    for weight in ["bold", "bolder", "600", "700", "800", "900"] {
+        html_marked("<span style='font-weight:$weight'>x", r#""bold""#)?
+    }
+    for weight in ["normal", "lighter", "100", "200", "300", "400", "500"] {
+        html_plain("<b style='font-weight:$weight'>x", "x", .Element, 0)?
+    }
+    for value in ["italic", "oblique"] { html_marked("<span style='font-style:$value'>x", r#""italic""#)? }
+    html_plain("<i style=' FONT-STYLE : Normal !IMPORTANT '>x", "x", .Element, 0)?
+    for prop in ["text-decoration", "text-decoration-line"] {
+        html_marked("<span style='$prop:underline'>x", r#""underline""#)?
+        html_marked("<span style='$prop:line-through'>x", r#""strikethrough""#)?
+        html_marked("<span style='$prop:underline\tline-through'>x", r#""strikethrough","underline""#)?
+        html_plain("<s><u style='$prop:none'>x", "x", .Element, 0)?
+    }
+    html_marked("<b style='font-weight:normal; font-style:ITALIC!important'>x", r#""italic""#)?
+    html_marked("<b style='font-weight:550; font-style:bad; text-decoration:fake; white-space:bad; z:q; broken'>x", r#""bold""#)?
+    html_marked("<span style='font-weight:bold' style='font-weight:normal'>x", r#""bold""#)?
+    html_marked("<span style='font-weight&#58;bold'>x", r#""bold""#)?
+}
+
+test "HTML unsupported style values do not switch white space modes" {
+    for name in ["white-space", "font-weight", "font-style", "text-decoration", "text-decoration-line"] {
+        html_plain("<span style='$name:bad'>  a  b ", "a b", .Element, 0)?
+    }
+}

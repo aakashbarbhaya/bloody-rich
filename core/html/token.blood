@@ -1,0 +1,99 @@
+namespace bloodyrichtext
+
+// Only these six attributes enter the builder. None and an empty value differ.
+priv struct HtmlTag {
+    name: str
+    role: HtmlRole
+    closing: bool
+    slash: bool = false
+    href: Option<str> = .None
+    style: Option<str> = .None
+    input: Option<str> = .None
+    checked: bool = false
+    dir: Option<str> = .None
+    lang: Option<str> = .None
+}
+
+priv fn html_attribute(mut tag: HtmlTag, name: str, value: str) {
+    if name.eq_ignore_ascii_case("checked") { tag.checked = true }
+    else if name.eq_ignore_ascii_case("href") && tag.href.is_none() { tag.href = .Some(html_decode(value)) }
+    else if name.eq_ignore_ascii_case("style") && tag.style.is_none() { tag.style = .Some(html_decode(value)) }
+    else if name.eq_ignore_ascii_case("type") && tag.input.is_none() { tag.input = .Some(html_decode(value)) }
+    else if name.eq_ignore_ascii_case("dir") && tag.dir.is_none() { tag.dir = .Some(html_decode(value)) }
+    else if name.eq_ignore_ascii_case("lang") && tag.lang.is_none() { tag.lang = .Some(html_decode(value)) }
+}
+
+priv fn html_delimiter(b: u8) -> bool { b == '>' || b == '/' || std.text.is_ascii_space(b) }
+
+priv fn html_spaces(s: str, mut i: u64) {
+    while i < s.len() && std.text.is_ascii_space(s.byte(i)) { i += 1 }
+}
+
+priv fn html_value(s: str, mut i: u64) -> (u64, u64) {
+    if i == s.len() || s.byte(i) != '=' { return (i, i) }
+    i += 1
+    html_spaces(s, mut i)
+    if i < s.len() && (s.byte(i) == '"' || s.byte(i) == '\'') {
+        let start = i + 1
+        let end = std.text.find_byte_in(s, start, s.len(), s.byte(i))
+        i = std.num.min(end + 1, s.len())
+        return (start, end)
+    }
+    let start = i
+    while i < s.len() && !std.text.is_ascii_space(s.byte(i)) && s.byte(i) != '>' { i += 1 }
+    (start, i)
+}
+
+// Called at the first ASCII letter. An unfinished token contributes nothing.
+priv fn html_tag(s: str, mut i: u64, closing: bool) -> Option<HtmlTag> {
+    let start = i
+    while i < s.len() && !html_delimiter(s.byte(i)) { i += 1 }
+    let name = s[start..i].clone().ascii_lower_str()
+    let role = html_role(name)
+    let tag = HtmlTag { name, role, closing }
+    while i < s.len() {
+        let b = s.byte(i)
+        i += 1
+        if b == '>' { return .Some(move tag) }
+        if b == '/' {
+            tag.slash = i < s.len() && s.byte(i) == '>'
+            continue
+        }
+        if std.text.is_ascii_space(b) { continue }
+        let key = i - 1
+        while i < s.len() && !html_delimiter(s.byte(i)) && s.byte(i) != '=' { i += 1 }
+        let end = i
+        html_spaces(s, mut i)
+        let (a, z) = html_value(s, mut i)
+        html_attribute(mut tag, s[key..end], s[a..z])
+    }
+    .None
+}
+
+priv fn html_after_gt(s: str, from_byte: u64) -> u64 {
+    std.num.min(std.text.find_byte_in(s, from_byte, s.len(), '>') + 1, s.len())
+}
+
+// The closing '>' of <!--> and <!---> needs no second pair of dashes.
+priv fn html_comment(s: str, at: u64) -> u64 {
+    if !s[at..].starts_with("<!--") { return html_after_gt(s, at + 2) }
+    let start = at + 4
+    if s[start..].starts_with(">") { return start + 1 }
+    if s[start..].starts_with("->") { return start + 2 }
+    if std.text.find_sub_in(s, start, s.len(), "-->") is .Some(end) { return end + 3 }
+    s.len()
+}
+
+// Raw text has one terminator. It is never scanned as tags or references.
+priv fn html_raw(s: str, start: u64, name: str) -> u64 {
+    let i = start
+    while i < s.len() {
+        let at = std.text.find_byte_in(s, i, s.len(), '<')
+        let end = at + 2 + name.len()
+        if end >= s.len() { break }
+        if s.byte(at + 1) == '/' && html_delimiter(s.byte(end))
+            && s[at + 2..end].eq_ignore_ascii_case(name) { return html_after_gt(s, end) }
+        i = at + 1
+    }
+    s.len()
+}

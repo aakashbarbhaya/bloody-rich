@@ -1,0 +1,81 @@
+namespace bloodyrichtext
+
+test "HTML rejects excess bytes before UTF-8 and validates even skipped text" {
+    assert MAX_HTML_BYTES == 16_777_216 && MAX_HTML_DEPTH == 256
+    let full = "<!--${"x".repeat(16_777_212)}"
+    assert import_html(full)?.fragment.is_empty()
+    let bytes = std.bytes.of_str(full)
+    bytes.push(255)
+    assert (try import_html(bytes)).err() == .Some(.TooLarge)
+    for text in ["!ok", "a!b", "last!", "<!--! -->", "<svg>!</svg>"] {
+        let bad = std.bytes.of_str(text)
+        bad[text.find("!")?] = 255
+        assert (try import_html(bad)).err() == .Some(.NotUtf8)
+    }
+}
+
+test "HTML opening element limit counts only the open stack" {
+    let full = "<b>".repeat(256)
+    assert import_html("${full}x")?.fragment.to_plain_text() == "x"
+    assert (try import_html("$full<i>")).err() == .Some(.TooDeep)
+    assert import_html("<svg>$full<b></svg>x")?.fragment.to_plain_text() == "x"
+    assert import_html("${"<svg>".repeat(257)}${"</svg>".repeat(257)}x")?.fragment.to_plain_text() == "x"
+    for name in ["area","base","basefont","bgsound","br","col","embed","frame","hr","img","input","keygen","link","meta","param","source","track","wbr"] {
+        assert (try import_html("${full}<$name><$name/>")).is_ok()
+    }
+    assert import_html("<p${" z='x'".repeat(10000)}>y")?.fragment.to_plain_text() == "y"
+}
+
+test "HTML fails during growth before a later depth error, including a single large block" {
+    let deep = "<b>".repeat(257)
+    let blanks = "<p><br></p>".repeat(500_000)
+    assert blanks.len() < MAX_HTML_BYTES
+    assert (try import_html("$blanks$deep")).err() == .Some(.TooLarge)
+    let href = "x".repeat(1_000_000)
+    for body in ["a<b>b</b>", "<br>"] {
+        let source = "<a href='/${href}'>${body.repeat(20)}$deep"
+        assert (try import_html(source)).err() == .Some(.TooLarge)
+    }
+    assert (try import_html("${"\u{1}".repeat(3_000_000)}$deep")).err() == .Some(.TooLarge)
+}
+
+test "HTML ampersand export is complete even when it exceeds the input limit" {
+    let input = Fragment.from_plain_text("&".repeat(4_194_304))?
+    let output = export_html(input)
+    assert output.report.is_empty() && output.html.len() == 20_971_527
+    assert output.html == "<p>${"&amp;".repeat(4_194_304)}</p>"
+    assert (try import_html(output.html)).err() == .Some(.TooLarge)
+}
+
+test "HTML fresh IDs can cost one byte beyond the canonical limit" {
+    let template = with_blocks(r#"{"id":"a","kind":"paragraph","content":[{"text":""}]}"#)
+    for n in [16_777_111u64, 16_777_112] {
+        let text = "x".repeat(n)
+        let doc = template.replace(r#""text":"""#, "\"text\":\"$text\"")
+        let input = decode_fragment(fragment_record(doc, true, true))?
+        let written = export_html(input.fragment)
+        assert written.report.is_empty() && written.html.len() == n + 7
+        if n == 16_777_112 {
+            assert doc.len() == MAX_DOCUMENT_BYTES
+            assert (try import_html(written.html)).err() == .Some(.TooLarge)
+        } else {
+            let read = import_html(written.html)?
+            assert read.report.is_empty() && read.fragment.to_plain_text() == text
+            assert encode(read.fragment.document).len() == MAX_DOCUMENT_BYTES
+        }
+    }
+}
+
+test "HTML run joins and block commas count exactly at the format limit" {
+    let shape = r#"{"id":"f1","kind":"paragraph","content":[{"text":"a bc","marks":[{"kind":"link","attrs":{"href":"/"}}]}]},{"id":"f2","kind":"divider"},{"id":"f3","kind":"paragraph","content":[{"text":""}]}"#
+    let room = MAX_DOCUMENT_BYTES - with_blocks(shape).len()
+    let source = "<a href='/'>a b</a><a href='/'>c</a><hr>${"x".repeat(room)}"
+    let good = import_html(source)?
+    assert good.fragment.document.encoded_len == MAX_DOCUMENT_BYTES
+    assert (try import_html("${source}x")).err() == .Some(.TooLarge)
+}
+
+test "HTML repeated starts close the previous paragraph or list item" {
+    assert import_html("${"<p>".repeat(257)}x")?.fragment.to_plain_text() == "x"
+    assert import_html("${"<li>".repeat(257)}x")?.fragment.to_plain_text() == "x"
+}

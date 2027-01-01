@@ -1,0 +1,226 @@
+namespace bloodyrichtext
+
+/// HTML and what writing it left out.
+pub struct Exported { pub html: str, pub report: LossReport }
+
+priv fn html_escape(mut out: str, s: str, attribute: bool) {
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let escaped = match b {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '\r' => "&#13;"
+            0 => "�"
+            '"' if attribute => "&quot;"
+            194 if s.byte(i + 1) == 160 => "&nbsp;"
+            _ => continue
+        }
+        out.push(s[start..i])
+        out.push(escaped)
+        start = i + (if b == 194 { 2 } else { 1 })
+    }
+    out.push(s[start..])
+}
+
+priv fn html_space_needed(text: str, mut edge: bool, mut space: bool) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if std.text.is_ascii_space(b) && (b != ' ' || edge || space) { return true }
+        edge = false
+        space = b == ' '
+    }
+    false
+}
+
+priv fn html_wrap(block: Block) -> bool {
+    let edge = true
+    let space = false
+    for item in block.content {
+        match item.view() {
+            .Text(run) => if html_space_needed(run.text, mut edge, mut space) { return true }
+            .Node(node) => {
+                if node.is_break() {
+                    if space { return true }
+                    edge = true
+                } else if html_space_needed(node.fallback_label(), mut edge, mut space) { return true }
+            }
+        }
+    }
+    space
+}
+
+priv fn html_href(mark: OpaqueMark) -> Option<Href> {
+    let value = mark.attribute(HREF_NAME)?
+    let .String(text) = value.view() else { return .None }
+    (try Href.from_str(text)).ok()
+}
+
+priv fn html_inline(mut output: Exported, marks: Marks, text: str, line: bool, code: bool) {
+    let anchor = false
+    for mark in marks.opaque {
+        if mark.name != LINK_NAME { note_loss(mut output.report, .UnknownMark, 1) }
+        else if !code && html_href(mark) is .Some(href) {
+            output.html.push("<a href=\"")
+            html_escape(mut output.html, href.as_str(), true)
+            output.html.push("\">")
+            anchor = true
+        }
+    }
+    let tags = ["strong", "em", "u", "s", "code"]
+    let order = [Mark.Bold, .Italic, .Underline, .Strikethrough, .Code]
+    if !code {
+        for i in 0..tags.len() {
+            if marks.contains(order[i]) { output.html.push("<${tags[i]}>") }
+        }
+    }
+    if line { output.html.push("<br>") }
+    else { html_escape(mut output.html, text, false) }
+    if !code {
+        for j in 0..tags.len() {
+            let i = tags.len() - j - 1
+            if marks.contains(order[i]) { output.html.push("</${tags[i]}>") }
+        }
+    }
+    if anchor { output.html.push("</a>") }
+}
+
+priv fn html_content(mut output: Exported, block: Block) {
+    let code = block.kind == CODE
+    let filler = true
+    let first = true
+    for item in block.content {
+        match item.view() {
+            .Text(run) => {
+                if code && first && run.text.starts_with("\n") { output.html.push("\n") }
+                html_inline(mut output, run.marks, run.text, false, code)
+                filler = code && run.text.ends_with("\n")
+            }
+            .Node(node) => {
+                let line = node.is_break()
+                if !line { note_loss(mut output.report, .UnknownNode, 1) }
+                let label = node.fallback_label()
+                if code && first && label.starts_with("\n") { output.html.push("\n") }
+                html_inline(mut output, node.marks, label, line, code)
+                filler = line || code && label.ends_with("\n")
+            }
+        }
+        first = false
+    }
+    if filler { output.html.push("<br>") }
+}
+
+priv const HTML_WRAP: str = " style=\"white-space:pre-wrap\""
+
+priv fn html_open(mut out: str, block: Block, name: str) {
+    out.push("<$name")
+    if block.dir is .Some(dir) {
+        out.push(if dir == .Rtl { " dir=\"rtl\"" } else { " dir=\"ltr\"" })
+    }
+    if block.lang is .Some(lang) { out.push(" lang=\"${lang.as_str()}\"") }
+    if block.kind != CODE && html_wrap(block) { out.push(HTML_WRAP) }
+    out.push(">")
+}
+
+priv fn html_fallback(mut output: Exported, blocks: [Block]) {
+    note_loss(mut output.report, .UnknownBlock, 1)
+    let text = ""
+    let started = false
+    append_lines(mut text, mut started, blocks, .None)
+    for line in text.split_views("\n") {
+        output.html.push("<p")
+        let edge = true
+        let space = false
+        if html_space_needed(line, mut edge, mut space) || space { output.html.push(HTML_WRAP) }
+        output.html.push(">")
+        if line.is_empty() { output.html.push("<br>") }
+        else { html_escape(mut output.html, line, false) }
+        output.html.push("</p>")
+    }
+}
+
+priv struct HtmlList { name: str, item: bool }
+
+priv fn html_close_lists(mut out: str, mut lists: Vec<HtmlList>, depth: u64) {
+    while lists.len() > depth {
+        let last = lists.len() - 1
+        if lists[last].item { out.push("</li>") }
+        out.push("</${lists[last].name}>")
+        lists.truncate(last)
+    }
+}
+
+// An intermediate list with no item holds the next list directly.
+priv fn html_list(mut output: Exported, mut lists: Vec<HtmlList>, block: Block) {
+    let depth = block.indent().get().to_u64() + 1
+    let name = if block.kind == NUMBERED { "ol" } else { "ul" }
+    html_close_lists(mut output.html, mut lists, depth)
+    if lists.len() == depth && lists[depth - 1].name != name {
+        html_close_lists(mut output.html, mut lists, depth - 1)
+    }
+    while lists.len() < depth {
+        output.html.push("<$name>")
+        lists.push(HtmlList { name: name.clone(), item: false })
+    }
+    if lists[depth - 1].item { output.html.push("</li>") }
+    lists[depth - 1].item = true
+    html_open(mut output.html, block, "li")
+    if block.kind == TASK {
+        output.html.push("<input type=\"checkbox\" disabled")
+        if block.is_checked() { output.html.push(" checked") }
+        output.html.push(">")
+    }
+    html_content(mut output, block)
+}
+
+/// Write the subset import_html reads. The fragment is only read.
+pub fn export_html(fragment: Fragment) -> Exported {
+    let output = Exported { html: "", report: LossReport.new() }
+    let lists: Vec<HtmlList> = []
+    let blocks = fragment.blocks()
+    let quote = false
+    for i in 0..blocks.len() {
+        let block = blocks[i]
+        if quote && block.kind != QUOTE {
+            output.html.push("</blockquote>")
+            quote = false
+        }
+        if block.block_type() is .Some(kind) && kind.is_list() {
+            html_list(mut output, mut lists, block)
+            continue
+        }
+        html_close_lists(mut output.html, mut lists, 0)
+        if !block.kind.is_recognized() {
+            html_fallback(mut output, blocks[i..i + 1])
+            continue
+        }
+        if block.kind == DIVIDER {
+            html_open(mut output.html, block, "hr")
+            continue
+        }
+        if block.kind == QUOTE && !quote {
+            output.html.push("<blockquote>")
+            quote = true
+        }
+        let name = if block.heading_level() is .Some(level) { "h${level.get()}" }
+            else if block.kind == CODE { "pre" } else { "p" }
+        html_open(mut output.html, block, name)
+        html_content(mut output, block)
+        output.html.push("</$name>")
+    }
+    if quote { output.html.push("</blockquote>") }
+    html_close_lists(mut output.html, mut lists, 0)
+    output
+}
+
+/// The whole document through the same writer. The document is only read.
+pub fn Document.to_html(doc: Document) -> Exported {
+    let report = LossReport.new()
+    // Removing document attributes and unsafe links can only shrink a valid document.
+    let fragment = fragment_of(doc.blocks.clone(), false, false, mut report)
+        ?? seal(doc.clone(), false, false, mut report)
+    let output = export_html(fragment)
+    output.report.merge(report)
+    output
+}

@@ -625,3 +625,16 @@ test "selection fragment policy and command loss reads leave the entire session 
     assert part.fragment == original && part.report.is_empty() && policy == state.policy()
     assert_session_unchanged(state, saved)
 }
+
+test "HTML reads preserve input bytes, fragment and document" {
+    let bytes = std.bytes.of_str("<b>unchanged over twenty-three bytes</b>")
+    let before = bytes.clone()
+    let imported = bloodyrichtext.import_html(bytes)?
+    let saved = imported.fragment.clone()
+    let written = bloodyrichtext.export_html(imported.fragment)
+    let doc = saved.document.clone()
+    let whole = Document.to_html(doc)
+    assert written.html == "<p><strong>unchanged over twenty-three bytes</strong></p>"
+    assert whole.html == written.html && whole.report.is_empty() && written.report.is_empty()
+    assert bytes == before && saved == imported.fragment && doc == saved.document
+}

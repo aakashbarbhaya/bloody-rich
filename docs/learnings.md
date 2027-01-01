@@ -175,6 +175,8 @@
 - A postfix `catch` on its own line gives `unbound_name: catch` in Blood 0.0.26. In a scratch copy move `catch` to the next line after `convert_block` in `core/command/conform.blood` and run `blood check`. Keep it on the call’s line.
 - In a scratch copy change `ExtensionName.from_str(name.value)` in the command property's `model_disabled` to `ExtensionName.from_str(name.as_str())` and run `blood check`. The nested `try` gives `view_escapes`. Borrowing the owned field directly works.
 - A split followed by a join can consume an ID without leaving a block. Advancing the counter by searching only the final document then gives that ID out again. Run `blood test -k 'fragment placement maps'` with the `transaction.issued` check removed from `apply_to_state` in a scratch copy.
+- In Blood 0.0.26, calling `ascii_lower_str()` directly on `s[start..i]` in the tag scanner gave `view_escapes`, even with the free function spelling. Clone the name first. In a scratch copy remove `.clone()` from `html_tag` and run `blood check`.
+- A round trip that changes block IDs can fail even when both the original document and the HTML fit. One 16 MiB paragraph with ID `a` grows one byte on import with ID `f1`. Run `blood test --release -k 'HTML fresh IDs'` for both sides of the limit.
 
 ## How the work runs
 

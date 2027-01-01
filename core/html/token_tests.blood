@@ -1,0 +1,78 @@
+namespace bloodyrichtext
+
+priv fn html_prefixes(source: str) needs { std.r#test.Asserts } {
+    let bytes: [u8] = source
+    for i in 0..source.len() {
+        let result = try import_html(bytes[..i])
+        if source.is_char_boundary(i) { assert result.is_ok() }
+        else { assert result.err() == .Some(.NotUtf8) }
+    }
+}
+
+priv fn html_case(source: str, blocks: str, left: bool, right: bool, loss: Loss, count: u64)
+    needs { std.r#test.Asserts } fails { HtmlError } {
+    html_prefixes(source)
+    let result = import_html(source)?
+    let saved = encode_fragment(result.fragment)
+    assert !saved.contains("HOSTILE")
+    assert saved == fragment_record(with_blocks(blocks), left, right)
+    assert result.report.total() == count && result.report.count(loss) == count
+    let written = export_html(result.fragment)
+    assert written.report.is_empty()
+    let again = import_html(written.html)?
+    assert again.report.is_empty() && again.fragment == result.fragment
+}
+
+priv fn html_plain(source: str, expected: str, loss: Loss, count: u64)
+    needs { std.r#test.Asserts } fails { HtmlError } {
+    let text = std.json.encode(expected)
+    let block = if expected.is_empty() { "" } else {
+        "{\"id\":\"f1\",\"kind\":\"paragraph\",\"content\":[{\"text\":$text}]}"
+    }
+    html_case(source, block, !block.is_empty(), !block.is_empty(), loss, count)?
+}
+
+test "HTML token delimiters, comments, unfinished input and literal less-than" {
+    let cases = [
+        ("\u{feff}a", "a"), ("a\u{feff}b", "a\u{feff}b"), ("a<!---->b", "ab"),
+        ("a<!-->b", "ab"), ("a<!--->b", "ab"), ("a<!-- a -- b -->b", "ab"),
+        ("a<!-- b", "a"), ("a<!doctype html>b", "ab"), ("a<?xml x ?>b", "ab"),
+        ("a<![CDATA[ x ]]>b", "ab"), ("a</>b</ x>c", "abc"), ("a</", "a"),
+        ("a<1< b<", "a<1< b<"), ("a<b", "a"), ("a<b x", "a"), ("a<b x='b>", "a"),
+        ("a<b x=", "a"), ("a&amp", "a&amp"), ("a</b>c", "ac"), ("a<!x", "a"),
+        ("a<SPAN x='>'>b</sPaN>", "ab"), ("a<span = >b", "ab"), ("a</span x='>'>b", "ab")
+    ]
+    for (source, expected) in cases { html_plain(source, expected, .Element, 0)? }
+}
+
+test "HTML attributes take the first spelling, quoted or unquoted" {
+    for attrs in ["href='/x'", "HREF = \"/x\"", "hReF=/x", "href=/x href=/y",
+        "HREF=/x HREF", "name='>' href = /x /", "href='/x'/", "href=' /x '"] {
+        html_case("<A $attrs>z</a>", r#"{"id":"f1","kind":"paragraph","content":[{"text":"z","marks":[{"kind":"link","attrs":{"href":"/x"}}]}]}"#, true, true, .Element, 0)?
+    }
+    for attrs in ["href", "href=", "href=''", "href href=/x", "href = \"\" href=/x"] {
+        html_plain("<a $attrs>x", "x", .UnsafeUrl, 1)?
+    }
+    html_case("<a href=/x/>z", r#"{"id":"f1","kind":"paragraph","content":[{"text":"z","marks":[{"kind":"link","attrs":{"href":"/x/"}}]}]}"#, true, true, .Element, 0)?
+}
+
+test "HTML raw text stops only at its own delimited end tag" {
+    for name in ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"] {
+        let loss: Loss = if name == "script" || name == "style" { .Script } else { .Embed }
+        for end in [name.clone(), name.ascii_upper_str(), "$name /", "$name/"] {
+            html_plain("a<$name>HOSTILE</${name}x><b>HOSTILE</$end>b", "ab", loss, 1)?
+        }
+        html_plain("a<$name>HOSTILE", "a", loss, 1)?
+    }
+    html_plain("a<plaintext>HOSTILE</plaintext>b", "a", .Embed, 1)?
+}
+
+test "HTML slash-separated valueless attributes never borrow the preceding bytes" {
+    html_plain("/<a/href>x", "/x", .UnsafeUrl, 1)?
+}
+
+test "HTML unfinished tags cannot emit blocks or count losses" {
+    for source in ["x<hr", "x<img src=", "x<iframe attr", "x<script src='>", "x<a href='data:x'", "x<br/"] {
+        html_plain(source, "x", .Element, 0)?
+    }
+}

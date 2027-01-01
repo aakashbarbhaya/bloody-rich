@@ -1,0 +1,28 @@
+namespace bloodyrichtext
+
+test "HTML suppresses entire subtrees even with nested names and plausible links" {
+    for name in ["applet", "audio", "canvas", "datalist", "frameset", "map", "math", "noscript", "object",
+        "picture", "select", "svg", "template", "video"] {
+        let body = "<$name>HOSTILE</$name><script></$name></script><a href='https://ok'>HOSTILE</a>"
+        html_plain("a<$name>$body</$name>b", "ab", .Embed, 1)?
+        html_plain("a<$name>HOSTILE", "a", .Embed, 1)?
+    }
+    for name in ["svg", "math"] {
+        html_plain("a<$name/>b", "ab", .Embed, 1)?
+        html_plain("a<$name><$name/><a href='javascript:HOSTILE'>HOSTILE</a></$name>b", "ab", .Embed, 1)?
+    }
+    html_plain("<template/>HOSTILE</template>x", "x", .Embed, 1)?
+    html_plain("<head><title>HOSTILE</title><style>HOSTILE</style><script>HOSTILE</script><xml>HOSTILE</xml></head>x", "x", .Embed, 0)?
+    html_plain("<!-- <a href='https://HOSTILE'>HOSTILE</a> -->x", "x", .Embed, 0)?
+    html_plain("<span onclick='HOSTILE' style='background:url(javascript:HOSTILE);width:expression(HOSTILE)'>x", "x", .Element, 0)?
+}
+
+test "HTML refuses hostile destinations after decoding references" {
+    for href in ["javascript:HOSTILE", "JaVaScRiPt:HOSTILE", "java script:HOSTILE", "java\tscript:HOSTILE",
+        "java\u{1}script:HOSTILE", "data:HOSTILE", "vbscript:HOSTILE", "file:HOSTILE", "//HOSTILE", "/\\HOSTILE",
+        "&#x6a;avascript:HOSTILE", "javascript&#58;HOSTILE", "&#100;ata:HOSTILE", "vbscri&#112;t:HOSTILE",
+        "fil&#101;:HOSTILE", "&#47;/HOSTILE", "/&#92;HOSTILE", "java&#9;script:HOSTILE", ""] {
+        html_plain("<a href='$href'>a<br></a>", "a", .UnsafeUrl, 1)?
+    }
+    html_case("<a href='javascript:HOSTILE'>a<br>b</a>", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a"},{"kind":"break"},{"text":"b"}]}"#, true, true, .UnsafeUrl, 1)?
+}

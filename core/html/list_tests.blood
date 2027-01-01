@@ -1,0 +1,38 @@
+namespace bloodyrichtext
+
+test "HTML flat list model follows nearest list and clamps indent" {
+    let bullet = r#"{"id":"f1","kind":"bullet","content":[{"text":"x"}]}"#
+    for source in ["<li>x", "<ul><li>x", "<ul><li><p>x</p></li></ul>"] {
+        html_case(source, bullet, false, false, .Element, 0)?
+    }
+    let depths: Vec<(u64, u64)> = [(8,7), (9,8), (12,8)]
+    for (depth, indent) in depths {
+        let block = r#"{"id":"f1","kind":"numbered","attrs":{"indent":N},"content":[{"text":"x"}]}"#
+        html_case("${"<ol>".repeat(depth)}<li>x", block.replace("N", "$indent"), false, false, .Element, 0)?
+    }
+    let pair = r#"{"id":"f1","kind":"bullet","content":[{"text":"a"}]},{"id":"f2","kind":"bullet","content":[{"text":"b"}]}"#
+    html_case("<ul><li>a<li>b", pair, false, false, .Element, 0)?
+    html_case("<ul><li><p>a</p><p>b</p>", pair, false, false, .Element, 0)?
+    html_case("<ul><li>a<ol><li>b</ol>c</ul>", r#"{"id":"f1","kind":"bullet","content":[{"text":"a"}]},{"id":"f2","kind":"numbered","attrs":{"indent":1},"content":[{"text":"b"}]},{"id":"f3","kind":"bullet","content":[{"text":"c"}]}"#, false, false, .Element, 0)?
+    html_case("<ol><ul><ol><li>x", r#"{"id":"f1","kind":"numbered","attrs":{"indent":2},"content":[{"text":"x"}]}"#, false, false, .Element, 0)?
+}
+
+test "HTML checkbox before content types the whole item" {
+    let task = r#"{"id":"f1","kind":"task","content":[{"text":"x"}]}"#
+    let bullet = r#"{"id":"f1","kind":"bullet","content":[{"text":"x"}]}"#
+    html_case("<ol><li> \t<input type=CHECKBOX>x", task, false, false, .Embed, 0)?
+    html_case("<li><input type=checkbox><input type=checkbox checked>x", task, false, false, .Embed, 1)?
+    html_case("<li><input checked=false type='checkbox'><p>x</p><p>y</p>", r#"{"id":"f1","kind":"task","attrs":{"checked":true},"content":[{"text":"x"}]},{"id":"f2","kind":"task","attrs":{"checked":true},"content":[{"text":"y"}]}"#, false, false, .Embed, 0)?
+    for source in ["<li>x<input type=checkbox>", "<li><input type=radio>x", "<li><p>x</p><input type=checkbox>"] {
+        html_case(source, bullet, false, false, .Embed, 1)?
+    }
+    html_case("<li><br><input type=checkbox>", r#"{"id":"f1","kind":"bullet"}"#, false, false, .Embed, 1)?
+    html_plain("<input type=checkbox>x", "x", .Embed, 1)?
+}
+
+test "HTML implied ends remove the old item and inline descendants" {
+    let pair = r#"{"id":"f1","kind":"task","content":[{"text":"a","marks":["bold"]}]},{"id":"f2","kind":"bullet","content":[{"text":"b"}]}"#
+    html_case("<li style='font-weight:bold'><input type=checkbox>a<li>b", pair, false, false, .Element, 0)?
+    html_case("<ul><li><input type=checkbox><b>a<li>b", pair, false, false, .Element, 0)?
+    html_case("<li><span><input type=checkbox></span>x", r#"{"id":"f1","kind":"task","content":[{"text":"x"}]}"#, false, false, .Element, 0)?
+}

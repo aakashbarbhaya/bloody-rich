@@ -1,0 +1,29 @@
+namespace bloodyrichtext
+
+test "HTML white space across runs, breaks and boundaries" {
+    for ws in [" ", "\t", "\n", "\r", "\r\n", "\u{c}"] {
+        html_plain("${ws}a${ws}${ws}b$ws", "a b", .Element, 0)?
+        html_case("a${ws}<br>${ws}b<br>$ws", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a"},{"kind":"break"},{"text":"b"}]}"#, true, true, .Element, 0)?
+    }
+    html_plain("  \t\n ", "", .Element, 0)?
+    html_plain("&nbsp;  &nbsp;", "   ", .Element, 0)?
+    html_plain("a<span> </span>  b", "a b", .Element, 0)?
+    html_case("<b>a </b><i> b</i>", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a ","marks":["bold"]},{"text":"b","marks":["italic"]}]}"#, true, true, .Element, 0)?
+    html_case("<p><br></p> \t <p>a<br><br></p><p></p>", r#"{"id":"f1","kind":"paragraph"},{"id":"f2","kind":"paragraph","content":[{"text":"a"},{"kind":"break"}]}"#, true, true, .Element, 0)?
+    html_case("<pre>\r\n<b>a\r\nb\rc<br></b><a href='/'>d\n</a><br></pre>", r#"{"id":"f1","kind":"code","content":[{"text":"a\nb\nc\nd\n"}]}"#, false, false, .Element, 0)?
+    html_case("<pre><br><br></pre>", r#"{"id":"f1","kind":"code","content":[{"text":"\n"}]}"#, false, false, .Element, 0)?
+    for keep in ["pre", "pre-wrap", "break-spaces"] {
+        html_plain("<div style='white-space:$keep'><span> a\t\r\nb\rc </span>", " a\t\nb\nc ", .Element, 0)?
+        for collapse in ["normal", "nowrap", "pre-line"] {
+            html_plain("<div style='white-space:$keep'><span style='white-space:$collapse'> a  b </span>", "a b", .Element, 0)?
+        }
+    }
+    html_marked("<span style='font-weight:\r\nbold\r'>x", r#""bold""#)?
+}
+
+test "HTML spaces cannot leak into another block and marked breaks inherit the open stack" {
+    html_case("<p>a </p><p>b</p>", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a"}]},{"id":"f2","kind":"paragraph","content":[{"text":"b"}]}"#, true, true, .Element, 0)?
+    html_case("<b>a<br>b</b>", r#"{"id":"f1","kind":"paragraph","content":[{"text":"a","marks":["bold"]},{"kind":"break","marks":["bold"]},{"text":"b","marks":["bold"]}]}"#, true, true, .Element, 0)?
+    html_case("<a href='/'><i><br></i></a>x", r#"{"id":"f1","kind":"paragraph","content":[{"kind":"break","marks":["italic",{"kind":"link","attrs":{"href":"/"}}]},{"text":"x"}]}"#, true, true, .Element, 0)?
+    html_case("<p dir=LTR>x", r#"{"id":"f1","kind":"paragraph","attrs":{"dir":"ltr"},"content":[{"text":"x"}]}"#, true, true, .Element, 0)?
+}
