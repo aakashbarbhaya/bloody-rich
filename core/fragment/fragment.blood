@@ -23,6 +23,9 @@ pub fn Fragment.open_end(fragment: Fragment) -> bool { fragment.open_end }
 /// The same lines as Document.to_plain_text.
 pub fn Fragment.to_plain_text(fragment: Fragment) -> str { fragment.document.to_plain_text() }
 
+/// The fragment's blocks as a document of their own, as an import opens them. The open flags are dropped.
+pub fn Fragment.into_document(move fragment: Fragment) -> Document { fragment.document }
+
 /// A fragment and what making it cost.
 pub struct Sanitized { pub fragment: Fragment, pub report: LossReport }
 

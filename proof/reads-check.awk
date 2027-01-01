@@ -11,6 +11,7 @@ function constructs(params) {
         params ~ /^move [a-z0-9_]+: (str|Vec<Value>|Vec<\(str, Value\)>)\) -> Value( |$)/ ||
         params ~ /^move [a-z0-9_]+: Option<Language>\) -> Step$/ ||
         params ~ /^move [a-z0-9_]+: Document\) -> EditorState$/ ||
+        params ~ /^move fragment: Fragment\) -> Document$/ ||
         params ~ /^(move document: Document, )?move registry: Registry\) -> Editor$/
 }
 

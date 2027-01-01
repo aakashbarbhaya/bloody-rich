@@ -27,6 +27,8 @@ priv const INVALID_OUTCOME: i32 = 21
 priv const READ_ONLY: i32 = 22
 priv const INVALID_HOST_REVISION: i32 = 23
 priv const INVALID_ACCOUNT_ID: i32 = 24
+priv const INVALID_FLAVOUR: i32 = 25
+priv const NO_CLIP: i32 = 26
 
 priv const DECODE_MALFORMED_JSON: i32 = 100
 priv const DECODE_LONE_SURROGATE: i32 = 101
@@ -101,6 +103,17 @@ priv const DRAFT_TOO_LARGE: i32 = 800
 priv const DRAFT_NOT_A_DRAFT: i32 = 801
 priv const DRAFT_UNSUPPORTED_VERSION: i32 = 802
 priv const DRAFT_MALFORMED: i32 = 803
+
+priv const PASTE_TOO_LARGE: i32 = 900
+priv const HTML_TOO_LARGE: i32 = 901
+priv const HTML_NOT_UTF8: i32 = 902
+priv const HTML_TOO_DEEP: i32 = 903
+
+priv const FLAVOUR_FRAGMENT: u32 = 1
+priv const FLAVOUR_HTML: u32 = 2
+priv const FLAVOUR_TEXT: u32 = 4
+
+priv const LOSS_RECORD_BYTES: u32 = 52
 
 priv const VERDICT_CURRENT: u32 = 1
 priv const VERDICT_STALE: u32 = 2

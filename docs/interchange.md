@@ -113,6 +113,8 @@ The [ordinary refusals](editing.md#refusals-and-coverage) apply, starting with `
 
 `import_html(bytes)` returns a fragment and a [loss report](#loss-reports). The [reader](../core/html/import.blood) builds only core blocks and marks. Its [tables](../core/html/allowlist.blood) decide what a tag or style can do. There are no embeds. [Href](editing.md#links) decides which links survive. The reader never copies arbitrary attributes or interprets scripts. Rendering belongs to Phase 4 views (ADR-112). A view can already read checked link destinations and fallback labels for unknown content.
 
+Open an imported page by moving the fragment through `Fragment.into_document`. It returns the validated document in the envelope and drops the two open flags. This preserves the first paragraph’s direction and language even when that end is open. A paste into a blank editor instead continues the target paragraph and inherits its attributes. Opening a document skips policy conversion. Call `conform` first if needed (ADR-116).
+
 ### Limits and tokens
 
 The reader first rejects more than `MAX_HTML_BYTES` (16,777,216) with `HtmlError.TooLarge`, then rejects invalid UTF-8 anywhere with `NotUtf8`. Opening a 257th element exceeds `MAX_HTML_DEPTH` (256) and gives `TooDeep`. Skipped content has a limit of its own of the same size, in which neighbours with the same name count once. While building blocks the reader counts canonical document bytes, including the new IDs. Exceeding the [format limit](format.md#limits) gives `TooLarge`. No refusal returns partial content or carries user text.
@@ -260,4 +262,6 @@ With nothing usable, paste returns `NothingToChange`, unless the size of a flavo
 
 The first usable flavour goes to `insert_fragment` once. Any command refusal is final, including a veto, a policy that removes everything or a full document. Retrying a smaller text flavour could silently discard formatting when the requested edit did not fit. Undo restores the original bytes and selection after either edit.
 
-The next chunk connects these calls to the page and Blood proof host (ADR-114).
+## Across the bridge
+
+[Proof ABI 7](bridge.md#clipboard-import-and-export) keeps one clip per session. Copy or cut, read the three flavours and both reports, then discard the clip. Offer a mask of available flavours to paste, with one bit each for the fragment (1), HTML (2) and text (4). The core chooses among them. HTML import opens a new document in the session. Export reads the whole committed document as HTML or text. Each report crosses as thirteen little-endian 32-bit counts (ADR-115).

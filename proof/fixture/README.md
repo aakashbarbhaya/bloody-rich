@@ -35,7 +35,7 @@ The table was calculated independently with JavaScript string lengths, scalar it
 
 ## Editing script
 
-Start with [editing.json](editing.json) in session `a`. Run [editing.script](editing.script) through `Editor` on desktop or through [proof ABI 6](../../docs/bridge.md#editing-sessions) in JavaScript and C. Compare the saved bytes of `a` with [editing-expected.json](editing-expected.json), with no final newline.
+Start with [editing.json](editing.json) in session `a`. Run [editing.script](editing.script) through `Editor` on desktop or through [proof ABI 7](../../docs/bridge.md#editing-sessions) in JavaScript and C. Compare the saved bytes of `a` with [editing-expected.json](editing-expected.json), with no final newline.
 
 The script is UTF-8, one operation per line. Skip empty lines and lines beginning with `#`. Separate fields with one ASCII space. The final text, destination, JSON or byte argument takes the rest of the line, including spaces. A second space after the parameter therefore inserts a leading space. Decode `\n` as LF and `\\` as one backslash. Other characters stay literal. Omitting optional command or composition text gives empty bytes. Double a JSON backslash in the script so the JSON decoder still sees it. Fail on an unknown operation, a malformed field, unexpected status or failed assertion.
 
@@ -75,6 +75,18 @@ draftrestore <slot> <now>
 readonly <0|1>
 composing <0|1>
 reject <status> <verb> <inputs>
+copy <0|1>
+cut
+clip <fragment|html|text> [bytes]
+cliplosses <report> <html_report>
+unclip
+offer <fragment|html|text> [bytes]
+offer clip
+paste <fragment|html|text> <report>
+import <report> [html]
+export <html|text> <report> [bytes]
+reject <status> <cut|paste>
+reject <status> import [html]
 policy <disabled mask> <hidden mask>
 policies <disabled mask> <hidden mask>
 link <start> <end> [destination]
@@ -104,9 +116,11 @@ expect <id> <o|b|a> <offset> <id> <o|b|a> <offset>
 
 `status` checks status, failure, close warning and the attempt in flight (0 if absent). Times use monotonic milliseconds supplied by the script. `timing` disables debounce or sets the quiet period and optional maximum. `due` checks both the due flag and the deadline, using `-` for none.
 
-`save` begins a write and checks its number, retry key and change ID. `nosave` requires the named refusal and unchanged status. `finish` reports an attempt's outcome. `draft` reports a stored local draft and `copy` a switch to a saved copy. The last field on each report checks whether the controller accepted it.
+`save` begins a write and checks its number, retry key and change ID. `nosave` requires the named refusal and unchanged status. `finish` reports an attempt's outcome. `draft` reports a stored local draft and the four-field `copy` a switch to a saved copy. The last field on each report checks whether the controller accepted it.
 
-See [the ABI 6 script fields](../../docs/bridge.md#editing-script-fields) for scope tokens, slots and exact rejection checks. `restart` states how the document stands in the store and needs an empty event queue (702 otherwise). `base` checks its revision and `rebase` reports a reviewed revision. `draftwrite` stores bytes independently of the controller. `draftcheck` compares their scope and `draftrestore` opens the stored document. `undraft` reports deletion. `readonly` sets and reads the switch and `composing` checks the current composition flag.
+See [the ABI 7 script fields](../../docs/bridge.md#editing-script-fields) for scope tokens, slots and exact rejection checks. `restart` states how the document stands in the store and needs an empty event queue (702 otherwise). `base` checks its revision and `rebase` reports a reviewed revision. `draftwrite` stores bytes independently of the controller. `draftcheck` compares their scope and `draftrestore` opens the stored document. `undraft` reports deletion. `readonly` sets and reads the switch and `composing` checks the current composition flag.
+
+The short `copy` checks whether a clip exists. It and `cut` replace the host’s held clip. The bridge hosts read each flavour at its exact length after trying one byte short, read both reports and discard the session slot. `clip` checks exact bytes, `cliplosses` checks the common and HTML-only reports and `unclip` drops the held clip. `offer` sets one flavour, including empty bytes, or copies all three from the held clip. `paste` checks the chosen flavour and merged report and clears the offer even on refusal. `import` opens a document and checks its report. `export` checks bytes, report and unchanged session. A report is `-` or comma-separated `kind=count` pairs in [loss order](../../docs/bridge.md#clipboard-import-and-export), omitting zeros. The final bytes may be absent.
 
 `link` checks a whole extent in UTF-8 bytes. Supply the exact checked destination or omit it to require an extent without one. Both bridge hosts check that a buffer one byte short leaves the destination bytes and count untouched, then read with exactly enough space. `nolink` requires no extent. For `run insert_link <n> <destination><label>` (command 18), count the destination's UTF-8 bytes in `n`. The label starts at that byte with no separator.
 
@@ -162,7 +176,15 @@ See [the ABI 6 script fields](../../docs/bridge.md#editing-script-fields) for sc
 46. After a timeout write a draft. Check current, stale and foreign scopes and malformed records. Restore in a new session, confirm, discard and edit again.
 47. Restore the stale record, conflict on its old base and resolve by rebasing.
 48. Revoke writes. Check every mutation refusal, navigate, save earlier edits and open another document. Restore write access and type.
-49. Revoke during composition, check the document and empty queue, then restore the original fixture for the final byte comparison.
+49. Revoke during composition, check the document and empty queue, then restore the original fixture.
+50. Copy across a heading and paragraph. Verify safe and unsafe links, a caret, provisional text and separate HTML losses.
+51. Cut, check the join and event, paste the held fragment back, check the fresh ID and undo both edits.
+52. Offer each flavour alone and all together. Fall back past newer envelopes, script-only HTML and empty input.
+53. Disable bold, links and headings. Compare the downgraded HTML and fragment pastes.
+54. Paste two marked paragraphs as two lines in code.
+55. Check exact cut and paste refusals for read-only, composition, missing selection, a caret and unusable offers.
+56. Open HTML while read-only. Check five losses, direction, language, IDs and the same reset as replacement. Refuse 257 nested elements.
+57. Export unknown content, labels and a divider. Reopen the HTML, check stable output and empty exports, then restore the original fixture for the final byte comparison.
 
 From the workspace root, `blood test -k 'core derives'` checks both expected documents. After deliberately extending the script, regenerate its output through the desktop core and inspect the change before running the proofs.
 

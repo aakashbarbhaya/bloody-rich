@@ -195,6 +195,24 @@ if [[ "$target" == desktop || "$target" == node || "$target" == native ]]; then
             exit 1
         fi
     }
+    reject_step 'clip fragment ' 'clip fragment wrong'
+    reject_step 'clip html ' 'clip html wrong'
+    reject_step 'clip text ' 'clip text wrong'
+    reject_step 'cliplosses unsafe_url' 'cliplosses unsafe_url=1 unknown_node=1'
+    reject_step 'cliplosses - unknown_mark' 'cliplosses - unknown_node=1,unknown_mark=1,unknown_block=1'
+    reject_step 'select h o 4 p o 3' $'select h o 4 p o 3\ncopy 0' 1
+    reject_step 'cut' 'cut extra'
+    reject_step 'unclip' 'unclip extra'
+    reject_step 'unclip' $'unclip\nclip text ATag' 1
+    reject_step 'offer clip' 'offer clip extra'
+    reject_step 'paste fragment -' 'paste html -'
+    reject_step 'paste html script' 'paste html -'
+    reject_step 'import script' 'import - <script>x</script>'
+    reject_step 'export text - F' 'export text - wrong'
+    reject_step 'export html unknown_mark' 'export html - <p>ATag</p><hr><p>Card</p>'
+    reject_step 'reject 400 paste' 'reject 22 paste'
+    reject_step 'reject 404 cut' 'reject 401 cut'
+    reject_step 'reject 903 import' "$(sed -n 's/^reject 903 import/reject 902 import/p' "$script")"
     reject_step '' 'create b'
     reject_step '' "docid $(printf '%0257d' 0)"
     reject_step '' 'docids missing'

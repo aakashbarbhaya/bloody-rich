@@ -1,8 +1,8 @@
 # Bridge proof
 
-Proof ABI **6** is frozen until the full bridge in Phase 4 (ADR-017, ADR-018, ADR-106). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
+Proof ABI **7** is frozen until the full bridge in Phase 4 (ADR-017, ADR-018, ADR-106, ADR-115). The [document format](format.md) has its own version. The [desktop program](../proof/desktop/main.blood) calls the core directly. The [JavaScript](../proof/wasm.mjs) and [C](../proof/native.c) hosts exercise the same [exports](../bridge/exports.blood).
 
-A document handle supports the original index-based edits. A state handle supports selection, movement, commands, composition, history, host updates, feature policies, link reads, change events, saving, drafts and read-only mode (ADR-080, ADR-088, ADR-099, ADR-106). Only the three text reads take either kind. The bridge passes an empty [registry](extensions.md). Registered-content commands, hooks, transactions, mappings and incremental content delivery stay outside this proof. Phase 4 owns the full channel (AR1-08).
+A document handle supports the original index-based edits. A state handle supports selection, movement, commands, composition, history, host updates, feature policies, link reads, change events, saving, drafts, read-only mode, clipboard operations, HTML import and export (ADR-080, ADR-088, ADR-099, ADR-106). Only the three text reads take either kind. The bridge passes an empty [registry](extensions.md). Registered-content commands, hooks, transactions, mappings and incremental content delivery stay outside this proof. Phase 4 owns the full channel (AR1-08).
 
 ## Run from the workspace root
 
@@ -22,7 +22,7 @@ proof/run.sh reads-check
 
 For the restart proof, one desktop process writes a draft to `dist/proof/desktop/draft.json` and prints the committed document. A second process checks the scope, restores the file and prints the restored document. The runner compares the two outputs byte for byte. The JavaScript host keeps copies of the record and comparison bytes, then checks and restores in a fresh WebAssembly instance.
 
-The ABI 6 proof targets are macOS arm64 with Xcode clang, Node 26.13.0 and Chrome. Wasm uses Homebrew LLD 23.1.8. The runner keeps a `BLOOD_WASM_LD` you set, otherwise uses the Homebrew linker if it is installed, otherwise lets `blood` find `wasm-ld` on `PATH`. Set the variable only when `wasm-ld` is not on `PATH` or an older one shadows it, such as the Android NDK's. The native library is a test of the C boundary. See the [platform matrix](platforms.md) for Linux, Rosetta, browser and mobile commands, prerequisites and results.
+The ABI 7 proof targets are macOS arm64 with Xcode clang, Node 26.13.0 and Chrome. Wasm uses Homebrew LLD 23.1.8. The runner keeps a `BLOOD_WASM_LD` you set, otherwise uses the Homebrew linker if it is installed, otherwise lets `blood` find `wasm-ld` on `PATH`. Set the variable only when `wasm-ld` is not on `PATH` or an older one shadows it, such as the Android NDK's. The native library is a test of the C boundary. See the [platform matrix](platforms.md) for Linux, Rosetta, browser and mobile commands, prerequisites and results.
 
 The [runner](../proof/run.sh) uses these builds. The native step generates the header alongside each library so declarations stay current. It adds the constants from [status.blood](../bridge/status.blood) inside the include guard before compiling the host.
 
@@ -46,7 +46,7 @@ Each call returns an `int32_t` status. All pointers belong to the caller and are
 
 | Function | Contract |
 | --- | --- |
-| `bloodyrichtext_abi_version(version)` | Write 6 to a `uint32_t` and return 1 (`OK`). |
+| `bloodyrichtext_abi_version(version)` | Write 7 to a `uint32_t` and return 1 (`OK`). |
 | `bloodyrichtext_load(json_ptr, json_len, handle, offset)` | On success write a new nonzero `uint64_t` handle. On a decode error write only the zero-based byte offset as `uint64_t`. On status 6 write neither. |
 | `bloodyrichtext_insert_text(handle, block, offset, text_ptr, text_len)` | Insert validated UTF-8. An empty insertion still checks the position. |
 | `bloodyrichtext_add_mark(handle, block, start, end, mark)` | Add a mark to [start, end), preserving other marks and skipping inline nodes. |
@@ -144,7 +144,7 @@ Both masks use the same bits. The [policy](editing.md#feature-policies) can hide
 | `state_set_read_only(handle, read_only)` | Check the flag (13), then handle (2). Keep both feature masks. Enabling drops provisional input, closes the typing group and clears pending marks. |
 | `state_read_only(handle, read_only)` | Check the handle (2), then write the flag, initially 0. |
 
-After host input and handle checks, `state_run`, `state_begin_composition`, `state_undo`, `state_redo` and `state_update` return `READ_ONLY` (22) without editing, writing outputs or emitting an event. Selection and movement work. Replacement and draft restore open a document and keep the policy. `state_set_policy` changes only the masks. Saving earlier edits remains possible. The host independently authorizes each write. See [read-only sessions](editing.md#read-only-sessions).
+After host input and handle checks, `state_cut`, `state_paste`, `state_run`, `state_begin_composition`, `state_undo`, `state_redo` and `state_update` return `READ_ONLY` (22) without editing, writing outputs or emitting an event. Selection and movement work. Replacement and draft restore open a document and keep the policy. `state_set_policy` changes only the masks. Saving earlier edits remains possible. The host independently authorizes each write. See [read-only sessions](editing.md#read-only-sessions).
 
 ### Change events and saving
 
@@ -196,6 +196,30 @@ A [draft](persistence.md#drafts) is a versioned byte record containing the commi
 
 Both decoders check the size, syntax, format, version and fields before loading the embedded document. A document failure gives its own decode status. Check the verdict before offering restore. Leave foreign records alone. Restoring a stale draft retains the old base so the next conditional write can detect a conflict.
 
+### Clipboard, import and export
+
+ABI 7 adds [nine calls](../bridge/interchange.blood) for [interchange](interchange.md) (ADR-115, ADR-116). Prefix each with `bloodyrichtext_`. Each flavour code is also its bit in the paste mask. Use `FLAVOUR_FRAGMENT` (1) for the envelope, `FLAVOUR_HTML` (2) or `FLAVOUR_TEXT` (4). A mask of 1 is how to run the fragment command. There is no new command or availability code.
+
+Each input or output slice takes a pointer and a byte count. A null pointer and zero length work for an empty slice. Keep outputs separate from each other and the inputs. Only `OK` writes them. Byte counts returned through pointers are unsigned 64-bit numbers. The mask, flavour and presence flag are unsigned 32-bit numbers. Outputs have no terminator and spare bytes stay untouched.
+
+Each loss record takes `LOSS_RECORD_BYTES` (52 bytes). Read thirteen unsigned 32-bit little-endian counts in [declaration order](interchange.md#loss-reports), starting at offset 0. The script spells the kinds in that same order as `script`, `embed`, `element`, `table`, `unsafe_url`, `unknown_mark`, `unknown_node`, `unknown_block`, `disabled_mark`, `disabled_link`, `disabled_block`, `disabled_extension`, `code_target`.
+
+| Call | Checks in order and result |
+| --- | --- |
+| `state_copy(handle, present, fragment_len, html_len, text_len)` | Check handle, then copy the committed selection. Replace the slot and write 1 and three byte counts, or clear it and write four zeros. Works read-only and during composition. No revision or event. |
+| `state_cut(handle, fragment_len, html_len, text_len)` | Check handle, then cut with an empty registry. Return command refusals unchanged. Success fills the slot, writes the three counts and deletes in one event and one history entry. |
+| `state_clip(handle, flavour, out, written)` | Check one of 1, 2, 4 (25), handle, occupied slot (26), then capacity (5). Copy the whole flavour and write its length, possibly zero. |
+| `state_clip_losses(handle, losses, html_losses)` | Check both record capacities (5), handle, then occupied slot (26). Write the common report and the HTML-only report. |
+| `state_clip_discard(handle)` | Check handle, then clear the slot even if already empty. |
+| `state_paste(handle, mask, fragment, html, text, flavour, losses)` | Check mask 0–7 (25), no bytes beside an unset bit (13), record capacity (5), then handle. Pass each set bit as present, even for empty bytes. The core chooses the flavour with an empty registry. Write its code and merged report. Command refusals apply except that a step exceeding the document limit gives 900. |
+| `state_import_html(handle, html, losses)` | Check record capacity (5), read HTML (901–903), check handle, then open the fragment as a document and write the report. |
+| `state_export_length(handle, flavour, length)` | Check 2 or 4 (25), then handle. Write the byte length of the whole document as HTML or plain text. |
+| `state_export(handle, flavour, out, written, losses)` | Check 2 or 4 (25), record capacity (5), handle, then output capacity (5). Write the bytes, length and report, all counts zero for text. A document with no blocks writes zero bytes in either flavour. |
+
+The session retains its last clip until successful copy or cut, explicit discard or disposal. A refusal leaves it and the session unchanged. Edits, selection changes, undo, replacement, HTML import, draft restore and policy changes all preserve it. Read all flavours and reports before discarding the slot. The host owns the system clipboard. If writing to it can fail asynchronously, copy first and delete only after a successful write with the selection and document still current.
+
+Import uses the same replacement path as `state_replace`, even read-only. It clears selection, pending marks, composition and history, advances the epoch, resets revision and origin, clears the document name and queue and restarts saving unsaved without a base. Policy, read-only, ID prefix and history limits survive. To mark a loaded sample saved, restart with its store revision. Both export calls are reads.
+
 ### Editing script fields
 
 The [fixture](../proof/fixture/editing.script) uses one space between fields. A scope token is one literal word, `-` for absence or `""` for present empty input. `applied`, `read_only` and `composing` are 0 or 1. Times and IDs use unsigned decimal. Steps 41–49 cover conditional saves, retries, three conflict exits, current and stale restores, read-only and revocation.
@@ -215,9 +239,23 @@ draftwrite slot account
 draftcheck slot account document store_revision current|stale|foreign
 draftrestore slot now
 reject status verb inputs
+copy <0|1>
+cut
+clip <fragment|html|text> [bytes]
+cliplosses <report> <html_report>
+unclip
+offer <fragment|html|text> [bytes]
+offer clip
+paste <fragment|html|text> <report>
+import <report> [html]
+export <html|text> <report> [bytes]
+reject <status> <cut|paste>
+reject <status> import [html]
 ```
 
-`draftwrite` stores bytes in the host's `local` or `original` slot. For rejection tests `large`, `plain`, `future` and `truncated` supply invalid records. `reject` checks the exact numeric status and unchanged session. Supply only inputs to `restart`, `finish`, `copy`, `rebase`, `draftwrite`, `draftcheck` or `draftrestore`. Always include the revision token for rejected `finish`. For 22 use `run command parameter [text]`, `begin`, `undo`, `redo` or `host json`.
+`draftwrite` stores bytes in the host's `local` or `original` slot. For rejection tests `large`, `plain`, `future` and `truncated` supply invalid records. `reject` checks the exact numeric status and unchanged session. Supply only inputs to `restart`, `finish`, `copy`, `rebase`, `draftwrite`, `draftcheck` or `draftrestore`. Always include the revision token for rejected `finish`. For other refusals with 22 use `run command parameter [text]`, `begin`, `undo`, `redo` or `host json`.
+
+Steps 50–57 use the short form of `copy` to check clip presence. The four-field form still reports a saved copy. `cut` and `copy 1` keep a host copy of the bytes and reports. `copy 0` and `unclip` clear it. `offer` sets a single flavour or all three from the held clip. A paste consumes all offers even on refusal. For `clip`, `offer`, `import` and `export`, take the remaining bytes with script escapes, empty if absent. A report is `-` or a comma-separated list of nonzero `kind=count` pairs in the order above. A rejected cut, paste or import must give its exact status and leave the session unchanged.
 
 ### Commands
 
@@ -261,7 +299,7 @@ Only a stored destination accepted unchanged by `Href.from_str` can be copied. A
 
 ## Two sessions
 
-Each session owns its document, selection, pending marks, composition, ID source, history, policy, change ID, origin, document ID, event queue and save controller (ADR-085, ADR-099). Freeing one leaves the other intact. The [editing script](../proof/fixture/editing.script) frees one while the other composes. It creates a fresh second editor, checks separate names, queues, statuses and deadlines, then frees it with both saves pending and finishes the first editor’s save. Sessions and documents share the handle table. A Wasm trap invalidates the whole module instance for the host, including every session (ADR-022). Give editors separate module instances when they need independent recovery.
+Each session owns its document, selection, pending marks, composition, ID source, history, policy, change ID, origin, document ID, event queue, clip and save controller (ADR-085, ADR-099). Freeing one leaves the other intact. The [editing script](../proof/fixture/editing.script) frees one while the other composes. It creates a fresh second editor, checks separate names, queues, statuses and deadlines, then frees it with both saves pending and finishes the first editor’s save. Sessions and documents share the handle table. A Wasm trap invalidates the whole module instance for the host, including every session (ADR-022). Give editors separate module instances when they need independent recovery.
 
 ## Lifetime and host obligations
 
@@ -315,6 +353,8 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 22 | `READ_ONLY` | Session is read-only |
 | 23 | `INVALID_HOST_REVISION` | Host revision outside 1–256 bytes |
 | 24 | `INVALID_ACCOUNT_ID` | Present account ID outside 1–256 bytes |
+| 25 | `INVALID_FLAVOUR` | Unknown flavour, unsupported export flavour or invalid paste mask |
+| 26 | `NO_CLIP` | No clip in this session |
 | 100 | `DECODE_MALFORMED_JSON` | `MalformedJson` |
 | 101 | `DECODE_LONE_SURROGATE` | `LoneSurrogate` |
 | 102 | `DECODE_TRAILING_CONTENT` | `TrailingContent` |
@@ -381,8 +421,12 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 801 | `DRAFT_NOT_A_DRAFT` | Missing or wrong draft format |
 | 802 | `DRAFT_UNSUPPORTED_VERSION` | Unsupported draft version |
 | 803 | `DRAFT_MALFORMED` | Invalid draft syntax or fields |
+| 900 | `PASTE_TOO_LARGE` | Paste input or resulting document exceeds the limit |
+| 901 | `HTML_TOO_LARGE` | Import exceeds the input or document limit |
+| 902 | `HTML_NOT_UTF8` | Invalid UTF-8 in HTML import |
+| 903 | `HTML_TOO_DEEP` | HTML nesting exceeds the reader limit |
 
-The proof returns only the outer error kind, omitting hook names and nested refusal causes.
+The proof omits hook names and nested refusal causes except for the size refusal from paste. A command exceeding the document limit still gives 406 through `state_run`.
 
 Statuses 109 (`DECODE_UNSUPPORTED_VERSION`), 113 (`DECODE_UNKNOWN_ATTRIBUTE`), 119 (`DECODE_UNKNOWN_BLOCK`) and 120 (`DECODE_UNKNOWN_MARK`) are retired and will never be reused. The reader now keeps well-formed names it does not define.
 

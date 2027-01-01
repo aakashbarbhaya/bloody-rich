@@ -185,7 +185,7 @@ static void check_clusters(const char *path, const char *table) {
 
 // Keep every output under a sentinel, including the unused tail of an ID.
 typedef struct {
-    uint8_t id[64];
+    uint8_t id[64], losses[BLOODYRICHTEXT_LOSS_RECORD_BYTES], html_losses[BLOODYRICHTEXT_LOSS_RECORD_BYTES];
     uint64_t len, offset, end;
     union { uint64_t count; uint32_t warning; };
     uint32_t place, other;
@@ -219,6 +219,15 @@ static const uint8_t valid_draft[] =
 static void bad_state(uint64_t h) {
     Outputs out;
     const uint8_t json[] = "{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[]}";
+    REFUSE(bloodyrichtext_state_copy(h, &out.place, &out.len, &out.offset, &out.end), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_cut(h, &out.len, &out.offset, &out.end), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_clip(h, 1, out.id, 64, &out.len), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_clip_losses(h, out.losses, 52, out.html_losses, 52), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_clip_discard(h), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_paste(h, 0, NULL, 0, NULL, 0, NULL, 0, &out.place, out.losses, 52), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_import_html(h, NULL, 0, out.losses, 52), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_export_length(h, 2, &out.len), INVALID_HANDLE);
+    REFUSE(bloodyrichtext_state_export(h, 4, out.id, 64, &out.len, out.losses, 52), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_replace(h, TEXT(json), &out.offset), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_update(h, TEXT(json), &out.offset, &out.place), INVALID_HANDLE);
     REFUSE(bloodyrichtext_state_revision(h, &out.len, &out.place), INVALID_HANDLE);
@@ -768,7 +777,193 @@ static void document_step(uint64_t h, Field op, Field line) {
     }
 }
 
+#define LOSS_BYTES BLOODYRICHTEXT_LOSS_RECORD_BYTES
+typedef struct { Field part[3]; uint8_t losses[2][LOSS_BYTES]; } Clip;
+typedef struct { Field part[3]; uint32_t mask; } Offer;
+
+static const Code flavours[] = {
+    {"fragment", BLOODYRICHTEXT_FLAVOUR_FRAGMENT}, {"html", BLOODYRICHTEXT_FLAVOUR_HTML},
+    {"text", BLOODYRICHTEXT_FLAVOUR_TEXT}, {NULL, 0}
+};
+
+static void expect_report(const uint8_t *bytes, Field expected) {
+    static const char *names[] = {"script", "embed", "element", "table", "unsafe_url",
+        "unknown_mark", "unknown_node", "unknown_block", "disabled_mark", "disabled_link",
+        "disabled_block", "disabled_extension", "code_target"};
+    char text[512];
+    size_t used = 0;
+    for (size_t i = 0; i < LOSS_BYTES / 4; ++i, bytes += 4) {
+        uint32_t count = 0;
+        for (unsigned j = 0; j < 4; ++j) count |= (uint32_t)bytes[j] << (8 * j);
+        if (!count) continue;
+        int n = snprintf(text + used, sizeof text - used, "%s%s=%" PRIu32, used ? "," : "", names[i], count);
+        CHECK(n > 0 && (size_t)n < sizeof text - used);
+        used += (size_t)n;
+    }
+    CHECK(matches(expected, used ? text : "-"));
+}
+
+static void no_clip(uint64_t h) {
+    Outputs out;
+    REFUSE(bloodyrichtext_state_clip(h, 4, NULL, 0, &out.len), NO_CLIP);
+    REFUSE(bloodyrichtext_state_clip_losses(h, out.losses, LOSS_BYTES, out.html_losses, LOSS_BYTES), NO_CLIP);
+}
+
+static void release_clip(Clip *clip) {
+    for (size_t i = 0; i < 3; ++i) free(clip->part[i].p);
+    *clip = (Clip){0};
+}
+
+static void clear_offer(Offer *offer) {
+    for (size_t i = 0; i < 3; ++i) free(offer->part[i].p);
+    *offer = (Offer){0};
+}
+
+static void offer_bytes(Offer *offer, unsigned i, Field value) {
+    free(offer->part[i].p);
+    uint8_t *p = value.n ? malloc(value.n) : NULL;
+    if (value.n) {
+        CHECK(p);
+        memcpy(p, value.p, value.n);
+    }
+    offer->part[i] = (Field){p, value.n};
+    offer->mask |= 1u << i;
+}
+
+static void expect_bytes(Field actual, Field expected) {
+    CHECK(actual.n == expected.n && (!actual.n || !memcmp(actual.p, expected.p, actual.n)));
+}
+
+// A null losses pointer selects the clip reader. Both readers must write
+// nothing at one byte short, and accept a null slice for an empty flavour.
+static Field read_flavour(uint64_t h, uint32_t kind, uint64_t n, uint8_t *losses) {
+    CHECK(n <= SIZE_MAX);
+    uint8_t *p = n ? malloc(n) : NULL;
+    Outputs out;
+    if (n) {
+        CHECK(p);
+        memset(p, 0xa5, n);
+        if (losses) {
+            REFUSE(bloodyrichtext_state_export(h, kind, p, n - 1, &out.len, out.losses, LOSS_BYTES), BUFFER_TOO_SMALL);
+        } else {
+            REFUSE(bloodyrichtext_state_clip(h, kind, p, n - 1, &out.len), BUFFER_TOO_SMALL);
+        }
+        for (size_t i = 0; i < n; ++i) CHECK(p[i] == 0xa5);
+    }
+    out.len = UINT64_MAX;
+    if (losses) {
+        EXPECT(bloodyrichtext_state_export(h, kind, p, n, &out.len, losses, LOSS_BYTES), BLOODYRICHTEXT_OK);
+    } else {
+        EXPECT(bloodyrichtext_state_clip(h, kind, p, n, &out.len), BLOODYRICHTEXT_OK);
+    }
+    CHECK(out.len == n);
+    return (Field){p, n};
+}
+
+static Clip read_clip(uint64_t h, const uint64_t lengths[3]) {
+    Clip clip = {0};
+    for (unsigned i = 0; i < 3; ++i) clip.part[i] = read_flavour(h, 1u << i, lengths[i], NULL);
+    EXPECT(bloodyrichtext_state_clip_losses(h, clip.losses[0], LOSS_BYTES, clip.losses[1], LOSS_BYTES), BLOODYRICHTEXT_OK);
+    return clip;
+}
+
+static Clip capture(uint64_t h, int cut, uint32_t expected) {
+    uint64_t lengths[] = {UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    if (cut) {
+        EXPECT(bloodyrichtext_state_cut(h, lengths, lengths + 1, lengths + 2), BLOODYRICHTEXT_OK);
+    } else {
+        uint32_t present = UINT32_MAX;
+        EXPECT(bloodyrichtext_state_copy(h, &present, lengths, lengths + 1, lengths + 2), BLOODYRICHTEXT_OK);
+        CHECK(present == expected);
+    }
+    if (!expected) {
+        CHECK(!lengths[0] && !lengths[1] && !lengths[2]);
+        no_clip(h);
+        return (Clip){0};
+    }
+    CHECK(lengths[0]);
+    return read_clip(h, lengths);
+}
+
+static void intact(uint64_t h, const Clip *clip) {
+    uint64_t lengths[3];
+    for (size_t i = 0; i < 3; ++i) lengths[i] = clip->part[i].n;
+    Clip again = read_clip(h, lengths);
+    for (size_t i = 0; i < 3; ++i) expect_bytes(again.part[i], clip->part[i]);
+    CHECK(!memcmp(again.losses, clip->losses, sizeof again.losses));
+    release_clip(&again);
+}
+
+static void check_interchange(void) {
+    Outputs out;
+    uint64_t h = open_state(TEXT("{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[{\"id\":\"a\",\"kind\":\"divider\"},"
+                                 "{\"id\":\"p\",\"kind\":\"paragraph\"},{\"id\":\"b\",\"kind\":\"divider\"}]}"));
+    no_clip(h);
+    EXPECT(bloodyrichtext_state_select(h, TEXT("a"), 3, 0, TEXT("b"), 2, 0), BLOODYRICHTEXT_OK);
+    Clip empty = capture(h, 0, 1);
+    CHECK(!empty.part[2].n);
+    release_clip(&empty);
+    EXPECT(bloodyrichtext_state_select(h, TEXT("p"), 1, 0, TEXT("p"), 1, 0), BLOODYRICHTEXT_OK);
+    capture(h, 0, 0);
+    EXPECT(bloodyrichtext_state_select_all(h, &out.place), BLOODYRICHTEXT_OK);
+    Clip clip = capture(h, 0, 1);
+    EXPECT(bloodyrichtext_state_set_read_only(h, 1), BLOODYRICHTEXT_OK);
+    Snapshot before = snapshot(h);
+    REFUSE(bloodyrichtext_state_cut(h, &out.len, &out.offset, &out.end), READ_ONLY);
+    unchanged(h, before);
+    intact(h, &clip);
+    EXPECT(bloodyrichtext_state_set_read_only(h, 0), BLOODYRICHTEXT_OK);
+    EXPECT(bloodyrichtext_state_select(h, TEXT("p"), 1, 0, TEXT("p"), 1, 0), BLOODYRICHTEXT_OK);
+    before = snapshot(h);
+    REFUSE(bloodyrichtext_state_cut(h, &out.len, &out.offset, &out.end), COMMAND_NOTHING_TO_CHANGE);
+    const uint32_t invalid[] = {0, 1, 3, 8};
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        uint32_t f = invalid[i];
+        if (f != 1) REFUSE(bloodyrichtext_state_clip(h, f, out.id, 64, &out.len), INVALID_FLAVOUR);
+        REFUSE(bloodyrichtext_state_export_length(h, f, &out.len), INVALID_FLAVOUR);
+        REFUSE(bloodyrichtext_state_export(h, f, out.id, 64, &out.len, out.losses, 52), INVALID_FLAVOUR);
+    }
+    REFUSE(bloodyrichtext_state_clip_losses(h, out.losses, 51, out.html_losses, 52), BUFFER_TOO_SMALL);
+    REFUSE(bloodyrichtext_state_clip_losses(h, out.losses, 52, out.html_losses, 51), BUFFER_TOO_SMALL);
+    REFUSE(bloodyrichtext_state_export(h, 4, out.id, 64, &out.len, out.losses, 51), BUFFER_TOO_SMALL);
+    REFUSE(bloodyrichtext_state_import_html(h, NULL, 0, out.losses, 51), BUFFER_TOO_SMALL);
+    REFUSE(bloodyrichtext_state_paste(h, 0, NULL, 0, NULL, 0, NULL, 0, &out.place, out.losses, 51), BUFFER_TOO_SMALL);
+    REFUSE(bloodyrichtext_state_paste(h, 8, NULL, 0, NULL, 0, NULL, 0, &out.place, out.losses, 52), INVALID_FLAVOUR);
+    REFUSE(bloodyrichtext_state_paste(h, 6, TEXT("x"), NULL, 0, NULL, 0, &out.place, out.losses, 52), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_paste(h, 5, NULL, 0, TEXT("x"), NULL, 0, &out.place, out.losses, 52), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_paste(h, 3, NULL, 0, NULL, 0, TEXT("x"), &out.place, out.losses, 52), INVALID_ARGUMENT);
+    REFUSE(bloodyrichtext_state_import_html(h, TEXT("\xff"), out.losses, 52), HTML_NOT_UTF8);
+    REFUSE(bloodyrichtext_state_paste(h, 2, NULL, 0, TEXT("\xff"), NULL, 0, &out.place, out.losses, 52), COMMAND_NOTHING_TO_CHANGE);
+    size_t limit = 16777216;
+    uint8_t *large = malloc(limit + 1025);
+    CHECK(large);
+    memset(large, 'x', limit + 1025);
+    REFUSE(bloodyrichtext_state_import_html(h, large, limit + 1, out.losses, 52), HTML_TOO_LARGE);
+    REFUSE(bloodyrichtext_state_paste(h, 2, NULL, 0, large, limit + 1, NULL, 0, &out.place, out.losses, 52), PASTE_TOO_LARGE);
+    REFUSE(bloodyrichtext_state_paste(h, 1, large, limit + 1025, NULL, 0, NULL, 0, &out.place, out.losses, 52), PASTE_TOO_LARGE);
+    unchanged(h, before);
+    intact(h, &clip);
+    const char prefix[] = "{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[{\"id\":\"p\",\"kind\":\"paragraph\",\"content\":[{\"text\":\"";
+    const char suffix[] = "\"}]}]}";
+    memcpy(large, prefix, sizeof prefix - 1);
+    memcpy(large + limit - sizeof suffix, suffix, sizeof suffix - 1);
+    EXPECT(bloodyrichtext_state_replace(h, large, limit - 1, &out.offset), BLOODYRICHTEXT_OK);
+    free(large);
+    EXPECT(bloodyrichtext_state_select(h, TEXT("p"), 1, 0, TEXT("p"), 1, 0), BLOODYRICHTEXT_OK);
+    before = snapshot(h);
+    REFUSE(bloodyrichtext_state_paste(h, 4, NULL, 0, NULL, 0, TEXT("xx"), &out.place, out.losses, 52), PASTE_TOO_LARGE);
+    unchanged(h, before);
+    intact(h, &clip);
+    release_clip(&clip);
+    EXPECT(bloodyrichtext_state_clip_discard(h), BLOODYRICHTEXT_OK);
+    no_clip(h);
+    EXPECT(bloodyrichtext_state_clip_discard(h), BLOODYRICHTEXT_OK);
+    EXPECT(bloodyrichtext_state_free(h), BLOODYRICHTEXT_OK);
+}
+
 typedef struct {
+    Clip clip;
+    Offer offer;
     uint64_t handles[2], freed;
     unsigned current;
     Field original, local;
@@ -1034,6 +1229,82 @@ static void persistence_step(Sessions *sessions, Field op, Field line, int32_t e
     CHECK(!line.p);
 }
 
+static void exchange(Sessions *sessions, Field op, Field line, int32_t expected) {
+    uint64_t h = sessions->handles[sessions->current];
+    Clip *clip = &sessions->clip;
+    Offer *offer = &sessions->offer;
+    Outputs out;
+    memset(&out, 0xa5, sizeof out);
+    if (matches(op, "cut") && expected != BLOODYRICHTEXT_OK) {
+        CHECK(!line.p);
+        EXPECT(bloodyrichtext_state_cut(h, &out.len, &out.offset, &out.end), expected);
+        untouched(&out);
+        no_clip(h);
+    } else if (matches(op, "paste")) {
+        Field *f = offer->part;
+        EXPECT(bloodyrichtext_state_paste(h, offer->mask, f[0].p, f[0].n, f[1].p, f[1].n, f[2].p, f[2].n,
+                                        &out.place, out.losses, LOSS_BYTES), expected);
+        clear_offer(offer);
+        if (expected != BLOODYRICHTEXT_OK) {
+            CHECK(!line.p);
+            untouched(&out);
+        } else {
+            CHECK(named(take(&line, ' '), flavours) == out.place);
+            expect_report(out.losses, take(&line, ' '));
+            CHECK(!line.p);
+        }
+    } else if (matches(op, "import")) {
+        Field report = {0};
+        if (expected == BLOODYRICHTEXT_OK) report = take(&line, ' ');
+        Field html = argument(line);
+        EXPECT(bloodyrichtext_state_import_html(h, html.p, html.n, out.losses, LOSS_BYTES), expected);
+        if (expected == BLOODYRICHTEXT_OK) expect_report(out.losses, report);
+        else untouched(&out);
+    } else if (matches(op, "copy") || matches(op, "cut")) {
+        int cut = matches(op, "cut");
+        uint32_t present = cut ? 1 : bit(&line);
+        CHECK(!line.p);
+        Snapshot before = {0};
+        if (!cut) before = snapshot(h);
+        release_clip(clip);
+        *clip = capture(h, cut, present);
+        EXPECT(bloodyrichtext_state_clip_discard(h), BLOODYRICHTEXT_OK);
+        no_clip(h);
+        if (!cut) unchanged(h, before);
+    } else if (matches(op, "unclip")) {
+        CHECK(!line.p);
+        release_clip(clip);
+        EXPECT(bloodyrichtext_state_clip_discard(h), BLOODYRICHTEXT_OK);
+        no_clip(h);
+    } else if (matches(op, "cliplosses")) {
+        CHECK(clip->part[0].p);
+        for (int i = 0; i < 2; ++i) expect_report(clip->losses[i], take(&line, ' '));
+        CHECK(!line.p);
+    } else if (matches(op, "offer") && line.p && matches(line, "clip")) {
+        CHECK(clip->part[0].p);
+        for (unsigned i = 0; i < 3; ++i) offer_bytes(offer, i, clip->part[i]);
+    } else {
+        uint32_t kind = named(take(&line, ' '), flavours);
+        unsigned i = kind == 4 ? 2 : kind - 1;
+        if (matches(op, "offer")) offer_bytes(offer, i, argument(line));
+        else if (matches(op, "clip")) {
+            if (!clip->part[0].p) no_clip(h);
+            CHECK(clip->part[0].p);
+            expect_bytes(clip->part[i], argument(line));
+        } else {
+            CHECK(matches(op, "export"));
+            Snapshot before = snapshot(h);
+            Field report = take(&line, ' ');
+            EXPECT(bloodyrichtext_state_export_length(h, kind, &out.len), BLOODYRICHTEXT_OK);
+            Field result = read_flavour(h, kind, out.len, out.losses);
+            expect_bytes(result, argument(line));
+            expect_report(out.losses, report);
+            free(result.p);
+            unchanged(h, before);
+        }
+    }
+}
+
 static void step(Sessions *sessions, Field line) {
     uint64_t h = sessions->handles[sessions->current];
     static const Code units[] = {
@@ -1084,8 +1355,14 @@ static void step(Sessions *sessions, Field line) {
         CHECK(expected > BLOODYRICHTEXT_OK);
         Field verb = take(&line, ' ');
         Snapshot before = snapshot(h);
-        persistence_step(sessions, verb, line, expected);
+        if (matches(verb, "cut") || matches(verb, "paste") || matches(verb, "import")) {
+            exchange(sessions, verb, line, expected);
+        } else persistence_step(sessions, verb, line, expected);
         unchanged(h, before);
+    } else if ((matches(op, "copy") && line.p && !memchr(line.p, ' ', line.n)) ||
+               matches(op, "cut") || matches(op, "clip") || matches(op, "cliplosses") || matches(op, "unclip") ||
+               matches(op, "offer") || matches(op, "paste") || matches(op, "import") || matches(op, "export")) {
+        exchange(sessions, op, line, BLOODYRICHTEXT_OK);
     } else if (matches(op, "restart") || matches(op, "finish") || matches(op, "rebase") || matches(op, "copy") ||
                matches(op, "draftwrite") || matches(op, "draftcheck") || matches(op, "draftrestore")) {
         persistence_step(sessions, op, line, BLOODYRICHTEXT_OK);
@@ -1183,6 +1460,8 @@ static void check_editing(const char *path, const char *script, const char *expe
         if (line.n && line.p[0] != '#') step(&sessions, line);
     }
     script_line = 0;
+    release_clip(&sessions.clip);
+    clear_offer(&sessions.offer);
     free(sessions.original.p);
     free(sessions.local.p);
     free(source);
@@ -1202,7 +1481,7 @@ int main(int argc, char **argv) {
     EXPECT(blood_thread_enter(), 0);
     uint32_t version = 0;
     EXPECT(bloodyrichtext_abi_version(&version), BLOODYRICHTEXT_OK);
-    CHECK(version == 6);
+    CHECK(version == 7);
     reject("{\"é\":", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 6);
     reject("\xff", BLOODYRICHTEXT_DECODE_MALFORMED_JSON, 0);
     reject("{\"version\":2,\"format\":\"bloodyrichtext\"}", BLOODYRICHTEXT_DECODE_NEWER_VERSION, 11);
@@ -1269,6 +1548,7 @@ int main(int argc, char **argv) {
     EXPECT(bloodyrichtext_free(h), BLOODYRICHTEXT_INVALID_HANDLE);
     check_clusters(argv[3], argv[4]);
     check_editing(argv[5], argv[6], argv[7], session);
+    check_interchange();
     leave_thread();
     return 0;
 }

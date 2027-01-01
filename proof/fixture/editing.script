@@ -851,3 +851,163 @@ noevent 6284
 readonly 0
 session a
 draftrestore original 6285
+
+# 50. Copy only committed content, with separate losses for the fragment and HTML.
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"Heading"}]},{"id":"p","kind":"paragraph","content":[{"text":"B","marks":["bold"]},{"text":"L","marks":[{"kind":"link","attrs":{"href":"/ok"}}]},{"text":"X","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]},{"text":"end"}]}]}
+policy 0 0
+select h o 4 p o 3
+copy 1
+clip fragment {"format":"bloodyrichtext-fragment","version":1,"open_start":true,"open_end":true,"document":{"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"ing"}]},{"id":"p","kind":"paragraph","content":[{"text":"B","marks":["bold"]},{"text":"L","marks":[{"kind":"link","attrs":{"href":"/ok"}}]},{"text":"X"}]}]}}
+clip html <h1>ing</h1><p><strong>B</strong><a href="/ok">L</a>X</p>
+clip text ing\nBLX
+cliplosses unsafe_url=1 -
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"Heading"}]},{"id":"p","kind":"paragraph","content":[{"text":"B","marks":["bold"]},{"text":"L","marks":[{"kind":"link","attrs":{"href":"/ok"}}]},{"text":"X","marks":[{"kind":"link","attrs":{"href":"javascript:x"}}]},{"text":"end"}]}]}
+revision 0 none
+change 4 0 0
+select h o 1 h o 1
+copy 0
+select h o 4 p o 3
+begin
+update provisional
+copy 1
+clip fragment {"format":"bloodyrichtext-fragment","version":1,"open_start":true,"open_end":true,"document":{"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"ing"}]},{"id":"p","kind":"paragraph","content":[{"text":"B","marks":["bold"]},{"text":"L","marks":[{"kind":"link","attrs":{"href":"/ok"}}]},{"text":"X"}]}]}}
+clip html <h1>ing</h1><p><strong>B</strong><a href="/ok">L</a>X</p>
+clip text ing\nBLX
+composing 1
+cancel
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"A","marks":["x.mark"]},{"kind":"x.node","label":"Tag"}]},{"id":"d","kind":"divider"},{"id":"u","kind":"x.card","label":"Card"}]}
+all
+copy 1
+cliplosses - unknown_mark=1,unknown_node=1,unknown_block=1
+unclip
+
+# 51. Cut across blocks and paste back with a fresh ID, then undo both edits.
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"Heading"}]},{"id":"p","kind":"paragraph","content":[{"text":"B","marks":["bold"]},{"text":"L","marks":[{"kind":"link","attrs":{"href":"/ok"}}]},{"text":"end"}]}]}
+seed paste
+select h o 4 p o 2
+cut
+clip text ing\nBL
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"Headend"}]}]}
+event 6300 6 1 0 command 1
+noevent 6300
+offer clip
+paste fragment -
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"Heading"}]},{"id":"paste-1","kind":"paragraph","content":[{"text":"B","marks":["bold"]},{"text":"L","marks":[{"kind":"link","attrs":{"href":"/ok"}}]},{"text":"end"}]}]}
+event 6301 6 2 1 command 1
+noevent 6301
+undo
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"Headend"}]}]}
+undo
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"Heading"}]},{"id":"p","kind":"paragraph","content":[{"text":"B","marks":["bold"]},{"text":"L","marks":[{"kind":"link","attrs":{"href":"/ok"}}]},{"text":"end"}]}]}
+
+# 52. Each flavour alone, preference among three and fallback past unusable or empty offers.
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph"}]}
+all
+offer html <p><b>Hi</b></p><script>x</script>
+paste html script=1
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi","marks":["bold"]}]}]}
+all
+offer text a\nb
+paste text -
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"a"}]},{"id":"paste-0","kind":"paragraph","content":[{"text":"b"}]}]}
+all
+offer fragment {"format":"bloodyrichtext-fragment","version":1,"open_start":true,"open_end":true,"document":{"format":"bloodyrichtext","version":1,"blocks":[{"id":"f","kind":"paragraph","content":[{"text":"F"}]}]}}
+paste fragment -
+export text - F
+all
+offer clip
+paste fragment -
+export text - ing\nBL
+all
+offer fragment {"format":"bloodyrichtext-fragment","version":2,"open_start":false,"open_end":false,"document":{"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"A","marks":["bold"]},{"text":"B","marks":[{"kind":"link","attrs":{"href":"/ok"}}]}]}]}}
+offer html <script>x</script>
+offer text fallback
+paste text -
+export text - fallback
+all
+offer html
+offer text next
+paste text -
+export text - next
+
+# 53. The same policy removes the heading, emphasis and link from HTML and an envelope.
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph"}]}
+policy 97 0
+all
+offer html <h1><b>A</b><a href="/ok">B</a></h1>
+paste html disabled_mark=1,disabled_link=1,disabled_block=1
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"paste-0","kind":"paragraph","content":[{"text":"AB"}]}]}
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph"}]}
+all
+offer fragment {"format":"bloodyrichtext-fragment","version":1,"open_start":false,"open_end":false,"document":{"format":"bloodyrichtext","version":1,"blocks":[{"id":"h","kind":"heading","attrs":{"level":1},"content":[{"text":"A","marks":["bold"]},{"text":"B","marks":[{"kind":"link","attrs":{"href":"/ok"}}]}]}]}}
+paste fragment disabled_mark=1,disabled_link=1,disabled_block=1
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"paste-0","kind":"paragraph","content":[{"text":"AB"}]}]}
+policy 0 0
+
+# 54. Two rich paragraphs become two lines of a single code block.
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"c","kind":"code"}]}
+select c o 0 c o 0
+offer html <p><b>a</b></p><p><i>b</i></p>
+paste html code_target=2
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"c","kind":"code","content":[{"text":"a\\nb"}]}]}
+
+# 55. A refusal preserves the selection and held clip and consumes any offer.
+all
+readonly 1
+offer clip
+reject 22 paste
+reject 22 cut
+copy 1
+clip text a\nb
+readonly 0
+begin
+offer text x
+reject 400 paste
+reject 400 cut
+composing 1
+cancel
+deselect
+offer text x
+reject 401 paste
+reject 401 cut
+select c o 0 c o 0
+reject 404 cut
+clip text a\nb
+reject 404 paste
+offer fragment bad
+offer html <script>skip</script>
+offer text
+reject 404 paste
+unclip
+
+# 56. Opening HTML is a replacement even while read-only and preserves block attributes.
+readonly 1
+import script=1,embed=1,element=1,table=1,unsafe_url=1 <p dir="rtl" lang="he"><script>x</script><img><custom><a href="javascript:x">שלום</a></custom></p><table><tr><td>cell</td></tr></table>
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","content":[{"text":"cell"}]}]}
+revision 0 none
+change 11 0 0
+noevent 6302
+status edited none unsaved 0
+base -
+reject 22 cut
+reject 903 import <div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div>
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","content":[{"text":"cell"}]}]}
+saved {"format":"bloodyrichtext","version":1,"blocks":[{"id":"f1","kind":"paragraph","attrs":{"dir":"rtl","lang":"he"},"content":[{"text":"שלום"}]},{"id":"f2","kind":"paragraph","content":[{"text":"cell"}]}]}
+revision 0 none
+change 12 0 0
+noevent 6302
+status edited none unsaved 0
+base -
+reject 22 cut
+readonly 0
+
+# 57. HTML counts unknown content once, text keeps labels and dividers, and clean HTML is stable.
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"A","marks":["x.mark"]},{"kind":"x.node","label":"Tag"}]},{"id":"d","kind":"divider"},{"id":"u","kind":"x.card","label":"Card"}]}
+export html unknown_mark=1,unknown_node=1,unknown_block=1 <p>ATag</p><hr><p>Card</p>
+export text - ATag\n---\nCard
+import - <p>ATag</p><hr><p>Card</p>
+export html - <p>ATag</p><hr><p>Card</p>
+import -
+export html -
+export text -
+draftrestore original 6303

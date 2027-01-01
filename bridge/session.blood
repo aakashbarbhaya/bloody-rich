@@ -4,11 +4,12 @@ namespace bloodyrichtext_bridge
 priv struct Session {
     priv state: bloodyrichtext.EditorState
     priv saver: bloodyrichtext.SaveController
+    priv clip: Option<bloodyrichtext.Clip>
 }
 
 priv fn new_session(move state: bloodyrichtext.EditorState) -> Session {
     let saver = bloodyrichtext.SaveController.unsaved(state.change_id(), .None, 0)
-    Session { state, saver }
+    Session { state, saver, clip: .None }
 }
 
 priv fn with_session(handle: u64, edit: (mut Session) -> i32) -> i32 {
@@ -218,6 +219,10 @@ priv fn session_document(json: [u8], mut offset: u64) -> Result<bloodyrichtext.D
 // slot directly so the decoded value passes to the state without a deep copy.
 priv fn set_document(handle: u64, json: [u8], mut offset: u64, update: bool) -> Result<bool, i32> {
     let doc = session_document(json, mut offset)?
+    install_document(handle, move doc, update)
+}
+
+priv fn install_document(handle: u64, move doc: bloodyrichtext.Document, update: bool) -> Result<bool, i32> {
     match move std.hot.try_box_lease<Session>(handle, std.hot.box_key<Session>()) {
         .Busy | .Invalid => .Err(INVALID_HANDLE)
         .Claimed(pair) => {

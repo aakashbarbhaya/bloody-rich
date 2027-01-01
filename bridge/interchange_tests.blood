@@ -1,0 +1,364 @@
+namespace bloodyrichtext_bridge
+
+// Include the controller itself so a failed import cannot silently restart a timer.
+@derive(Eq)
+priv struct Observed {
+    saved: bloodyrichtext.Snapshot
+    selection: Option<bloodyrichtext.Selection>
+    origin: Option<bloodyrichtext.Origin>
+    queued: u64
+    policy: bloodyrichtext.Policy
+    composing: bool
+    undo: bool
+    redo: bool
+    pending: bool
+    saver: bloodyrichtext.SaveController
+}
+
+priv fn observe(h: u64) -> Option<Observed> {
+    std.hot.try_with_box<Session, Observed>(h) { s =>
+        Observed { saved: s.state.snapshot(), selection: s.state.selection().cloned(),
+            origin: s.state.last_origin(), queued: s.state.queued_changes(), policy: s.state.policy().to_owned(),
+            composing: s.state.composition().is_some(), undo: s.state.can_undo(), redo: s.state.can_redo(),
+            pending: s.state.pending_marks().is_some(), saver: s.saver.clone() }
+    }
+}
+
+priv fn held(h: u64) -> Option<((str, str, str), (bloodyrichtext.LossReport, bloodyrichtext.LossReport))> {
+    let .Some(clip) = std.hot.try_with_box<Session, Option<bloodyrichtext.Clip>>(h) { s => s.clip.clone() } else { return .None }
+    let value = clip?
+    .Some(((move value.fragment, move value.html, move value.text), (value.report, value.html_report)))
+}
+
+test "interchange checks selectors sizes and inputs before handles and never writes on refusal" {
+    let h: u64 = 0
+    let a: u64 = 71
+    let b: u64 = 72
+    let c: u64 = 73
+    let flag: u32 = 74
+    let small: [u8; 51] = [7; 51]
+    let first: [u8; 52] = [8; 52]
+    let second: [u8; 52] = [9; 52]
+    let out: [u8; 1] = [11]
+    assert state_create(mut h) == OK
+    assert state_free(h) == OK
+    let doc = open_sample()
+    for bad in [0u64, h, doc] {
+        for flavour in [0u32, 1, 3, 8] {
+            if flavour != 1 { assert state_clip(bad, flavour, mut out, mut a) == 25 }
+            assert state_export_length(bad, flavour, mut a) == 25
+            assert state_export(bad, flavour, mut out, mut a, mut small) == 25
+        }
+        assert state_copy(bad, mut flag, mut a, mut b, mut c) == 2
+        assert state_cut(bad, mut a, mut b, mut c) == 2
+        assert state_clip(bad, 4, mut out, mut a) == 2
+        assert state_clip_losses(bad, mut first, mut small) == 5
+        assert state_clip_losses(bad, mut small, mut second) == 5
+        assert state_clip_losses(bad, mut first, mut second) == 2
+        assert state_clip_discard(bad) == 2
+        assert state_paste(bad, 8, "x", "", "", mut flag, mut small) == 25
+        assert state_paste(bad, 6, "x", "", "", mut flag, mut small) == 13
+        assert state_paste(bad, 5, "", "x", "", mut flag, mut small) == 13
+        assert state_paste(bad, 3, "", "", "x", mut flag, mut small) == 13
+        assert state_paste(bad, 7, "", "", "", mut flag, mut small) == 5
+        assert state_paste(bad, 7, "", "", "", mut flag, mut first) == 2
+        assert state_import_html(bad, [255], mut small) == 5
+        assert state_import_html(bad, [255], mut first) == 902
+        assert state_import_html(bad, "<div>".repeat(257), mut first) == 903
+        assert state_import_html(bad, "", mut first) == 2
+        assert state_export_length(bad, 2, mut a) == 2
+        assert state_export(bad, 2, mut out, mut a, mut small) == 5
+        assert state_export(bad, 2, mut out, mut a, mut first) == 2
+        assert a == 71 && b == 72 && c == 73 && flag == 74 && out[0] == 11
+        assert first == [8; 52] && second == [9; 52] && small == [7; 51]
+    }
+    assert free(doc) == OK
+}
+
+test "clipboard bytes and reports survive refused cuts edits undo loads restores and policy changes" {
+    let h: u64 = 0
+    let a: u64 = 71
+    let b: u64 = 72
+    let c: u64 = 73
+    let n: u64 = 74
+    let present: u32 = 75
+    let first: [u8; 53] = [7; 53]
+    let second: [u8; 53] = [8; 53]
+    let out: [u8; 1] = [9]
+    let json = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi","marks":[{"kind":"link","attrs":{"href":"javascript:x"}},"x.m"]}]}]}"#
+    assert state_new(json, mut h, mut n) == OK
+    assert state_clip(h, 4, mut out, mut n) == 26
+    assert state_clip_losses(h, mut first, mut second) == 26
+    assert n == 74 && out[0] == 9 && first == [7; 53] && second == [8; 53]
+    assert state_select_all(h, mut present) == OK
+    let before = observe(h)
+    assert state_copy(h, mut present, mut a, mut b, mut c) == OK
+    let fragment = r#"{"format":"bloodyrichtext-fragment","version":1,"open_start":true,"open_end":true,"document":{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"Hi","marks":["x.m"]}]}]}}"#
+    assert present == 1 && a == fragment.len() && b == 9 && c == 2
+    let clip = held(h)
+    assert clip.is_some()
+    let values = [(1u32, fragment, a), (2, "<p>Hi</p>", b), (4, "Hi", c)]
+    for (flavour, expected, length) in values {
+        let bytes = Vec.filled<u8>(length + 1, 9)
+        n = 74
+        assert state_clip(h, flavour, mut bytes.items.slice_mut(0, length - 1), mut n) == 5
+        assert n == 74 && bytes == Vec.filled<u8>(length + 1, 9)
+        assert state_clip(h, flavour, mut bytes, mut n) == OK
+        assert n == length && bytes[length] == 9 && bytes.slice(0, n) == std.bytes.of_str(expected)
+    }
+    assert state_clip_losses(h, mut first, mut second) == OK
+    for i in 0..52 {
+        assert first[i] == (if i == 16 { 1 } else { 0 })
+        assert second[i] == (if i == 20 { 1 } else { 0 })
+    }
+    assert first[52] == 7 && second[52] == 8 && observe(h) == before
+    assert state_set_read_only(h, 1) == OK
+    a = 71
+    b = 72
+    c = 73
+    assert state_cut(h, mut a, mut b, mut c) == 22 && held(h) == clip
+    assert state_set_read_only(h, 0) == OK
+    assert state_begin_composition(h) == OK
+    assert state_cut(h, mut a, mut b, mut c) == 400 && held(h) == clip
+    assert state_cancel_composition(h, mut present) == OK
+    assert state_deselect(h) == OK && held(h) == clip
+    assert state_cut(h, mut a, mut b, mut c) == 401 && held(h) == clip
+    assert state_select(h, "p", 1, 0, "p", 1, 0) == OK && held(h) == clip
+    assert state_cut(h, mut a, mut b, mut c) == 404 && held(h) == clip
+    assert a == 71 && b == 72 && c == 73
+    assert state_run(h, 1, 0, "A") == OK && held(h) == clip
+    assert state_undo(h, mut present) == OK && present == 1 && held(h) == clip
+    assert state_replace(h, TYPED, mut n) == OK && held(h) == clip
+    assert state_import_html(h, "new", mut first) == OK && held(h) == clip
+    assert state_draft_restore(h, EMPTY_DRAFT, 2) == OK && held(h) == clip
+    assert state_set_policy(h, 1, 2) == OK && held(h) == clip
+    assert state_replace(h, TYPED, mut n) == OK
+    assert state_select(h, "b-0", 1, 1, "b-0", 1, 1) == OK
+    assert state_copy(h, mut present, mut a, mut b, mut c) == OK
+    assert present == 0 && a == 0 && b == 0 && c == 0 && held(h).is_none()
+    assert state_select_all(h, mut present) == OK
+    assert state_cut(h, mut a, mut b, mut c) == OK
+    assert session_json(h) == .Some(BLANK)
+    assert held(h) is .Some(((raw, html, text), (report, extra))) && raw.len() == a && a > 0 &&
+        html == "<p>Hi</p>" && b == 9 && text == "Hi" && c == 2 && report.is_empty() && extra.is_empty()
+    assert state_clip_discard(h) == OK && held(h).is_none()
+    assert state_clip_discard(h) == OK
+    assert state_free(h) == OK
+}
+
+test "opening HTML is atomic and resets the session exactly like replacing JSON even read-only" {
+    let a: u64 = 0
+    let b: u64 = 0
+    let n: u64 = 99
+    let losses: [u8; 53] = [7; 53]
+    let short: [u8; 51] = [8; 51]
+    assert state_create(mut a) == OK && state_create(mut b) == OK
+    for h in [a, b] {
+        assert state_save_restart(h, 1, 1, "base", 10) == OK
+        assert state_set_document_id(h, 1, "notes") == OK
+        assert state_run(h, 1, 0, "Hi") == OK
+        assert state_set_policy(h, 97, 2) == OK
+        assert state_set_read_only(h, 1) == OK
+    }
+    let before = observe(a)
+    let large = "x".repeat(bloodyrichtext.MAX_DOCUMENT_BYTES + 1)
+    assert state_import_html(a, "", mut short) == 5 && short == [8; 51] && observe(a) == before
+    assert state_import_html(0, large, mut losses) == 901
+    assert state_import_html(a, large, mut losses) == 901 && observe(a) == before
+    assert state_import_html(a, [255], mut losses) == 902 && observe(a) == before
+    assert state_import_html(a, "<div>".repeat(257), mut losses) == 903 && observe(a) == before
+    assert losses == [7; 53]
+    let page = r#"<script>x</script><p dir="rtl" lang="he">שלום</p><h1>Hi</h1>"#
+    let doc = bloodyrichtext.import_html(page)?.fragment.into_document()
+    assert state_import_html(a, page, mut losses) == OK
+    assert losses[0] == 1 && losses[52] == 7
+    for i in 1..52 { assert losses[i] == 0 }
+    assert state_replace(b, bloodyrichtext.encode(doc), mut n) == OK
+    assert observe(a) == observe(b) && observe(a) != before
+    assert state_free(a) == OK && state_free(b) == OK
+}
+
+test "both whole document exports return exact bytes and a complete report or nothing" {
+    let h: u64 = 0
+    let n: u64 = 99
+    let doc = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"kind":"x.tag","label":"é"}]}]}"#
+    assert state_new(doc, mut h, mut n) == OK
+    let before = observe(h)
+    for (flavour, expected) in [(2u32, "<p>é</p>"), (4, "é")] {
+        let losses: [u8; 53] = [8; 53]
+        assert state_export_length(h, flavour, mut n) == OK && n == expected.len()
+        let out = Vec.filled<u8>(n, 7)
+        let size = n
+        n = 99
+        assert state_export(h, flavour, mut out.items.slice_mut(0, size - 1), mut n, mut losses) == 5
+        assert out == Vec.filled<u8>(size, 7) && n == 99 && losses == [8; 53]
+        assert state_export(h, flavour, mut out, mut n, mut losses) == OK
+        assert out == std.bytes.of_str(expected) && n == size && losses[52] == 8
+        for i in 0..52 { assert losses[i] == (if flavour == 2 && i == 24 { 1 } else { 0 }) }
+        assert observe(h) == before
+    }
+    assert state_free(h) == OK
+}
+
+test "all eight masks defer flavour choice losses and resulting bytes to the core" {
+    let fragment = bloodyrichtext.encode_fragment(bloodyrichtext.import_html("<p><b>F</b></p>")?.fragment)
+    let registry = bloodyrichtext.Registry.new()
+    for mask in 0u32..8 {
+        let a: view str = if (mask & 1) != 0 { fragment } else { "" }
+        let b = if (mask & 2) != 0 { "<script>x</script><b>H</b>" } else { "" }
+        let c = if (mask & 4) != 0 { "T" } else { "" }
+        let state = bloodyrichtext.EditorState.blank()
+        let policy = bloodyrichtext.Policy.new()
+        policy.disable(.Mark(.Bold))
+        state.set_policy(move policy)
+        let h: u64 = 0
+        let used: u32 = 91
+        let losses: [u8; 53] = [7; 53]
+        assert state_create(mut h) == OK
+        assert state_set_policy(h, 1, 0) == OK
+        let status = state_paste(h, mask, a, b, c, mut used, mut losses)
+        let envelope: Option<[u8]> = if a.is_empty() { .None } else { .Some(a) }
+        let html: Option<[u8]> = if b.is_empty() { .None } else { .Some(b) }
+        let text: Option<[u8]> = if c.is_empty() { .None } else { .Some(c) }
+        match try state.paste(envelope, html, text, registry) {
+            .Err(e) => {
+                assert mask == 0 && e == .NothingToChange && status == 404
+                assert used == 91 && losses == [7; 53]
+            }
+            .Ok(done) => {
+                let code: u32 = match done.flavour { .Fragment => 1, .Html => 2, .Text => 4 }
+                assert status == OK && used == code
+                let expected: [u8; 53] = [7; 53]
+                write_losses(done.report, mut expected)
+                assert losses == expected && losses[52] == 7
+            }
+        }
+        assert session_json(h) == .Some(bloodyrichtext.encode(state.document()))
+        assert state_free(h) == OK
+    }
+}
+
+test "paste distinguishes the real document limit from the frozen command refusal" {
+    let h: u64 = 0
+    let n: u64 = 0
+    let used: u32 = 91
+    let losses: [u8; 52] = [7; 52]
+    let template = runs(r#"{"text":"X"}"#)
+    let doc = template.replace("X", "x".repeat(bloodyrichtext.MAX_DOCUMENT_BYTES - template.len()))
+    assert doc.len() == bloodyrichtext.MAX_DOCUMENT_BYTES - 1
+    assert state_new(doc, mut h, mut n) == OK
+    assert state_select(h, "a", 1, 0, "a", 1, 0) == OK
+    let fragment = bloodyrichtext.encode_fragment(bloodyrichtext.Fragment.from_plain_text("xx")?)
+    assert state_paste(h, 1, fragment, "", "", mut used, mut losses) == 900
+    assert state_paste(h, 2, "", "<p>xx</p>", "", mut used, mut losses) == 900
+    assert state_paste(h, 4, "", "", "xx", mut used, mut losses) == 900
+    assert state_run(h, 1, 0, "xx") == 406
+    assert used == 91 && losses == [7; 52] && session_json(h) == .Some(move doc)
+    assert state_free(h) == OK
+}
+
+test "a loss record writes thirteen independent little endian counts and saturates at four bytes" {
+    // Build reports through the public API. No test constructor crosses packages.
+    let report = bloodyrichtext.LossReport.new()
+    let registry = bloodyrichtext.Registry.new()
+    let policy = bloodyrichtext.Policy.new()
+    policy.disable(.Mark(.Bold))
+    policy.disable(.Link)
+    policy.disable(.Heading)
+    policy.disable(.Extension(bloodyrichtext.ExtensionName.from_str("x.node")?))
+    let mutator = bloodyrichtext.EditorState.blank()
+    let _ = mutator.run(bloodyrichtext.Command.set_block_type(.Code), registry)?
+    let node = runs(r#"{"kind":"x.node"}"#)
+    let raw = r#"{"format":"bloodyrichtext-fragment","version":1,"open_start":true,"open_end":true,"document":DOC}"#
+    let part = bloodyrichtext.decode_fragment(raw.replace("DOC", node))?
+    let sources = [
+        bloodyrichtext.import_html("<script>x</script>")?.report,
+        bloodyrichtext.import_html("<img>")?.report,
+        bloodyrichtext.import_html("<custom>x</custom>")?.report,
+        bloodyrichtext.import_html("<table><tr><td>x</td></tr></table>")?.report,
+        bloodyrichtext.import_html("<a href='javascript:x'>x</a>")?.report,
+        bloodyrichtext.decode(runs(r#"{"text":"a","marks":["x.m"]}"#))?.to_html().report,
+        bloodyrichtext.decode(node)?.to_html().report,
+        bloodyrichtext.decode(blocks(r#"{"id":"x","kind":"x.block"}"#))?.to_html().report,
+        bloodyrichtext.import_html("<b>x</b>")?.fragment.conform(policy)?.report,
+        bloodyrichtext.import_html("<a href='/'>x</a>")?.fragment.conform(policy)?.report,
+        bloodyrichtext.import_html("<h1>x</h1>")?.fragment.conform(policy)?.report,
+        part.fragment.conform(policy)?.report,
+        mutator.paste(.None, .None, .Some("x"), registry)?.report
+    ]
+    for i in 0..sources.len() {
+        for _ in 0..=i { report.merge(sources[i]) }
+    }
+    let bytes: [u8; 53] = [91; 53]
+    write_losses(report, mut bytes)
+    for i in 0..13 {
+        assert bytes[4 * i].to_u64() == i + 1
+        for j in 1..4 { assert bytes[4 * i + j] == 0 }
+    }
+    let big = sources[4]
+    for _ in 0..32 {
+        let previous = big
+        big.merge(previous)
+    }
+    assert big.count(.UnsafeUrl) == 4294967295
+    write_losses(big, mut bytes)
+    for i in 0..52 { assert bytes[i] == (if i >= 16 && i < 20 { 255 } else { 0 }) }
+    assert bytes[52] == 91
+}
+
+test "paste refuses in engine order without changing outputs or a held clip and consumes no slot" {
+    let h: u64 = 0
+    let n: u64 = 0
+    let b: u64 = 0
+    let c: u64 = 0
+    let flag: u32 = 0
+    let used: u32 = 71
+    let losses: [u8; 52] = [8; 52]
+    assert state_new(TYPED, mut h, mut n) == OK
+    assert state_select_all(h, mut flag) == OK
+    assert state_copy(h, mut flag, mut n, mut b, mut c) == OK && flag == 1
+    let clip = held(h)
+    assert state_set_read_only(h, 1) == OK
+    assert state_paste(h, 0, "", "", "", mut used, mut losses) == 22
+    assert state_set_read_only(h, 0) == OK
+    assert state_begin_composition(h) == OK
+    assert state_paste(h, 0, "", "", "", mut used, mut losses) == 400
+    assert state_cancel_composition(h, mut flag) == OK
+    assert state_deselect(h) == OK
+    assert state_paste(h, 0, "", "", "", mut used, mut losses) == 401
+    assert state_select_all(h, mut flag) == OK
+    assert state_paste(h, 7, "", [255], "", mut used, mut losses) == 404
+    assert state_paste(h, 1, "x".repeat(bloodyrichtext.MAX_FRAGMENT_BYTES + 1), "", "", mut used, mut losses) == 900
+    let large = "x".repeat(bloodyrichtext.MAX_DOCUMENT_BYTES + 1)
+    assert state_paste(h, 2, "", large, "", mut used, mut losses) == 900
+    assert state_paste(h, 4, "", "", large, mut used, mut losses) == 900
+    assert used == 71 && losses == [8; 52] && session_json(h) == .Some(TYPED) && held(h) == clip
+    assert state_paste(h, 7, "", "", "New", mut used, mut losses) == OK
+    assert used == 4 && losses == [0; 52] && held(h) == clip
+    assert state_free(h) == OK
+}
+
+test "empty clip text and both empty exports write zero lengths" {
+    let h: u64 = 0
+    let n: u64 = 99
+    let b: u64 = 99
+    let c: u64 = 99
+    let present: u32 = 99
+    let losses: [u8; 52] = [8; 52]
+    let empty = Vec.new<u8>()
+    assert state_create(mut h) == OK
+    assert state_import_html(h, "<hr><p><br></p><hr>", mut losses) == OK
+    assert state_select(h, "f1", 3, 0, "f3", 2, 0) == OK
+    assert state_copy(h, mut present, mut n, mut b, mut c) == OK
+    assert present == 1 && n > 0 && b > 0 && c == 0
+    assert state_clip(h, 4, mut empty, mut n) == OK && n == 0
+    assert state_import_html(h, "", mut losses) == OK
+    for flavour in [2u32, 4] {
+        n = 99
+        assert state_export_length(h, flavour, mut n) == OK && n == 0
+        n = 99
+        losses = [7; 52]
+        assert state_export(h, flavour, mut empty, mut n, mut losses) == OK && n == 0 && losses == [0; 52]
+    }
+    assert state_free(h) == OK
+}

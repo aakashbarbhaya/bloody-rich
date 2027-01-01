@@ -1,0 +1,182 @@
+namespace bloodyrichtext_bridge
+
+priv fn html_status(error: bloodyrichtext.HtmlError) -> i32 {
+    match error {
+        .TooLarge => HTML_TOO_LARGE
+        .NotUtf8 => HTML_NOT_UTF8
+        .TooDeep => HTML_TOO_DEEP
+    }
+}
+
+priv fn paste_status(error: bloodyrichtext.CommandError) -> i32 {
+    match error {
+        .Refused(.Step(_, .DocumentTooLarge)) => PASTE_TOO_LARGE
+        _ => command_status(error)
+    }
+}
+
+priv fn flavour_code(flavour: bloodyrichtext.Flavour) -> u32 {
+    match flavour {
+        .Fragment => FLAVOUR_FRAGMENT
+        .Html => FLAVOUR_HTML
+        .Text => FLAVOUR_TEXT
+    }
+}
+
+// Thirteen counts in the order of LOSSES, each 32 bits, little-endian.
+priv fn write_losses(report: bloodyrichtext.LossReport, mut out: [u8]) {
+    let record = std.bytes.Bytes.with_capacity(LOSS_RECORD_BYTES.to_u64())
+    for kind in bloodyrichtext.LOSSES { record.push_u32_le(report.count(kind).to_u32()) }
+    let _ = std.slice.copy_bytes(mut out, record.view_of())
+}
+
+priv fn clip_lengths(s: Session) -> (u32, u64, u64, u64) {
+    match s.clip {
+        .Some(clip) => (1u32, clip.fragment.len(), clip.html.len(), clip.text.len())
+        .None => (0u32, 0u64, 0u64, 0u64)
+    }
+}
+
+priv fn clip_flavour(s: Session, flavour: u32) -> Option<str> {
+    let clip = s.clip?
+    if flavour == FLAVOUR_FRAGMENT { return .Some(clip.fragment.clone()) }
+    if flavour == FLAVOUR_HTML { return .Some(clip.html.clone()) }
+    .Some(clip.text.clone())
+}
+
+priv fn offered(mask: u32, bit: u32, bytes: [u8]) -> Option<[u8]> {
+    if (mask & bit) != 0 { .Some(bytes) } else { .None }
+}
+
+priv fn exported(s: Session, flavour: u32) -> (str, bloodyrichtext.LossReport) {
+    if flavour == FLAVOUR_HTML {
+        let written = s.state.document().to_html()
+        return (move written.html, written.report)
+    }
+    (s.state.document().to_plain_text(), bloodyrichtext.LossReport.new())
+}
+
+@export("bloodyrichtext_state_copy")
+pub fn state_copy(handle: u64, mut present: u32, mut fragment_len: u64, mut html_len: u64, mut text_len: u64) -> i32 {
+    let answer = std.hot.try_with_box_mut<Session, (u32, u64, u64, u64)>(handle) { mut s =>
+        s.clip = s.state.copy_selection()
+        clip_lengths(s)
+    }
+    let .Some((held, a, b, c)) = answer else { return INVALID_HANDLE }
+    present = held
+    fragment_len = a
+    html_len = b
+    text_len = c
+    OK
+}
+
+@export("bloodyrichtext_state_cut")
+pub fn state_cut(handle: u64, mut fragment_len: u64, mut html_len: u64, mut text_len: u64) -> i32 {
+    let answer = std.hot.try_with_box_mut<Session, Result<(u32, u64, u64, u64), i32>>(handle) { mut s =>
+        match try s.state.cut(bloodyrichtext.Registry.new()) {
+            .Err(e) => .Err(command_status(e))
+            .Ok(done) => {
+                s.clip = .Some(move done.clip)
+                .Ok(clip_lengths(s))
+            }
+        }
+    }
+    let .Some(result) = answer else { return INVALID_HANDLE }
+    match result {
+        .Err(status) => status
+        .Ok((_, a, b, c)) => {
+            fragment_len = a
+            html_len = b
+            text_len = c
+            OK
+        }
+    }
+}
+
+@export("bloodyrichtext_state_clip")
+pub fn state_clip(handle: u64, flavour: u32, mut out: [u8], mut written: u64) -> i32 {
+    if flavour != FLAVOUR_FRAGMENT && flavour != FLAVOUR_HTML && flavour != FLAVOUR_TEXT { return INVALID_FLAVOUR }
+    let answer = std.hot.try_with_box<Session, Option<str>>(handle) { s => clip_flavour(s, flavour) }
+    let .Some(held) = move answer else { return INVALID_HANDLE }
+    let .Some(bytes) = move held else { return NO_CLIP }
+    save(bytes, mut out, mut written)
+}
+
+@export("bloodyrichtext_state_clip_losses")
+pub fn state_clip_losses(handle: u64, mut losses: [u8], mut html_losses: [u8]) -> i32 {
+    if losses.len() < LOSS_RECORD_BYTES.to_u64() || html_losses.len() < LOSS_RECORD_BYTES.to_u64() { return BUFFER_TOO_SMALL }
+    let answer = std.hot.try_with_box<Session, Option<(bloodyrichtext.LossReport, bloodyrichtext.LossReport)>>(handle) { s =>
+        match s.clip {
+            .Some(clip) => .Some((clip.report, clip.html_report))
+            .None => .None
+        }
+    }
+    let .Some(held) = answer else { return INVALID_HANDLE }
+    let .Some((all, html)) = held else { return NO_CLIP }
+    write_losses(all, mut losses)
+    write_losses(html, mut html_losses)
+    OK
+}
+
+@export("bloodyrichtext_state_clip_discard")
+pub fn state_clip_discard(handle: u64) -> i32 {
+    with_session(handle) { mut s =>
+        s.clip = .None
+        OK
+    }
+}
+
+@export("bloodyrichtext_state_paste")
+pub fn state_paste(handle: u64, mask: u32, fragment: [u8], html: [u8], text: [u8], mut flavour: u32, mut losses: [u8]) -> i32 {
+    if mask > 7 { return INVALID_FLAVOUR }
+    if ((mask & FLAVOUR_FRAGMENT) == 0 && !fragment.is_empty()) || ((mask & FLAVOUR_HTML) == 0 && !html.is_empty()) ||
+        ((mask & FLAVOUR_TEXT) == 0 && !text.is_empty()) { return INVALID_ARGUMENT }
+    if losses.len() < LOSS_RECORD_BYTES.to_u64() { return BUFFER_TOO_SMALL }
+    let answer = std.hot.try_with_box_mut<Session, Result<(u32, bloodyrichtext.LossReport), i32>>(handle) { mut s =>
+        match try s.state.paste(offered(mask, FLAVOUR_FRAGMENT, fragment), offered(mask, FLAVOUR_HTML, html),
+            offered(mask, FLAVOUR_TEXT, text), bloodyrichtext.Registry.new()) {
+            .Err(e) => .Err(paste_status(e))
+            .Ok(pasted) => .Ok((flavour_code(pasted.flavour), pasted.report))
+        }
+    }
+    let .Some(result) = answer else { return INVALID_HANDLE }
+    match result {
+        .Err(status) => status
+        .Ok((used, report)) => {
+            flavour = used
+            write_losses(report, mut losses)
+            OK
+        }
+    }
+}
+
+@export("bloodyrichtext_state_import_html")
+pub fn state_import_html(handle: u64, html: [u8], mut losses: [u8]) -> i32 {
+    if losses.len() < LOSS_RECORD_BYTES.to_u64() { return BUFFER_TOO_SMALL }
+    let read = bloodyrichtext.import_html(html) catch { e => return html_status(e) }
+    let report = read.report
+    if install_document(handle, read.fragment.into_document(), false) is .Err(status) { return status }
+    write_losses(report, mut losses)
+    OK
+}
+
+@export("bloodyrichtext_state_export_length")
+pub fn state_export_length(handle: u64, flavour: u32, mut length: u64) -> i32 {
+    if flavour != FLAVOUR_HTML && flavour != FLAVOUR_TEXT { return INVALID_FLAVOUR }
+    let answer = std.hot.try_with_box<Session, (str, bloodyrichtext.LossReport)>(handle) { s => exported(s, flavour) }
+    let .Some((bytes, _)) = move answer else { return INVALID_HANDLE }
+    length = bytes.len()
+    OK
+}
+
+@export("bloodyrichtext_state_export")
+pub fn state_export(handle: u64, flavour: u32, mut out: [u8], mut written: u64, mut losses: [u8]) -> i32 {
+    if flavour != FLAVOUR_HTML && flavour != FLAVOUR_TEXT { return INVALID_FLAVOUR }
+    if losses.len() < LOSS_RECORD_BYTES.to_u64() { return BUFFER_TOO_SMALL }
+    let answer = std.hot.try_with_box<Session, (str, bloodyrichtext.LossReport)>(handle) { s => exported(s, flavour) }
+    let .Some((bytes, report)) = move answer else { return INVALID_HANDLE }
+    if out.len() < bytes.len() { return BUFFER_TOO_SMALL }
+    written = std.slice.copy_bytes(mut out, bytes)
+    write_losses(report, mut losses)
+    OK
+}

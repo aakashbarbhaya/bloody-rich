@@ -2,7 +2,7 @@ namespace bloodyrichtext_bridge
 
 @export("bloodyrichtext_abi_version")
 pub fn abi_version(mut version: u32) -> i32 {
-    version = 6
+    version = 7
     OK
 }
 

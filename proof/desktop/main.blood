@@ -460,13 +460,24 @@ priv fn script_step(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext
             let before = snapshot(editor.state())
             let controller = saver.clone()
             let name = editor.state().document_id().cloned()
-            if expected == 22 { blocked(mut editor, line, f)? }
+            if f[2] is "cut" | "paste" | "import" {
+                let rest = line[f[1].len() + 8..].clone()
+                if expected <= 1 || interchange(mut editor, mut saver, mut slots, rest, f[2..], true)? != expected {
+                    fail BadScript {}
+                }
+            } else if expected == 22 { blocked(mut editor, line, f)? }
             else if expected <= 1 || persistence_step(mut editor, mut saver, mut slots, f[2..], true)? != expected {
                 fail BadScript {}
             }
             if before != snapshot(editor.state()) || saver != controller || name != editor.state().document_id().cloned() {
                 fail BadScript {}
             }
+        }
+        "copy" if f.len() == 2 => {
+            if interchange(mut editor, mut saver, mut slots, line, f, false)? != 1 { fail BadScript {} }
+        }
+        "cut" | "clip" | "cliplosses" | "unclip" | "offer" | "paste" | "import" | "export" => {
+            if interchange(mut editor, mut saver, mut slots, line, f, false)? != 1 { fail BadScript {} }
         }
         "restart" | "base" | "finish" | "copy" | "rebase" | "draftwrite" | "draftcheck" | "draftrestore" => {
             if persistence_step(mut editor, mut saver, mut slots, f, false)? != 1 { fail BadScript {} }
@@ -539,6 +550,10 @@ priv fn play(input: [u8], script: str) -> Result<str, u64> {
 priv struct Slots {
     original: str = ""
     local: str = ""
+    clip: Option<bloodyrichtext.Clip> = .None
+    fragment: Option<str> = .None
+    html: Option<str> = .None
+    text: Option<str> = .None
 }
 
 priv fn draft_bytes(slots: Slots, name: str) -> str fails { BadScript } {
@@ -725,4 +740,129 @@ priv fn restart_proof(mode: str, path: str) needs { std.sys.Fs, std.sys.Stdio } 
     }
     if mode == "write-draft" { std.sys.write_text(path, slots.local) catch { _ => fail BadScript {} } }
     std.sys.Stdio.write_out(bloodyrichtext.encode(s.editor.state().document())) catch { _ => fail BadScript {} }
+}
+
+// Compare with the unique spelling of the actual report. This also rejects
+// unknown, repeated or out-of-order names and explicit zero counts.
+priv fn report_text(report: bloodyrichtext.LossReport) -> str {
+    let names = ["script", "embed", "element", "table", "unsafe_url", "unknown_mark", "unknown_node",
+        "unknown_block", "disabled_mark", "disabled_link", "disabled_block", "disabled_extension", "code_target"]
+    let result = ""
+    for i in 0..names.len() {
+        let count = report.count(bloodyrichtext.LOSSES[i])
+        if count == 0 { continue }
+        if !result.is_empty() { result.push(",") }
+        result.push("${names[i]}=$count")
+    }
+    if result.is_empty() { return "-" }
+    result
+}
+
+priv fn command_code(reason: bloodyrichtext.CommandError, paste: bool) -> u64 {
+    match reason {
+        .ReadOnly => 22
+        .Composing => 400
+        .NoSelection => 401
+        .SelectionSpansBlocks => 402
+        .NotText => 403
+        .NothingToChange => 404
+        .Vetoed(_) => 405
+        .Refused(.Step(_, .DocumentTooLarge)) if paste => 900
+        .Refused(_) => 406
+        .NotAllowed => 407
+        .Disabled(_) => 408
+    }
+}
+
+priv fn flavour(name: str) -> bloodyrichtext.Flavour fails { BadScript } {
+    match name {
+        "fragment" => .Fragment
+        "html" => .Html
+        "text" => .Text
+        _ => fail BadScript {}
+    }
+}
+
+priv fn offered(value: Option<str>) -> Option<[u8]> from { value } {
+    if value is .Some(bytes) { return .Some(bytes) }
+    .None
+}
+
+priv fn interchange(mut editor: bloodyrichtext.Editor, mut saver: bloodyrichtext.SaveController,
+    mut slots: Slots, line: str, f: [str], reject: bool) -> u64 fails { BadScript } {
+    let op = f[0]
+    let start = op.len() + 1
+    match op {
+        "copy" if f.len() == 2 => {
+            let before = snapshot(editor.state())
+            slots.clip = editor.copy_selection()
+            if slots.clip.is_some() != script_flag(f[1])? || before != snapshot(editor.state()) { fail BadScript {} }
+        }
+        "cut" if f.len() == 1 => {
+            let cut = editor.cut() catch { e => return command_code(e, false) }
+            slots.clip = .Some(move cut.clip)
+        }
+        "unclip" if f.len() == 1 => slots.clip = .None
+        "clip" if f.len() >= 2 => {
+            let .Some(clip) = slots.clip else { fail BadScript {} }
+            let expected = argument(line, start + f[1].len() + 1)
+            let same = match flavour(f[1])? {
+                .Fragment => clip.fragment == expected
+                .Html => clip.html == expected
+                .Text => clip.text == expected
+            }
+            if !same { fail BadScript {} }
+        }
+        "cliplosses" if f.len() == 3 => {
+            let .Some(clip) = slots.clip else { fail BadScript {} }
+            if f[1] != report_text(clip.report) || f[2] != report_text(clip.html_report) { fail BadScript {} }
+        }
+        "offer" if f.len() == 2 && f[1] == "clip" => {
+            let .Some(clip) = slots.clip else { fail BadScript {} }
+            slots.fragment = .Some(clip.fragment.clone())
+            slots.html = .Some(clip.html.clone())
+            slots.text = .Some(clip.text.clone())
+        }
+        "offer" if f.len() >= 2 => {
+            let bytes = argument(line, start + f[1].len() + 1)
+            match flavour(f[1])? {
+                .Fragment => slots.fragment = .Some(move bytes)
+                .Html => slots.html = .Some(move bytes)
+                .Text => slots.text = .Some(move bytes)
+            }
+        }
+        "paste" if f.len() == (if reject { 1 } else { 3 }) => {
+            let fragment = std.mem.take(mut slots.fragment)
+            let html = std.mem.take(mut slots.html)
+            let text = std.mem.take(mut slots.text)
+            let pasted = editor.paste(offered(fragment), offered(html), offered(text)) catch { e => return command_code(e, true) }
+            if reject || pasted.flavour != flavour(f[1])? || f[2] != report_text(pasted.report) { fail BadScript {} }
+        }
+        "import" if reject || f.len() >= 2 => {
+            let at = if reject { start } else { start + f[1].len() + 1 }
+            let read = bloodyrichtext.import_html(argument(line, at)) catch {
+                bloodyrichtext.HtmlError.TooLarge => return 901
+                bloodyrichtext.HtmlError.NotUtf8 => return 902
+                bloodyrichtext.HtmlError.TooDeep => return 903
+            }
+            if reject || f[1] != report_text(read.report) { fail BadScript {} }
+            let _ = editor.replace_document(read.fragment.into_document())
+            saver.restart_unsaved(editor.state().change_id(), .None, 0)
+        }
+        "export" if f.len() >= 3 => {
+            let before = snapshot(editor.state())
+            let expected = argument(line, start + f[1].len() + f[2].len() + 2)
+            match flavour(f[1])? {
+                .Fragment => fail BadScript {}
+                .Html => {
+                    let result = editor.state().document().to_html()
+                    if result.html != expected || f[2] != report_text(result.report) { fail BadScript {} }
+                }
+                .Text => if f[2] != "-" || editor.state().document().to_plain_text() != expected { fail BadScript {} }
+            }
+            if before != snapshot(editor.state()) { fail BadScript {} }
+        }
+        _ => fail BadScript {}
+    }
+    1
 }

@@ -54,7 +54,7 @@ export async function checkBridge(moduleBytes, documentBytes, expected, clusters
   scratch(16, result => {
     const offset = result + 8;
     equal(api.bloodyrichtext_abi_version(result), OK);
-    equal(view().getUint32(result, true), 6);
+    equal(view().getUint32(result, true), 7);
 
     function reject(data, status, at) {
       for (const load of [api.bloodyrichtext_load, api.bloodyrichtext_state_new]) {
@@ -224,12 +224,12 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
     set_block_type: 12, insert_divider: 13, insert_paragraph: 14,
     indent: 15, outdent: 16, toggle_task: 17, insert_link: 18 };
 
-  return scratch(88, out => {
+  return scratch(192, out => {
     const place = out + 8, offset = out + 16, id = out + 24;
     function reject(status, call) {
-      bytes(out, 88).fill(0xa5);
+      bytes(out, 192).fill(0xa5);
       equal(call(), status);
-      equal(bytes(out, 88).every(b => b === 0xa5), true);
+      equal(bytes(out, 192).every(b => b === 0xa5), true);
     }
 
     function open(json) {
@@ -426,9 +426,137 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
       equal(read32(out), expected);
     }
 
+    // Reconstruct the only accepted report spelling from the 13 little-endian counts.
+    const names = ['script', 'embed', 'element', 'table', 'unsafe_url', 'unknown_mark', 'unknown_node',
+      'unknown_block', 'disabled_mark', 'disabled_link', 'disabled_block', 'disabled_extension', 'code_target'];
+    const flavours = { fragment: 1, html: 2, text: 4 };
+    const losses = out + 88, htmlLosses = losses + 52;
+    function reportAt(p) {
+      return names.flatMap((name, i) => {
+        const count = read32(p + i * 4);
+        return count ? [name + '=' + count] : [];
+      }).join(',') || '-';
+    }
+
+    function noClip(h) {
+      reject(26, () => state.clip(h, 4, 0, 0, out));
+      reject(26, () => state.clip_losses(h, losses, 52, htmlLosses, 52));
+    }
+
+    // Use a null slice for zero bytes. A short read may touch neither the
+    // separate allocation nor any output in the shared scratch area.
+    function readFlavour(n, read) {
+      function take(p) {
+        if (n) {
+          bytes(p, n).fill(0xa5);
+          reject(SHORT, () => read(p, n - 1));
+          equal(bytes(p, n).every(b => b === 0xa5), true);
+        }
+        write64(out, 99n);
+        equal(read(p, n), OK);
+        equal(read64(out), BigInt(n));
+        return bytes(p, n).slice();
+      }
+      return n ? scratch(n, take) : take(0);
+    }
+
+    function readClip(h, lengths) {
+      const parts = lengths.map((n, i) => readFlavour(n, (p, size) => state.clip(h, 1 << i, p, size, out)));
+      equal(state.clip_losses(h, losses, 52, htmlLosses, 52), OK);
+      return { parts, reports: [reportAt(losses), reportAt(htmlLosses)] };
+    }
+
+    function capture(h, cut, expected) {
+      bytes(out, 32).fill(0xa5);
+      if (cut) equal(state.cut(h, place, offset, id), OK);
+      else {
+        equal(state.copy(h, out, place, offset, id), OK);
+        equal(read32(out), expected);
+      }
+      const lengths = [place, offset, id].map(p => Number(read64(p)));
+      if (!expected) {
+        expectValues(lengths, [0, 0, 0]);
+        noClip(h);
+        return;
+      }
+      return readClip(h, lengths);
+    }
+
+    function checkInterchange() {
+      const h = open(data('{"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"divider"},{"id":"p","kind":"paragraph"},{"id":"b","kind":"divider"}]}'));
+      try {
+        noClip(h);
+        equal(select(h, ['a', 3, 0n], ['b', 2, 0n]), OK);
+        equal(capture(h, false, 1).parts[2].length, 0);
+        const caret = ['p', 1, 0n];
+        equal(select(h, caret, caret), OK);
+        capture(h, false, 0);
+        equal(state.select_all(h, out), OK);
+        const clip = capture(h, false, 1);
+        function intact() {
+          const again = readClip(h, clip.parts.map(part => part.length));
+          again.parts.forEach((part, i) => sameBytes(part, clip.parts[i]));
+          expectValues(again.reports, clip.reports);
+        }
+        equal(state.set_read_only(h, 1), OK);
+        unchanged(h, () => reject(22, () => state.cut(h, place, offset, id)));
+        intact();
+        equal(state.set_read_only(h, 0), OK);
+        equal(select(h, caret, caret), OK);
+        unchanged(h, () => {
+          reject(404, () => state.cut(h, place, offset, id));
+          for (const f of [0, 1, 3, 8]) {
+            if (f !== 1) reject(25, () => state.clip(h, f, id, 64, out));
+            reject(25, () => state.export_length(h, f, out));
+            reject(25, () => state.export(h, f, id, 64, out, losses, 52));
+          }
+          reject(SHORT, () => state.clip_losses(h, losses, 51, htmlLosses, 52));
+          reject(SHORT, () => state.clip_losses(h, losses, 52, htmlLosses, 51));
+          reject(SHORT, () => state.export(h, 4, id, 64, out, losses, 51));
+          reject(SHORT, () => state.import_html(h, 0, 0, losses, 51));
+          reject(SHORT, () => state.paste(h, 0, 0, 0, 0, 0, 0, 0, out, losses, 51));
+          reject(25, () => state.paste(h, 8, 0, 0, 0, 0, 0, 0, out, losses, 52));
+          for (const i of [0, 1, 2]) input(data('x'), (p, n) => {
+            const args = [0, 0, 0, 0, 0, 0];
+            args.splice(2 * i, 2, p, n);
+            reject(INVALID_ARGUMENT, () => state.paste(h, 7 ^ (1 << i), ...args, out, losses, 52));
+          });
+          for (const [n, status] of [[1, 902], [16_777_217, 901]]) {
+            const page = new Uint8Array(n);
+            if (n === 1) page[0] = 255;
+            input(page, (p, size) => {
+              reject(status, () => state.import_html(h, p, size, losses, 52));
+              reject(n === 1 ? 404 : 900, () => state.paste(h, 2, 0, 0, p, size, 0, 0, out, losses, 52));
+            });
+          }
+          input(new Uint8Array(16_778_241), (p, n) =>
+            reject(900, () => state.paste(h, 1, p, n, 0, 0, 0, 0, out, losses, 52)));
+        });
+        intact();
+        const prefix = '{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"';
+        const suffix = '"}]}]}';
+        input(data(prefix + 'x'.repeat(16_777_215 - prefix.length - suffix.length) + suffix),
+          (p, n) => equal(state.replace(h, p, n, out), OK));
+        equal(select(h, caret, caret), OK);
+        unchanged(h, () => input(data('xx'), (p, n) =>
+          reject(900, () => state.paste(h, 4, 0, 0, 0, 0, p, n, out, losses, 52))));
+        intact();
+        equal(state.clip_discard(h), OK);
+        noClip(h);
+        equal(state.clip_discard(h), OK);
+      } finally {
+        equal(state.free(h), OK);
+      }
+    }
+
     function badState(h) {
       const pos = ['title', 1, 0n];
       const calls = [
+        () => state.copy(h, out, place, offset, id), () => state.cut(h, place, offset, id),
+        () => state.clip(h, 1, id, 64, out), () => state.clip_losses(h, losses, 52, htmlLosses, 52),
+        () => state.clip_discard(h), () => state.paste(h, 0, 0, 0, 0, 0, 0, 0, out, losses, 52),
+        () => state.import_html(h, 0, 0, losses, 52), () => state.export_length(h, 2, out),
+        () => state.export(h, 4, id, 64, out, losses, 52),
         () => input(editing, (p, n) => state.replace(h, p, n, offset)),
         () => input(editing, (p, n) => state.update(h, p, n, offset, out)),
         () => state.revision(h, out, place), () => state.set_policy(h, 1, 2), () => state.policy(h, out, place),
@@ -664,6 +792,9 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
       }
     }
 
+    checkInterchange();
+    console.info('Wasm bytes after interchange bounds', api.memory.buffer.byteLength);
+
     // Only owned copies of the record and comparison bytes cross instances.
     equal(state.create(out), OK);
     const writer = read64(out);
@@ -721,6 +852,62 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
       function bit(field) {
         equal(field === '0' || field === '1', true);
         return Number(field);
+      }
+      let held, offer = new Map();
+      function exchange(h, op, f, refusal) {
+        const check = call => refusal ? reject(refusal, call) : equal(call(), OK);
+        if (op === 'cut' && refusal) {
+          equal(f.length, 0);
+          check(() => state.cut(h, place, offset, id));
+          noClip(h); // Earlier successful captures already discarded the bridge slot.
+        } else if (op === 'paste') {
+          equal(f.length, refusal ? 0 : 2);
+          const mask = [...offer.keys()].reduce((a, b) => a | b, 0);
+          const part = bit => offer.get(bit) ?? data('');
+          input(part(1), (...a) => input(part(2), (...b) => input(part(4), (...c) =>
+            check(() => state.paste(h, mask, ...a, ...b, ...c, out, losses, 52)))));
+          offer.clear();
+          if (!refusal) {
+            equal(read32(out), code(flavours, f[0]));
+            equal(reportAt(losses), f[1]);
+          }
+        } else if (op === 'import') {
+          input(argument(refusal ? f : f.slice(1)), (p, n) => check(() => state.import_html(h, p, n, losses, 52)));
+          if (!refusal) equal(reportAt(losses), f[0]);
+        } else if (op === 'copy' || op === 'cut') {
+          equal(f.length, op === 'copy' ? 1 : 0);
+          if (op === 'copy') unchanged(h, () => { held = capture(h, false, bit(f[0])); });
+          else held = capture(h, true, 1);
+          equal(state.clip_discard(h), OK);
+          noClip(h);
+        } else if (op === 'clip') {
+          if (!held) {
+            noClip(h);
+            throw new Error('NO_CLIP');
+          }
+          sameBytes(held.parts[Math.log2(code(flavours, f[0]))], argument(f.slice(1)));
+        } else if (op === 'cliplosses') {
+          expectValues(held.reports, f);
+        } else if (op === 'unclip') {
+          equal(f.length, 0);
+          held = undefined;
+          equal(state.clip_discard(h), OK);
+          noClip(h);
+        } else if (op === 'offer') {
+          if (f[0] === 'clip') {
+            equal(f.length, 1);
+            held.parts.forEach((bytes, i) => offer.set(1 << i, bytes));
+          } else offer.set(code(flavours, f[0]), argument(f.slice(1)));
+        } else if (op === 'export') {
+          unchanged(h, () => {
+            const flavour = code(flavours, f[0]);
+            write64(out, 99n);
+            equal(state.export_length(h, flavour, out), OK);
+            const result = readFlavour(Number(read64(out)), (p, n) => state.export(h, flavour, p, n, out, losses, 52));
+            equal(reportAt(losses), f[1]);
+            sameBytes(result, argument(f.slice(2)));
+          });
+        }
       }
       function persistence(handle, op, f, refusal) {
         const count = n => equal(f.length, n);
@@ -877,7 +1064,11 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
           } else if (op === 'reject') {
             const reason = Number(decimal(f[0], 0x7fff_ffffn));
             equal(reason > OK, true);
-            unchanged(handle, () => persistence(handle, f[1], f.slice(2), reason));
+            const run = ['cut', 'paste', 'import'].includes(f[1]) ? exchange : persistence;
+            unchanged(handle, () => run(handle, f[1], f.slice(2), reason));
+          } else if ((op === 'copy' && f.length === 1) ||
+              ['cut', 'clip', 'cliplosses', 'unclip', 'offer', 'paste', 'import', 'export'].includes(op)) {
+            exchange(handle, op, f);
           } else if (['restart', 'finish', 'copy', 'rebase', 'draftwrite', 'draftcheck', 'draftrestore'].includes(op)) {
             persistence(handle, op, f);
           } else if (op === 'base') {
