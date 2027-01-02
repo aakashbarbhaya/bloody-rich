@@ -1,0 +1,173 @@
+namespace bloodyrichtext_pasteboard
+
+priv fn selected() -> bloodyrichtext.EditorState needs { std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
+    let input = r#"{"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"abc","marks":["app.m",{"kind":"link","attrs":{"href":"javascript:x"}}]}]}]}"#
+    let state = bloodyrichtext.EditorState.new(bloodyrichtext.decode(input)?)
+    assert state.select_all()
+    state
+}
+
+// Record every service call. Refuse the wrong payload or mode.
+priv layer Clipboard.Checked(calls: std.sync.Atomic<u64>, expected: bloodyrichtext.Clip): Clipboard {
+    fn publish(clip: bloodyrichtext.Clip) fails { ClipError } {
+        let _ = calls.fetch_add(1, .Relaxed)
+        if clip.fragment != expected.fragment || clip.html != expected.html || clip.text != expected.text ||
+            clip.report != expected.report || clip.html_report != expected.html_report { fail .Unavailable }
+    }
+    fn read(plain: bool) -> Offer fails { ClipError } {
+        let _ = calls.fetch_add(1, .Relaxed)
+        if !plain { fail .Changed }
+        Offer { html: .Some([88]), text: .Some([65, 0, 90]) }
+    }
+}
+
+test "copy and cut publish once with both distinct reports and cut undoes in one command" {
+    check_writes(std.sync.Atomic.new(0u64))?
+}
+
+priv fn check_writes(calls: std.sync.Atomic<u64>) needs { std.r#test.Asserts }
+    fails { bloodyrichtext.DecodeError, ClipError, NotFound, bloodyrichtext.HistoryError } {
+    let state = selected()?
+    let registry = bloodyrichtext.Registry.new()
+    let before = bloodyrichtext.encode(state.document())
+    let original = state.clone()
+    let .Some(clip) = state.copy_selection() else { fail NotFound {} }
+    let reports = Reports { report: clip.report, html_report: clip.html_report }
+    assert reports.report.count(.UnsafeUrl) == 1 && reports.html_report.count(.UnknownMark) == 1
+    provide { Clipboard.Checked(calls, clip) } {
+        assert transfer(mut state, registry, .Copy)? == .Copied(reports)
+        assert calls.load(.Relaxed) == 1 && state.undo_depth() == 0
+        assert bloodyrichtext.encode(state.document()) == before
+        assert transfer(mut state, registry, .Cut)? == .Cut(reports)
+        assert calls.load(.Relaxed) == 2 && state.undo_depth() == 1
+        assert state.document().to_plain_text() == ""
+        assert state.undo(registry)?.is_some() && state.undo_depth() == 0
+        assert bloodyrichtext.encode(state.document()) == before && state.selection() == original.selection()
+    }
+}
+
+test "a failed write or read leaves the range, document and history intact" {
+    let state = selected()?
+    let registry = bloodyrichtext.Registry.new()
+    let before = state.clone()
+    provide { Clipboard.Unavailable } {
+        for action in [ClipAction.Copy, .Cut, .Paste, .Plain] {
+            assert (try transfer(mut state, registry, action)).err() == .Some(.Unavailable)
+            assert state.selection() == before.selection() && state.document() == before.document()
+            assert state.undo_depth() == 0 && state.redo_depth() == 0
+        }
+    }
+}
+
+test "cut and paste refuse before any service call while copy reads committed content" {
+    check_guards(std.sync.Atomic.new(0u64))?
+}
+
+priv fn check_guards(calls: std.sync.Atomic<u64>) needs { std.r#test.Asserts }
+    fails { bloodyrichtext.DecodeError, ClipError, NotFound, bloodyrichtext.CompositionError, bloodyrichtext.PositionError } {
+    let state = selected()?
+    let registry = bloodyrichtext.Registry.new()
+    let .Some(clip) = state.copy_selection() else { fail NotFound {} }
+    provide { Clipboard.Checked(calls, clip) } {
+        state.begin_composition()?
+        state.update_composition("provisional")?
+        for action in [ClipAction.Cut, .Paste, .Plain] {
+            assert (try transfer(mut state, registry, action)).err() == .Some(.Refused(.Composing))
+        }
+        assert calls.load(.Relaxed) == 0
+        assert transfer(mut state, registry, .Copy)? is .Copied(_)
+        assert state.cancel_composition()
+        let policy = bloodyrichtext.Policy.new()
+        policy.set_read_only(true)
+        state.set_policy(move policy)
+        for action in [ClipAction.Cut, .Paste, .Plain] {
+            assert (try transfer(mut state, registry, action)).err() == .Some(.Refused(.ReadOnly))
+        }
+        assert transfer(mut state, registry, .Copy)? is .Copied(_)
+        state.set_policy(bloodyrichtext.Policy.new())
+        state.select(.None)?
+        for action in [ClipAction.Cut, .Paste, .Plain] {
+            assert (try transfer(mut state, registry, action)).err() == .Some(.Refused(.NoSelection))
+        }
+        assert transfer(mut state, registry, .Copy)? == .NoCopy
+        let caret = bloodyrichtext.EditorState.blank()
+        assert transfer(mut caret, registry, .Copy)? == .NoCopy
+        assert (try transfer(mut caret, registry, .Cut)).err() == .Some(.Refused(.NothingToChange))
+        assert calls.load(.Relaxed) == 2 && state.undo_depth() == 0
+    }
+}
+
+test "a veto prevents publication and a refused paste keeps its exact command error" {
+    let state = selected()?
+    let registry = bloodyrichtext.Registry.new()
+    let name = bloodyrichtext.ExtensionName.from_str("app.stop")?
+    registry.register_hook(bloodyrichtext.CommandHook { name: name.clone(), command: .DeleteSelection, check: { _, _ => .Veto } })?
+    provide { Clipboard.Unavailable } {
+        assert (try transfer(mut state, registry, .Cut)).err() == .Some(.Refused(.Vetoed(name.clone())))
+    }
+    let other = bloodyrichtext.ExtensionName.from_str("app.stop2")?
+    registry.register_hook(bloodyrichtext.CommandHook { name: other.clone(), command: .InsertFragment, check: { _, _ => .Veto } })?
+    provide { Clipboard.Fixed(Offer { html: .Some([65]), text: .Some([66]) }) } {
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Refused(.Vetoed(other.clone())))
+    }
+    assert state.undo_depth() == 0 && state.document().to_plain_text() == "abc"
+}
+
+test "missing, empty, malformed and changed offers remain distinct" {
+    check_offers(std.sync.Atomic.new(0u64))?
+}
+
+priv fn check_offers(calls: std.sync.Atomic<u64>) needs { std.r#test.Asserts }
+    fails { bloodyrichtext.DecodeError, ClipError, NotFound } {
+    let state = selected()?
+    let registry = bloodyrichtext.Registry.new()
+    provide { Clipboard.Fixed(Offer {}) } {
+        assert transfer(mut state, registry, .Paste)? == .Absent
+    }
+    provide { Clipboard.Fixed(Offer { html: .Some([]) }) } {
+        assert transfer(mut state, registry, .Paste)? == .Empty
+        assert transfer(mut state, registry, .Plain)? == .Absent
+    }
+    provide { Clipboard.Fixed(Offer { fragment: .Some([3]), text: .Some([255]) }) } {
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Refused(.NothingToChange))
+    }
+    let .Some(clip) = state.copy_selection() else { fail NotFound {} }
+    provide { Clipboard.Checked(calls, clip) } {
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Changed)
+        assert state.undo_depth() == 0 && state.document().to_plain_text() == "abc"
+        assert transfer(mut state, registry, .Plain)? is .Pasted(.Text, _)
+        assert calls.load(.Relaxed) == 2 && state.document().to_plain_text() == "A\0Z"
+    }
+}
+
+priv fn offered(data: [u8]) -> Option<Vec<u8>> { .Some(data.to_vec()) }
+
+test "core chooses fragment then HTML with losses then text, plain reads only text" {
+    let state = selected()?
+    let registry = bloodyrichtext.Registry.new()
+    let .Some(clip) = state.copy_selection() else { fail NotFound {} }
+    let offer = Offer { fragment: offered(clip.fragment), html: offered("<script>x</script><b>H</b>"), text: offered("T") }
+    provide { Clipboard.Fixed(offer) } {
+        assert transfer(mut state, registry, .Paste)? is .Pasted(.Fragment, _)
+        assert state.document().to_plain_text() == "abc" && state.undo_depth() == 1
+        assert state.undo(registry)?.is_some()
+        assert transfer(mut state, registry, .Plain)? is .Pasted(.Text, _)
+        assert state.document().to_plain_text() == "T" && state.undo_depth() == 1
+        assert state.undo(registry)?.is_some()
+    }
+    offer.fragment = offered("bad")
+    let policy = bloodyrichtext.Policy.new()
+    policy.disable(.Mark(.Bold))
+    state.set_policy(move policy)
+    provide { Clipboard.Fixed(offer) } {
+        let .Pasted(.Html, losses) = transfer(mut state, registry, .Paste)? else { fail NotFound {} }
+        assert losses.count(.Script) == 1 && losses.count(.DisabledMark) == 1
+        assert state.document().to_plain_text() == "H" && state.undo_depth() == 1
+        assert state.undo(registry)?.is_some() && state.document().to_plain_text() == "abc"
+    }
+    offer.html = .Some([255])
+    provide { Clipboard.Fixed(offer) } {
+        assert transfer(mut state, registry, .Paste)? is .Pasted(.Text, _)
+        assert state.document().to_plain_text() == "T"
+    }
+}

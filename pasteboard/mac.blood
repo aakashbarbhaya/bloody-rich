@@ -1,0 +1,43 @@
+namespace bloodyrichtext_pasteboard
+
+/// Provide together with Clipboard.Live at the macOS application root.
+pub extern service Mac {
+    fn publish(fragment: [u8], html: [u8], text: [u8]) -> bool = "brt_pasteboard_publish"
+    fn version() -> i64 = "brt_pasteboard_version"
+    fn read(version: i64, kind: u32, mut out: [u8]) -> i64 = "brt_pasteboard_read"
+}
+
+// Ask for the length first. Oversized bytes are never inspected by the core.
+// A zero-filled stand-in one byte over its limit preserves fallback and errors.
+priv fn read_bytes(version: i64, kind: u32, limit: u64) -> Option<Vec<u8>> needs { Mac } fails { ClipError } {
+    let data: Vec<u8> = []
+    let length = Mac.read(version, kind, mut data)
+    if length == -1 { return .None }
+    if length == -2 { fail .Changed }
+    if length < 0 { fail .Unavailable }
+    if length.to_u64() > limit { return .Some(Vec.filled<u8>(limit + 1, 0)) }
+    if length > 0 {
+        data = Vec.filled<u8>(length.to_u64(), 0)
+        let written = Mac.read(version, kind, mut data)
+        if written == -2 { fail .Changed }
+        if written != length { fail .Unavailable }
+    }
+    .Some(move data)
+}
+
+pub layer Clipboard.Live: Clipboard needs { Mac } {
+    fn publish(clip: bloodyrichtext.Clip) fails { ClipError } {
+        if !Mac.publish(clip.fragment, clip.html, clip.text) { fail .Unavailable }
+    }
+    fn read(plain: bool) -> Offer fails { ClipError } {
+        let version = Mac.version()
+        if version < 0 { fail .Unavailable }
+        let offer = Offer {}
+        if !plain {
+            offer.fragment = read_bytes(version, 0, bloodyrichtext.MAX_FRAGMENT_BYTES)?
+            offer.html = read_bytes(version, 1, bloodyrichtext.MAX_HTML_BYTES)?
+        }
+        offer.text = read_bytes(version, 2, bloodyrichtext.MAX_DOCUMENT_BYTES)?
+        offer
+    }
+}

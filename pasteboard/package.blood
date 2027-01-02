@@ -1,0 +1,14 @@
+Package {
+    name: "bloodyrichtext_pasteboard"
+    deps: [Dep { name: "bloodyrichtext", source: .Path { path: "../core" } }]
+    caps: []
+    test_caps: []
+    ffi: Ffi {
+        symbols: ["brt_pasteboard_*"]
+        macos: Link {
+            c_sources: ["pasteboard.m"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["AppKit", "Foundation"]
+        }
+    }
+}

@@ -1,0 +1,102 @@
+namespace bloodyrichtext_pasteboard
+
+@derive(Copy, Eq, Show)
+pub enum ClipAction { Copy, Cut, Paste, Plain }
+
+/// A platform failure, a change during the read, or the original command failure.
+@derive(Eq)
+pub enum ClipError { Unavailable, Changed, Refused(bloodyrichtext.CommandError) }
+
+@derive(Copy, Eq)
+pub struct Reports {
+    pub report: bloodyrichtext.LossReport
+    pub html_report: bloodyrichtext.LossReport
+}
+
+/// NoCopy means no committed range. Absent and Empty distinguish missing types
+/// from zero bytes. Nonempty unusable data goes through the core's refusal.
+@derive(Copy, Eq)
+pub enum Outcome {
+    NoCopy
+    Absent
+    Empty
+    Copied(Reports)
+    Cut(Reports)
+    Pasted(bloodyrichtext.Flavour, bloodyrichtext.LossReport)
+}
+
+pub struct Offer {
+    pub fragment: Option<Vec<u8>> = .None
+    pub html: Option<Vec<u8>> = .None
+    pub text: Option<Vec<u8>> = .None
+}
+
+/// Publish one item synchronously. Read one consistent offer, text alone for plain.
+pub service Clipboard {
+    fn publish(clip: bloodyrichtext.Clip) fails { ClipError }
+    fn read(plain: bool) -> Offer fails { ClipError }
+}
+
+/// Accept writes without changing the fixed input.
+pub layer Clipboard.Fixed(offer: Offer): Clipboard {
+    fn publish(clip: bloodyrichtext.Clip) {}
+    fn read(plain: bool) -> Offer {
+        if plain { return Offer { text: offer.text.clone() } }
+        offer.clone()
+    }
+}
+
+pub layer Clipboard.Unavailable: Clipboard {
+    fn publish(clip: bloodyrichtext.Clip) fails { ClipError } { fail .Unavailable }
+    fn read(plain: bool) -> Offer fails { ClipError } { fail .Unavailable }
+}
+
+priv fn bytes(value: Option<Vec<u8>>) -> Option<[u8]> from { value } {
+    if value is .Some(v) { return .Some(v.view_of()) }
+    .None
+}
+
+priv fn empty(value: Option<[u8]>) -> bool {
+    if value is .Some(v) { return v.is_empty() }
+    true
+}
+
+/// Copy sees committed content even during composition or read-only use.
+/// Cut checks the deletion before publishing, then runs that same command
+/// against the still exclusively borrowed state for normal history and events.
+pub fn transfer(mut state: bloodyrichtext.EditorState, registry: bloodyrichtext.Registry, action: ClipAction)
+    -> Outcome needs { Clipboard } fails { ClipError } {
+    if action != .Copy {
+        if state.policy().is_read_only() { fail ClipError.Refused(.ReadOnly) }
+        if state.composition().is_some() { fail ClipError.Refused(.Composing) }
+        if state.selection().is_none() { fail ClipError.Refused(.NoSelection) }
+    }
+    if action == .Paste || action == .Plain {
+        let offer = Clipboard.read(action == .Plain)?
+        // Even a custom layer that returned more must not turn Plain into a rich paste.
+        let fragment: Option<[u8]> = if action == .Plain { .None } else { bytes(offer.fragment) }
+        let html: Option<[u8]> = if action == .Plain { .None } else { bytes(offer.html) }
+        let text = bytes(offer.text)
+        let pasted = state.paste(fragment, html, text, registry) catch { e => {
+            if e == .NothingToChange {
+                if fragment.is_none() && html.is_none() && text.is_none() { return .Absent }
+                if empty(fragment) && empty(html) && empty(text) { return .Empty }
+            }
+            fail ClipError.Refused(e)
+        } }
+        return .Pasted(pasted.flavour, pasted.report)
+    }
+    let .Some(clip) = state.copy_selection() else {
+        if action == .Cut { fail ClipError.Refused(.NothingToChange) }
+        return .NoCopy
+    }
+    let deletion = bloodyrichtext.Command.delete_selection()
+    if action == .Cut {
+        let _ = deletion.prepare(state, registry) catch { e => fail ClipError.Refused(e) }
+    }
+    let reports = Reports { report: clip.report, html_report: clip.html_report }
+    Clipboard.publish(clip)?
+    if action == .Copy { return .Copied(reports) }
+    let _ = state.run(deletion, registry) catch { e => fail ClipError.Refused(e) }
+    .Cut(reports)
+}
