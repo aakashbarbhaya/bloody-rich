@@ -372,6 +372,18 @@ The earlier native run started at one-minute load 6.50, with five Blood jobs, Wi
 
 These are medians in nanoseconds. The saved and first runs started at loads 3.76 and 6.50 respectively. Each repeat gives time @ one-minute load. Alternating trees helps expose scheduling noise. The timings exclude the view and do not isolate one branch of the implementation.
 
+### A key in a Blood view (feasibility probe)
+
+Measured once, on 2027-01-02, with the throwaway probe of a Blood view ([views](view.md)): release mode on the development Mac, drawn offscreen by Blood's renderer at 600 by 1,000 points, 200 keys after 60 to warm up. Each key runs the core's command, lays out the edited paragraph again and draws one frame. The probe measures the whole paragraph again on every key, which the view that is built will not do.
+
+| Document of 10,000 words | Core, median | Layout, median | Frame, median | Key, median | Key, p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 500 paragraphs of 20 words | 3 µs | 0.21 ms | 0.78 ms | 1.00 ms | 2.15 ms |
+| 25 paragraphs of 400 words | 6 µs | 1.85 ms | 0.97 ms | 2.83 ms | 3.33 ms |
+| 1 paragraph of 10,000 words | 119 µs | 42.7 ms | 5.08 ms | 48.0 ms | 51.1 ms |
+
+This is the first time a key was measured with drawing. It has no rival in this document: the other editors run in a browser, and their keystroke latency there is CMP-02, which waits for the web view. The number it is held against is the project's own budget, a p95 of 50 ms from input to update in a 10,000-word document. A document of ordinary paragraphs is at a twentieth of it; one paragraph of 10,000 words is at its edge, nearly all of it spent measuring text that did not change. It is a probe's number, not the library's.
+
 ## Features
 
 Interchange and policy checked 2027-01-02, other rows 2027-01-01, against [Phases 1–4](../requirements.md). The engine column records what works in this build. **Partly** includes features that still need host support, such as opening checked links, navigation across wrapped lines in a production view and handling application suspension. The playground includes editing controls, a link dialog, policy switches, clipboard events, HTML and plain-text views and a simulated save server.

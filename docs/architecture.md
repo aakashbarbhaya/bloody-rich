@@ -10,6 +10,10 @@ Proof ABI 3 adds a [session](../bridge/session.blood) that owns one `EditorState
 
 The npm package will use Wasm on the web and in JavaScript desktop apps. React Native will use a native module that links the bridge statically on iOS and loads it as a shared library on Android (ADR-019). The [platform proofs](platforms.md) exercise the library boundary. They do not test a React Native app or require Wasm in Hermes.
 
+## Views
+
+No view is built yet. Phase 4 adds a fourth workspace member, `view/` (package `bloodyrichtext_view`), which depends on the core and on Blood's `ui` package and draws and edits a document in a Blood window; the core never depends on it. Its layout is a pure layer below the widget, fed by one measuring service. The web view is a DOM view in TypeScript over the real bridge. [Views](view.md) records the feasibility test behind this and the shape both take (ADR-120 to ADR-128).
+
 ## Editor instances
 
 The [`core/editor/`](../core/editor/) layer sits above [commands](../core/command/) and [editing](../core/edit/) in the core namespace (ADR-046, ADR-082). Only this layer names `Editor`. It owns one `EditorState` and one `Registry`, lends both and forwards operations. The [lifecycle](../core/edit/lifecycle.blood) belongs to the state so a bridge session can use it without storing command hooks. Loading uses the codec before replacing the document. Dropping an instance releases the entire session. No mutable global connects instances (ADR-085).

@@ -1,0 +1,101 @@
+# Views
+
+A view draws a document, shows a caret and a selection, and turns a person's input into the core's commands. The core has no layout, fonts, scrolling, focus, clipboard or accessibility tree ([architecture](architecture.md)); a view brings them. No view is built yet. This page records what the feasibility test of a Blood view found on 2027-01-02 (VIEW-00) and the shape Phase 4 builds from it (ADR-120 to ADR-128 in the [decision log](decisions.md)), as the eleventh architectural review left it. The plan of the phase is in the [tracker](../IMPLEMENTATION_PROGRESS.md).
+
+## The feasibility test
+
+**The question.** Can a Blood host on macOS draw one paragraph of a document with its marks, show a caret and a selection, and let a person type into it through the core's commands, with what Blood 0.0.26 ships?
+
+**The answer is yes.** A probe of about 730 lines (with 56 more for the check of the toolkit's kernel and 163 of tests) did it: a new workspace member beside the core that depends on `bloodyrichtext` and on Blood's `ui` package, one paragraph with bold, italic, a link, code, underline, strike-through, Japanese and emoji, wrapped over several lines, with a caret, a selection over two lines, a click that places the caret, typing, Backspace, arrow keys between visual lines, `Mod+B`, undo and an input method's provisional text. It ran in six headless tests, in offscreen pictures drawn by the real renderer with the real fonts, in a real window for a second fed through its own inbox, and in a real window for four seconds receiving real key events posted to its process.
+
+The probe is not in the repository. It was a throwaway with one block type and no scrolling, and it wrapped lines its own naive way. Its source, its pictures and its raw timings are kept outside Git for the next builder (`.agent/probes/view-00/`, `.agent/measure/view-00/`).
+
+### What it answered
+
+| Question | Answer | Evidence |
+| --- | --- | --- |
+| Does `blood pkg add ui` work, what does it add, and does the core stay pure? | Yes. `blood pkg add ui --allow-ffi --allow-callback blood_ui_live_relayout_cb` adds `ui` and nine packages under it at the toolchain's release, and writes `package.lock` at the workspace root. The core keeps `caps: []` and no dependencies. A view package that holds a layer over the window host declares `ffi` with no symbols. | `blood check` of the scratch workspace: `ok: check` |
+| Can a view draw text run by run with its own styles? | Yes. `View.paint_text` and `View.paint_rect` draw on a group node at positions the view computes. Weight and the code face are built-in faces; italic is a font the window registers (the toolkit has no italic face of its own); underline, strike-through, a code background, the selection and the caret are rectangles. | Offscreen pictures `shot-typed.png`, `shot-select.png` |
+| Can it measure text? | Yes, in the core's own unit. `ui.host_field_offsets` gives the x of every UTF-8 byte offset the view names in one line of text (Core Text's caret positions on macOS). The view asks at the grapheme cluster stops; the reverse (a point to an offset) is a search over those stops. No conversion to UTF-16 is needed for layout on a Blood host (the input cursor still counts UTF-16 units). With no window it answers nothing, and the view's fixed test layer supplies exact widths. | The click test; the caret in the pictures |
+| Who wraps lines, and is it fast enough? | The view does. No widget of the toolkit wraps mixed styles. The toolkit does ship a pure layout kernel (`ui.tokens.layout_rich`: styled spans, inline atoms, word wrap) that none of its widgets use, and it is built for labels, not for editing: its measurer is a trait that cannot reach the window host, it splits an overlong word inside a grapheme cluster, it drops the spaces at a line's end, and it reorders only right-to-left paragraphs. The view does not use it (ADR-121). **Measuring is the cost, not wrapping**: the kernel wraps a 10,000-word paragraph in 1.7 ms with a fixed measurer, and Core Text takes about 45 ms to measure the same text. | `--bench-kernel`; `blood check` refusing `needs` on a trait method; the review's reading of the kernel |
+| Does a key arrive as text? Is an input method's composition surfaced? | Text arrives as text after the keyboard layout (`InputKind.Text`); named keys and chords arrive as keys. An input method's provisional text arrives as `InputKind.Composing { text, caret }` and its commit as text; an empty provisional text ends it. The marked range is not given: only the text and a caret in it. **Dead keys work in a real window only when the view keeps an input cursor active** (`P4-04a`): the toolkit hands a key to the system's input method only while an input cursor is active, and resets that cursor every frame for a node that is not its own text field. Keys posted to a real window through the system's key path (a, Option+e, e, b): without the cursor the document got `aeb` and the accent was lost; with `Window.set_ime_cursor` called after every frame it got `aéb`, the accent arriving as provisional text `´`, then an empty provisional text, then the text `é`. So the application's loop must let the view set that cursor after each frame (ADR-128). **Not verified**: an input method for Chinese or Japanese with its candidate window. The toolkit ignores the replacement range that press-and-hold accents and autocorrection send. | The composition test (headless); the key test in a real window (`keys/run-plain.log`, `keys/run-ime.log`); `key_tries_ime` in the toolkit's `mac/shell_mac.m` |
+| Is the toolkit's own multiline editor (`v.editor`) a base? | No. It edits a plain-text document of its own with its own selection, undo history and ownership. A rich text view over it would hold a second model, a second selection and a second undo. | Its source (`SharedDocument`) |
+| Bidirectional text? | Inside one run, yes: drawing shapes and orders it, and the measured offsets follow (they go down through Arabic inside an English run). Across runs, the view must order the pieces of a line: the probe's naive left-to-right placement gave a Hebrew run a negative width, so the paint call dropped it, and backed the next run up over the first. A piece is measured and drawn alone, so the paragraph's direction must be resolved over the whole block first, and a line is then split into pieces of one direction each. The toolkit's functions for the Unicode bidirectional algorithm (UAX #9) are public and pure, and its own text field uses them. | `shot-rtl.png` |
+| The system clipboard with more than one flavour? | **Not offered by the toolkit today.** `Window.clipboard_read` and `clipboard_write` carry plain text; `ui.desktop` adds file URLs and PNG. Its write clears the pasteboard, so the three flavours must be written together by platform code of the project's own, in a small member beside the view (ADR-124). | The toolkit's source |
+| An accessibility tree for a custom-drawn widget? | Partly. A custom node joins the toolkit's accessibility tree with a label and a value, and a screen reader is told both. Its role is "group": the roles are a closed list, and the text-field role belongs to the toolkit's own field. **A caret and a selection that a screen reader can follow are not offered for a custom node today.** | The screen-reader test: `"Rich text, group, One paragraph …"` |
+| The cost of one typed key in a 10,000-word document? | With the probe's naive layout (the edited paragraph measured and wrapped again on every key), in release mode, drawn offscreen: p95 2.1 ms in 500 paragraphs of 20 words, 3.3 ms in 25 paragraphs of 400 words, **51 ms when the 10,000 words are one paragraph**. The core's part is 3 to 119 µs at the median (6 to 140 µs at p95). The budget is 50 ms (P4-11). | `--bench`, table below |
+| Does `ui.web.Surface` give the same view on the web? | No. It runs the application's logic in a WebAssembly module with no imports: text is measured with fixed fallback widths inside the module and drawn by JavaScript with the browser's `fillText`. A caret computed there would not sit where the browser draws the glyphs, and the browser's own input method, selection and accessibility would be bypassed. **Read in its source, not built.** The web view is a DOM view in TypeScript (ADR-123). | The toolkit's `ui.web` source |
+| How is a UI member tested? | `blood test` runs a headless scene (`ui.Scene`, `ui.FakeShell`, `ui.OutlineText`) natively: clicks, keys, provisional text, and what a screen reader is told. The fuzzer's VM ran the probe's tape-driven property over random keys and clicks on the layout (196 cases in ten seconds of fuzzing; 2,000 seeds natively) and refused its other five tests with "host effects require native execution": the four that open a scene, and one that opens none. Three tests of layout alone, in the stubs of the first build item, all ran in the VM. | `blood test view/main_tests.blood`; `--engine vm`; `--fuzz 10s` |
+
+### One typed key, measured
+
+Release mode, on the development Mac (Apple Silicon), drawn offscreen by the real renderer at 600 by 1,000 points: 200 keys after 60 to warm up, each through the core's command, the layout of the edited paragraph and one frame. This is the probe's naive layout, which measures the whole paragraph again on every key. It is compared with the budget of P4-11 (p95 of 50 ms from input to update in a 10,000-word document) and with nothing else: no other Blood rich text view exists.
+
+| Document of 10,000 words | Core, median | Layout, median | Frame, median | Key, median | Key, p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 500 paragraphs of 20 words | 3 µs | 0.21 ms | 0.78 ms | 1.00 ms | 2.15 ms |
+| 25 paragraphs of 400 words | 6 µs | 1.85 ms | 0.97 ms | 2.83 ms | 3.33 ms |
+| 1 paragraph of 10,000 words | 119 µs | 42.7 ms | 5.08 ms | 48.0 ms | 51.1 ms |
+
+Laying out the whole document once, as opening it does, took 57 ms, 44 ms and 45 ms.
+
+An ordinary document is far inside the budget. One enormous paragraph is at its edge, and all of that is measuring text again that did not change. The view therefore keeps what it measured for each run and measures only the runs an edit changed (ADR-121); P4-11 measures the result.
+
+## What a Blood view builds, and what the toolkit gives
+
+| The toolkit gives | The view builds |
+| --- | --- |
+| A window, an event loop, a renderer, fonts, a headless scene for tests | Layout: wrapping runs of mixed styles into lines, ordering runs of different direction, line heights by block type |
+| Drawing text and rectangles at a position | The caret, the selection, underline and strike-through, a link's look, an unknown block's fallback box |
+| The x of byte offsets in a line of text | Hit testing, movement between visual lines, a cache of measurements |
+| Text after the keyboard layout; provisional text from an input method | Routing to the core's commands and composition; the shortcuts; the input cursor the application's loop sets after each frame, without which dead keys and input methods are off |
+| Opening `http`, `https` and `mailto` addresses | An event for every activated link, so the application can handle the rest (ADR-127) |
+| A plain-text clipboard | All three flavours written together, through a clipboard service with platform code in a member of its own |
+| An accessibility node with a label, a value and a locale; announcements | A node per visible block, announcements of what changes; following the caret is not possible yet (ADR-125) |
+| Scrolling containers, focus, themes | Scrolling a long document, drawing only what is visible |
+
+## The shape of the Blood view
+
+The view is a workspace member, `view/`, package `bloodyrichtext_view`, that depends on the core and on `ui`. The core never depends on it.
+
+**Layout is pure and sits below the widget.** It turns one block and a width into lines of positioned pieces, through a measuring service that the window host implements for real fonts and a fixed layer implements for tests. It knows nothing of scenes, windows or input, so tape-driven properties can fuzz it. The caret's place, a hit test and the target of a move to the next visual line are reads of a layout. Six things are fixed in the layout before a widget is built on it, because each is expensive to change afterwards:
+
+1. **Units.** Stops are the core's UTF-8 byte offsets in a block; line heights and baselines come from the font's metrics, so a heading, code and scaled text each get their own.
+2. **Affinity.** A caret at a soft wrap is at the end of the upper line or the start of the lower; the caret read takes an affinity and the hit test returns one.
+3. **Provisional text.** The layout takes the composition as an overlay and marks each stop as committed or provisional, so a point never maps into provisional text.
+4. **Direction.** The block's direction is resolved over the whole block; pieces are stored in visual order, each of one direction, with a width that is never negative; a selection may be several rectangles on one line.
+5. **What a cached layout depends on.** The block's content, the width, the text scale, the direction, the list ordinal and the composition; with a height for every block, so a point finds its block without laying out the document.
+6. **Empty blocks and trailing breaks.** Each gives a line with one caret stop.
+
+**The widget owns an `EditorState` and the layouts of its blocks.** It lays out when the document or the width changes, never while drawing: drawing reads the state and the layouts and cannot change them, and the toolkit draws again to probe its input handlers. The width reaches the state as a message from the application. Input becomes a message, a message becomes a call on the core, and the blocks that changed are laid out again. The input handler listens only for what it needs (not for every pointer move) and sits on a node of its own beside the painted text.
+
+**How the view learns which blocks changed is one additive read of the core**, designed and probed with the widget (ADR-126). A transaction's own block IDs are not enough: undoing a change of block type returns an empty mapping.
+
+**Nothing the view holds goes into the document.** Layouts, the scroll position, the focus, the affinity and an input method's provisional text are the view's or the session's. Rendering calls only reads of the core, which is how P1-04 is closed for a view.
+
+### Two things that answer one question
+
+Each pair below has one owner. The other side is derived from it and never stored as a second truth. The eleventh review gave a sequence that breaks each of the lead's six (selection, composition, width, clipboard, numbering, focus) and added the last five rows (the row on where a caret can stop is from ADR-121); a sixth it named, what a link may open, became ADR-127.
+
+| Question | Owner | Derived, and what breaks it |
+| --- | --- | --- |
+| Where is the caret and what is selected? | The core's selection | What the view draws and what the input method is told. Breaks when the input cursor is given bytes where the host counts UTF-16 units, or is left active without focus |
+| What is the provisional text? | The core's composition (ADR-067) | What the view draws in place; display offsets after it shift in the layout only. Breaks when the view cancels a composition and the host's input context keeps its own |
+| How wide is this text? | The measuring service, once per run | Wrapping, the caret, hit testing and drawing read the same measured stops and the same font value. Breaks when a font is registered after the first layout |
+| Where can a caret stop? | The core's cluster stops | The stops the view measures at; no other segmentation is consulted |
+| What is on the clipboard? | The system clipboard | The core's three flavours, written together. Breaks when two calls each clear the pasteboard, or a cut deletes before the write succeeded |
+| What number does a list item show? | The core's `ListCounter` | The view draws it. Breaks when only the edited block is laid out again: deleting item 1 renumbers item 3 |
+| Has the editor the focus? | The toolkit's focus | The caret is drawn only with focus, not whenever a selection exists |
+| Where is the document scrolled to? | One owner: the toolkit's scrolling container or the view | Never both |
+| Where is this point? | One geometry of padding, scroll, gutters and indents | Drawing and hit testing both read it |
+| Which line is a caret at a soft wrap on? | The view's affinity | The core keeps one logical offset; without affinity End jumps to the next line's start |
+| What does a screen reader hear? | The pieces that are drawn | Inline nodes by their labels, never as U+FFFC |
+| Which offset, which block? | The core's UTF-8 byte offset in a block, and the block's ID | An inline node is three bytes on both sides; a block is never named by its index |
+
+## The web view
+
+The web view of P4-03 is a DOM view written in TypeScript over the real bridge: the browser lays out, measures, composes, selects and speaks, as it does for every editor on the web. The playground's hand-written view has already met most of its problems (`beforeinput`, composition, mapping the browser's selection, clipboard events, live regions) and is its starting point, not its code: the playground stays a page for engineers over the proof bridge until the real bridge and the web view replace its view.
+
+## Not verified
+
+A key pressed on the physical keyboard (the test posted key events to the window's process); an input method for Chinese or Japanese and the place of its candidate window (P4-04); a real screen reader; anything on the web under `ui.web`; Linux, Windows, iOS and Android (ADR-031). Read in the toolkit's source and not run: on Linux it has no screen-reader support and no input method under Wayland.
