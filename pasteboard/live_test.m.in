@@ -11,6 +11,7 @@ static NSPasteboard *privateBoard;
 static uint32_t faultKind, calls;
 static bool onCopy, clearAfterFragment;
 static int64_t result;
+static uint32_t clearAfter;
 
 bool brt_pasteboard_open(void) {
     @autoreleasepool {
@@ -36,6 +37,7 @@ bool brt_pasteboard_matches(const uint8_t *f, size_t nf, const uint8_t *h, size_
     }
 }
 
+void brt_pasteboard_change_after(uint32_t call) { clearAfter = call; }
 void brt_pasteboard_change_after_fragment(void) { clearAfterFragment = true; }
 
 void brt_pasteboard_fault(uint32_t kind, bool copy, int64_t value) {
@@ -51,7 +53,8 @@ int64_t brt_pasteboard_read(int64_t version, uint32_t kind, uint8_t *out, size_t
     calls++;
     if (kind == faultKind && onCopy == (capacity != 0)) return result;
     int64_t count = nativeRead(version, kind, out, capacity);
-    if (clearAfterFragment && kind == 0 && capacity) {
+    if ((clearAfterFragment && kind == 0 && capacity) || (clearAfter && calls == clearAfter)) {
+        clearAfter = 0;
         clearAfterFragment = false;
         @autoreleasepool { [privateBoard clearContents]; }
     }

@@ -1,0 +1,10 @@
+namespace bloodyrichtext_view
+
+test "a word from another layout cannot slice through a scalar" {
+    let ascii = paragraph("ab", 8.0)?
+    let accent = paragraph("é", 80.0)?
+    assert ascii.word_text(ascii.words(0)[0]) == "a"
+    assert ascii.word_text(ascii.words(1)[0]) == "b"
+    assert accent.word_text(ascii.words(0)[0]).is_empty()
+    assert accent.word_text(ascii.words(1)[0]).is_empty()
+}

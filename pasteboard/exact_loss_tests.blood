@@ -1,0 +1,28 @@
+namespace bloodyrichtext_pasteboard
+
+test "transfer reports every loss exactly once and keeps prior history on failed cut" {
+    let state = selected()?
+    let registry = bloodyrichtext.Registry.new()
+    let before = bloodyrichtext.encode(state.document())
+    let offer = Offer { fragment: offered("bad"), html: offered("<script>x</script><script>y</script><b>H</b>"), text: offered("T") }
+    let policy = bloodyrichtext.Policy.new()
+    policy.disable(.Mark(.Bold))
+    state.set_policy(move policy)
+    provide { Clipboard.Fixed(offer) } {
+        let .Copied(reports) = transfer(mut state, registry, .Copy)? else { fail NotFound {} }
+        assert reports.report.count(.UnsafeUrl) == 1 && reports.report.total() == 1
+        assert reports.html_report.count(.UnknownMark) == 1 && reports.html_report.total() == 1
+        let .Pasted(.Html, losses) = transfer(mut state, registry, .Paste)? else { fail NotFound {} }
+        assert losses.count(.Script) == 2 && losses.count(.DisabledMark) == 1 && losses.total() == 3
+        assert state.document().to_plain_text() == "H" && state.undo_depth() == 1 && state.queued_changes() == 1
+        assert state.undo(registry)?.is_some()
+    }
+    let prior = state.clone()
+    provide { Clipboard.Unavailable } {
+        assert (try transfer(mut state, registry, .Cut)).err() == .Some(.Unavailable)
+        assert state.selection() == prior.selection() && bloodyrichtext.encode(state.document()) == before
+        assert state.change_id() == prior.change_id() && state.queued_changes() == prior.queued_changes()
+        assert state.redo_depth() == 1 && state.redo(registry)?.is_some()
+        assert state.document().to_plain_text() == "H"
+    }
+}

@@ -714,3 +714,156 @@ test "focused marked updates use the latest interior caret before acceptance or 
         }
     }
 }
+
+test "input distinguishes shifted shortcuts from menu keys and unclaimed pointer motion" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("abc")?, 100.0, 40.0)
+        let cmd = ui.Mods { cmd: true }
+        let shift = ui.Mods { shift: true, ..cmd }
+        let shortcut = Binding { key: .Char { ch: 65 }, mods: cmd, intent: .Custom(1) }
+        assert !rt.set_bindings([shortcut])
+        assert press_key(mut rt, .Char { ch: 97 }) is .Pass
+        assert press_key(mut rt, .Char { ch: 65 }, cmd) is .Handled
+        expect_ends(rt, 0, 0, 0, 3)
+        let key = ui.KeyIn.Char { ch: 98 }
+        assert rt.set_bindings([Binding { key, ..shortcut }, Binding { key, mods: shift, intent: .Custom(2) }])
+        assert press_key(mut rt, key, cmd) is .Action(.Custom(1))
+        assert press_key(mut rt, key, shift) is .Action(.Custom(2))
+        assert press_key(mut rt, .Left, ui.Mods { opt: true, ..shift }) is .Pass
+        assert !claims(rt, input_event(.Move))
+        assert !claims(rt, input_event(.Up { button: .Left }))
+    }
+}
+
+test "input rechecks held coordinates after a wheel and cancels gestures on view changes" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 6)?, 100.0, 40.0)
+        rt.update(.Focused { on: true })
+        for mode in 0..4 {
+            rt.update(.Scroll { dy: -500.0 })
+            assert pointer_down(mut rt, 0.0, 2.0, 1) is .Handled
+            assert rt.input(input_event(.Move, ui.Mods {}, 16.0, 2.0)) is .Handled
+            assert rt.input(input_event(.Wheel { dy: 28.0, dx: 0.0, precise: false })) is .Handled
+            expect_ends(rt, 0, 0, 1, 2)
+            match mode {
+                0 => rt.update(.Focused { on: false })
+                1 => rt.cancel_input()
+                2 => select_bytes(mut rt, 0, 1, 0, 1)
+                _ => rt.set_sheet(Sheet { size: 22.0 })
+            }
+            assert pointer_up(mut rt, 16.0, 2.0) is .Pass
+        }
+    }
+}
+
+test "marked acceptance resets upstream affinity and undo restores the selection" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("abcdef")?, 24.0, 20.0)
+        select_bytes(mut rt, 0, 4, 0, 2)
+        rt.set_affinity(.Upstream)
+        assert marked(mut rt, "x", 1) is .Handled
+        assert enter_text(mut rt, "x", true) is .Handled
+        assert rt.affinity() == .Downstream
+        assert rt.state().document().to_plain_text() == "abxef"
+        assert press_key(mut rt, .Char { ch: 122 }, ui.Mods { cmd: true }) is .Handled
+        expect_ends(rt, 0, 4, 0, 2)
+    }
+}
+
+test "a text commit reaches the focused editable leaf" {
+    provide { Shaper.Fixed } {
+        let app = test_app(opened(plain("ab")?, 300.0, 80.0))
+        let w = ui.Scene.open<ui.InputEvent>(64, 300.0, 80.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, editor_draw)
+        editor_send(mut w, mut app, .Down { x: 8.0, y: 4.0 })
+        editor_send(mut w, mut app, .Up { x: 8.0, y: 4.0 })
+        editor_send(mut w, mut app, .Commit { text: "é" })
+        assert app.rt.state().document().to_plain_text() == "aéb"
+        assert app.rt.state().undo_depth() == 1
+    }
+}
+
+test "revealing the head repaints its caret in the new viewport" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 4)?, 100.0, 20.0)
+        rt.update(.Focused { on: true })
+        select_bytes(mut rt, 2, 1, 2, 1)
+        assert painted_caret(rt).is_none()
+        rt.reveal_caret()
+        assert rt.scroll() == 56.0
+        assert painted_caret(rt) == .Some(box_at(8.0, 0.0, 1.5, 20.0))
+    }
+}
+
+test "word and line motion start at the forward edge of a reverse range" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("one two three")?, 72.0, 40.0)
+        select_bytes(mut rt, 0, 4, 0, 1)
+        assert press_key(mut rt, .Right, ui.Mods { opt: true }) is .Handled
+        expect_ends(rt, 0, 7, 0, 7)
+        select_bytes(mut rt, 0, 10, 0, 1)
+        assert press_key(mut rt, .Right, ui.Mods { cmd: true }) is .Handled
+        expect_ends(rt, 0, 13, 0, 13)
+    }
+}
+
+test "pointer hits on a wrapped second row use its local line" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 2)?, 16.0, 120.0)
+        let top = rt.block_top(1) ?? 0.0
+        assert pointer_down(mut rt, 1.0, top.to_f32() + 2.0, 1) is .Handled
+        expect_ends(rt, 1, 0, 1, 0)
+        assert press_key(mut rt, .Down) is .Handled
+        expect_ends(rt, 1, 2, 1, 2)
+        assert press_key(mut rt, .Up) is .Handled
+        expect_ends(rt, 1, 0, 1, 0)
+    }
+}
+
+test "link gestures include the top edge and end on wheel even without scrolling" {
+    let runs = r#"{"text":"ab","marks":[{"kind":"link","attrs":{"href":"/a"}}]}"#
+    provide { Shaper.Fixed } {
+        let rt = opened(fixture("paragraph", "", runs)?, 120.0, 80.0)
+        let cmd = ui.Mods { cmd: true }
+        assert pointer_down(mut rt, 1.0, 0.0, 1, cmd) is .Handled
+        assert pointer_up(mut rt, 1.0, 0.0, cmd) is .Link(h) && h.as_str() == "/a"
+        assert pointer_down(mut rt, 1.0, 2.0, 1, cmd) is .Handled
+        assert rt.input(input_event(.Wheel { dy: 1.0, dx: 0.0, precise: false })) is .Handled
+        assert pointer_up(mut rt, 1.0, 2.0, cmd) is .Pass
+        assert rt.state().selection().is_none()
+    }
+}
+
+test "drag at the bottom edge scrolls and a nonfinite press cannot arm a gesture" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 5)?, 100.0, 40.0)
+        assert pointer_down(mut rt, 8.0, std.f32.NAN, 1) is .Handled
+        assert pointer_up(mut rt, 8.0, 2.0) is .Pass
+        assert pointer_down(mut rt, 8.0, 2.0, 1) is .Handled
+        assert rt.input(input_event(.Move, ui.Mods {}, 16.0, 40.0)) is .Handled
+        let before = rt.scroll()
+        assert rt.drag_tick() && rt.scroll() == before + 24.0
+        assert rt.edit(|mut s, _| (try s.begin_composition()).is_ok())
+        assert pointer_up(mut rt, 16.0, 40.0) is .Pass
+    }
+}
+
+test "a new state or external selection drops the old vertical goal" {
+    let doc = widget_doc(r#"{"id":"p","kind":"paragraph","content":[{"text":"abcdef"}]},{"id":"q","kind":"paragraph","content":[{"text":"x"}]},{"id":"r","kind":"paragraph","content":[{"text":"abcdef"}]}"#)?
+    provide { Shaper.Fixed } {
+        for replace in [false, true] {
+            let rt = opened(doc.clone(), 120.0, 80.0)
+            select_bytes(mut rt, 0, 5, 0, 5)
+            assert press_key(mut rt, .Down) is .Handled
+            expect_ends(rt, 1, 1, 1, 1)
+            if replace {
+                let next = rt.state().to_owned()
+                let _ = rt.show(move next)
+            } else { select_bytes(mut rt, 1, 0, 1, 0) }
+            assert press_key(mut rt, .Down) is .Handled
+            let expected: u64 = if replace { 1 } else { 0 }
+            expect_ends(rt, 2, expected, 2, expected)
+        }
+    }
+}

@@ -7,6 +7,7 @@ priv extern service Board {
     fn matches(fragment: [u8], html: [u8], text: [u8]) -> bool = "brt_pasteboard_matches"
     // Each fault resets the read count. Kind 3 matches no representation.
     fn fault(kind: u32, on_copy: bool, result: i64) = "brt_pasteboard_fault"
+    fn change_after(call: u32) = "brt_pasteboard_change_after"
     fn change_after_fragment() = "brt_pasteboard_change_after_fragment"
     fn calls() -> u32 = "brt_pasteboard_calls"
 }
@@ -86,6 +87,14 @@ test "live transfer on a private Mac board" {
         Board.change_after_fragment()
         assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Changed)
         assert Board.calls() == 3
+        // Also change between sizing and copying each type, and after HTML.
+        for call in [1u32, 3, 4, 5] {
+            assert Mac.publish("bad", "<b>H</b>", "A\0Z")
+            Board.fault(3, false, 0)
+            Board.change_after(call)
+            assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Changed)
+            assert Board.calls() == call + 1
+        }
         check_limits(mut state, registry)?
     }
 }

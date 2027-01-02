@@ -1,0 +1,175 @@
+namespace bloodyrichtext_view_proof
+
+test "a failed cut clears the previous copy and a successful retry clears the failure" {
+    provide { ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_KEY, 1u32, 97, 0)
+        assert sh.post_event(ui.engine.EV_KEY, 1u32, 99, 0)
+        provide { bloodyrichtext_pasteboard.Clipboard.Fixed(bloodyrichtext_pasteboard.Offer {}) } {
+            assert turn_with(mut l, mut sh, mut scene, mut app, measured, 0)
+        }
+        assert app.log.outcome is .Some(.Copied(_)) && app.log.clip_error.is_none()
+        assert app.log.keys == 2 && app.log.text == 1
+        assert sh.post_event(ui.engine.EV_KEY, 1u32, 120, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.log.outcome.is_none() && app.log.clip_error is .Some(.Unavailable)
+        assert app.rt.state().document().to_plain_text() == "a"
+        assert sh.post_event(ui.engine.EV_KEY, 1u32, 120, 0)
+        provide { bloodyrichtext_pasteboard.Clipboard.Fixed(bloodyrichtext_pasteboard.Offer {}) } {
+            assert turn_with(mut l, mut sh, mut scene, mut app, measured, 0)
+        }
+        assert app.log.outcome is .Some(.Cut(_)) && app.log.clip_error.is_none()
+        assert app.rt.state().document().to_plain_text() == "" && app.log.refused == 1
+    }
+}
+
+test "the host consumes the pending link exactly once before desktop dispatch" {
+    provide { ui.WindowHost, ui.desktop.Host.Memory, bloodyrichtext_pasteboard.Clipboard.Unavailable, bloodyrichtext_view.Shaper.Fixed } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let .Ok(url) = try bloodyrichtext.Href.from_str("https://example.org") else { assert false; return }
+        app.consume_links = true
+        app.pending = .Some((true, .Link(move url)))
+        effects(mut app)
+        effects(mut app)
+        assert app.pending.is_none() && app.log.linked == 1 && app.log.opened == 0 && app.log.refused == 0
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls().is_empty()
+    }
+}
+
+test "a read only focused editor has no input owner on either side" {
+    provide { ui.WindowHost, bloodyrichtext_view.Shaper.Fixed } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        app.probe = true
+        let _ = scene.step_host_with_deferred(app, mut sh, draw)
+        for id in [editor_id(), second_id()] {
+            request_focus(mut app, mut scene, sh, measured, id.child("input"))
+            let _ = follow_editor(mut app, mut scene, editor_id())
+            assert owner(app, scene, false) == (if id == editor_id() { Owner.First } else { Owner.Second })
+            if id == editor_id() {
+                app.rt.edit(|mut s, _| {
+                    let policy = bloodyrichtext.Policy.new()
+                    policy.set_read_only(true)
+                    s.set_policy(move policy)
+                })
+                assert app.rt.is_focused()
+            } else {
+                app.peer.edit(|mut s, _| {
+                    let policy = bloodyrichtext.Policy.new()
+                    policy.set_read_only(true)
+                    s.set_policy(move policy)
+                })
+                assert app.peer.is_focused()
+            }
+            assert owner(app, scene, false) == .None
+        }
+    }
+}
+
+test "a pending toolkit cursor cannot replace the last successful cursor" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let l = new_loop()
+        let active = ui.ImeCursor.at(ui.Rect.new(3.0, 7.0, 2.0, 16.0), 4, 9)
+        sh.core.ime_cursor = active
+        sh.core.ime_dirty = true
+        sh.core.cancel_ime = false
+        flushed(mut l, mut sh, true)
+        assert l.cursor == ui.ImeCursor.inactive()
+        sh.core.ime_dirty = false
+        sh.core.cancel_ime = true
+        flushed(mut l, mut sh, true)
+        assert l.cursor == ui.ImeCursor.inactive()
+        sh.core.cancel_ime = false
+        flushed(mut l, mut sh, true)
+        assert l.cursor == active && l.releases == 0
+    }
+}
+
+test "the peer owns its submitted range and retires a missing candidate and a replaced generation" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        app.peer_generation = 7
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert click(sh, 550)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 98)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.starts != 0
+        let samples = l.latency.len()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.starts == 0 && l.latency.len() == samples + 1
+        let .Some(rect) = scene.rect_of(second_id()) else { assert false; return }
+        assert l.cursor.active == 1u32 && l.cursor.sel_start == 1u32 && l.cursor.sel_end == 1u32
+        assert l.cursor == app.peer.input_cursor(rect)
+        assert l.last_install is .Some(on) && on.owner == .Second && on.generation == 7
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            assert app.peer.input(leaf(.Composing { text: "x", caret: 1 })) is .Handled
+        }
+        assert app.peer.state().composition().is_some()
+        let preedits = app.log.preedits
+        assert sh.post_event(ui.engine.EV_PREEDIT, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.log.preedits == preedits
+        assert l.rejected == 1 && app.peer.state().composition().is_none()
+        assert app.peer.state().document().to_plain_text() == "b" && app.rt.state().document().to_plain_text() == ""
+        app.peer_generation = 8
+        scene.invalidate()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.last_release is .Some(off) && off.owner == .Second && off.generation == 7
+        assert l.last_install is .Some(on) && on.owner == .Second && on.generation == 8
+    }
+}
+
+test "a lone clear cannot pair with a stale commit beyond the counted batch" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.post_event(ui.engine.EV_PREEDIT, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.log.preedits == 0 && l.rejected == 1
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            assert app.rt.input(leaf(.Composing { text: "x", caret: 1 })) is .Handled
+        }
+        assert sh.post_event(ui.engine.EV_PREEDIT, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.log.preedits == 1 && app.rt.state().composition().is_none()
+        assert click(sh, 850)
+        assert sh.post_event(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .Field && l.rejected == 2 && app.field.value == ""
+    }
+}

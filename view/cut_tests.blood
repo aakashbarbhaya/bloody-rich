@@ -20,6 +20,17 @@ test "a cut at a style seam includes the earlier run and the fit tolerance" {
     }
 }
 
+test "a rejected cut retries the middle prefix before falling back to one cluster" {
+    let doc = plain("abcd")?
+    let m = Measures.new()
+    provide { ContextualShaper } {
+        // abc takes 20 points in abcd and 21 alone. The next shorter prefix takes 14.
+        let l = layout_block(doc.blocks()[0], 20.0, Sheet {}, .None, .None, bloodyrichtext.Registry.new(), mut m)
+        assert l.line_count() == 2
+        assert l.word_text(l.words(0)[0]) == "ab" && l.word_text(l.words(1)[0]) == "cd"
+    }
+}
+
 priv layer Shaper.CountAdvances(reads: std.sync.Atomic<u64>): Shaper needs { Shaper } {
     fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>) {
         let _ = reads.fetch_add(1, .Relaxed)

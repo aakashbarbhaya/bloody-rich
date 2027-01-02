@@ -71,6 +71,12 @@ static void checkFailures(void) {
     assert(!brt_pasteboard_publish(NULL, 0, NULL, 0, NULL, 0) && !probe.wrote);
     probe.failClear = NO;
     assert(!brt_pasteboard_publish(NULL, 0, NULL, 0, NULL, 0) && probe.wrote);
+    // All three operations must translate an AppKit exception into failure.
+    // An object with none of the board selectors raises on the first message.
+    testBoard = (NSPasteboard *)(id)[NSObject new];
+    assert(brt_pasteboard_version() == -1);
+    assert(brt_pasteboard_read(0, 2, NULL, 0) == unavailable);
+    assert(!brt_pasteboard_publish(NULL, 0, NULL, 0, NULL, 0));
     testBoard = nil;
 }
 

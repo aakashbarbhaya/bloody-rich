@@ -162,6 +162,19 @@ priv fn check_offers(calls: std.sync.Atomic<u64>) needs { std.r#test.Asserts }
 
 priv fn offered(data: [u8]) -> Option<Vec<u8>> { .Some(data.to_vec()) }
 
+test "fixed clipboard accepts publication and exposes only its original text on plain reads" {
+    let state = selected()?
+    let .Some(clip) = state.copy_selection() else { fail NotFound {} }
+    let offer = Offer { fragment: offered("F"), html: offered("H"), text: offered("T") }
+    provide { Clipboard.Fixed(offer) } {
+        Clipboard.publish(clip)?
+        let plain = Clipboard.read(true)?
+        assert plain.fragment.is_none() && plain.html.is_none() && plain.text == offered("T")
+        let rich = Clipboard.read(false)?
+        assert rich.fragment == offered("F") && rich.html == offered("H") && rich.text == offered("T")
+    }
+}
+
 test "core chooses fragment then HTML with losses then text, plain reads only text" {
     let state = selected()?
     let registry = bloodyrichtext.Registry.new()

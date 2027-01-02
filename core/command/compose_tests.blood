@@ -256,6 +256,12 @@ test "isolated commits keep ordinary grouping intact on veto and empty edits" {
         assert same_state(s, before)
         if isolated { assert s.commit_composition_isolated(reg)?.is_some() }
         else { assert s.commit_composition(reg)?.is_some() }
+        assert s.last_origin() == .Some(.Composition)
+        let copy = s.clone()
+        for origin in [Origin.Command, .Command, .Composition] {
+            assert copy.take_change() is .Some(change) && change.origin == origin
+        }
+        assert copy.take_change().is_none()
         let _ = s.run(Command.insert_text("d"), reg)?
         assert s.queued_changes() == 4 && s.document().to_plain_text() == "abcd"
         if isolated {
