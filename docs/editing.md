@@ -38,7 +38,7 @@ For a host transaction a caret maps with `Before`, so an insertion exactly there
 
 ### Which blocks changed
 
-Within one `EditorState`, two reads of a top-level block with the same ID and the same [`Block.stamp()`](../core/model/document.blood) give equal blocks, including their children. Compare stamps for equality only, within that state.
+Within one `EditorState`, two reads of a top-level block with the same ID and the same [`Block.stamp()`](../core/model/document.blood) give equal blocks, including their children. Compare stamps for equality only, within that state. A state has 2^64 stamps to give and the promise holds within them: the counter wraps after that, which a state that commits a million times a second reaches in about 580,000 years.
 
 A committed transaction gives a fresh stamp to each block in its working copy, even when its value ends up equal. This includes undo, redo and host edits. Other blocks keep their stamps. Selection changes, provisional input, refusals and empty transactions leave all stamps alone.
 

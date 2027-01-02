@@ -2,7 +2,7 @@
 
 Decisions cited as ADR-001 onward are recorded in the [decision log](decisions.md).
 
-The [workspace](../workspace.blood) pins Blood 0.0.26. It has three members (ADR-001). Both [bloodyrichtext_bridge](../bridge/package.blood) and [bloodyrichtext_desktop](../proof/desktop/package.blood) depend directly on [bloodyrichtext](../core/package.blood). The core and its tests declare empty capability lists. The core has no dependencies, FFI, or host service requirements (ADR-002).
+The [workspace](../workspace.blood) pins Blood 0.0.26. It has five members (ADR-001, ADR-120, ADR-135). [bloodyrichtext_bridge](../bridge/package.blood), [bloodyrichtext_desktop](../proof/desktop/package.blood) and [bloodyrichtext_view](../view/package.blood) depend directly on [bloodyrichtext](../core/package.blood); [bloodyrichtext_view_proof](../proof/view/package.blood), the view's example, depends on the view and the core. Only the two view members depend on Blood's `ui` package, which is why the root has a `package.lock`. The core and its tests declare empty capability lists. The core has no dependencies, FFI, or host service requirements (ADR-002).
 
 Only the [proof bridge](bridge.md) declares FFI. It holds documents in shared boxes and exports the same byte and handle interface to C and Wasm (ADR-017). The Blood desktop proof calls the core without crossing that interface (ADR-007). All three hosts run the [edit and cluster fixtures](../proof/fixture/README.md) and compare the saved bytes (ADR-018, ADR-051).
 
@@ -12,7 +12,7 @@ The npm package will use Wasm on the web and in JavaScript desktop apps. React N
 
 ## Views
 
-No view is built yet. Phase 4 adds a fourth workspace member, `view/` (package `bloodyrichtext_view`), which depends on the core and on Blood's `ui` package and draws and edits a document in a Blood window; the core never depends on it. Its layout is a pure layer below the widget, fed by one measuring service. The web view is a DOM view in TypeScript over the real bridge. [Views](view.md) records the feasibility test behind this and the shape both take (ADR-120 to ADR-128).
+The Blood view is the workspace member `view/` (package `bloodyrichtext_view`), which depends on the core and on Blood's `ui` package; the core never depends on it. Today it draws a whole document in a Blood window and does not edit one yet: its layout is a pure layer below the widget, fed by one measuring service, and the widget keeps a layout per top-level block and knows from the core's one read about change, `Block.stamp()`, which to make again (ADR-129 to ADR-135). Its example is a fifth member, `proof/view/`. Keys, the pointer and the clipboard are the next parts of Phase 4. The web view is a DOM view in TypeScript over the real bridge and is not built yet. [Views](view.md) records the feasibility test behind this, the shape both take (ADR-120 to ADR-128) and how the built parts work.
 
 ## Editor instances
 
