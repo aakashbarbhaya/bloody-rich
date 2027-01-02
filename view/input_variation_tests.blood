@@ -1,0 +1,73 @@
+namespace bloodyrichtext_view
+
+test "Enter splits the selected text and Down collapses a backward range on the last line" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("abXYcd")?, 100.0, 20.0)
+        select_bytes(mut rt, 0, 4, 0, 2)
+        assert press_key(mut rt, .Enter) is .Handled
+        assert rt.state().document().blocks().len() == 2
+        assert rt.state().document().to_plain_text() == "ab\ncd"
+        expect_ends(rt, 1, 0, 1, 0)
+        select_bytes(mut rt, 1, 2, 0, 1)
+        assert press_key(mut rt, .Down) is .Handled
+        expect_ends(rt, 1, 2, 1, 2)
+        assert rt.scroll() == 28.0
+    }
+}
+
+test "cancel ends a vertical move at the short line's actual column" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("abcd")?, 24.0, 40.0)
+        select_bytes(mut rt, 0, 2, 0, 2)
+        assert press_key(mut rt, .Down) is .Handled
+        expect_ends(rt, 0, 4, 0, 4)
+        assert rt.input(input_event(.Cancel)) is .Handled
+        assert press_key(mut rt, .Up) is .Handled
+        expect_ends(rt, 0, 1, 0, 1)
+    }
+}
+
+test "revealing the last fractional line stops at the bottom of a gapless paragraph" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("abc")?, 8.0, 24.0)
+        // Three 18.4 point lines round down together in the layout.
+        rt.set_sheet(Sheet { gap: 0.0, spacing: 1.15 })
+        select_bytes(mut rt, 0, 3, 0, 3)
+        rt.reveal_caret()
+        assert rt.scroll() > 0.0 && rt.scroll() == rt.content_height() - rt.height().to_f64()
+    }
+}
+
+test "editable scene clips its scrolling text and cancels a captured drag" {
+    provide { Shaper.Fixed } {
+        let app = test_app(opened(repeats("paragraph", 10)?, 300.0, 80.0))
+        let w = ui.Scene.open<ui.InputEvent>(64, 300.0, 80.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, editor_draw)
+        let d = w.slab.v.decl
+        assert d.id.len() > 1 && d.id[1] == ui.key("root").child("editor") && d.style_of(1).clip_children
+        editor_send(mut w, mut app, .Wheel { x: 50.0, y: 50.0, dy: 12.0 })
+        assert app.rt.scroll() == 12.0
+        editor_send(mut w, mut app, .Down { x: 8.0, y: 25.0 })
+        editor_send(mut w, mut app, .Move { x: 16.0, y: 100.0 })
+        assert app.rt.drag_tick()
+        editor_send(mut w, mut app, .Cancel)
+        assert !app.rt.drag_tick()
+    }
+}
+
+test "Control chords can override letters but system hotkeys stay reserved" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("abc")?, 100.0, 40.0)
+        let ctrl = ui.Mods { ctrl: true }
+        let both = ui.Mods { cmd: true, ctrl: true }
+        let c = ui.KeyIn.Char { ch: 99 }
+        assert press_key(mut rt, c, both) is .Pass
+        let copy = Binding { key: c, mods: ctrl, intent: .Custom(1) }
+        assert rt.set_bindings([copy, Binding { mods: both, intent: .Custom(2), ..copy }])
+        assert !rt.set_bindings([Binding { key: .Hotkey { id: 3 }, ..copy }])
+        assert press_key(mut rt, c, ctrl) is .Action(.Custom(1))
+        assert press_key(mut rt, c, both) is .Action(.Custom(2))
+        assert press_key(mut rt, c, ui.Mods { cmd: true }) is .Action(.Copy)
+    }
+}

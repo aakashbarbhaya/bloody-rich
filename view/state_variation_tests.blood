@@ -1,0 +1,83 @@
+namespace bloodyrichtext_view
+
+test "the next vertical move uses the current column after affinity or layout changes" {
+    let doc = widget_doc(r#"{"id":"p","kind":"paragraph","content":[{"text":"abcdef"}]},{"id":"q","kind":"paragraph","content":[{"text":"x"}]},{"id":"r","kind":"paragraph","content":[{"text":"abcdef"}]}"#)?
+    provide { Shaper.Fixed } {
+        for change in 0..6 {
+            let rt = opened(doc.clone(), 120.0, 100.0)
+            select_bytes(mut rt, 0, 5, 0, 5)
+            assert press_key(mut rt, .Down) is .Handled
+            expect_ends(rt, 1, 1, 1, 1)
+            match change {
+                0 => rt.set_affinity(.Upstream)
+                1 => rt.set_sheet(Sheet { gap: 10.0 })
+                2 => rt.refresh()
+                3 => rt.update(.Resize { width: 120.0, height: 110.0 })
+                4 => rt.update(.Resize { width: 130.0, height: 100.0 })
+                _ => {
+                    rt.set_sheet(Sheet {})
+                    rt.update(.Resize { width: 120.0, height: 100.0 })
+                }
+            }
+            assert press_key(mut rt, .Down) is .Handled
+            let column: u64 = if change == 5 { 5 } else { 1 }
+            expect_ends(rt, 2, column, 2, column)
+        }
+    }
+}
+
+test "refresh and a read only transition each end a held drag" {
+    provide { Shaper.Fixed } {
+        for refresh in [true, false] {
+            let rt = opened(plain("abc")?, 100.0, 40.0)
+            assert pointer_down(mut rt, 8.0, 2.0, 1) is .Handled
+            if refresh { rt.refresh() }
+            else { rt.edit(|mut s, _| set_read_only(mut s, true)) }
+            assert pointer_up(mut rt, 24.0, 2.0) is .Pass
+            expect_ends(rt, 0, 1, 0, 1)
+        }
+    }
+}
+
+test "a link press with no selection ends on a host edit and survives draining that change" {
+    let runs = r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"/a"}}]},{"text":"bc"}"#
+    provide { Shaper.Fixed } {
+        let rt = opened(fixture("paragraph", "", runs)?, 100.0, 40.0)
+        let cmd = ui.Mods { cmd: true }
+        assert pointer_down(mut rt, 2.0, 2.0, 1, cmd) is .Handled
+        assert rt.state().selection().is_none()
+        assert rt.edit(|mut s, r| {
+            let tx = bloodyrichtext.Transaction.new()
+            tx.push(bloodyrichtext.Step.insert_text(s.document().blocks()[0].id(), 3, "d"))
+            (try s.apply_host(tx, r)).is_ok()
+        })
+        assert rt.state().selection().is_none()
+        assert pointer_up(mut rt, 2.0, 2.0, cmd) is .Pass
+        assert pointer_down(mut rt, 2.0, 2.0, 1, cmd) is .Handled
+        assert rt.edit(|mut s, _| s.take_change().is_some())
+        assert pointer_up(mut rt, 2.0, 2.0, cmd) is .Link(h) && h.as_str() == "/a"
+    }
+}
+
+test "showing an identical composition forgets the previous editor's marked caret" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("ab")?, 120.0, 40.0)
+        select_bytes(mut rt, 0, 1, 0, 1)
+        assert marked(mut rt, "xyz", 1) is .Handled
+        assert rt.caret_area() == .Some(box_at(16.0, 0.0, 1.5, 20.0))
+        let next = rt.state().to_owned()
+        let _ = rt.show(move next)
+        assert rt.caret_area() == .Some(box_at(32.0, 0.0, 1.5, 20.0))
+    }
+}
+
+test "a refused preedit cannot supply the caret for a later external composition" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("ab")?, 120.0, 40.0)
+        assert marked(mut rt, "xyz", 1) is .Composition(.NoSelection)
+        assert rt.state().composition().is_none() && rt.caret_area().is_none()
+        select_bytes(mut rt, 0, 1, 0, 1)
+        assert rt.edit(|mut s, _| (try s.begin_composition()).is_ok() && (try s.update_composition("xyz")).is_ok())
+        assert rt.caret_area() == .Some(box_at(32.0, 0.0, 1.5, 20.0))
+    }
+}

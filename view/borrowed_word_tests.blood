@@ -8,3 +8,19 @@ test "a word from another layout cannot slice through a scalar" {
     assert accent.word_text(ascii.words(0)[0]).is_empty()
     assert accent.word_text(ascii.words(1)[0]).is_empty()
 }
+
+test "a fallback label treats a newline as space and out of range lines stay empty" {
+    let doc = fixture("x.card", r#","label":"a\nb""#, "")?
+    let l = fixed(doc, 120.0, Sheet {}, .None)
+    assert l.is_atomic() && l.line_count() == 1
+    assert l.words(0).len() == 2 && l.word_text(l.words(0)[1]) == "b"
+    assert !l.pieces(0).is_empty()
+    assert l.pieces(1).is_empty() && l.words(1).is_empty()
+}
+
+test "a hard break keeps the next currency sign separate from the preceding number" {
+    let doc = fixture("paragraph", r#","attrs":{"dir":"rtl"}"#, r#"{"text":"א1"},{"kind":"break"},{"text":"$ב"}"#)?
+    let l = fixed(doc, 96.0, Sheet {}, .None)
+    assert l.line_count() == 2 && l.pieces(1).len() == 1
+    assert l.pieces(1)[0].is_rtl()
+}

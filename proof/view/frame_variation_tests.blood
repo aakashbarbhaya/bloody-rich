@@ -1,0 +1,182 @@
+namespace bloodyrichtext_view_proof
+
+test "a suspended field needs a release on cursor replay but none when focus clears" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert click(sh, 850)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        for _ in 0..2u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
+        assert l.suspended && l.cursor.active == 0u32 && sh.core.ime_cursor.active == 1u32
+        let before = l.releases
+        // Cancelling a mark replays the cached active rectangle even when it did not move.
+        assert scene.eph.set_preedit(scene.focused(), std.bytes.of_str("x"), 1, 1)
+        assert scene.eph.cancel_preedit()
+        scene.invalidate()
+        let _ = scene.step_host_with(app, mut sh, draw)
+        assert sh.core.cancel_ime && !sh.core.ime_dirty && sh.has_pending_submit()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert !sh.core.cancel_ime && l.cursor.active == 0u32 && l.releases == before + 1
+        request_focus(mut app, mut scene, sh, measured, ui.Id.none())
+        scene.invalidate()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.core.ime_cursor.active == 0u32 && l.releases == before + 1
+    }
+}
+
+test "a retained field caret cannot keep ownership after scene focus moves away" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert click(sh, 850)
+        for _ in 0..2u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
+        assert l.owner == .Field && l.cursor.active == 1u32 && !scene.wants_frame()
+        // Moving scene focus alone leaves a caret for the previous field.
+        assert scene.eph.focus_to(ui.Id.none())
+        assert scene.eph.caret is .Some(c) && c.field == ui.key("root").child("field")
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            let _ = reconcile(mut l, mut sh, mut scene, mut app)
+            assert l.owner == .None && l.cursor == ui.ImeCursor.inactive()
+            assert scene.wants_frame()
+            present_due(mut l, mut sh, mut scene, mut app)
+        }
+        assert !scene.wants_frame() && sh.core.ime_cursor.active == 0u32
+    }
+}
+
+test "replacing either focused generation removes its marked ink from the next frame" {
+    provide { ui.WindowHost } {
+        for peer in [false, true] { replace_marked_generation(peer) }
+    }
+}
+
+priv fn replace_marked_generation(peer: bool) needs { ui.WindowHost, std.r#test.Asserts } {
+    let sh = test_window()
+    assert sh.is_open()
+    defer { sh.close() }
+    let measured: Vec<bloodyrichtext_view.Measured> = []
+    let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+    let scene = ui.Scene.new<Msg>(720.0, 900.0)
+    let l = new_loop()
+    assert launch(mut app, mut scene, mut sh, measured, true)
+    assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    if peer {
+        assert click(sh, 550)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    }
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        scene.input_with(mut app, ui.Input.Preedit { text: "x", cursor_start: 1, cursor_end: 1 }, draw) { mut s, move msg, move cmds =>
+            accept(mut s, move msg, false, false)
+            cmds
+        }
+    }
+    assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    assert app.peer.state().composition().is_some() == peer && app.rt.state().composition().is_some() != peer
+    assert !scene.slab.v.decl.paint_texts.is_empty()
+    let frames = l.frames
+    if peer { app.peer_generation += 1 } else { app.generation += 1 }
+    scene.invalidate()
+    assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    assert l.frames == frames + 1 && l.cursor.active == 1u32
+    assert app.rt.state().composition().is_none() && app.peer.state().composition().is_none()
+    assert scene.slab.v.decl.paint_texts.is_empty()
+}
+
+test "a gap restarts the save deadline and a pending write still permits recovery" {
+    provide { bloodyrichtext_view.Shaper.Fixed } {
+        let rt = bloodyrichtext_view.RichText.open(bloodyrichtext.EditorState.blank(), bloodyrichtext.Registry.new(), bloodyrichtext_view.Sheet {})
+        let .Some(p) = protect(rt.state()) else { assert false; return }
+        p.controller.set_timing(.Some(bloodyrichtext.SaveTiming { quiet_ms: 10, max_ms: .None }))
+        assert insert_key(mut rt, "a")
+        assert rt.edit(|mut s, _| s.take_change().is_some())
+        assert insert_key(mut rt, "b")
+        observe(mut p, mut rt, 80)
+        assert p.controller.current() == rt.state().change_id() && p.controller.base().is_none()
+        assert !p.controller.due(89) && p.controller.due(90)
+        let .Ok(active) = try p.controller.begin(rt.state().change_id()) else { assert false; return }
+        assert insert_key(mut rt, "c")
+        observe(mut p, mut rt, 100)
+        background(mut p, rt.state())
+        assert p.recovery is .Some(copy) && copy == rt.state().snapshot()
+        assert p.controller.in_flight() == .Some(active) && p.attempts == 0
+        assert p.controller.finish(active, .Failed(.Timeout), rt.state().change_id())
+        background(mut p, rt.state())
+        assert p.attempts == 1 && p.controller.failure() == .Some(.Interrupted)
+    }
+}
+
+priv fn has_frame_label(scene: ui.Scene<Msg>, label: str) -> bool {
+    let d = scene.slab.v.decl
+    let bytes = std.bytes.of_str(label)
+    for i in 0..d.kind.len() {
+        if !(d.kind[i] is .Text) { continue }
+        let start = d.text_at[i].to_u64()
+        if std.bytes.eq(d.bytes.view_of()[start..start + d.text_len[i].to_u64()], bytes) { return true }
+    }
+    false
+}
+
+test "submitted warnings name the requested action and disappear after Escape" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, false)
+        let close = "Unsaved edits. Close again to discard or press Escape to cancel."
+        let quit = "Unsaved edits. Quit again to discard or press Escape to cancel."
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        for application in [false, true] {
+            assert sh.post_event(ui.engine.EV_QUIT, if application { ui.QUIT_APP } else { 0u32 }, 0, 0)
+            for _ in 0..2u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
+            assert l.shown_prompt is .Some(w) && w.application == application
+            assert has_frame_label(scene, close) != application && has_frame_label(scene, quit) == application
+        }
+        assert sh.post_event(ui.engine.EV_KEY, 0u32, 27, 0)
+        for _ in 0..2u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
+        assert l.shown_prompt.is_none() && !has_frame_label(scene, close) && !has_frame_label(scene, quit)
+    }
+}
+
+test "repairing one missed focus schedules a redraw of the absent caret" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, false)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            app.rt.update(.Focused { on: false })
+        }
+        scene.invalidate()
+        let _ = scene.step_host_with_deferred(app, mut sh, draw)
+        assert scene.focused() == editor_id().child("input") && !scene.wants_frame()
+        assert scene.slab.v.decl.paints.is_empty()
+        assert follow_editor(mut app, mut scene, editor_id())
+        assert scene.wants_frame()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert scene.slab.v.decl.paints.len() == 1 && l.cursor.active == 1u32
+    }
+}

@@ -95,3 +95,22 @@ test "nonfinite motion disarms edge scrolling and a link cannot become a drag" {
         assert !link.drag_tick() && pointer_up(mut link, 1.0, 2.0, cmd) is .Pass
     }
 }
+
+test "edge release between ticks preserves partial scrolling in both directions" {
+    provide { Shaper.Fixed } {
+        for above in [true, false] {
+            let rt = opened(repeats("paragraph", 4)?, 100.0, 5.0)
+            rt.update(.Scroll { dy: 30.0 })
+            assert pointer_down(mut rt, 8.0, 1.0, 1) is .Handled
+            assert rt.scroll() == 28.0
+            let y = if above { -2.0f32 } else { 5.0f32 }
+            assert rt.input(input_event(.Move, ui.Mods {}, 16.0, y)) is .Handled
+            assert rt.drag_tick() && rt.drag_tick()
+            let before = rt.scroll()
+            assert before == (if above { 18.0 } else { 38.0 })
+            assert pointer_up(mut rt, 24.0, y) is .Handled
+            assert rt.scroll() == before && !rt.drag_tick()
+            expect_ends(rt, 1, 1, if above { 0 } else { 1 }, 3)
+        }
+    }
+}
