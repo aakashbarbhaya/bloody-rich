@@ -223,7 +223,8 @@ priv fn geometry(block: bloodyrichtext.Block, width: f32, s: Sheet, rtl: bool) -
         let inset: f32 = 0.0
         if kind == .Some(.Quote) { inset = points(points(s.quote) * k) }
         if kind == .Some(.Bullet) || kind == .Some(.Numbered) || kind == .Some(.Task) {
-            inset = points(points(s.indent) * k * block.indent().get().to_f32() + points(s.gutter) * k)
+            // At most eight levels (MAX_INDENT in the core).
+            inset = points(points(s.indent) * k) * block.indent().get().to_f32() + points(points(s.gutter) * k)
         }
         area.w = points(width - inset)
         if !rtl { area.x = inset }

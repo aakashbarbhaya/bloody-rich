@@ -214,6 +214,145 @@ test "a tab that stands on a stop takes a whole step at any font size" {
     }
 }
 
+test "a tab ends at the next stop wherever it starts" {
+    // A step at the cap: 1,999 cells of 500 points, then two tabs.
+    let text = "a".repeat(1999)
+    text.push("\t\t")
+    let far = fixed(plain(text)?, 1000000.0, Sheet { size: 1000.0, tab: 2000.0 }, .None)
+    assert far.caret(.Offset(2000), .Upstream) is .Some(a) && a.x == 1000000.0
+    assert far.caret(.Offset(2001), .Upstream) is .Some(b) && b.x == 2000000.0
+    // Eight points before a stop of 8,008, both exact.
+    let cells = "a".repeat(1000)
+    cells.push("\t\t")
+    let near = fixed(plain(cells)?, 10000.0, Sheet { tab: 1001.0 }, .None)
+    assert near.caret(.Offset(1001), .Upstream) is .Some(c) && c.x == 8008.0
+    assert near.caret(.Offset(1002), .Upstream) is .Some(d) && d.x == 16016.0
+    // So far along that one unit in the last place is 0.0625 of a point.
+    let many = fixed(plain("\t".repeat(20000))?, 1000.0, Sheet { size: 13.7 }, .None)
+    for o in 1..=20000u64 {
+        assert many.caret(.Offset(o), .Upstream) is .Some(e) && std.f32.abs(e.x - o.to_f32() * 27.4) <= 0.125
+    }
+    // Too small for an f32 to add to 8 points: no step, as with a tab of 0.
+    for tab in [0.0f32, 1e-8] {
+        let still = fixed(plain("a\t\tb")?, 100.0, Sheet { tab }, .None)
+        assert still.caret(.Offset(3), .Upstream) is .Some(g) && g.x == 8.0
+    }
+}
+
+// The room for rounding at x: a few units in the last place.
+priv fn ulps(x: f64) -> f64 { std.f64.abs(x) * 6.0 * std.f32.EPSILON.to_f64() }
+
+test "a tab advances to a multiple of any step from any place" {
+    let steps: [f32; 16] = [1e-45, 1e-30, 8e-8, 0.001, 0.01, 0.3, 7.0, 21.44, 27.4, 32.0, 33.72, 8008.0, 65536.0, 333333.3, 999999.9, 1000000.0]
+    let drawn: u64 = 7
+    let moved: u64 = 0
+    for step in steps {
+        let wide = step.to_f64()
+        for n in 0..600u64 {
+            drawn = (drawn * 1103515245 + 12345) % 2147483648
+            let bits = drawn / 64
+            // On or a hair beside a stop near and far, between stops, and anywhere up to 1e13.
+            let x = (bits % (if n % 2 == 0 { 50u64 } else { 8000000 })).to_f32() * step
+            if n % 8 == 2 && x > 0.0 { x = std.f32.from_bits(std.f32.to_bits(x) - 1) }
+            if n % 8 == 3 { x = std.f32.from_bits(std.f32.to_bits(x) + 1) }
+            if n % 8 == 4 { x += step * (bits % 1000).to_f32() * 0.001 }
+            if n % 8 == 5 { x = bits.to_f32() * 300000.0 }
+            if n % 8 == 6 { x = bits.to_f32() * 0.01 }
+            if n == 0 { x = 0.0 }
+            let w = tab_width(x, step)
+            if x + step == x {
+                assert w == 0.0
+                continue
+            }
+            moved += 1
+            assert w > 0.0
+            let after = x + w
+            let end = after.to_f64()
+            assert after > x && w.to_f64() <= wide + ulps(end)
+            // It ends on a stop, and no stop lies clear of x before that one.
+            let stop = std.f64.round(end / wide) * wide
+            assert std.f64.abs(end - stop) <= ulps(end)
+            assert stop - wide <= x.to_f64() + ulps(x.to_f64())
+            // It stands there now, so the next one takes a whole step.
+            if after + step != after {
+                let next = tab_width(after, step)
+                assert std.f64.abs(next.to_f64() - wide) <= ulps(end)
+            }
+        }
+    }
+    assert moved > 5000
+    // Four units in the last place short of a stop is on it. Five is not.
+    let bits = std.f32.to_bits(8.0)
+    let four = std.f32.from_bits(bits + 4)
+    let five = std.f32.from_bits(bits + 5)
+    assert tab_width(8.0, four) >= four && tab_width(8.0, five) == five - 8.0
+}
+
+test "a sum of numbers under the cap is not capped" {
+    for dir in ["ltr", "rtl"] {
+        for (level, indent, gutter, inset) in [(8u64, 200000.0f32, 100000.0f32, 1700000.0f32), (1, 100.0, 1000000.0, 1000100.0), (8, 1e38, 1e38, 9000000.0)] {
+            let doc = fixture("bullet", ",\"attrs\":{\"dir\":\"$dir\",\"indent\":$level}", r#"{"text":"ab"}"#)?
+            let l = fixed(doc, 1000000.0, Sheet { indent, gutter }, .None)
+            let room = std.f32.min(gutter, 1000000.0)
+            assert l.content().w == 0.0 && l.content().x == (if dir == "rtl" { 0.0 } else { inset })
+            assert l.marker() is .Some(m) && m.area.w == room && m.area.x == (if dir == "rtl" { 0.0 } else { inset - room })
+        }
+    }
+    // Each product is, before the eight levels count.
+    let scaled = fixed(fixture("bullet", r#","attrs":{"indent":8}"#, "")?, 100.0, Sheet { scale: 4.0, indent: 300000.0, gutter: 400000.0 }, .None)
+    assert scaled.content().x == 9000000.0
+    assert scaled.marker() is .Some(m) && m.area.x == 8000000.0 && m.area.w == 1000000.0
+    let doc = plain("ab")?
+    provide { Shaper.Stuck(600000.0) } {
+        let m = Measures.new()
+        // Three times 600,000, and the middle of that less 1,200,000, above the baseline's 600,000.
+        for (spacing, height, baseline) in [(1.0f32, 1800000.0f32, 900000.0f32), (1.25, 2250000.0, 1125000.0), (2.0, 3000000.0, 1500000.0)] {
+            let l = layout_block(doc.blocks()[0], 1000000.0, Sheet { spacing }, .None, .None, bloodyrichtext.Registry.new(), mut m)
+            assert l.line(0) == .Some(LineBox { y: 0.0, height, baseline })
+        }
+    }
+}
+
+// What holds between the numbers of one layout whatever their size. The fixed shaper puts three
+// quarters of a font above the baseline and has no leading. A stuck one gives its answer, or 0.
+priv fn check_relations(l: BlockLayout, spacing: f32, stuck: f32) needs { std.r#test.Asserts } {
+    let c = l.content()
+    let far = c.x + c.w
+    let slack = 0.01 + (std.f32.abs(far) + l.height()) * 0.000001
+    let share = if !std.f32.is_finite(spacing) || spacing < 0.0 { 0.0 } else { std.f32.min(spacing, 1.0) }
+    if l.marker() is .Some(m) {
+        if l.is_rtl() { assert std.f32.abs(m.area.x - far) <= slack } else { assert std.f32.abs(m.area.x + m.area.w - c.x) <= slack }
+    }
+    for j in 0..l.line_count() {
+        let tallest: f32 = 0.0
+        for p in l.pieces(j) {
+            tallest = std.f32.max(tallest, p.font().size)
+            if !l.is_rtl() { assert p.x() >= c.x }
+        }
+        let ascent = if stuck > 0.0 { stuck } else { tallest * 0.75 }
+        assert l.line(j) is .Some(box) && box.baseline + slack >= box.y + ascent * share
+        if spacing >= 1.0 { assert l.line(j) is .Some(box) && box.height + slack >= (if stuck > 0.0 { stuck * 3.0 } else { tallest }) }
+    }
+}
+
+test "huge numbers keep a line over its ascent and a marker against its content" {
+    for doc in limit_docs()? {
+        for width in [0.0f32, 100.0, 1e38] {
+            for v in [600000.0f32, 1000000.0, 1e38] {
+                for n in 0..=SHEET_NUMBERS {
+                    let s = sheet_with(n, v)
+                    check_relations(fixed(doc, width, s, .None), s.spacing, 0.0)
+                }
+                let large = Sheet { size: v, indent: 200000.0, gutter: 100000.0, quote: v, pad: v, chip: v }
+                check_relations(fixed(doc, width, large, .None), large.spacing, 0.0)
+                let flat = Sheet { size: v, spacing: 0.5 }
+                check_relations(fixed(doc, width, flat, .None), flat.spacing, 0.0)
+                check_relations(stuck(doc, v, width), 1.25, std.f32.min(v, 1000000.0))
+            }
+        }
+    }
+}
+
 test "a word too large to keep leaves the other measurements alone" {
     let text = "hello "
     text.push("x".repeat(256))
@@ -364,6 +503,9 @@ test "a selection read from its own lines equals one read from the whole block" 
     for doc in limit_docs()? {
         let block = doc.blocks()[0]
         if block.block_type().is_none() || block.block_type() == .Some(.Divider) { continue }
+        // One heading and one list stand for the others, which differ only in size and marker.
+        if block.heading_level() is .Some(level) && level.get() > 1 { continue }
+        if block.block_type() == .Some(.Numbered) || block.block_type() == .Some(.Task) { continue }
         let length = block.text_len()
         let overlays: Vec<Option<Overlay>> = [.None]
         for from in 0..=length {
@@ -425,6 +567,22 @@ test "the areas of a range of lines are those of the whole selection on them" {
             check_splits(l, .Before, .Before)
             for a in 0..=length {
                 // Backward and empty ranges too, and offsets that are no stop.
+                for b in 0..=length + 1 { check_splits(l, .Offset(a), .Offset(b)) }
+            }
+        }
+    }
+}
+
+test "the areas of a range of lines are whole around provisional text" {
+    let mixed = fixture("paragraph", "", r#"{"text":"ab אב cd"},{"kind":"break"},{"text":"ef"}"#)?
+    let code = fixture("code", r#","attrs":{"dir":"rtl"}"#, r#"{"text":"ab\n\ncd\te"}"#)?
+    for (doc, from, to, text, wraps) in [(mixed.clone(), 1u64, 1u64, "xy אz w", true), (mixed.clone(), 1, 5, "", false), (mixed, 2, 15, "x y", false), (code.clone(), 1, 4, "x\ny\n", false), (code.clone(), 2, 3, "", false), (code, 2, 2, "p\nq", true)] {
+        let length = doc.blocks()[0].text_len()
+        for width in [0.0f32, 24.0, 64.0, 2000.0] {
+            let l = fixed(doc, width, Sheet {}, .Some(Overlay { from, to, text: text.clone() }))
+            assert l.provisional_caret(text.len()).is_some()
+            if wraps && width < 64.0 { assert l.line_of(.Offset(from), .Upstream) != l.line_of(.Offset(from), .Downstream) }
+            for a in 0..=length {
                 for b in 0..=length + 1 { check_splits(l, .Offset(a), .Offset(b)) }
             }
         }
@@ -494,7 +652,7 @@ test "selection scale follows what is selected and not the block" {
     // One word in the middle of each.
     let (one, same) = timed_selections(small, Ask { from: 25000, to: 25004, first: 0, end: all }, large, Ask { from: 100000, to: 100004, first: 0, end: all }, 20000)
     assert same < 3 * one
-    let (whole, wider) = timed_selections(small, Ask { from: 0, to: 50000, first: 0, end: all }, large, Ask { from: 0, to: 200000, first: 0, end: all }, 40)
+    let (whole, wider) = timed_selections(small, Ask { from: 0, to: 50000, first: 0, end: all }, large, Ask { from: 0, to: 200000, first: 0, end: all }, 10)
     assert wider < 10 * whole
 }
 

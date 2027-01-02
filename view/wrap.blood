@@ -7,10 +7,14 @@ priv struct Edges {
 }
 
 priv fn tab_width(x: f32, step: f32) -> f32 {
-    if step == 0.0 { return 0.0 }
-    let gap = (std.f32.floor(x / step) + 1.0) * step - x
-    // Advances that add up to a stop can round to just short of it. The tab still stands on it.
-    points(if gap < step * 0.001 { gap + step } else { gap })
+    // No step, or one too small for an f32 to add here.
+    if x + step == x { return 0.0 }
+    let at = x.to_f64()
+    let size = step.to_f64()
+    // The step moves x, so x is under 2^25 steps and an f64 holds every product here exactly.
+    let gap = (std.f64.floor(at / size) + 1.0) * size - at
+    // Advances that add up to a stop can round to a few units in the last place short of it.
+    (if gap <= at * 4.0 * std.f32.EPSILON.to_f64() { gap + size } else { gap }).to_f32()
 }
 
 // Stop looking at a long stretch as soon as it overflows. On an empty line
@@ -62,7 +66,8 @@ priv fn line_box(atoms: Vec<Atom>, start: u64, end: u64, base: Font, y: f32, spa
             if total(m) > total(best) { best = m }
         }
     }
-    let height = points(total(best) * points(spacing))
+    let k = points(spacing)
+    let height = points(best.ascent * k) + points(best.descent * k) + points(best.leading * k)
     LineBox { y, height, baseline: y + (height - (best.ascent + best.descent)) * 0.5 + best.ascent }
 }
 

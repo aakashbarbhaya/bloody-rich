@@ -55,7 +55,7 @@ pub service Shaper {
 priv const MOST_POINTS: f32 = 1_000_000.0
 
 // How a layout reads a number it did not make: the width, a sheet, a shaper's answer, and the
-// product of two such numbers.
+// product of two such numbers. Never a sum: that stays finite, and a cap would move its parts.
 priv fn points(x: f32) -> f32 {
     if !std.f32.is_finite(x) || x <= 0.0 { return 0.0 }
     if x > MOST_POINTS { MOST_POINTS } else { x }
