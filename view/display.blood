@@ -169,7 +169,9 @@ priv fn resolve(atoms: Vec<Atom>, text: str, rtl: bool) -> Vec<u8> {
     let levels = Vec.with_capacity<u8>(atoms.len())
     for a in atoms {
         let c = ui.tokens.BidiCluster.new()
-        if a.kind is .Chip { c.push(0xfffc) }
+        // Only for resolution. The toolkit classes U+FFFD as ON, U+2028 as WS
+        // and the document's U+FFFC as L, which would split a right-to-left run.
+        if a.kind is .Chip { c.push(0xfffd) }
         else if a.kind is .Break { c.push(0x2028) }
         else {
             let p = a.from

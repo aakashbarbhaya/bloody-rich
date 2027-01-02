@@ -424,7 +424,7 @@ priv fn drawable(p: Paint) -> bool {
         radius >= 0.0 && radius <= 65504.0 && radius <= half && line >= 0.0 && line <= half
 }
 
-// Every paint is one the toolkit draws something for, and the caret is drawable, at the top of every row.
+// Count declarations with this palette at the top of every row, and check the caret's bounds.
 priv fn check_drawable(mut app: TestApp, mut w: ui.Scene<RichMsg>) -> u64 needs { Shaper, std.r#test.Asserts } {
     let seen: u64 = 0
     for i in 0..app.rt.block_count() {
@@ -435,7 +435,7 @@ priv fn check_drawable(mut app: TestApp, mut w: ui.Scene<RichMsg>) -> u64 needs 
             assert drawable(p)
             if p is .Word { .. } || p is .Label { .. } { texts += 1 } else { rects += 1 }
         }
-        // The scene keeps what the toolkit took from draw and has something to draw for.
+        // These are declarations, before clipping or rasterizing glyphs.
         w.invalidate()
         let sh = ui.FakeShell {}
         let _ = w.step_with(app, mut sh, ui.OutlineText {}, test_draw)
@@ -448,7 +448,7 @@ priv fn check_drawable(mut app: TestApp, mut w: ui.Scene<RichMsg>) -> u64 needs 
     seen
 }
 
-test "the toolkit draws every paint whatever the numbers of the sheet" {
+test "the toolkit accepts every paint with the dark palette whatever the numbers of the sheet" {
     provide { Shaper.Fixed } {
         for range in [false, true] {
             let app = test_app(opened(widget_doc(EVERY_KIND)?, 200.0, 100.0))
@@ -527,6 +527,60 @@ test "tops past the whole numbers of f32 stay exact" {
     }
 }
 
+test "a nonbreaking space is a word even when the palette hides it" {
+    provide { Shaper.Fixed } {
+        let app = test_app(opened(plain("\u{a0}")?, 120.0, 60.0))
+        let l = widget_row(app.rt, 0)
+        assert l.words(0).len() == 1 && l.word_text(l.words(0)[0]) == "\u{a0}"
+        assert paint_order(app.rt) == "w" && app.rt.paint_text(app.rt.paints()[0]) == "\u{a0}"
+        let w = ui.Scene.open<RichMsg>(64, 120.0, 60.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, test_draw)
+        assert w.slab.v.decl.paint_texts.len() == 1
+        app.palette.text = ui.Color.clear()
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, test_draw)
+        assert w.slab.v.decl.paint_texts.is_empty() && paint_order(app.rt) == "w"
+    }
+}
+
+test "an explicit zero font size stays zero in paint_text and put omits it" {
+    let font = ui.Font.sized(0.0, ui.FACE_REGULAR)
+    assert font.scale == 0.0 && font.effective_pt() == 0.0
+    let area = Area { x: 0.0, y: 0.0, w: 20.0, h: 20.0 }
+    let zero = Font { face: .Regular, size: 0.0 }
+    let out: Vec<Paint> = []
+    put(mut out, .Word { row: 0, line: 0, index: 0, at: area, font: zero, tint: .Text }, "a")
+    put(mut out, .Label { row: 0, at: area, font: zero, tint: .Muted }, "1.")
+    assert out.is_empty()
+    provide { Shaper.Fixed } {
+        let app = test_app(opened(plain("a")?, 120.0, 60.0))
+        let w = ui.Scene.open<RichMsg>(64, 120.0, 60.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, |s, mut v| {
+            v.col("root", ui.Box { h: .Fill }) { mut v =>
+                draw_text(mut v, "a", area, zero, s.slots, s.palette.text)
+                draw_text(mut v, "b", area, Font { size: 16.0, ..zero }, s.slots, s.palette.text)
+            }
+        })
+        assert w.slab.v.decl.paint_texts.len() == 1
+    }
+}
+
+test "a quarter point quote bar and a half point task outline survive with a narrow caret" {
+    provide { Shaper.Fixed } {
+        let doc = widget_doc(r#"{"id":"a","kind":"quote","content":[{"text":"q"}]},{"id":"b","kind":"task","content":[{"text":"t"}]}"#)?
+        let rt = opened(move doc, 200.0, 100.0)
+        rt.set_sheet(Sheet { quote: 2.0, scale: 0.5 })
+        rt.update(.Focused { on: true })
+        select_bytes(mut rt, 1, 1, 1, 1)
+        assert paint_order(rt) == "RwwfI"
+        assert rt.paints()[0] is .Fill { area, .. } && area.w == 0.25
+        assert rt.paints()[3] is .Frame { line, .. } && line == 0.5
+        assert rt.paints()[4] is .Fill { area, tint: .Caret, .. } && area.w == 0.75
+    }
+}
+
 test "what has no extent is not in the list" {
     let body = r#"{"id":"a","kind":"quote","content":[{"text":"ab","marks":["code","underline"]}]},{"id":"b","kind":"numbered","content":[{"text":"cd"}]},{"id":"c","kind":"task","attrs":{"checked":true},"content":[{"text":"ef"}]},{"id":"d","kind":"x.card","label":"Card"},{"id":"e","kind":"divider"}"#
     // Measures that do not follow the size, so a word of size 0 still has a height.
@@ -553,7 +607,7 @@ test "what has no extent is not in the list" {
         assert rt.edit(|mut s, _| s.select_all())
         assert paint_order(rt) == ""
     }
-    // Words without width: the toolkit draws them, and there is nothing to select or to underline.
+    // A word with zero advance still has room for overhang. There is nothing to select or underline.
     provide { Shaper.Odd(12.0, 4.0, 0.0, 0.0) } {
         let rt = opened(fixture("paragraph", "", r#"{"text":"ab","marks":["code","underline"]}"#)?, 200.0, 60.0)
         assert rt.edit(|mut s, _| s.select_all())
@@ -561,7 +615,7 @@ test "what has no extent is not in the list" {
     }
 }
 
-test "a paint joins the list only if it draws something" {
+test "a paint joins the list only if it has extent" {
     let area = Area { x: 1.0, y: 2.0, w: 8.0, h: 16.0 }
     let font = Font { face: .Regular, size: 16.0 }
     let none = Font { size: 0.0, ..font }

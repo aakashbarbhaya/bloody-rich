@@ -28,10 +28,9 @@ priv fn fitted(x: f32, a: Area) -> f32 {
     std.num.min(x, std.num.min(std.num.min(a.w, a.h) * 0.5, ui.PAINT_HALF_MAX))
 }
 
-// The one place a paint joins the list, and only one the toolkit draws something for: a fill needs
-// an area, a frame a line as well, and text a size, a height and something to write. A frame whose
-// line is 0 is no frame, and a fill in its place would be a panel nobody asked for. The toolkit reads
-// a font size of 0 as its own default.
+// Check extent here. A frame needs a line as well as an area. Text can have zero advance,
+// but needs a height and a positive font size. Font.sized(0, ...) also sets the scale to
+// zero, so paint_text would record no text. Glyphs, colour and clipping decide what shows.
 priv fn put(mut out: Vec<Paint>, p: Paint, text: str) {
     let draws = match p {
         .Fill { area, .. } => area.w > 0.0 && area.h > 0.0

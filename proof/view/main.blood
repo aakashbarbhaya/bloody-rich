@@ -80,6 +80,8 @@ priv struct Loop {
     steps: u64 = 0
     frames: u64 = 0
     cursors: u64 = 0
+    cursor: ui.ImeCursor = ui.ImeCursor.inactive()
+    wait_ms: u64 = 0
 }
 
 priv fn new_loop() -> Loop {
@@ -87,28 +89,36 @@ priv fn new_loop() -> Loop {
     Loop { id: ui.key("root").child("editor"), events: std.buf.filled<ui.engine.HostEvent>(64, blank) }
 }
 
-// Presents what is due, and follows every frame, whoever presented it, with after_frame and the
-// view's size. A view that changed its size is drawn again at once, so a second pass is enough.
+// The host has no cursor readback. Keep the value at the call that sends it, before Resize
+// can move the caret. This example has just one input node and no toolkit fields.
+priv fn Loop.after_frame(mut l: Loop, rt: bloodyrichtext_view.RichText, mut sh: ui.Window, scene: ui.Scene<bloodyrichtext_view.RichMsg>) -> Option<ui.Rect> needs { ui.WindowHost } {
+    let rect = rt.after_frame(mut sh, scene, l.id)
+    l.cursor = if rect is .Some(r) { rt.input_cursor(r) } else { ui.ImeCursor.inactive() }
+    rect
+}
+
+// Give a changed size one more pass. Further work carries over to the next turn.
 priv fn present_due(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut app: App) needs { ui.WindowHost, bloodyrichtext_view.Shaper } {
     for _ in 0..2u64 {
-        // A step with nothing to do is idle and encodes nothing. Routing an input can have
-        // encoded a frame of its own, which then waits to be presented.
         let kind = scene.step_host_with(app, mut sh, draw)
         l.steps += 1
-        if !(kind is .Idle) || sh.has_pending_submit() {
-            // Nothing here animates, so the display need not ask for another frame.
+        // A non-idle step encodes a frame. Even an idle step can have one left to submit.
+        if sh.has_pending_submit() {
             let _ = sh.present(mut scene, kind, false)
+            if sh.has_pending_submit() { return }
             l.frames += 1
         }
-        // The toolkit presents frames of its own inside the poll, such as a window's resize, and the
-        // step after one is idle with nothing pending. Its count of encoded frames has every frame.
+        // The poll may itself have submitted several frames. Only the last is still in the scene.
         if sh.core.presented == l.encoded { return }
         l.encoded = sh.core.presented
-        let rect = app.rt.after_frame(mut sh, scene, l.id)
+        let rect = l.after_frame(app.rt, mut sh, scene)
         l.cursors += 1
         let .Some(r) = rect else { return }
-        if r.w == app.rt.width() && r.h == app.rt.height() { return }
+        let (w, h) = (app.rt.width(), app.rt.height())
+        if r.w == w && r.h == h { return }
         app.rt.update(.Resize { width: r.w, height: r.h })
+        // Resize caps dimensions. Two different rectangles can give the view the same size.
+        if app.rt.width() == w && app.rt.height() == h { return }
         scene.invalidate()
     }
 }
@@ -120,7 +130,9 @@ priv fn turn(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_
         present_due(mut l, mut sh, mut scene, mut app)
         // Route the window's inputs through the widget's update.
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut l.events, 0, 64)
-        sh.poll_inputs_with(wait_ms, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
+        let wait = if scene.wants_frame() || sh.has_pending_submit() { 0u64 } else { wait_ms }
+        l.wait_ms = wait
+        sh.poll_inputs_with(wait, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
             s.rt.update(move msg)
             cmds
         }
@@ -139,7 +151,7 @@ priv fn window(seconds: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
     while (std.perf.now_ns() - start) / 1000000000 < seconds {
         if !turn(mut l, mut sh, mut scene, mut app, measured, 16) { break }
     }
-    std.sys.Stdio.eprintln("${l.frames} frames presented, ${l.steps} steps taken, ${l.cursors} input cursor updates, ${app.rt.width()} by ${app.rt.height()} points")
+    std.sys.Stdio.eprintln("${l.frames} frames submitted by the loop, ${l.steps} steps taken, ${l.cursors} input cursor updates, ${app.rt.width()} by ${app.rt.height()} points")
     0
 }
 

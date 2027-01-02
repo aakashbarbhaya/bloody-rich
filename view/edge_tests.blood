@@ -81,3 +81,62 @@ test "hits far beyond f32 cell precision still pick the outside stop" {
     assert l.hit(std.f32.from_bits(0x7f7fffff), 10.0).at == .Offset(2)
     assert l.hit(std.f32.from_bits(0xff7fffff), 10.0).at == .Offset(0)
 }
+
+priv fn chip_edges(l: BlockLayout, piece: u64, rtl: bool, at: u64, before: (f32, f32), after: (f32, f32)) needs { std.r#test.Asserts } {
+    let p = l.pieces(0)[piece]
+    assert p.ink().chip && p.is_rtl() == rtl
+    for (offset, pair) in [(at, before), (at + 3, after)] {
+        let (up, down) = pair
+        assert l.caret(.Offset(offset), .Upstream) is .Some(a) && a.x == up
+        assert l.caret(.Offset(offset), .Downstream) is .Some(b) && b.x == down
+    }
+}
+
+priv fn visual_words(l: BlockLayout) -> str {
+    let s = ""
+    for w in l.words(0) { s.push(l.word_text(w)) }
+    s
+}
+
+test "a chip takes its neighbours' direction or the paragraph's where they differ" {
+    assert ui.tokens.bidi_class(0xfffd) == ui.tokens.BIDI_ON
+    let x = r#"{"kind":"x.tag","label":"X"}"#
+    let y = r#"{"kind":"x.tag","label":"Y"}"#
+    let a = r#"{"text":"א"}"#
+    let b = r#"{"text":"ב"}"#
+    // Eight points per letter and sixteen per chip, including four on either side.
+    let same = fixed(fixture("paragraph", "", "$a,$x,$b")?, 48.0, Sheet {}, .None)
+    assert visual_words(same) == "בXא"
+    chip_edges(same, 1, true, 2, (24.0, 24.0), (8.0, 8.0))
+    let mixed = fixed(fixture("paragraph", "", "$a,$x,{\"text\":\"b\"}")?, 48.0, Sheet {}, .None)
+    assert visual_words(mixed) == "אXb"
+    chip_edges(mixed, 1, false, 2, (0.0, 8.0), (24.0, 24.0))
+    let ends = fixed(fixture("paragraph", "", "$x,$a,$y")?, 48.0, Sheet {}, .None)
+    assert visual_words(ends) == "XאY"
+    chip_edges(ends, 0, false, 0, (0.0, 0.0), (16.0, 24.0))
+    chip_edges(ends, 2, false, 5, (16.0, 24.0), (40.0, 40.0))
+    let latin = fixed(fixture("paragraph", r#","attrs":{"dir":"rtl"}"#, "{\"text\":\"ab\"},$x,{\"text\":\"cd\"}")?, 64.0, Sheet {}, .None)
+    assert visual_words(latin) == "abXcd"
+    chip_edges(latin, 1, false, 2, (32.0, 32.0), (48.0, 48.0))
+    let pair = fixed(fixture("paragraph", "", "$a,$x,$y,$b")?, 48.0, Sheet {}, .None)
+    assert visual_words(pair) == "בYXא"
+    chip_edges(pair, 2, true, 2, (40.0, 40.0), (24.0, 24.0))
+    chip_edges(pair, 1, true, 5, (24.0, 24.0), (8.0, 8.0))
+}
+
+test "a hard break separates the lines and leaves one place after it" {
+    assert ui.tokens.bidi_class(0x2028) == ui.tokens.BIDI_WS
+    let doc = fixture("paragraph", "", r#"{"text":"א "},{"kind":"break"},{"text":"ב"}"#)?
+    let l = fixed(doc, 48.0, Sheet {}, .None)
+    assert l.pieces(0).len() == 2 && !l.pieces(0)[1].is_rtl()
+    for affinity in [Affinity.Upstream, .Downstream] {
+        assert l.caret(.Offset(6), affinity) is .Some(c) && c.line == 1 && c.x == 8.0
+    }
+}
+
+test "a stored object replacement character keeps the toolkit's text class" {
+    assert ui.tokens.bidi_class(0xfffc) == ui.tokens.BIDI_L
+    let l = paragraph("א\u{fffc}ב", 48.0)?
+    assert visual_words(l) == "א\u{fffc}ב"
+    assert !l.pieces(0)[1].is_rtl() && !l.pieces(0)[1].ink().chip
+}

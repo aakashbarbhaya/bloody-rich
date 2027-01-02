@@ -22,9 +22,11 @@ test "a frame the toolkit presents inside the poll reaches the view and its inpu
             assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
             assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
             assert l.frames == 2 && l.cursors == 2 && app.rt.width() == 672.0 && app.rt.height() == 852.0
+            assert l.cursor == ui.ImeCursor.inactive()
             assert place(mut app.rt, 2, 12, false, false)
             scene.invalidate()
             assert turn(mut l, mut sh, mut scene, mut app, measured, 0) && l.frames == 3
+            assert l.cursor.active == 1u32 && l.cursor.sel_start == 12u32 && l.cursor.sel_end == 12u32
             // Nothing to do is no frame and no cursor.
             for _ in 0..3u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
             assert l.frames == 3 && l.cursors == 3 && l.encoded == sh.core.presented
@@ -87,6 +89,135 @@ test "a turn presents the frame that is due before it waits" {
             assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
             assert !turn(mut l, mut sh, mut scene, mut app, measured, 0)
             assert l.frames == 2 && app.rt.width() == 672.0
+        }
+    }
+}
+
+test "a blocked submit leaves the frame and its cursor for the retry" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let l = new_loop()
+        // Reserve all eight leases before the first presentation.
+        let .Some(first) = sh.core.begin_frame() else { assert false; return }
+        let held = [first; 8]
+        for i in 1..8u64 {
+            let .Some(fence) = sh.core.begin_frame() else { assert false; return }
+            held[i] = fence
+        }
+        assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
+        assert sh.has_pending_submit() && sh.core.presented == 1
+        assert l.frames == 0 && l.encoded == 0 && l.cursors == 0 && app.rt.width() == 0.0
+        assert l.steps == 1 && l.wait_ms == 0
+        assert sh.core.gpu.complete(first)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
+        assert !sh.has_pending_submit() && l.encoded == 2 && l.frames == 2 && l.cursors == 2
+        assert app.rt.width() == 672.0 && l.wait_ms == 16
+        for i in 1..8u64 { assert sh.core.gpu.complete(held[i]) }
+    }
+}
+
+priv fn wider_padding(app: App, mut v: ui.View<bloodyrichtext_view.RichMsg>) {
+    let root = v.style(ui.Style { pad: ui.Insets.all(36.0) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        app.rt.draw(mut v, "editor", app.palette, app.slots, |m| m)
+    }
+}
+
+test "a second size change leaves a third frame due without a wait" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let l = new_loop()
+        // The first pass sees 36 points of padding. The rebuild draws with the usual 24.
+        let _ = scene.step_host_with(app, mut sh, wider_padding)
+        assert scene.rect_of(l.id) is .Some(r) && r.w == 648.0
+        assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
+        assert l.steps == 2 && l.frames == 2 && app.rt.width() == 672.0
+        assert scene.wants_frame() && l.wait_ms == 0
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
+        assert !scene.wants_frame() && l.steps == 3 && l.frames == 3 && l.wait_ms == 16
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
+        assert l.steps == 4 && l.frames == 3 && l.wait_ms == 16
+    }
+}
+
+test "a node wider than the layout limit settles in two passes" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(1_000_100.0, 900.0)
+        let l = new_loop()
+        assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
+        assert scene.rect_of(l.id) is .Some(r) && r.w > 1_000_000.0
+        assert app.rt.width() == 1_000_000.0 && app.rt.height() == 852.0
+        assert l.frames == 2 && !scene.wants_frame() && l.wait_ms == 16
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
+        assert l.frames == 2 && l.cursors == 2 && l.wait_ms == 16
+    }
+}
+
+test "two resizes in one poll move the focused cursor to the final layout" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let l = new_loop()
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert place(mut app.rt, 2, 90, false, false)
+            scene.invalidate()
+            present_due(mut l, mut sh, mut scene, mut app)
+            let (encoded, cursors, old) = (l.encoded, l.cursors, l.cursor)
+            assert old.active == 1u32
+            // Different modifiers keep both events in the inbox.
+            assert post_size(sh, 500, 600)
+            assert sh.post_event(ui.engine.EV_RESIZE, 1u32, 320 * 16, 500 * 16)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert sh.core.presented == encoded + 2 && !sh.has_pending_submit()
+            assert l.encoded == encoded && l.cursor == old
+            present_due(mut l, mut sh, mut scene, mut app)
+            // One call for the last frame of the poll, one for the redraw with the new wraps.
+            assert l.encoded == encoded + 3 && l.cursors == cursors + 2
+            assert app.rt.width() == 272.0 && app.rt.height() == 452.0
+            let .Some(r) = scene.rect_of(l.id) else { assert false; return }
+            let .Some(a) = app.rt.caret_area() else { assert false; return }
+            assert r.x == 24.0 && r.y == 24.0 && r.w == 272.0 && r.h == 452.0
+            assert l.cursor == ui.ImeCursor.at(ui.Rect.new(r.x + a.x, r.y + a.y, a.w, a.h), 90, 90)
+            assert l.cursor.y > old.y && a.x >= 0.0 && a.x + a.w <= r.w && a.y + a.h <= r.h
+            app.rt.update(.Focused { on: false })
+            scene.invalidate()
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert l.cursor == ui.ImeCursor.inactive()
+            assert sh.post_event(ui.engine.EV_DOWN, 0u32, 50 * 16, 50 * 16)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert app.rt.is_focused()
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert l.cursor.active == 1u32
+            // A missing node leaves no new size to apply.
+            let updates = l.cursors
+            l.id = ui.key("absent")
+            scene.invalidate()
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert l.cursors == updates + 1 && l.cursor == ui.ImeCursor.inactive() && app.rt.width() == 272.0
         }
     }
 }
