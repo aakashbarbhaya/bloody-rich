@@ -41,8 +41,8 @@ export async function measure(versions) {
 
   const wasm = readFileSync(join(process.env.PLAYGROUND, 'bloodyrichtext.wasm'));
   assert.ok(WebAssembly.validate(wasm), 'Invalid playground WebAssembly');
-  add('Bloody Rich Text (Wasm)', 'Model, codec, Unicode, commands, history and proof bridge', wasm);
-  add('Bloody Rich Text (JS)', 'bridge.mjs and status.mjs',
+  add('Bloody Rich Text (Wasm)', 'Model, codec, Unicode, commands, history, HTML, clipboard and proof bridge', wasm);
+  add('Bloody Rich Text (JS)', 'bridge.mjs, interchange.mjs and status.mjs',
     await bundle(join(process.env.PLAYGROUND, 'bridge.mjs')));
 
   const kb = bytes => (bytes / 1000).toFixed(1) + ' KB';

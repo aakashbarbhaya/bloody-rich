@@ -11,7 +11,7 @@ const date = new Date().toLocaleDateString('sv-SE');
 const metadata = { date, node: process.version, platform: process.platform, arch: process.arch, versions };
 const mode = process.argv[2];
 const results = [];
-for (const name of mode === 'all' ? ['size', 'model'] : [mode]) {
+for (const name of mode === 'all' ? ['size', 'model', 'clipboard'] : [mode]) {
   const { measure } = await import(`./${name}.mjs`);
   results.push([name, await measure(versions)]);
 }

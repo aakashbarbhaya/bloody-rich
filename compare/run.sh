@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 case "${1:-}" in
-  size|model|all|engine) ;;
-  *) echo 'Usage: compare/run.sh size|model|all|engine' >&2; exit 2 ;;
+  size|model|clipboard|all|engine) ;;
+  *) echo 'Usage: compare/run.sh size|model|clipboard|all|engine' >&2; exit 2 ;;
 esac
 
 cd "$(dirname "$0")/.."
@@ -31,7 +31,7 @@ if [[ "$1" == engine ]]; then
 fi
 
 export PLAYGROUND="$root/dist/playground"
-for file in bloodyrichtext.wasm bridge.mjs status.mjs; do
+for file in bloodyrichtext.wasm bridge.mjs status.mjs interchange.mjs; do
   if [[ ! -s "$PLAYGROUND/$file" ]]; then
     echo "Missing dist/playground/$file. Run playground/build.sh first." >&2
     exit 1
@@ -53,4 +53,5 @@ fi
 run=$(mktemp -d ./scripts.XXXXXXXX)
 trap 'rm -rf "$run"' EXIT
 cp -R "$src"/*.mjs "$src"/{editors,entries} "$run/"
+cp "$root/playground/chrome.mjs" "$run/"
 NODE_ENV=production node "$run/run.mjs" "$1"

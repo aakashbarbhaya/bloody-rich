@@ -3,6 +3,7 @@ Build once with `playground/build.sh`, then use Node 26 and npm from the reposit
 ```sh
 compare/run.sh size
 compare/run.sh model
+compare/run.sh clipboard
 compare/run.sh all
 ```
 Packages and JSON results go to `${BLOODYRICHTEXT_COMPARE_HOME:-${TMPDIR:-/tmp}/bloodyrichtext-compare}` outside the checkout.
@@ -22,11 +23,28 @@ as the checksum. The two read timers ending in `_batch` keep the full 128-call
 interval until the table divides it. This avoids truncating a short read to zero.
 The default Bencher timing for those rows includes the reset.
 
-The web adapter loads an ABI 6 session for each trial. It sets the selection with UTF-8
-offsets and exercises commands and history. For paste it sends eight insertions and
+The web adapter loads an ABI 7 session for each trial. It sets the selection with UTF-8
+offsets and exercises commands and history. For the historical 500-word insertion it sends eight insertions and
 seven splits. For undo it checks the history after each group until the trial reaches
 its starting document. Only the Bloody Rich Text adapter also times a key followed by taking its change and reading save status. All four adapters must report the same remaining actions. The harness
 compares saved text, marks, link destinations and block kinds outside each timer.
+
+The clipboard run needs Chrome (or set `CHROME_BIN` to its executable). It bundles the
+browser trials with the pinned packages and the built bridge, then runs them in one
+disposable tab. It never requests clipboard access. The input is the article exported
+as HTML through ABI 7. Paste offers only that HTML. Copy starts from the article in
+each editor, selected in full. Where possible the harness also imports the HTML and
+exports it again. Slate React supplies selection copy but needs app code to import
+general HTML. The editor runs in a mounted view for Quill, ProseMirror and Slate.
+Lexical uses discrete updates. Bloody Rich Text runs through the page bridge with no view.
+
+Each trial checks the text outside the timer, ignoring whitespace because separators
+vary. HTML outputs must include a heading, a link and a list item. Private formats
+must be present where supported. The checks guard against timing an empty result.
+The host proofs test exact bytes. Chrome’s clock has coarse resolution, so each
+Bloody Rich Text paste sample averages eight blank sessions. The harness also
+pastes four and sixteen copies of the article and the 25,000-word report. It writes
+all samples in milliseconds and Chrome’s version to `clipboard.json`.
 
 The native stories keep the paragraph, bold and italic inputs of earlier runs.
 Setup applies any extra marks or block kinds before timing. The short note needs
