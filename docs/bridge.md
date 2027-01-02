@@ -280,6 +280,7 @@ Both calls check the command code (14), parameter (4 for a bad mark, 17 for a ba
 | 16 | `COMMAND_OUTDENT` | 0 | Empty |
 | 17 | `COMMAND_TOGGLE_TASK` | 0 | Empty |
 | 18 | `COMMAND_INSERT_LINK` | Destination byte length | Destination followed immediately by the label |
+| 19 | `COMMAND_START_BULLET_LIST` | 0 | Empty. Convert a plain leading hyphen and space at the caret into a bullet. |
 
 For command 18, check the command code, then reject a parameter larger than the argument length (13). Decode the destination and label as separate UTF-8 byte slices in that order (3). Splitting a scalar fails even if the whole argument is valid. Check the destination with `Href.from_str` (16), then the handle (2). An empty label reaches the engine. In JavaScript measure the destination with `TextEncoder` before concatenating the bytes.
 

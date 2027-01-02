@@ -1040,6 +1040,15 @@ unclip
 paste text -
 export html - <p>Two</p>
 reject 404 paste
+# Convert a typed prefix without losing the rest of the line. Undo restores the marker.
+replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"p","kind":"paragraph","content":[{"text":"- Tea"}]}]}
+select p o 2 p o 2
+run start_bullet_list 0
+expect p o 0 p o 0
+export html - <ul><li>Tea</li></ul>
+undo
+expect p o 2 p o 2
+export html - <p>- Tea</p>
 replace {"format":"bloodyrichtext","version":1,"blocks":[{"id":"a","kind":"divider"},{"id":"p","kind":"paragraph"},{"id":"b","kind":"divider"}]}
 select a a 0 b b 0
 copy 1

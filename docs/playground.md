@@ -2,6 +2,8 @@
 
 The [public demo](https://aakashbarbhaya.github.io/bloody-rich-text/) opens with an editable postcard, a left-aligned formatting toolbar and a short feature overview. Select a word and press Bold, or place the caret in the Kamo River link and press Link. Reloading resets the postcard. The demo runs the Blood core locally as WebAssembly through the [proof ABI](bridge.md).
 
+Type a hyphen and Space at the start of a paragraph or heading to start a bullet list. Undo once to keep the literal hyphen and space. Paste, composed input and code stay literal.
+
 **Output** shows the saved JSON as you edit. Switch to HTML to see the exported markup. Copy takes the full source in the selected format, without preview line breaks or highlighting. Collapse Output to hide the source. **Export HTML** always downloads the latest committed HTML in a UTF-8 file, even with the panel closed or JSON selected.
 
 The local server also serves `/tools.html` for engineering checks. It uses the same editor with samples, position information, a save simulator and a tabbed inspector. The inspector reports the proof ABI version and WebAssembly size. The static build omits the sections marked `<!-- tools -->` from the public page.

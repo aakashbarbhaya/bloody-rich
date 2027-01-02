@@ -5,7 +5,7 @@ namespace bloodyrichtext
 pub enum Command.Id {
     InsertText, DeleteSelection, DeleteBackward, DeleteForward, ToggleMark, SetMark, ClearMark, ClearFormatting,
     InsertNode, InsertBlock, SplitBlock, InsertBreak, SetLink, InsertLink, RemoveLink,
-    SetBlockType, InsertDivider, InsertParagraph, Indent, Outdent, ToggleTask, InsertFragment
+    SetBlockType, InsertDivider, InsertParagraph, Indent, Outdent, ToggleTask, InsertFragment, StartBulletList
 }
 
 /// An editing request with typed arguments, evaluated against an editor state.
@@ -134,6 +134,7 @@ pub fn Command.id(command: Command) -> Command.Id {
             .Indent => .Indent
             .Outdent => .Outdent
             .ToggleTask => .ToggleTask
+            .StartBulletList => .StartBulletList
         }
         .InsertDivider => .InsertDivider
         .InsertParagraph => .InsertParagraph

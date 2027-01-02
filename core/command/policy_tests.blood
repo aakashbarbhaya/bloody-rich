@@ -100,6 +100,7 @@ test "policy command features cover every constructor mark and block type" {
         (Command.set_block_type(.Bullet), .Some(.BulletList)), (Command.set_block_type(.Numbered), .Some(.NumberedList)),
         (Command.set_block_type(.Task), .Some(.TaskList)), (Command.set_block_type(.Divider), .Some(.Divider)),
         (Command.insert_divider(), .Some(.Divider)), (Command.toggle_task(), .Some(.TaskList)),
+        (Command.start_bullet_list(), .Some(.BulletList)),
         (Command.set_mark(name, []), .Some(.Extension(name.clone()))),
         (Command.insert_node(name, .None, []), .Some(.Extension(name.clone()))),
         (Command.insert_block(id, name, .None, []), .Some(.Extension(name.clone()))),

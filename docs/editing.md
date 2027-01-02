@@ -455,6 +455,7 @@ For a toolbar, use `!state.policy().is_read_only() && state.policy().permits(fea
 | `set_link(href)`, `insert_link(href, label)` | `Link` |
 | `set_block_type(t)` | The target feature. All six heading levels name `Heading`. Quote, code and divider name `Quote`, `CodeBlock` and `Divider`. Bullet, numbered and task items name `BulletList`, `NumberedList` and `TaskList`. A paragraph names none. |
 | `insert_divider()` | `Divider` |
+| `start_bullet_list()` | `BulletList` |
 | `toggle_task()` | `TaskList`, whether checking or reopening |
 | `set_mark`, `insert_node`, `insert_block` | [`Extension(name)`](extensions.md#disabling-a-registered-name) for the supplied mark name or kind |
 | `insert_text`, `insert_fragment`, `delete_selection`, `delete_backward`, `delete_forward`, `split_block`, `insert_break`, `insert_paragraph` | None |
@@ -605,6 +606,7 @@ A text, break or node insertion at an atomic site first makes a paragraph with t
 | `set_block_type(to)` | Visit both endpoint blocks and all blocks between in document order. Skip unrecognized and already matching blocks. Apply one step per change as one undo entry. | Map the original selection, keeping its direction. Clear pending marks. |
 | `indent()` (Tab) | Move eligible list items one level deeper. | Unchanged. Clear pending marks. |
 | `outdent()` (Shift+Tab) | Move list items one level toward the top. | Unchanged. Clear pending marks. |
+| `start_bullet_list()` | At a caret directly after an unmarked initial hyphen and space in a paragraph or heading, remove the prefix and change the block to a bullet. Other text stays in place. Hosts opt in after typing so Undo restores the literal input. | Map the caret to byte zero. Clear pending marks. |
 | `toggle_task()` | Check all tasks, or reopen all if every task is checked. | Unchanged. Clear pending marks. |
 | `insert_divider()` | Convert the empty text block at a collapsed caret, keeping its ID. Otherwise insert a fresh divider after the ordered range's last block, even an atomic one. Keep all selected content. | Caret at `After` on the divider. |
 | `insert_paragraph()` | Insert a fresh paragraph after the ordered range's last block without deleting anything. Use it to leave code by keyboard. | Caret at 0 in the new paragraph. |

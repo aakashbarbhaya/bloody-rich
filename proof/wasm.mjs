@@ -230,7 +230,7 @@ function checkSessions(api, { bytes, view, read64, write64, scratch, input },
   const commands = { insert_text: 1, delete_selection: 2, delete_backward: 3, delete_forward: 4,
     toggle_mark: 5, set_link: 6, remove_link: 7, clear_formatting: 8, split_block: 10, insert_break: 11,
     set_block_type: 12, insert_divider: 13, insert_paragraph: 14,
-    indent: 15, outdent: 16, toggle_task: 17, insert_link: 18 };
+    indent: 15, outdent: 16, toggle_task: 17, insert_link: 18, start_bullet_list: 19 };
 
   const outputBytes = 192;
   return scratch(outputBytes, out => {

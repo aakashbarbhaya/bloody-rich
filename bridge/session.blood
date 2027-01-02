@@ -155,6 +155,7 @@ priv fn decode_command(code: u32, param: u32, text: [u8]) -> Result<bloodyrichte
         COMMAND_INSERT_PARAGRAPH => without_text(param, text, bloodyrichtext.Command.insert_paragraph())
         COMMAND_INDENT => without_text(param, text, bloodyrichtext.Command.indent())
         COMMAND_OUTDENT => without_text(param, text, bloodyrichtext.Command.outdent())
+        COMMAND_START_BULLET_LIST => without_text(param, text, bloodyrichtext.Command.start_bullet_list())
         COMMAND_TOGGLE_TASK => without_text(param, text, bloodyrichtext.Command.toggle_task())
         COMMAND_REMOVE_LINK => without_text(param, text, bloodyrichtext.Command.remove_link())
         COMMAND_CLEAR_FORMATTING => without_text(param, text, bloodyrichtext.Command.clear_formatting())
