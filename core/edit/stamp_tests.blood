@@ -279,6 +279,24 @@ test "block stamps start on the blank state and advance across load and replacem
     session_observe(mut seen, state)
 }
 
+test "commits and adoptions wrap the block stamp counter" {
+    let registry = Registry.new()
+    let tx = single_step(Step.insert_text(BlockId.from_str("p")?, 1, "x"))
+    for adopt_first in [false, true] {
+        let state = stamp_state()?
+        let next = stamp_input(stamp_paragraph("cd"))
+        state.clock = std.u64.MAX - 1
+        if adopt_first { let _ = state.replace_document(checked_decode(next)?) }
+        else { let _ = state.apply(tx, registry)? }
+        assert state.clock == std.u64.MAX && stamps_of(state)[1] == std.u64.MAX
+        if adopt_first { let _ = state.apply(tx, registry)? }
+        else { let _ = state.replace_document(checked_decode(next)?) }
+        assert state.clock == 0 && stamps_of(state)[1] == 0
+        let _ = state.apply(tx, registry)?
+        assert state.clock == 1 && stamps_of(state)[1] == 1
+    }
+}
+
 priv fn stamp_keys(mut state: EditorState, count: u64, mut seen: SessionStamps)
     needs { std.r#test.Asserts } fails { InvalidBlockId, TransactionError } {
     let registry = Registry.new()
