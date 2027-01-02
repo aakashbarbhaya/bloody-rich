@@ -2,15 +2,25 @@ namespace bloodyrichtext_view
 
 // The scene tests check the choice placed_cursor makes before the setter. They cannot
 // observe what the host receives or whether a live input method keeps its marked text.
-priv struct Editors { a: TestApp, b: TestApp }
+priv struct Editors { a: TestApp, b: TestApp, draw_a: bool = true, draw_b: bool = true }
+
+priv fn editors() -> Editors needs { Shaper, std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
+    let app = Editors {
+        a: test_app(opened(plain("one")?, 300.0, 60.0))
+        b: test_app(opened(plain("two")?, 300.0, 60.0))
+    }
+    compose_in(mut app.a.rt, 0, 1, "かな")
+    select_bytes(mut app.b.rt, 0, 2, 0, 2)
+    app
+}
 
 @derive(Copy)
 priv enum EditorMsg { A(RichMsg), B(RichMsg), Other }
 
 priv fn editors_draw(app: Editors, mut v: ui.View<EditorMsg>) {
     v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        app.a.rt.draw(mut v, "a", app.a.palette, app.a.slots, |m| EditorMsg.A(m))
-        app.b.rt.draw(mut v, "b", app.b.palette, app.b.slots, |m| EditorMsg.B(m))
+        if app.draw_a { app.a.rt.draw(mut v, "a", app.a.palette, app.a.slots, |m| EditorMsg.A(m)) }
+        if app.draw_b { app.b.rt.draw(mut v, "b", app.b.palette, app.b.slots, |m| EditorMsg.B(m)) }
         v.field("name", "Name", "ab", ui.FieldSpec {}, |move _| EditorMsg.Other)
         v.button("send", "Send", EditorMsg.Other)
     }
@@ -27,28 +37,31 @@ priv fn focus_editor(mut w: ui.Scene<EditorMsg>, mut app: Editors, id: ui.Id) ->
             cmds
         }
     }
+    let (_, _, cursor) = editor_frame(mut w, mut app)
+    cursor
+}
+
+// One step and the one choice before the setter. The no-view case is the transition frame.
+priv fn editor_frame(mut w: ui.Scene<EditorMsg>, mut app: Editors) -> (bool, bool, ui.ImeCursor) {
     w.invalidate()
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, editors_draw)
-    // When neither is focused, either view can forward the toolkit's cursor.
     let root = ui.key("root")
-    let (_, cursor) = if app.b.rt.is_focused() {
+    let a = app.a.rt.follow_focus(w, root.child("a"))
+    let b = app.b.rt.follow_focus(w, root.child("b"))
+    if a || b { w.invalidate() }
+    if !app.draw_a && !app.draw_b { return (a, b, w.slab.shown.ime_cursor) }
+    let (_, cursor) = if app.b.rt.is_focused() || !app.draw_a {
         placed_cursor(app.b.rt, w, root.child("b"))
     } else { placed_cursor(app.a.rt, w, root.child("a")) }
-    cursor
+    (a, b, cursor)
 }
 
 test "calling the unfocused view too would send an inactive cursor and risk discarding marked text" {
     provide { Shaper.Fixed } {
-        let app = Editors {
-            a: test_app(opened(plain("one")?, 300.0, 60.0))
-            b: test_app(opened(plain("two")?, 300.0, 60.0))
-        }
-        compose_in(mut app.a.rt, 0, 1, "かな")
-        select_bytes(mut app.b.rt, 0, 2, 0, 2)
+        let app = editors()?
         let w = ui.Scene.open<EditorMsg>(64, 300.0, 200.0)
-        let sh = ui.FakeShell {}
-        let _ = w.step_with(app, mut sh, ui.OutlineText {}, editors_draw)
+        let _ = editor_frame(mut w, mut app)
         let root = ui.key("root")
         let a = root.child("a")
         let b = root.child("b")
@@ -72,6 +85,119 @@ test "calling the unfocused view too would send an inactive cursor and risk disc
         assert !app.a.rt.is_focused() && app.b.rt.is_focused()
         assert last.active == 1u32 && last.sel_start == 2u32
         assert w.rect_of(b) is .Some(r) && last == app.b.rt.input_cursor(r)
+    }
+}
+
+test "retiring B clears its caret and leaves one composing owner before B returns beside a field" {
+    provide { Shaper.Fixed } {
+        let app = editors()?
+        let w = ui.Scene.open<EditorMsg>(64, 300.0, 200.0)
+        let root = ui.key("root")
+        let a = root.child("a")
+        let b = root.child("b")
+        let _ = editor_frame(mut w, mut app)
+        let first = focus_editor(mut w, mut app, a.child("input"))
+        assert first.active == 1u32 && painted_caret(app.a.rt).is_some()
+        let next = focus_editor(mut w, mut app, b.child("input"))
+        assert painted_caret(app.a.rt).is_none() && painted_caret(app.b.rt).is_some()
+        assert w.rect_of(b) is .Some(r) && next == app.b.rt.input_cursor(r) && next.sel_start == 2u32
+
+        app.draw_b = false
+        let (ca, cb, off) = editor_frame(mut w, mut app)
+        assert !ca && cb && w.wants_frame() && w.focused().is_none() && w.rect_of(b).is_none()
+        assert !app.b.rt.is_focused() && painted_caret(app.b.rt).is_none() && off == ui.ImeCursor.inactive()
+        let own = focus_editor(mut w, mut app, a.child("input"))
+        assert app.a.rt.is_focused() && !app.b.rt.is_focused() && app.a.rt.state().composition().is_some()
+        assert painted_caret(app.a.rt).is_some() && own == first && own.sel_start == 1u32 && own.sel_end == 1u32
+        assert w.rect_of(a) is .Some(r) && own == app.a.rt.input_cursor(r)
+
+        let field = focus_editor(mut w, mut app, root.child("name"))
+        assert field.active == 1u32 && painted_caret(app.a.rt).is_none()
+        app.draw_b = true
+        let (changed_a, changed_b, kept) = editor_frame(mut w, mut app)
+        assert !changed_a && !changed_b && w.rect_of(b).is_some() && w.focused() == root.child("name")
+        assert !app.b.rt.is_focused() && painted_caret(app.b.rt).is_none()
+        assert kept == w.slab.shown.ime_cursor && kept.active == 1u32
+    }
+}
+
+test "without follow_focus a stale B can win the choice but cannot override a field's cursor" {
+    provide { Shaper.Fixed } {
+        let app = editors()?
+        let w = ui.Scene.open<EditorMsg>(64, 300.0, 200.0)
+        let root = ui.key("root")
+        let b = root.child("b")
+        let _ = editor_frame(mut w, mut app)
+        let field = focus_editor(mut w, mut app, root.child("name"))
+        app.b.rt.update(.Focused { on: true })
+        assert app.b.rt.is_focused() && painted_caret(app.b.rt).is_some()
+        let (place, guarded) = placed_cursor(app.b.rt, w, b)
+        assert place is .Some(r) && app.b.rt.input_cursor(r) != field
+        assert guarded == field && field.active == 1u32
+        assert app.b.rt.follow_focus(w, b) && painted_caret(app.b.rt).is_none()
+        w.invalidate()
+        assert focus_editor(mut w, mut app, root.child("send")) == ui.ImeCursor.inactive()
+        app.b.rt.update(.Focused { on: true })
+        let (_, inactive) = placed_cursor(app.b.rt, w, b)
+        assert inactive == ui.ImeCursor.inactive()
+    }
+}
+
+test "a missed focus repaints once and a focused read-only view still gives no input cursor" {
+    provide { Shaper.Fixed } {
+        let app = editors()?
+        let w = ui.Scene.open<EditorMsg>(64, 300.0, 200.0)
+        let b = ui.key("root").child("b")
+        let _ = editor_frame(mut w, mut app)
+        let own = focus_editor(mut w, mut app, b.child("input"))
+        assert own.active == 1u32 && w.focused() == b.child("input")
+        let paints = app.b.rt.paints().to_vec()
+        app.b.rt.update(.Focused { on: false })
+        assert painted_caret(app.b.rt).is_none()
+        let (ca, cb, restored) = editor_frame(mut w, mut app)
+        assert !ca && cb && restored == own && app.b.rt.is_focused()
+        assert !app.b.rt.follow_focus(w, b)
+        expect_paints(app.b.rt, paints)
+        assert painted_caret(app.b.rt).is_some()
+        // Replacing the value under the same leaf sends no new Focus.
+        app.b = test_app(opened(plain("new")?, 300.0, 60.0))
+        select_bytes(mut app.b.rt, 0, 2, 0, 2)
+        let (_, replaced, same) = editor_frame(mut w, mut app)
+        assert replaced && same == own && painted_caret(app.b.rt).is_some()
+        app.b.rt.edit(|mut s, _| set_read_only(mut s, true))
+        let (_, changed, off) = editor_frame(mut w, mut app)
+        assert !changed && app.b.rt.is_focused() && off == ui.ImeCursor.inactive()
+        expect_paints(app.b.rt, paints)
+    }
+}
+
+test "the first frame with no rich views hands the window back to the toolkit once" {
+    provide { Shaper.Fixed } {
+        for field in [false, true] {
+            let app = editors()?
+            let w = ui.Scene.open<EditorMsg>(64, 300.0, 200.0)
+            let root = ui.key("root")
+            let _ = editor_frame(mut w, mut app)
+            let own = focus_editor(mut w, mut app, root.child("a").child("input"))
+            assert own.active == 1u32 && painted_caret(app.a.rt).is_some()
+            if field { assert focus_editor(mut w, mut app, root.child("name")).active == 1u32 }
+            app.draw_a = false
+            app.draw_b = false
+            let (ca, cb, handoff) = editor_frame(mut w, mut app)
+            assert ca == !field && !cb && painted_caret(app.a.rt).is_none() && painted_caret(app.b.rt).is_none()
+            assert w.rect_of(root.child("a")).is_none() && w.rect_of(root.child("b")).is_none()
+            if field {
+                assert w.focused() == root.child("name") && handoff.active == 1u32
+                assert w.rect_of(root.child("name")) is .Some(r) && handoff.y >= r.y && handoff.y + handoff.h <= r.y + r.h
+            } else { assert handoff == ui.ImeCursor.inactive() }
+            assert handoff == w.slab.shown.ime_cursor
+            if !field {
+                app.draw_a = true
+                let (again, _, back) = editor_frame(mut w, mut app)
+                assert !again && w.focused().is_none() && back == ui.ImeCursor.inactive()
+                assert w.rect_of(root.child("a")).is_some() && painted_caret(app.a.rt).is_none()
+            }
+        }
     }
 }
 
@@ -101,5 +227,23 @@ test "a cut word keeps the stops of the whole sample even when the fragment is w
         assert alone.layout(0) is .Some(single) && single.words(0)[0].width == 9.0
         select_bytes(mut rt, 0, 0, 0, 1)
         assert selection_fills(rt)[0] == box_at(0.0, 0.0, 6.0, 20.0)
+    }
+}
+
+test "P4-03a-cut pins a fitting sample split after a style change" {
+    provide { Shaper.Contextual } {
+        let doc = widget_doc(r#"{"id":"a","kind":"paragraph","content":[{"text":"x","marks":["bold"]},{"text":"AV"}]}"#)?
+        let rt = opened(move doc, 15.0, 60.0)
+        let .Some(l) = rt.layout(0) else { assert false; return }
+        assert l.line_count() == 2
+        assert l.word_text(l.words(0)[0]) == "x" && l.word_text(l.words(0)[1]) == "A"
+        assert l.word_text(l.words(1)[0]) == "V"
+        assert l.words(0)[1].width == 6.0 && l.words(0)[1].x == 9.0
+        let alone = opened(plain("AV")?, 15.0, 60.0)
+        assert alone.layout(0) is .Some(single) && single.line_count() == 1 && single.words(0)[0].width == 15.0
+        let fragment = opened(plain("A")?, 15.0, 60.0)
+        let .Some(first) = fragment.layout(0) else { assert false; return }
+        assert l.words(0)[1].x + l.words(0)[1].width == 15.0
+        assert l.words(0)[0].width + first.words(0)[0].width == 18.0
     }
 }

@@ -670,15 +670,20 @@ priv fn padded_draw(app: TestApp, mut v: ui.View<RichMsg>) {
 test "the cursor of a frame lies where that frame put the node" {
     provide { Shaper.Fixed } {
         let app = test_app(opened(plain("abc")?, 200.0, 60.0))
-        app.rt.update(.Focused { on: true })
         select_bytes(mut app.rt, 0, 2, 0, 2)
         let w = ui.Scene.open<RichMsg>(64, 300.0, 200.0)
         let sh = ui.FakeShell {}
         let id = ui.key("root").child("editor")
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, padded_draw)
+        w.input_with(mut app, .Focus { id: id.child("input") }, padded_draw) { mut s, move msg, move cmds =>
+            s.rt.update(move msg)
+            cmds
+        }
         for pad in [0u64, 24, 7] {
             app.seen = pad
             w.invalidate()
             let _ = w.step_with(app, mut sh, ui.OutlineText {}, padded_draw)
+            if app.rt.follow_focus(w, id) { w.invalidate() }
             let (place, c) = placed_cursor(app.rt, w, id)
             assert place is .Some(r) && r.x == pad.to_f32() && r.y == pad.to_f32()
             assert c.active == 1u32 && c.x == pad.to_f32() + 16.0 && c.y == pad.to_f32() && c.sel_start == 2u32

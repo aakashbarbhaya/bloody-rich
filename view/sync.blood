@@ -14,10 +14,20 @@ pub fn RichText.update(mut rt: RichText, move msg: RichMsg) needs { Shaper } {
             if !std.f32.is_finite(dy) { return }
             rt.scroll += dy.to_f64()
         }
-        .Focused { on } => rt.focused = on
+        .Focused { on } => {
+            let _ = set_focus(mut rt, on)
+            return
+        }
     }
     clamp_scroll(mut rt)
     repaint(mut rt)
+}
+
+priv fn set_focus(mut rt: RichText, on: bool) -> bool {
+    if rt.focused == on { return false }
+    rt.focused = on
+    repaint(mut rt)
+    true
 }
 
 priv fn clamp_scroll(mut rt: RichText) {

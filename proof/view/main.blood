@@ -32,11 +32,33 @@ priv fn place(mut rt: bloodyrichtext_view.RichText, i: u64, offset: u64, range: 
         let selected = try s.select(.Some(bloodyrichtext.Selection { anchor, head }))
         selected.is_ok() && (!compose || ((try s.begin_composition()).is_ok() && (try s.update_composition("quiet ")).is_ok()))
     })
-    rt.update(.Focused { on: true })
     if rt.caret_area() is .Some(area) && area.y > rt.height() {
         rt.update(.Scroll { dy: area.y - rt.height() * 0.5 })
     }
     ok && rt.caret_area().is_some()
+}
+
+priv fn editor_id() -> ui.Id { ui.key("root").child("editor") }
+
+priv fn follow_editor(mut app: App, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, id: ui.Id) {
+    if app.rt.follow_focus(scene, id) { scene.invalidate() }
+}
+
+priv fn request_focus(mut app: App, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, sh: ui.Window, measured: Vec<bloodyrichtext_view.Measured>, id: ui.Id) needs { ui.WindowHost } {
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        scene.input_with(mut app, ui.Input.Focus { id }, draw) { mut s, move msg, move cmds =>
+            s.rt.update(move msg)
+            cmds
+        }
+    }
+}
+
+// Mount the input leaf before asking for focus. No frame is encoded or submitted here.
+priv fn mount_focused(mut app: App, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut sh: ui.Window, measured: Vec<bloodyrichtext_view.Measured>) -> bool needs { ui.WindowHost } {
+    let _ = scene.step_host_with_deferred(app, mut sh, draw)
+    follow_editor(mut app, mut scene, editor_id())
+    request_focus(mut app, mut scene, sh, measured, editor_id().child("input"))
+    scene.focused() == editor_id().child("input")
 }
 
 priv fn shot(path: str, json: str, light: bool, scale: f32, middle: bool, list: bool) -> bool needs { ui.WindowHost, std.sys.Stdio } {
@@ -53,10 +75,12 @@ priv fn shot(path: str, json: str, light: bool, scale: f32, middle: bool, list: 
         } else if !list && scale == 1.0 {
             if !place(mut app.rt, 2, 12, !light, light) { return false }
         }
+        if (middle || (!list && scale == 1.0)) && !mount_focused(mut app, mut scene, mut sh, measured) { return false }
     }
     let kind = scene.step_host_with(app, mut sh, draw)
+    follow_editor(mut app, mut scene, editor_id())
     let _ = sh.present_offscreen(mut scene, kind, true)
-    let .Some(rect) = app.rt.after_frame(mut sh, scene, ui.key("root").child("editor")) else { return false }
+    let .Some(rect) = app.rt.after_frame(mut sh, scene, editor_id()) else { return false }
     if rect.w != app.rt.width() || rect.h != app.rt.height() || !sh.screenshot(path) { return false }
     std.sys.Stdio.eprintln("$path  ${app.rt.paints().len()} paints  ${app.rt.block_count()} rows")
     true
@@ -79,6 +103,7 @@ priv struct Loop {
     encoded: u64 = 0
     steps: u64 = 0
     frames: u64 = 0
+    idle_retries: u64 = 0
     cursors: u64 = 0
     cursor: ui.ImeCursor = ui.ImeCursor.inactive()
     wait_ms: u64 = 0
@@ -86,11 +111,12 @@ priv struct Loop {
 
 priv fn new_loop() -> Loop {
     let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
-    Loop { id: ui.key("root").child("editor"), events: std.buf.filled<ui.engine.HostEvent>(64, blank) }
+    Loop { id: editor_id(), events: std.buf.filled<ui.engine.HostEvent>(64, blank) }
 }
 
-// This example has one view and no toolkit fields. Compute its expected cursor again from
-// the returned rectangle before Resize can move it. The host has no readback of the write.
+// follow_editor has aligned this one view with the scene. With no toolkit fields, the fallback
+// is always inactive. Compute the expected cursor again before Resize can move it.
+// The host has no readback of the write.
 // Verifying receipt and a live input method belongs to P4-04.
 priv fn Loop.after_frame(mut l: Loop, rt: bloodyrichtext_view.RichText, mut sh: ui.Window, scene: ui.Scene<bloodyrichtext_view.RichMsg>) -> Option<ui.Rect> needs { ui.WindowHost } {
     let rect = rt.after_frame(mut sh, scene, l.id)
@@ -102,9 +128,11 @@ priv fn Loop.after_frame(mut l: Loop, rt: bloodyrichtext_view.RichText, mut sh: 
 priv fn present_due(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut app: App) needs { ui.WindowHost, bloodyrichtext_view.Shaper } {
     for _ in 0..2u64 {
         let kind = scene.step_host_with(app, mut sh, draw)
+        follow_editor(mut app, mut scene, l.id)
         l.steps += 1
         // A non-idle step encodes a frame. Even an idle step can have one left to submit.
         if sh.has_pending_submit() {
+            if kind is .Idle { l.idle_retries += 1 }
             let _ = sh.present(mut scene, kind, false)
             if sh.has_pending_submit() { return }
             l.frames += 1
@@ -133,10 +161,13 @@ priv fn turn(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut l.events, 0, 64)
         let wait = if scene.wants_frame() || sh.has_pending_submit() { 0u64 } else { wait_ms }
         l.wait_ms = wait
-        sh.poll_inputs_with(wait, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
+        let open = sh.poll_inputs_with(wait, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
             s.rt.update(move msg)
             cmds
         }
+        // A poll can step the scene internally. Only its last frame is observable.
+        follow_editor(mut app, mut scene, l.id)
+        open
     }
 }
 

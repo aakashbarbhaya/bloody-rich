@@ -28,21 +28,37 @@ pub fn RichText.draw<M>(rt: RichText, mut v: ui.View<M>, key: str, palette: Pale
     v.describe_label("Rich text")
 }
 
-// The node's place in the frame the scene holds now, and the cursor the window should have: the
-// view's own if it has one to give, otherwise the toolkit's for this frame. That is a focused
-// field's, or inactive. The toolkit writes it only when it changes, so it would not take back ours.
-priv fn placed_cursor<M>(rt: RichText, scene: ui.Scene<M>, id: ui.Id) -> (Option<ui.Rect>, ui.ImeCursor) {
-    let place = scene.rect_of(id)
-    let own = if place is .Some(rect) { rt.input_cursor(rect) } else { ui.ImeCursor.inactive() }
-    (place, if own.active == 1u32 { own } else { scene.slab.shown.ime_cursor })
+priv fn owns_focus<M>(scene: ui.Scene<M>, id: ui.Id) -> bool {
+    scene.focused() == id.child("input")
 }
 
-/// Sets the window's input cursor and returns the node's rectangle. Call on exactly one rich text view
-/// per presented frame, including a frame presented inside the poll. Choose the view whose is_focused()
-/// is true, or any one if none has focus. Without an active cursor it passes on the toolkit's cursor
-/// (a focused field's or inactive). An extra inactive write can discard the focused view's marked text.
-/// For every other view use scene.rect_of(id) and the same comparison with its stored size.
-/// This sequence has not been verified in a real window.
+/// Brings the view's focus in line with the scene, which owns it. The view has focus exactly
+/// when its input leaf does. Pass the view's group ID as for after_frame. Returns true on a
+/// change and repaints the view. Invalidate the scene then. Call after every scene step for
+/// every rich text view the application keeps, drawn or not, before choosing one for after_frame.
+pub fn RichText.follow_focus<M>(mut rt: RichText, scene: ui.Scene<M>, id: ui.Id) -> bool {
+    set_focus(mut rt, owns_focus(scene, id))
+}
+
+// Check the scene even if the view still believes it has focus. A retired leaf can miss Blur.
+priv fn placed_cursor<M>(rt: RichText, scene: ui.Scene<M>, id: ui.Id) -> (Option<ui.Rect>, ui.ImeCursor) {
+    let place = scene.rect_of(id)
+    if place is .Some(rect) && owns_focus(scene, id) {
+        let own = rt.input_cursor(rect)
+        if own.active == 1u32 { return (place, own) }
+    }
+    (place, scene.slab.shown.ime_cursor)
+}
+
+/// Sets the window's input cursor and returns the node's rectangle. After every scene step call
+/// follow_focus for every rich text view the application keeps, drawn or not. Invalidate the
+/// scene if any answered true. For each presented frame, including one presented inside the poll,
+/// call after_frame on exactly one drawn view. Choose the one whose is_focused() is true, or
+/// any drawn view if none has focus. Use scene.rect_of(id) for the others and compare sizes.
+/// On the first frame that draws no rich text view after one that did, the application calls
+/// sh.set_ime_cursor(scene.slab.shown.ime_cursor) once. The toolkit may still have the same
+/// cursor (a focused field's or inactive) and skip the write. An extra inactive write can
+/// discard marked text. This sequence has not been verified in a real window.
 pub fn RichText.after_frame<M>(rt: RichText, mut sh: ui.Window, scene: ui.Scene<M>, id: ui.Id) -> Option<ui.Rect> needs { ui.WindowHost } {
     let (place, cursor) = placed_cursor(rt, scene, id)
     let _ = sh.set_ime_cursor(cursor)

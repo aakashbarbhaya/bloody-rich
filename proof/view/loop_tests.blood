@@ -28,6 +28,7 @@ test "a frame the toolkit presents inside the poll reaches the view and its inpu
             assert l.frames == 2 && l.cursors == 2 && app.rt.width() == 672.0 && app.rt.height() == 852.0
             assert l.cursor == ui.ImeCursor.inactive()
             assert place(mut app.rt, 2, 12, false, false)
+            request_focus(mut app, mut scene, sh, measured, l.id.child("input"))
             scene.invalidate()
             assert turn(mut l, mut sh, mut scene, mut app, measured, 0) && l.frames == 3
             assert l.cursor.active == 1u32 && l.cursor.sel_start == 12u32 && l.cursor.sel_end == 12u32
@@ -110,6 +111,7 @@ test "a blocked submit leaves the frame and its cursor for the retry" {
         provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
             app.rt.update(.Resize { width: 672.0, height: 852.0 })
             assert place(mut app.rt, 2, 12, false, false)
+            assert mount_focused(mut app, mut scene, mut sh, measured)
         }
         // Reserve all eight leases before the first presentation.
         let .Some(first) = sh.core.begin_frame() else { assert false; return }
@@ -123,15 +125,15 @@ test "a blocked submit leaves the frame and its cursor for the retry" {
             assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
             assert sh.has_pending_submit() && sh.core.presented == 1
             assert l.frames == 0 && l.encoded == 0 && l.cursors == 0 && l.cursor == ui.ImeCursor.inactive()
-            assert l.steps == i && l.wait_ms == 0
+            assert l.steps == i && l.wait_ms == 0 && l.idle_retries == i - 1
         }
         assert sh.core.gpu.complete(first)
         assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
         assert !sh.has_pending_submit() && l.encoded == 1 && l.frames == 1 && l.cursors == 1
         assert l.cursor.active == 1u32 && l.cursor.sel_start == 12u32 && l.cursor.sel_end == 12u32
-        assert l.steps == 6 && l.wait_ms == 16
+        assert l.steps == 6 && l.wait_ms == 16 && l.idle_retries == 5
         assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
-        assert l.frames == 1 && l.cursors == 1 && l.wait_ms == 16
+        assert l.frames == 1 && l.cursors == 1 && l.wait_ms == 16 && l.idle_retries == 5
         for i in 1..8u64 { assert sh.core.gpu.complete(held[i]) }
     }
 }
@@ -198,6 +200,7 @@ test "two resizes in one poll move the focused cursor to the final layout" {
             assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
             assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
             assert place(mut app.rt, 2, 90, false, false)
+            request_focus(mut app, mut scene, sh, measured, l.id.child("input"))
             scene.invalidate()
             present_due(mut l, mut sh, mut scene, mut app)
             let (encoded, cursors, old) = (l.encoded, l.cursors, l.cursor)
@@ -217,7 +220,7 @@ test "two resizes in one poll move the focused cursor to the final layout" {
             assert r.x == 24.0 && r.y == 24.0 && r.w == 272.0 && r.h == 452.0
             assert l.cursor == ui.ImeCursor.at(ui.Rect.new(r.x + a.x, r.y + a.y, a.w, a.h), 90, 90)
             assert l.cursor.y > old.y && a.x >= 0.0 && a.x + a.w <= r.w && a.y + a.h <= r.h
-            app.rt.update(.Focused { on: false })
+            request_focus(mut app, mut scene, sh, measured, ui.Id.none())
             scene.invalidate()
             present_due(mut l, mut sh, mut scene, mut app)
             assert l.cursor == ui.ImeCursor.inactive()
@@ -232,6 +235,33 @@ test "two resizes in one poll move the focused cursor to the final layout" {
             scene.invalidate()
             present_due(mut l, mut sh, mut scene, mut app)
             assert l.cursors == updates + 1 && l.cursor == ui.ImeCursor.inactive() && app.rt.width() == 272.0
+        }
+    }
+}
+
+test "the loop repairs a missed focus on an idle step and invalidates for the caret" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let l = new_loop()
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert place(mut app.rt, 2, 12, false, false)
+            request_focus(mut app, mut scene, sh, measured, l.id.child("input"))
+            present_due(mut l, mut sh, mut scene, mut app)
+            let cursor = l.cursor
+            assert cursor.active == 1u32 && !scene.wants_frame()
+            // Simulate a missed event while the leaf still has the scene's focus.
+            app.rt.update(.Focused { on: false })
+            let frames = l.frames
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert app.rt.is_focused() && scene.wants_frame() && l.frames == frames
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert l.frames == frames + 1 && !scene.wants_frame() && l.cursor == cursor
         }
     }
 }

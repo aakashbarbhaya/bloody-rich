@@ -49,6 +49,7 @@ priv fn bench_case(pars: u64, words: u64, mut log: str) -> bool needs { ui.Windo
         app.rt.update(.Resize { width: 552.0, height: 952.0 })
         let first = std.perf.now_ns() - start
         if !place(mut app.rt, pars / 2, 12, false, false) { return false }
+        if !mount_focused(mut app, mut scene, mut sh, measured) { return false }
         for i in 0..260u64 {
             let before = app.rt.layouts_made()
             let key = if i % 7 == 6 { " " } else { "x" }
@@ -59,6 +60,7 @@ priv fn bench_case(pars: u64, words: u64, mut log: str) -> bool needs { ui.Windo
             let kind = scene.step_host_with(app, mut sh, draw)
             let _ = sh.present_offscreen(mut scene, kind, true)
             let c = std.perf.now_ns()
+            follow_editor(mut app, mut scene, editor_id())
             if !ok || app.rt.layouts_made() != before + 1 { return false }
             if i >= 60 {
                 edits.push(b - a)

@@ -122,9 +122,9 @@ priv fn styled_scroll(across: bool) needs { std.r#test.Asserts } fails { bloodyr
 test "widget scale scrolling a selection within a styled paragraph" { styled_scroll(false)? }
 test "widget scale scrolling a selection into the next block" { styled_scroll(true)? }
 
-priv fn cursor_sample(rt: RichText, end: u32) -> u64 needs { std.r#test.Asserts } {
+priv fn cursor_sample(rt: RichText, end: u32, reads: u64) -> u64 needs { std.r#test.Asserts } {
     let start = std.perf.now_ns()
-    for i in 0..1000u64 {
+    for i in 0..reads {
         let cursor = rt.input_cursor(ui.Rect.new(i.to_f32(), 0.0, 80.0, 19.0))
         assert cursor.active == 1u32 && cursor.sel_start == 0u32 && cursor.sel_end == end
         assert cursor.x >= i.to_f32()
@@ -136,11 +136,15 @@ test "widget scale reading the input cursor of a styled paragraph" {
     provide { Shaper.Fixed } {
         let a = styled_selection(128, false)?
         let b = styled_selection(8192, false)?
+        // Use the same number of reads for both. Stop doubling at about three
+        // milliseconds on the small fixture, with a cap even if the clock stalls.
+        let reads = 1000u64
+        while reads < 2048000 && cursor_sample(a, 513u32, reads) < 3000000 { reads *= 2 }
         let small = std.u64.MAX
         let large = std.u64.MAX
         for _ in 0..5u64 {
-            small = std.num.min(small, cursor_sample(a, 513u32))
-            large = std.num.min(large, cursor_sample(b, 32769u32))
+            small = std.num.min(small, cursor_sample(a, 513u32, reads))
+            large = std.num.min(large, cursor_sample(b, 32769u32, reads))
         }
         assert large < 8 * small
     }
