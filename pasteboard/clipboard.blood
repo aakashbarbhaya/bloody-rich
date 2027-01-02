@@ -7,7 +7,7 @@ pub enum ClipAction { Copy, Cut, Paste, Plain }
 @derive(Eq)
 pub enum ClipError { Unavailable, Changed, Refused(bloodyrichtext.CommandError) }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Reports {
     pub report: bloodyrichtext.LossReport
     pub html_report: bloodyrichtext.LossReport
@@ -15,7 +15,7 @@ pub struct Reports {
 
 /// NoCopy means no committed range. Absent and Empty distinguish missing types
 /// from zero bytes. Nonempty unusable data goes through the core's refusal.
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Outcome {
     NoCopy
     Absent

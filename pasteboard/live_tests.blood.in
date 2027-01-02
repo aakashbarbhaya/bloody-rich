@@ -1,0 +1,121 @@
+namespace bloodyrichtext_pasteboard
+
+// Installed only in the temporary package made by live-test.py.
+priv extern service Board {
+    fn open() -> bool = "brt_pasteboard_open"
+    fn close() = "brt_pasteboard_close"
+    fn matches(fragment: [u8], html: [u8], text: [u8]) -> bool = "brt_pasteboard_matches"
+    // Each fault resets the read count. Kind 3 matches no representation.
+    fn fault(kind: u32, on_copy: bool, result: i64) = "brt_pasteboard_fault"
+    fn change_after_fragment() = "brt_pasteboard_change_after_fragment"
+    fn calls() -> u32 = "brt_pasteboard_calls"
+}
+
+test "live transfer on a private Mac board" {
+    provide { Mac, Board, Clipboard.Live } {
+        let registry = bloodyrichtext.Registry.new()
+        let state = selected()?
+        let .Some(clip) = state.copy_selection() else { fail NotFound {} }
+        // Before opening, both version and publication fail. No read or cut follows.
+        Board.fault(3, false, 0)
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Unavailable)
+        assert Board.calls() == 0
+        assert (try transfer(mut state, registry, .Cut)).err() == .Some(.Unavailable)
+        assert state.undo_depth() == 0 && state.document().to_plain_text() == "abc"
+
+        assert Board.open()
+        defer Board.close()
+        assert transfer(mut state, registry, .Paste)? == .Absent
+        assert Board.calls() == 3
+        assert Mac.publish("", "", "")
+        Board.fault(3, false, 0)
+        let empty_offer = Clipboard.read(false)?
+        assert empty_offer.fragment == offered("") && empty_offer.html == offered("") && empty_offer.text == offered("")
+        assert Board.calls() == 3
+        assert transfer(mut state, registry, .Paste)? == .Empty
+
+        assert transfer(mut state, registry, .Copy)? is .Copied(_)
+        assert Board.matches(clip.fragment, clip.html, clip.text)
+        let offer = Clipboard.read(false)?
+        assert offer.fragment == offered(clip.fragment) && offer.html == offered(clip.html) && offer.text == offered(clip.text)
+        assert transfer(mut state, registry, .Paste)? is .Pasted(.Fragment, _)
+        assert state.undo(registry)?.is_some()
+
+        assert Mac.publish("bad", "<b>H</b>", "A\0Z")
+        Board.fault(0, false, -3)
+        assert transfer(mut state, registry, .Plain)? is .Pasted(.Text, _)
+        assert Board.calls() == 2 && state.document().to_plain_text() == "A\0Z"
+        assert state.undo(registry)?.is_some()
+        Board.fault(1, false, -3)
+        assert transfer(mut state, registry, .Plain)? is .Pasted(.Text, _)
+        assert Board.calls() == 2 && state.undo(registry)?.is_some()
+        Board.fault(3, false, 0)
+        assert transfer(mut state, registry, .Paste)? is .Pasted(.Html, _)
+        assert state.document().to_plain_text() == "H" && state.undo(registry)?.is_some()
+
+        // Stop at the failing call. A disappearance after sizing is an error.
+        Board.fault(0, false, -2)
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Changed)
+        assert Board.calls() == 1
+        Board.fault(1, false, -3)
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Unavailable)
+        assert Board.calls() == 3
+        Board.fault(2, true, -2)
+        assert (try transfer(mut state, registry, .Plain)).err() == .Some(.Changed)
+        assert Board.calls() == 2
+        Board.fault(0, true, -1)
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Unavailable)
+        assert Board.calls() == 2
+        Board.fault(1, true, -3)
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Unavailable)
+        assert Board.calls() == 4
+        Board.fault(2, true, 2)
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Unavailable)
+        assert Board.calls() == 6
+        Board.fault(2, true, 4)
+        assert (try transfer(mut state, registry, .Plain)).err() == .Some(.Unavailable)
+        assert state.undo_depth() == 0 && state.document().to_plain_text() == "abc"
+        Board.fault(3, false, 0)
+        Board.change_after_fragment()
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Changed)
+        assert Board.calls() == 3
+        check_limits(mut state, registry)?
+    }
+}
+
+priv fn check_limits(mut state: bloodyrichtext.EditorState, registry: bloodyrichtext.Registry)
+    needs { Mac, Board, Clipboard, std.r#test.Asserts } fails { ClipError } {
+    let f = Vec.filled<u8>(bloodyrichtext.MAX_FRAGMENT_BYTES, 70)
+    let h = Vec.filled<u8>(bloodyrichtext.MAX_HTML_BYTES, 72)
+    let t = Vec.filled<u8>(bloodyrichtext.MAX_DOCUMENT_BYTES, 84)
+    assert Mac.publish(f, h, t)
+    Board.fault(3, false, 0)
+    let exact = Clipboard.read(false)?
+    assert exact.fragment is .Some(fragment) && fragment == f
+    assert exact.html is .Some(html) && html == h
+    assert exact.text is .Some(text) && text == t
+    assert Board.calls() == 6
+
+    f.push(70)
+    h.push(72)
+    t.push(84)
+    assert Mac.publish(f, h, t)
+    Board.fault(3, false, 0)
+    let over = Clipboard.read(false)?
+    assert over.fragment is .Some(a) && a.len() == f.len() && a[0] == 0
+    assert over.html is .Some(b) && b.len() == h.len() && b[0] == 0
+    assert over.text is .Some(c) && c.len() == t.len() && c[0] == 0
+    assert Board.calls() == 3
+    let too_large = ClipError.Refused(.Refused(.Step(0, .DocumentTooLarge)))
+    assert (try transfer(mut state, registry, .Paste)).err() == .Some(too_large.clone())
+    assert (try transfer(mut state, registry, .Plain)).err() == .Some(too_large)
+    // A larger advertised size must still allocate only the one-byte-over stand-in.
+    Board.fault(2, false, bloodyrichtext.MAX_DOCUMENT_BYTES.to_i64() + 4096)
+    let larger = Clipboard.read(true)?
+    assert larger.text is .Some(bytes) && bytes.len() == t.len() && bytes[0] == 0
+    assert Board.calls() == 1
+    Board.fault(3, false, 0)
+    assert Mac.publish(f, h, "fallback")
+    assert transfer(mut state, registry, .Paste)? is .Pasted(.Text, _)
+    assert state.document().to_plain_text() == "fallback"
+}

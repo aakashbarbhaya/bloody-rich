@@ -1,0 +1,59 @@
+// Only live-test.py compiles this fixture. The included source has no default board.
+#import <AppKit/AppKit.h>
+#if !__has_feature(objc_arc)
+#error The adapter needs ARC
+#endif
+static NSPasteboard *privateBoard;
+#define brt_pasteboard_read nativeRead
+#include "adapter.inc"
+#undef brt_pasteboard_read
+
+static uint32_t faultKind, calls;
+static bool onCopy, clearAfterFragment;
+static int64_t result;
+
+bool brt_pasteboard_open(void) {
+    @autoreleasepool {
+        privateBoard = [NSPasteboard pasteboardWithUniqueName];
+        return privateBoard && [privateBoard clearContents] >= 0;
+    }
+}
+
+void brt_pasteboard_close(void) {
+    @autoreleasepool {
+        [privateBoard releaseGlobally];
+        privateBoard = nil;
+    }
+}
+
+bool brt_pasteboard_matches(const uint8_t *f, size_t nf, const uint8_t *h, size_t nh,
+                             const uint8_t *t, size_t nt) {
+    @autoreleasepool {
+        NSPasteboardItem *item = privateBoard.pasteboardItems.firstObject;
+        return [[item dataForType:@"org.bloodyrichtext.fragment"] isEqual:[NSData dataWithBytes:f length:nf]]
+            && [[item dataForType:@"public.html"] isEqual:[NSData dataWithBytes:h length:nh]]
+            && [[item dataForType:@"public.utf8-plain-text"] isEqual:[NSData dataWithBytes:t length:nt]];
+    }
+}
+
+void brt_pasteboard_change_after_fragment(void) { clearAfterFragment = true; }
+
+void brt_pasteboard_fault(uint32_t kind, bool copy, int64_t value) {
+    calls = 0;
+    faultKind = kind;
+    onCopy = copy;
+    result = value;
+}
+
+uint32_t brt_pasteboard_calls(void) { return calls; }
+
+int64_t brt_pasteboard_read(int64_t version, uint32_t kind, uint8_t *out, size_t capacity) {
+    calls++;
+    if (kind == faultKind && onCopy == (capacity != 0)) return result;
+    int64_t count = nativeRead(version, kind, out, capacity);
+    if (clearAfterFragment && kind == 0 && capacity) {
+        clearAfterFragment = false;
+        @autoreleasepool { [privateBoard clearContents]; }
+    }
+    return count;
+}

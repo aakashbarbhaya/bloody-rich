@@ -17,7 +17,8 @@ priv layer Clipboard.Checked(calls: std.sync.Atomic<u64>, expected: bloodyrichte
     fn read(plain: bool) -> Offer fails { ClipError } {
         let _ = calls.fetch_add(1, .Relaxed)
         if !plain { fail .Changed }
-        Offer { html: .Some([88]), text: .Some([65, 0, 90]) }
+        // Deliberately leak both valid rich representations on a plain read.
+        Offer { fragment: offered(expected.fragment), html: offered("<b>X</b>"), text: .Some([65, 0, 90]) }
     }
 }
 
@@ -35,7 +36,7 @@ priv fn check_writes(calls: std.sync.Atomic<u64>) needs { std.r#test.Asserts }
     let reports = Reports { report: clip.report, html_report: clip.html_report }
     assert reports.report.count(.UnsafeUrl) == 1 && reports.html_report.count(.UnknownMark) == 1
     provide { Clipboard.Checked(calls, clip) } {
-        assert transfer(mut state, registry, .Copy)? == .Copied(reports)
+        assert transfer(mut state, registry, .Copy)? == .Copied(reports.clone())
         assert calls.load(.Relaxed) == 1 && state.undo_depth() == 0
         assert bloodyrichtext.encode(state.document()) == before
         assert transfer(mut state, registry, .Cut)? == .Cut(reports)
@@ -76,6 +77,9 @@ priv fn check_guards(calls: std.sync.Atomic<u64>) needs { std.r#test.Asserts }
         }
         assert calls.load(.Relaxed) == 0
         assert transfer(mut state, registry, .Copy)? is .Copied(_)
+        let composing = state.clone()
+        composing.select(.None)?
+        assert (try transfer(mut composing, registry, .Paste)).err() == .Some(.Refused(.Composing))
         assert state.cancel_composition()
         let policy = bloodyrichtext.Policy.new()
         policy.set_read_only(true)
@@ -84,8 +88,9 @@ priv fn check_guards(calls: std.sync.Atomic<u64>) needs { std.r#test.Asserts }
             assert (try transfer(mut state, registry, action)).err() == .Some(.Refused(.ReadOnly))
         }
         assert transfer(mut state, registry, .Copy)? is .Copied(_)
-        state.set_policy(bloodyrichtext.Policy.new())
         state.select(.None)?
+        assert (try transfer(mut state, registry, .Plain)).err() == .Some(.Refused(.ReadOnly))
+        state.set_policy(bloodyrichtext.Policy.new())
         for action in [ClipAction.Cut, .Paste, .Plain] {
             assert (try transfer(mut state, registry, action)).err() == .Some(.Refused(.NoSelection))
         }
@@ -127,6 +132,21 @@ priv fn check_offers(calls: std.sync.Atomic<u64>) needs { std.r#test.Asserts }
     provide { Clipboard.Fixed(Offer { html: .Some([]) }) } {
         assert transfer(mut state, registry, .Paste)? == .Empty
         assert transfer(mut state, registry, .Plain)? == .Absent
+    }
+    provide { Clipboard.Fixed(Offer { fragment: .Some([]) }) } {
+        assert transfer(mut state, registry, .Paste)? == .Empty
+    }
+    provide { Clipboard.Fixed(Offer { text: .Some([]) }) } {
+        assert transfer(mut state, registry, .Plain)? == .Empty
+    }
+    provide { Clipboard.Fixed(Offer { fragment: .Some([3]) }) } {
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Refused(.NothingToChange))
+    }
+    provide { Clipboard.Fixed(Offer { html: .Some([255]) }) } {
+        assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Refused(.NothingToChange))
+    }
+    provide { Clipboard.Fixed(Offer { text: .Some([255]) }) } {
+        assert (try transfer(mut state, registry, .Plain)).err() == .Some(.Refused(.NothingToChange))
     }
     provide { Clipboard.Fixed(Offer { fragment: .Some([3]), text: .Some([255]) }) } {
         assert (try transfer(mut state, registry, .Paste)).err() == .Some(.Refused(.NothingToChange))
