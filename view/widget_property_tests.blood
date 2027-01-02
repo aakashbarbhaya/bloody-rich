@@ -545,7 +545,6 @@ priv fn model_point(mut m: Hand, rt: RichText, x: f32, y: f32, extend: bool) nee
     assert (try m.state.select(.Some(move pair))).is_ok()
     m.affinity = hit.affinity
     m.goal = .None
-    m.reveal = true
 }
 
 priv fn model_command(mut m: Hand, r: bloodyrichtext.Registry, command: bloodyrichtext.Command) -> InputResult {
@@ -635,17 +634,21 @@ priv fn model_event(mut m: Hand, rt: RichText, e: ui.InputEvent, composed: bool)
             m.goal = .None
             if m.state.composition().is_none() {
                 model_point(mut m, rt, e.x, e.y, e.mods.shift)
+                m.reveal = true
                 m.held = .Some((e.x, e.y))
             }
         }
         .Move | .Up { .. } => {
             let .Some((x, y)) = m.held else { return .Pass }
-            if x != e.x || y != e.y { model_point(mut m, rt, e.x, e.y, true) }
+            if x != e.x || y != e.y {
+                model_point(mut m, rt, e.x, e.y, true)
+                m.reveal = e.y >= 0.0 && e.y < rt.height()
+            }
             m.held = if e.kind is .Move { .Some((e.x, e.y)) } else { .None }
         }
         .Wheel { dy, .. } => {
             m.scroll = std.num.clamp(m.scroll + dy.to_f64(), 0.0, std.num.max(0.0, rt.content_height() - rt.height().to_f64()))
-            if m.held is .Some((x, y)) { model_point(mut m, rt, x, y, true); m.reveal = false }
+            if m.held is .Some((x, y)) { model_point(mut m, rt, x, y, true) }
         }
         _ => return .Pass
     }
@@ -791,7 +794,6 @@ priv fn model_tick(mut m: Hand, rt: RichText) -> bool needs { std.r#test.Asserts
     m.scroll = std.num.clamp(before + (if y < 0.0 { -step } else { step }), 0.0, limit)
     if before == m.scroll { return false }
     model_point(mut m, rt, x, y, true)
-    m.reveal = false
     true
 }
 

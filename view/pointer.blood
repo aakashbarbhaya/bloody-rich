@@ -63,6 +63,8 @@ priv fn press(mut rt: RichText, x: f32, y: f32, mods: ui.Mods, clicks: u32) -> I
     .Handled
 }
 
+priv fn inside_height(rt: RichText, y: f32) -> bool { y >= 0.0 && y < rt.height }
+
 priv fn drag_to(mut rt: RichText, x: f32, y: f32, up: bool, cmd: bool) -> InputResult needs { Shaper } {
     let .Some(g) = std.mem.take(mut rt.grip) else { return .Pass }
     if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return .Handled }
@@ -73,7 +75,8 @@ priv fn drag_to(mut rt: RichText, x: f32, y: f32, up: bool, cmd: bool) -> InputR
             return .Handled
         }
     } else if x != g.x || y != g.y {
-        point_select(mut rt, x, y, true, 1)
+        // Beyond the edge, only ticks and the wheel should move the viewport.
+        point_select(mut rt, x, y, true, 1, inside_height(rt, y))
         g.x = x
         g.y = y
     }
@@ -93,7 +96,7 @@ priv fn wheel_grip(mut rt: RichText) needs { Shaper } {
 /// Advance at most one viewport or 24 points per tick while held beyond a vertical edge.
 pub fn RichText.drag_tick(mut rt: RichText) -> bool needs { Shaper } {
     let .Some(g) = rt.grip else { return false }
-    if g.link.is_some() || rt.height == 0.0 || (g.y >= 0.0 && g.y < rt.height) { return false }
+    if g.link.is_some() || rt.height == 0.0 || inside_height(rt, g.y) { return false }
     let before = rt.scroll
     let step = std.num.min(24.0f32, rt.height)
     rt.update(.Scroll { dy: if g.y < 0.0 { -step } else { step } })

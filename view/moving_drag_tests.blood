@@ -1,0 +1,97 @@
+namespace bloodyrichtext_view
+
+test "horizontal movement outside a short viewport keeps downward drag progress" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 3)?, 100.0, 5.0)
+        assert pointer_down(mut rt, 0.0, 2.0, 1) is .Handled
+        let still = rt.clone()
+        assert still.input(input_event(.Move, ui.Mods {}, 16.0, 8.0)) is .Handled
+        for i in 0..30u64 {
+            let x = if i % 2 == 0 { 8.0f32 } else { 16.0f32 }
+            assert rt.input(input_event(.Move, ui.Mods {}, x, 8.0)) is .Handled
+            let _ = still.drag_tick()
+            let _ = rt.drag_tick()
+        }
+        assert still.scroll() == still.content_height() - 5.0
+        expect_ends(still, 0, 0, 2, 2)
+        assert rt.scroll() == still.scroll()
+        expect_ends(rt, 0, 0, 2, 2)
+    }
+}
+
+test "moving above the viewport keeps each upward tick and releases at the new x" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 3)?, 100.0, 5.0)
+        rt.update(.Scroll { dy: 60.0 })
+        assert pointer_down(mut rt, 24.0, 1.0, 1) is .Handled
+        assert rt.scroll() == 56.0
+        for i in 0..12u64 {
+            let before = rt.scroll()
+            let x = if i % 2 == 0 { 8.0f32 } else { 16.0f32 }
+            assert rt.input(input_event(.Move, ui.Mods {}, x, -1.0)) is .Handled
+            assert rt.scroll() == before
+            assert rt.drag_tick()
+            assert rt.scroll() == std.num.max(0.0, before - 5.0)
+        }
+        assert !rt.drag_tick()
+        expect_ends(rt, 2, 3, 0, 2)
+        assert pointer_up(mut rt, 8.0, -1.0) is .Handled
+        expect_ends(rt, 2, 3, 0, 1)
+        assert pointer_up(mut rt, 8.0, -1.0) is .Pass
+    }
+}
+
+test "bottom equality waits for ticks and a changed outside release preserves the viewport" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 3)?, 100.0, 5.0)
+        assert pointer_down(mut rt, 8.0, 1.0, 1) is .Handled
+        assert rt.input(input_event(.Move, ui.Mods {}, 8.0, 5.0)) is .Handled
+        assert rt.drag_tick() && rt.scroll() == 5.0
+        assert rt.input(input_event(.Move, ui.Mods {}, 16.0, 5.0)) is .Handled
+        assert rt.scroll() == 5.0
+        expect_ends(rt, 0, 1, 0, 2)
+        assert rt.input(input_event(.Wheel { dx: 0.0, dy: 28.0, precise: false })) is .Handled
+        assert rt.scroll() == 33.0
+        expect_ends(rt, 0, 1, 1, 2)
+        let inside = rt.clone()
+        assert inside.input(input_event(.Move, ui.Mods {}, 16.0, 0.0)) is .Handled
+        assert inside.scroll() == 28.0 && !inside.drag_tick()
+        assert pointer_up(mut rt, 24.0, 7.0) is .Handled
+        assert rt.scroll() == 33.0 && !rt.drag_tick()
+        expect_ends(rt, 0, 1, 1, 3)
+    }
+}
+
+test "outside motion across a normal wrap hits immediately and scrolls only on ticks" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("abcdefghij")?, 16.0, 25.0)
+        assert pointer_down(mut rt, 8.0, 1.0, 1) is .Handled
+        assert rt.input(input_event(.Move, ui.Mods {}, 0.0, 26.0)) is .Handled
+        expect_ends(rt, 0, 1, 0, 2)
+        assert rt.affinity() == .Downstream && rt.scroll() == 0.0
+        assert rt.drag_tick() && rt.scroll() == 24.0
+        expect_ends(rt, 0, 1, 0, 4)
+        assert rt.input(input_event(.Move, ui.Mods {}, 16.0, 25.0)) is .Handled
+        expect_ends(rt, 0, 1, 0, 6)
+        assert rt.affinity() == .Upstream && rt.scroll() == 24.0
+        assert rt.drag_tick() && rt.scroll() == 48.0
+        expect_ends(rt, 0, 1, 0, 8)
+    }
+}
+
+test "nonfinite motion disarms edge scrolling and a link cannot become a drag" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 3)?, 100.0, 5.0)
+        for (x, y) in [(std.f32.NAN, 8.0f32), (16.0f32, std.f32.INFINITY)] {
+            assert pointer_down(mut rt, 8.0, 1.0, 1) is .Handled
+            assert rt.input(input_event(.Move, ui.Mods {}, x, y)) is .Handled
+            assert !rt.drag_tick() && pointer_up(mut rt, 16.0, 8.0) is .Pass
+            expect_ends(rt, 0, 1, 0, 1)
+        }
+        let link = opened(fixture("paragraph", "", r#"{"text":"abc","marks":[{"kind":"link","attrs":{"href":"/a"}}]}"#)?, 100.0, 5.0)
+        let cmd = ui.Mods { cmd: true }
+        assert pointer_down(mut link, 1.0, 2.0, 1, cmd) is .Handled
+        assert link.input(input_event(.Move, cmd, 1.0, 5.0)) is .Handled
+        assert !link.drag_tick() && pointer_up(mut link, 1.0, 2.0, cmd) is .Pass
+    }
+}
