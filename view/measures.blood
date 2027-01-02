@@ -26,8 +26,8 @@ pub fn Measures.clear(mut measures: Measures) {
 }
 
 priv fn measure(mut m: Measures, buffer: str, start: u64, end: u64, font: Font, stops: Vec<u64>, mut widths: Vec<f32>) needs { Shaper } {
-    let text = buffer[start..end]
-    if m.words.get_view(text) is .Some(samples) {
+    // Binding the slice to a local copies long strings even on a hit.
+    if m.words.get_view(buffer[start..end]) is .Some(samples) {
         for sample in samples {
             if sample.font == font && sample.stops == stops {
                 widths.clear()
@@ -36,10 +36,10 @@ priv fn measure(mut m: Measures, buffer: str, start: u64, end: u64, font: Font, 
             }
         }
     }
-    let owned = text.clone()
+    let owned = buffer[start..end].clone()
     Shaper.advances(owned, font, stops, mut widths)
     for i in 0..widths.len() { widths[i] = points(widths[i]) }
-    let cost = text.len() + 80 + stops.len() * 8 + widths.len() * 4
+    let cost = owned.len() + 80 + stops.len() * 8 + widths.len() * 4
     if cost > m.limit { return }
     if cost > m.limit - m.bytes { m.clear() }
     let values = m.words.remove(owned).unwrap_or([])

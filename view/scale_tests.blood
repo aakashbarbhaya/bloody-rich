@@ -63,3 +63,40 @@ test "warm layout scale across repeated cuts of one unbreakable stretch" {
     let large = timed_layout(plain("x".repeat(200000))?)
     assert large < 10 * small
 }
+
+test "warm cuts borrow long suffixes from the paragraph" {
+    let doc = plain("x".repeat(8192))?
+    let m = Measures.new()
+    let registry = bloodyrichtext.Registry.new()
+    provide { ContextualShaper } {
+        let cold = layout_block(doc.blocks()[0], 15.0, Sheet {}, .None, .None, registry, mut m)
+        assert cold.line_count() == 4096
+        let start = std.perf.heap_allocs()
+        let warm = layout_block(doc.blocks()[0], 15.0, Sheet {}, .None, .None, registry, mut m)
+        let used = std.perf.heap_allocs() - start
+        assert warm.line_count() == cold.line_count()
+        assert used < 100
+    }
+}
+
+test "a long slice hits only with matching font and stops" {
+    let m = Measures.new()
+    let text = "_abcdefghijklmnopqrstuvwx_"
+    let regular = Font { face: .Regular, size: 16.0 }
+    let bold = Font { face: .Bold, size: 16.0 }
+    let stops: Vec<u64> = [0, 12, 24]
+    let widths: Vec<f32> = []
+    provide { Shaper.Fixed } {
+        measure(mut m, text, 1, 25, regular, stops, mut widths)
+        assert m.len() == 1
+        measure(mut m, text, 1, 25, bold, stops, mut widths)
+        assert m.len() == 2
+        measure(mut m, text, 1, 25, regular, [0, 1, 24], mut widths)
+        assert m.len() == 3 && widths == [8.0f32, 184.0]
+        let start = std.perf.heap_allocs()
+        measure(mut m, text, 1, 25, regular, stops, mut widths)
+        let used = std.perf.heap_allocs() - start
+        assert used == 0
+        assert m.len() == 3 && widths == [96.0f32, 96.0]
+    }
+}

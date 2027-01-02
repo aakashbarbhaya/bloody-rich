@@ -115,7 +115,8 @@ test "repeated rejected prefixes still consume one cluster without a cache" {
     }
 }
 
-priv fn compare_live_fragments(doc: bloodyrichtext.Document, width: f32, rtl: bool) needs { Shaper, std.r#test.Asserts } {
+priv fn compare_live_fragments(doc: bloodyrichtext.Document, width: f32, rtl: bool, bold_after: u64,
+    host: u64) needs { Shaper, ui.WindowHost, std.r#test.Asserts } {
     let m = Measures.new()
     let block = doc.blocks()[0]
     let l = layout_block(block, width, Sheet {}, .None, .None, bloodyrichtext.Registry.new(), mut m)
@@ -123,32 +124,46 @@ priv fn compare_live_fragments(doc: bloodyrichtext.Document, width: f32, rtl: bo
     let original = block.to_text()
     let at: u64 = 0
     for i in 0..l.line_count() {
-        assert l.words(i).len() == 1 && l.pieces(i).len() == 1
-        let word = l.words(i)[0]
-        let piece = l.pieces(i)[0]
-        let fragment = l.word_text(word)
-        let text = fragment[0..fragment.len()].clone()
-        assert piece.is_rtl() == rtl && text == original[at..at + text.len()]
-        let stops: Vec<u64> = [0]
-        let n: u64 = 0
-        while n < text.len() {
-            n = std.text.next_grapheme(text, n)
-            stops.push(n)
-        }
-        let widths: Vec<f32> = []
-        Shaper.advances(text, piece.font(), stops, mut widths)
-        assert widths.len() + 1 == stops.len()
+        let count = if i == 0 && bold_after < original.len() { 2u64 } else { 1u64 }
+        assert l.words(i).len() == count && l.pieces(i).len() == count
         let x = if rtl { width } else { 0.0 }
-        for j in 0..stops.len() {
-            let affinity = if j == 0 { Affinity.Downstream } else { Affinity.Upstream }
-            assert l.caret(.Offset(at + stops[j]), affinity) is .Some(c) && c.line == i && std.f32.abs(c.x - x) < 0.01
-            if j < widths.len() { x += if rtl { -widths[j] } else { widths[j] } }
+        for word in l.words(i) {
+            let piece = l.pieces(i)[word.piece]
+            let fragment = l.word_text(word)
+            let text = fragment[0..fragment.len()].clone()
+            assert piece.is_rtl() == rtl && text == original[at..at + text.len()]
+            let bold = at >= bold_after
+            if !bold { assert at + text.len() <= bold_after }
+            assert piece.font() == Font { face: if bold { .Bold } else { .Regular }, size: 16.0 }
+            let slot = if bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+            let stops: Vec<u64> = [0]
+            let n: u64 = 0
+            while n < text.len() {
+                n = std.text.next_grapheme(text, n)
+                stops.push(n)
+            }
+            // Bypass both Live and the toolkit wrapper, which can each fall back.
+            let xs = Vec.filled<f32>(stops.len(), 0.0)
+            let bytes = std.bytes.of_str(text)
+            let offsets = xs.view_of_mut()
+            let got = ui.WindowHost.field_offsets(host, bytes.view_of(), piece.font().size,
+                slot.to_u64(), stops.view_of(), mut offsets)
+            assert got == stops.len()
+            let start = x
+            for j in 0..stops.len() {
+                if j > 0 {
+                    let advance = std.f32.abs(xs[j] - xs[j - 1])
+                    x += if rtl { -advance } else { advance }
+                }
+                let affinity = if j == 0 { Affinity.Downstream } else { Affinity.Upstream }
+                assert l.caret(.Offset(at + stops[j]), affinity) is .Some(c) && c.line == i && std.f32.abs(c.x - x) < 0.01
+            }
+            let size = std.f32.abs(x - start)
+            assert std.f32.abs(word.width - size) < 0.01 && std.f32.abs(piece.width() - size) < 0.01
+            assert std.f32.abs(word.x - (if rtl { x } else { start })) < 0.01
+            assert size <= width + 0.01 || stops.len() == 2
+            at += text.len()
         }
-        let size = if rtl { width - x } else { x }
-        assert std.f32.abs(word.width - size) < 0.01 && std.f32.abs(piece.width() - size) < 0.01
-        assert std.f32.abs(word.x - (if rtl { x } else { 0.0 })) < 0.01
-        assert size <= width + 0.01 || stops.len() == 2
-        at += text.len()
     }
     assert at == original.len()
 }
@@ -157,19 +172,21 @@ test "live headless shaping agrees with every drawn fragment and its stops" {
     let latin = plain("AVAVAVAVAVAVAVAV")?
     let arabic = fixture("paragraph", r#","attrs":{"dir":"rtl"}"#, r#"{"text":"سلامسلامسلامسلام"}"#)?
     let accents = plain("a\u{301}VAVa\u{301}VAV")?
+    let styled = fixture("paragraph", "", r#"{"text":"i"},{"text":"AVAVAVAVAVAVAVAV","marks":["bold"]}"#)?
     provide { ui.WindowHost } {
         let surface = ui.Window.open(160.0, 120.0, "cuts", .Dark, .Headless {})
         let host = surface.core.host_handle()
         assert host != 0
-        let slots = Slots { regular: ui.FACE_REGULAR, bold: 1, italic: 2, bold_italic: 3, mono: 4 }
+        let slots = Slots { regular: ui.FACE_REGULAR, bold: ui.FACE_BOLD, italic: 16, bold_italic: 17, mono: ui.FACE_MONO }
         let measured: Vec<Measured> = []
         provide { Shaper.Live(host, slots, measured) } {
             let widths: Vec<f32> = []
             Shaper.advances("iW", Font { face: .Regular, size: 16.0 }, [0, 1, 2], mut widths)
             assert widths[0] < widths[1]
-            compare_live_fragments(latin, 85.75, false)
-            compare_live_fragments(arabic, 90.0, true)
-            compare_live_fragments(accents, 24.0, false)
+            compare_live_fragments(latin, 85.75, false, std.u64.MAX, host)
+            compare_live_fragments(arabic, 90.0, true, std.u64.MAX, host)
+            compare_live_fragments(accents, 24.0, false, std.u64.MAX, host)
+            compare_live_fragments(styled, 56.0, false, 1, host)
         }
         surface.close()
     }
