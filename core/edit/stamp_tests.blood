@@ -51,7 +51,7 @@ priv fn assert_idle_stamps(mut state: EditorState, registry: Registry) needs { s
     assert state.redo(registry)?.is_none() && stamps_of(state) == before
 }
 
-// A stamp is never given twice, so a changed one is new to every block seen.
+// Within the first 2^64 advances of a state's counter, a changed stamp is new to every block seen (ADR-129).
 priv fn check_stamp_edit(state: EditorState, expected: Document, previous: [u64], all: bool, mut seen: SessionStamps)
     needs { std.r#test.Asserts } {
     assert state.document() == expected
@@ -285,7 +285,10 @@ test "commits and adoptions wrap the block stamp counter" {
     for adopt_first in [false, true] {
         let state = stamp_state()?
         let next = stamp_input(stamp_paragraph("cd"))
-        state.clock = std.u64.MAX - 1
+        let before = stamps_of(state)
+        state.clock = std.u64.MAX - 2
+        let _ = state.apply(Transaction.new(), registry)?
+        assert state.clock == std.u64.MAX - 1 && stamps_of(state) == before
         if adopt_first { let _ = state.replace_document(checked_decode(next)?) }
         else { let _ = state.apply(tx, registry)? }
         assert state.clock == std.u64.MAX && stamps_of(state)[1] == std.u64.MAX

@@ -56,8 +56,9 @@ priv impl std.Eq for Stamp {
 }
 
 /// A number an editing session writes on a top-level block whenever it changes the block or anything
-/// under it, and on every block when it takes a document in. Within one `EditorState`, two reads of a
-/// block with the same ID that return the same stamp return equal blocks. Compare for equality only.
+/// under it, and on every block when it takes a document in. Within the first 2^64 advances of a state's
+/// counter (ADR-129), two reads with the same block ID and stamp in that state return equal blocks.
+/// Compare for equality only.
 /// No part of the block's value: equality and the stored bytes ignore it, and outside an
 /// `EditorState` it means nothing.
 pub fn Block.stamp(block: Block) -> u64 { block.stamp.value }
