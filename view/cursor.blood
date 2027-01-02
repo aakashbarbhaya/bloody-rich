@@ -1,0 +1,33 @@
+namespace bloodyrichtext_view
+
+priv fn caret_in(rt: RichText, i: u64, c: Caret) -> Area {
+    Area { x: c.x, y: (rt.rows[i].top - rt.scroll + c.y.to_f64()).to_f32(), w: 1.5 * points(rt.sheet.scale), h: c.height }
+}
+
+pub fn RichText.caret_area(rt: RichText) -> Option<Area> {
+    if rt.rows.is_empty() { return .None }
+    let doc = rt.state.document()
+    if rt.state.composition() is .Some(c) && doc.block_index(c.start().block) is .Some(i) {
+        if rt.rows[i].layout.provisional_caret(c.text().len()) is .Some(p) { return .Some(caret_in(rt, i, p)) }
+    }
+    let s = rt.state.selection()?
+    let i = doc.block_index(s.head.block)?
+    .Some(caret_in(rt, i, rt.rows[i].layout.caret(s.head.at, rt.affinity)?))
+}
+
+priv fn host_end(block: bloodyrichtext.Block, p: bloodyrichtext.Position, last: bool) -> u32 {
+    if block.id() != p.block { return if last { block.host_len(.Utf16).to_u32() } else { 0u32 } }
+    let .Offset(o) = p.at else { return 0u32 }
+    (block.to_host_offset(o, .Utf16) ?? 0u64).to_u32()
+}
+
+pub fn RichText.input_cursor(rt: RichText, origin: ui.Rect) -> ui.ImeCursor {
+    if !rt.focused { return ui.ImeCursor.inactive() }
+    let .Some(a) = rt.caret_area() else { return ui.ImeCursor.inactive() }
+    let rect = ui.Rect.new(origin.x + a.x, origin.y + a.y, a.w, a.h)
+    let .Some(range) = rt.state.selection_range() else { return ui.ImeCursor.at(rect, 0u32, 0u32) }
+    let head = if range.backward { range.start } else { range.end }
+    let .Some(block) = rt.state.document().block(head.block) else { return ui.ImeCursor.inactive() }
+    if !(head.at is .Offset(_)) { return ui.ImeCursor.at(rect, 0u32, 0u32) }
+    ui.ImeCursor.at(rect, host_end(block, range.start, false), host_end(block, range.end, true))
+}

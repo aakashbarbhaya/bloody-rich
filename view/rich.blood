@@ -1,0 +1,180 @@
+namespace bloodyrichtext_view
+
+/// What reaches a rich text view from the application's loop and from its own input node.
+@derive(Copy, Eq, Show)
+pub enum RichMsg {
+    Resize { width: f32, height: f32 }
+    Scroll { dy: f32 }
+    Focused { on: bool }
+}
+
+/// What a painted thing is, so that a palette can colour it.
+@derive(Copy, Eq, Show)
+pub enum Tint { Text, Muted, Link, Selection, Caret, Panel, Rule, Chip, Provisional }
+
+/// One thing to paint, in the coordinates of the view's own node.
+@derive(Copy, Eq, Show)
+pub enum Paint {
+    Fill { area: Area, tint: Tint, radius: f32 }
+    Frame { area: Area, tint: Tint, radius: f32, line: f32 }
+    Word { row: u64, line: u64, index: u64, at: Area, font: Font, tint: Tint }
+    Label { row: u64, at: Area, font: Font, tint: Tint }
+}
+
+/// The colours a rich text view draws with.
+pub struct Palette {
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub link: ui.Color
+    pub selection: ui.Color
+    pub caret: ui.Color
+    pub panel: ui.Color
+    pub rule: ui.Color
+    pub chip: ui.Color
+    pub provisional: ui.Color
+}
+
+pub fn Palette.light() -> Palette {
+    Palette {
+        text: ui.Color.srgb(29u8, 34u8, 43u8, 1.0)
+        muted: ui.Color.srgb(83u8, 92u8, 106u8, 1.0)
+        link: ui.Color.srgb(0u8, 85u8, 170u8, 1.0)
+        selection: ui.Color.srgb(110u8, 170u8, 250u8, 0.45)
+        caret: ui.Color.srgb(12u8, 50u8, 90u8, 1.0)
+        panel: ui.Color.srgb(235u8, 238u8, 242u8, 1.0)
+        rule: ui.Color.srgb(127u8, 137u8, 153u8, 1.0)
+        chip: ui.Color.srgb(213u8, 232u8, 249u8, 1.0)
+        provisional: ui.Color.srgb(142u8, 59u8, 126u8, 1.0)
+    }
+}
+
+pub fn Palette.tint(palette: Palette, tint: Tint) -> ui.Color {
+    match tint {
+        .Text => palette.text
+        .Muted => palette.muted
+        .Link => palette.link
+        .Selection => palette.selection
+        .Caret => palette.caret
+        .Panel => palette.panel
+        .Rule => palette.rule
+        .Chip => palette.chip
+        .Provisional => palette.provisional
+    }
+}
+
+pub fn Palette.dark() -> Palette {
+    Palette {
+        text: ui.Color.srgb(230u8, 230u8, 235u8, 1.0)
+        muted: ui.Color.srgb(150u8, 150u8, 160u8, 1.0)
+        link: ui.Color.srgb(110u8, 170u8, 255u8, 1.0)
+        selection: ui.Color.srgb(60u8, 100u8, 180u8, 0.6)
+        caret: ui.Color.srgb(230u8, 230u8, 235u8, 1.0)
+        panel: ui.Color.srgb(50u8, 50u8, 58u8, 1.0)
+        rule: ui.Color.srgb(90u8, 90u8, 100u8, 1.0)
+        chip: ui.Color.srgb(70u8, 70u8, 80u8, 1.0)
+        provisional: ui.Color.srgb(150u8, 150u8, 160u8, 1.0)
+    }
+}
+
+priv struct Row {
+    id: bloodyrichtext.BlockId
+    stamp: u64
+    top: f64
+    layout: BlockLayout
+}
+
+/// An editor's state with the layouts of its blocks.
+pub struct RichText {
+    priv state: bloodyrichtext.EditorState
+    priv registry: bloodyrichtext.Registry
+    priv sheet: Sheet
+    priv measures: Measures
+    priv rows: Vec<Row> = []
+    priv width: f32 = 0.0
+    priv height: f32 = 0.0
+    priv scroll: f64 = 0.0
+    priv total: f64 = 0.0
+    priv focused: bool = false
+    priv affinity: Affinity = .Downstream
+    priv paints: Vec<Paint> = []
+    priv metrics: Vec<Measured> = []
+    priv made: u64 = 0
+}
+
+pub fn RichText.open(move state: bloodyrichtext.EditorState, move registry: bloodyrichtext.Registry, move sheet: Sheet) -> RichText {
+    RichText { state, registry, sheet, measures: Measures.new() }
+}
+
+pub fn RichText.state(rt: RichText) -> view bloodyrichtext.EditorState { rt.state }
+pub fn RichText.registry(rt: RichText) -> view bloodyrichtext.Registry { rt.registry }
+pub fn RichText.sheet(rt: RichText) -> view Sheet { rt.sheet }
+pub fn RichText.width(rt: RichText) -> f32 { rt.width }
+pub fn RichText.height(rt: RichText) -> f32 { rt.height }
+pub fn RichText.is_focused(rt: RichText) -> bool { rt.focused }
+pub fn RichText.affinity(rt: RichText) -> Affinity { rt.affinity }
+pub fn RichText.set_affinity(mut rt: RichText, affinity: Affinity) {
+    rt.affinity = affinity
+    repaint(mut rt)
+}
+pub fn RichText.block_count(rt: RichText) -> u64 { rt.rows.len() }
+pub fn RichText.block_top(rt: RichText, index: u64) -> Option<f64> {
+    if index >= rt.rows.len() { return .None }
+    .Some(rt.rows[index].top)
+}
+pub fn RichText.block_at(rt: RichText, y: f64) -> Option<u64> {
+    if !(y >= 0.0 && y < rt.total) { return .None }
+    let lo: u64 = 0
+    let hi = rt.rows.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if rt.rows[mid].top <= y { lo = mid } else { hi = mid }
+    }
+    .Some(lo)
+}
+pub fn RichText.paints(rt: RichText) -> [Paint] { rt.paints.view_of() }
+pub fn RichText.paint_text(rt: RichText, paint: Paint) -> view str {
+    match paint {
+        .Label { row, .. } if row < rt.rows.len() => rt.rows[row].layout.marker_text()
+        .Word { row, line, index, .. } if row < rt.rows.len() => {
+            let layout = rt.rows[row].layout
+            let words = layout.words(line)
+            if index < words.len() { rt.rows[row].layout.word_text(words[index]) } else { "" }
+        }
+        _ => ""
+    }
+}
+pub fn RichText.layouts_made(rt: RichText) -> u64 { rt.made }
+/// Show another editing state; every layout is made again. Answers the state shown before.
+pub fn RichText.show(mut rt: RichText, move state: bloodyrichtext.EditorState) -> bloodyrichtext.EditorState needs { Shaper } {
+    let old = std.mem.replace(mut rt.state, move state)
+    rt.rows.clear()
+    sync(mut rt)
+    old
+}
+pub fn RichText.set_sheet(mut rt: RichText, move sheet: Sheet) needs { Shaper } {
+    if !equal_sheet(rt.sheet, sheet) { rt.metrics.clear() }
+    rt.sheet = move sheet
+    sync(mut rt)
+}
+/// Forget every measurement and layout, after the window's fonts changed.
+pub fn RichText.refresh(mut rt: RichText) needs { Shaper } {
+    rt.measures.clear()
+    rt.metrics.clear()
+    rt.rows.clear()
+    sync(mut rt)
+}
+pub fn RichText.content_height(rt: RichText) -> f64 { rt.total }
+pub fn RichText.scroll(rt: RichText) -> f64 { rt.scroll }
+pub fn RichText.layout(rt: RichText, index: u64) -> Option<view BlockLayout> from { rt } {
+    if index >= rt.rows.len() { return .None }
+    .Some(rt.rows[index].layout)
+}
+
+/// Change the lent state through its own calls. Use show to replace the state.
+/// Swapping it here would compare block stamps from different states (ADR-129).
+pub fn RichText.edit<R>(mut rt: RichText, change: |mut bloodyrichtext.EditorState, bloodyrichtext.Registry| -> R) -> R needs { Shaper } {
+    let r = change(mut rt.state, rt.registry)
+    sync(mut rt)
+    r
+}
+

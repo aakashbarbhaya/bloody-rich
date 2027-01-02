@@ -133,6 +133,54 @@ Each pair below has one owner. The other side is derived from it and never store
 
 **Not verified here.** The layout tests use the fixed layer. Real fonts, mirrored brackets standing alone in a right-to-left stretch, a no-break space at the end of a right-to-left word and shaping across a cut word remain to be checked.
 
+## The widget
+
+[RichText](../view/rich.blood) owns the editor state, registry, sheet and measurements. Open it with those first three values. Read the state with `state()`. To change it, call `edit` with a closure that uses the state's methods and the registry. The widget returns the closure's answer after updating the rows and paints, even if a command was refused. To replace the state, use `show`, which returns the old state and drops every row. Swapping a state inside the closure would compare stamps issued by different states.
+
+**Which rows stay.** The first positive width starts layout. At zero width there are no rows. After an edit the [walk](../view/sync.blood) matches top-level block IDs from both ends without overlap. A matched row stays if its stamp agrees and `made_for` accepts the width, sheet, composition overlay and ordinal from the core's list counter. The overlay belongs only to a composition with two offsets in that block. The walk updates rows in place when all IDs agree. `layouts_made()` counts calls to the layout since opening. Use `set_sheet` to change the measures and `refresh` to discard all layouts and measurements after changing fonts.
+
+**Coordinates.** Each row starts where the last one ends, including its gap. A top and the scroll position are in points from the document's top, in `f64`. The view owns its scroll and clamps it between zero and the last position that fills the node. For a hit, add the scroll to the node's y, call `block_at`, subtract that row's `block_top` and pass x and the remaining y to the layout's `hit`. Padding belongs outside the node.
+
+**What is drawn.** The [display list](../view/paint.blood) starts at the first visible row and line, found by binary search. It holds rectangles, words and numbered labels in node coordinates. A sliver of a line's leading can be visible while its text lies just outside the clip. The baseline comes from the block's top. Subtracting each font's ascent gives that word's top. `paint_text` lends the word or marker from its layout.
+
+A `Palette` gives each tint a colour. Text and muted labels, links, the selection, the caret, panels, rules, chips and provisional underlines can change colour without another layout. A link is underlined text. The widget reads no address. Unknown blocks show their framed fallback, unknown inline nodes their chip and unknown marks add no ink. A range uses the core's ordered ends. The focused caret follows the head and its affinity, or the end of valid provisional text. Only the painted caret moves inside the horizontal bounds and narrows if the node is narrower than the caret. The input cursor uses the true rectangle and the selection in UTF-16 units relative to the head's block.
+
+**The application loop.** Depend on `bloodyrichtext_view` with `allow_ffi: true`. Before layout call `live_fonts` and provide `Shaper.Live` with the host handle, returned slots and measured fonts. In the application's draw callback, `rt.draw` declares a clipped stack labelled “Rich text”, replays the list with the chosen palette and adds a single input leaf for wheel, focus and blur. Its last argument wraps a `RichMsg` in the application's message type.
+
+The [example](../proof/view/main.blood) uses `RichMsg` directly. The application forwards messages with `update`, calls `after_frame` after presenting to restore the window's input cursor, then sends `Resize` and invalidates the scene if the rectangle has changed. The new size appears on the next frame.
+
+```blood
+let open = sh.poll_inputs_with(16, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
+    s.rt.update(move msg)
+    cmds
+}
+if !open { break }
+let kind = scene.step_host_with(app, mut sh, draw)
+let _ = sh.present(mut scene, kind, true)
+let rect = app.rt.after_frame(mut sh, scene, id)
+if rect is .Some(r) && (r.w != app.rt.width() || r.h != app.rt.height()) {
+    app.rt.update(.Resize { width: r.w, height: r.h })
+    scene.invalidate()
+}
+```
+
+**Calls into the core.** These are all the core functions called by the view and layout outside tests. None takes a mutable document or state. Only the local list counter changes. The application supplies the editing calls inside `edit`.
+
+| Owner | Functions |
+| --- | --- |
+| `EditorState` | `document`, `selection`, `selection_range`, `composition` |
+| `Document` | `blocks`, `block`, `block_index`, `block_path` |
+| `Block` | `id`, `stamp`, `block_type`, `direction`, `heading_level`, `indent`, `is_checked`, `content`, `text_len`, `to_text`, `host_len`, `to_host_offset` |
+| `Selection`, `Composition` | `Selection.is_collapsed`, `Composition.start`, `Composition.end`, `Composition.text` |
+| `ListCounter`, `HeadingLevel`, `Indent` | `ListCounter.new`, `ListCounter.next`, `HeadingLevel.get`, `Indent.get` |
+| `Inline`, `InlineNode`, `Run` | `Inline.view`, `InlineNode.is_break`, `Run.marks`, `Run.text` |
+| `Marks`, `OpaqueMark`, `Name` | `Marks.contains`, `Marks.opaque`, `OpaqueMark.name`, `Name.as_str` |
+| `Registry` | `block_fallback_label`, `inline_fallback_label` |
+
+Build `blood build --release bloodyrichtext_view_proof.main -o /tmp/view-proof`. With no arguments it prints usage and exits with status 2. `--shot DIR` writes five offscreen pictures. `--bench FILE` measures opening, editing, drawing and resizing three documents and writes the timings to the file and standard error. Only `--window SECONDS` opens a window.
+
+**Not verified here.** Real keys and a real input method with this cursor (P4-04), resizing and scrolling with a physical wheel in a real window, a screen reader and fonts beyond the Mac's system faces.
+
 ## The web view
 
 The web view of P4-03 is a DOM view written in TypeScript over the real bridge: the browser lays out, measures, composes, selects and speaks, as it does for every editor on the web. The playground's hand-written view has already met most of its problems (`beforeinput`, composition, mapping the browser's selection, clipboard events, live regions) and is its starting point, not its code: the playground stays a page for engineers over the proof bridge until the real bridge and the web view replace its view.

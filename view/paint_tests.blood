@@ -1,0 +1,161 @@
+namespace bloodyrichtext_view
+
+priv fn box_at(x: f32, y: f32, w: f32, h: f32) -> Area { Area { x, y, w, h } }
+
+priv fn body_word(x: f32, y: f32, w: f32) -> Paint {
+    .Word { row: 0, line: 0, index: 0, at: box_at(x, y, w, 16.0), font: Font { face: .Regular, size: 16.0 }, tint: .Text }
+}
+
+priv fn expect_paints(rt: RichText, expected: Vec<Paint>) needs { std.r#test.Asserts } {
+    assert rt.paints().len() == expected.len()
+    for i in 0..expected.len() { assert rt.paints()[i] == expected[i] }
+}
+
+priv fn expected_block(kind: str, attrs: str, expected: Vec<Paint>) needs { Shaper, std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
+    let rt = opened(fixture(kind, attrs, r#"{"text":"a"}"#)?, 80.0, 60.0)
+    expect_paints(rt, expected)
+    assert rt.paint_text(rt.paints()[if kind == "code" || kind == "quote" { 1 } else { 0 }]) == "a"
+}
+
+test "paragraph heading quote code and divider paint at measured baselines" {
+    provide { Shaper.Fixed } {
+        expected_block("paragraph", "", [body_word(0.0, 2.0, 8.0)])?
+        expected_block("heading", r#","attrs":{"level":1}"#, [
+            .Word { row: 0, line: 0, index: 0, at: box_at(0.0, 12.0, 16.0, 32.0), font: Font { face: .Bold, size: 32.0 }, tint: .Text }
+        ])?
+        expected_block("quote", "", [
+            .Fill { area: box_at(0.0, 0.0, 4.0, 20.0), tint: .Rule, radius: 0.0 }, body_word(16.0, 2.0, 8.0)
+        ])?
+        expected_block("code", "", [
+            .Fill { area: box_at(0.0, 0.0, 80.0, 33.5), tint: .Panel, radius: 4.0 },
+            .Word { row: 0, line: 0, index: 0, at: box_at(8.0, 9.75, 7.0, 14.0), font: Font { face: .Mono, size: 14.0 }, tint: .Text }
+        ])?
+        let rule = opened(fixture("divider", "", "")?, 80.0, 60.0)
+        expect_paints(rule, [.Fill { area: box_at(0.0, 9.5, 80.0, 1.0), tint: .Rule, radius: 0.0 }])
+    }
+}
+
+test "list paints centre bullets and checked and unchecked task boxes" {
+    provide { Shaper.Fixed } {
+        let word = body_word(24.0, 2.0, 8.0)
+        let frame = Paint.Frame { area: box_at(12.0 - 6.4, 10.0 - 6.4, 12.8, 12.8), tint: .Rule, radius: 2.0, line: 1.0 }
+        expected_block("bullet", "", [word, .Fill { area: box_at(12.0 - 2.8, 10.0 - 2.8, 5.6, 5.6), tint: .Muted, radius: 2.8 }])?
+        expected_block("task", "", [word, frame])?
+        let inner: f32 = 12.8 * 0.6
+        expected_block("task", r#","attrs":{"checked":true}"#, [word, frame,
+            .Fill { area: box_at(12.0 - inner / 2.0, 10.0 - inner / 2.0, inner, inner), tint: .Link, radius: 0.0 }])?
+        expected_block("numbered", "", [word, .Label { row: 0, at: box_at(0.0, 2.0, 24.0, 16.0), font: Font { face: .Regular, size: 16.0 }, tint: .Muted }])?
+        let rt = opened(repeats("numbered", 11)?, 80.0, 400.0)
+        assert rt.paint_text(rt.paints()[17]) == "9."
+        assert rt.paint_text(rt.paints()[19]) == "10."
+        assert rt.paint_text(rt.paints()[21]) == "11."
+    }
+}
+
+test "unknown blocks show a framed fallback inline nodes a chip and unknown marks no ink" {
+    provide { Shaper.Fixed } {
+        let rt = opened(fixture("x.card", r#","label":"Card""#, "")?, 80.0, 60.0)
+        let font = Font { face: .Regular, size: 16.0 }
+        expect_paints(rt, [
+            .Frame { area: box_at(0.0, 0.0, 80.0, 36.0), tint: .Rule, radius: 4.0, line: 1.0 },
+            .Word { row: 0, line: 0, index: 0, at: box_at(8.0, 10.0, 32.0, 16.0), font, tint: .Muted }
+        ])
+        assert rt.paint_text(rt.paints()[1]) == "Card"
+        let chip = opened(fixture("paragraph", "", r#"{"kind":"x.user","label":"You"}"#)?, 80.0, 60.0)
+        expect_paints(chip, [
+            .Fill { area: box_at(0.0, 20.0 / 6.0, 32.0, 40.0 / 3.0), tint: .Chip, radius: 3.0 },
+            body_word(4.0, 2.0, 24.0)
+        ])
+        assert chip.paint_text(chip.paints()[1]) == "You"
+        let marked = opened(fixture("paragraph", "", r#"{"text":"a","marks":["x.foo"]}"#)?, 80.0, 60.0)
+        expect_paints(marked, [body_word(0.0, 2.0, 8.0)])
+    }
+}
+
+test "links paint inertly and code underline and strike share the piece baseline" {
+    provide { Shaper.Fixed } {
+        for href in ["javascript:void(0)", "https://example.org/"] {
+            let items = r#"{"text":"go","marks":["code",{"kind":"link","attrs":{"href":"URL"}},"strikethrough","underline"]}"#
+            let rt = opened(fixture("paragraph", "", items.replace("URL", href))?, 80.0, 60.0)
+            expect_paints(rt, [
+                .Fill { area: box_at(0.0, 17.5 / 6.0, 14.0, 35.0 / 3.0), tint: .Panel, radius: 3.0 },
+                .Word { row: 0, line: 0, index: 0, at: box_at(0.0, 1.75, 14.0, 14.0), font: Font { face: .Mono, size: 14.0 }, tint: .Link },
+                .Fill { area: box_at(0.0, 12.25 + 14.0 * 0.12, 14.0, 1.0), tint: .Link, radius: 0.0 },
+                .Fill { area: box_at(0.0, 12.25 - 14.0 * 0.28, 14.0, 1.0), tint: .Link, radius: 0.0 }
+            ])
+            assert rt.paint_text(rt.paints()[1]) == "go"
+        }
+        let link = opened(fixture("paragraph", "", r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"/"}}]}"#)?, 80.0, 60.0)
+        assert link.paints().len() == 2 && link.paints()[1] is .Fill { tint: .Link, .. }
+    }
+}
+
+test "only visible lines are painted with baseline measured from the block top" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("a ".repeat(200))?, 8.0, 60.0)
+        assert widget_row(rt, 0).line_count() == 200
+        assert rt.paints().len() == 3
+        rt.update(.Scroll { dy: 1001.0 })
+        assert rt.paints().len() == 4
+        for i in 0..4u64 {
+            assert rt.paints()[i] == .Word { row: 0, line: i + 50, index: 0, at: box_at(0.0, 1.0 + 20.0 * i.to_f32(), 8.0, 16.0), font: Font { face: .Regular, size: 16.0 }, tint: .Text }
+        }
+        rt.edit(|mut s, _| { let _ = s.select_all() })
+        assert rt.paints().len() == 8
+        for i in 0..4u64 { assert rt.paints()[i] is .Fill { tint: .Selection, .. } }
+    }
+}
+
+test "visible rows include both partial ends and skip hidden neighbours" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 20)?, 80.0, 60.0)
+        rt.update(.Scroll { dy: 281.0 })
+        assert rt.paints().len() == 3
+        for i in 0..3u64 { assert rt.paints()[i] is .Word { row, .. } && row == i + 10 }
+    }
+}
+
+test "a sliver of line leading keeps the word but not an invisible divider rule" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("a")?, 80.0, 1.0)
+        expect_paints(rt, [body_word(0.0, 2.0, 8.0)])
+        let divider = opened(fixture("divider", "", "")?, 80.0, 1.0)
+        assert divider.paints().len() == 0
+        divider.update(.Scroll { dy: 9.0 })
+        expect_paints(divider, [.Fill { area: box_at(0.0, 0.5, 80.0, 1.0), tint: .Rule, radius: 0.0 }])
+    }
+}
+
+test "mixed faces put code and emphasis on one baseline and draw a plain underline" {
+    let doc = fixture("paragraph", "", r#"{"text":"a","marks":["bold","italic"]},{"text":"b","marks":["code"]},{"text":"c","marks":["underline"]}"#)?
+    provide { Shaper.Fixed } {
+        let rt = opened(move doc, 80.0, 60.0)
+        expect_paints(rt, [
+            .Fill { area: box_at(8.0, 20.0 / 6.0, 7.0, 40.0 / 3.0), tint: .Panel, radius: 3.0 },
+            .Word { row: 0, line: 0, index: 0, at: box_at(0.0, 2.0, 8.0, 16.0), font: Font { face: .BoldItalic, size: 16.0 }, tint: .Text },
+            .Word { row: 0, line: 0, index: 1, at: box_at(8.0, 3.5, 7.0, 14.0), font: Font { face: .Mono, size: 14.0 }, tint: .Text },
+            .Word { row: 0, line: 0, index: 2, at: box_at(15.0, 2.0, 8.0, 16.0), font: Font { face: .Regular, size: 16.0 }, tint: .Text },
+            .Fill { area: box_at(15.0, 14.0 + 16.0 * 0.12, 8.0, 16.0 / 14.0), tint: .Text, radius: 0.0 }
+        ])
+    }
+}
+
+test "clipped selection follows layout spans in both directions across wraps" {
+    provide { Shaper.Fixed } {
+        let text = "ab אב cd ef ".repeat(10)
+        let rt = opened(plain(text)?, 64.0, 46.0)
+        select_bytes(mut rt, 0, 1, 0, text.len() - 2)
+        let all: Vec<Area> = []
+        widget_row(rt, 0).selection_areas(.Offset(1), .Offset(text.len() - 2), mut all)
+        assert all.len() > 10
+        for _ in 0..24u64 {
+            let expected: Vec<Area> = []
+            for a in all {
+                let y = a.y - rt.scroll().to_f32()
+                if y + a.h > 0.0 && y < 46.0 { expected.push(Area { y, ..a }) }
+            }
+            assert selection_fills(rt) == expected
+            rt.update(.Scroll { dy: 13.0 })
+        }
+    }
+}

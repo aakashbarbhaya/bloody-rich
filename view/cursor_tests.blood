@@ -1,0 +1,131 @@
+namespace bloodyrichtext_view
+
+priv fn selection_fills(rt: RichText) -> Vec<Area> {
+    let fills: Vec<Area> = []
+    for p in rt.paints() { if p is .Fill { tint: .Selection, area, .. } { fills.push(area) } }
+    fills
+}
+
+priv fn painted_caret(rt: RichText) -> Option<Area> {
+    for p in rt.paints() { if p is .Fill { tint: .Caret, area, .. } { return .Some(area) } }
+    .None
+}
+
+test "backward selection across three blocks includes the atomic row" {
+    let doc = widget_doc(r#"{"id":"a","kind":"paragraph","content":[{"text":"abc"}]},{"id":"b","kind":"divider"},{"id":"c","kind":"paragraph","content":[{"text":"abc"}]}"#)?
+    provide { Shaper.Fixed } {
+        let rt = opened(move doc, 80.0, 100.0)
+        rt.update(.Focused { on: true })
+        select_bytes(mut rt, 0, 1, 0, 2)
+        let one: Vec<Area> = [box_at(8.0, 0.0, 8.0, 20.0)]
+        assert selection_fills(rt) == one && painted_caret(rt).is_none()
+        let three: Vec<Area> = [box_at(8.0, 0.0, 16.0, 20.0), box_at(0.0, 28.0, 80.0, 20.0), box_at(0.0, 56.0, 16.0, 20.0)]
+        select_bytes(mut rt, 0, 1, 2, 2)
+        assert selection_fills(rt) == three
+        select_bytes(mut rt, 2, 2, 0, 1)
+        assert selection_fills(rt) == three && painted_caret(rt).is_none()
+        rt.edit(|mut s, _| {
+            let sel = bloodyrichtext.Selection.block(s.document().blocks()[1].id())
+            let _ = try s.select(.Some(move sel))
+        })
+        assert selection_fills(rt).len() == 1 && selection_fills(rt)[0] == three[1]
+        let cursor = rt.input_cursor(ui.Rect.new(0.0, 0.0, 80.0, 100.0))
+        assert cursor.active == 1u32 && cursor.sel_start == 0u32 && cursor.sel_end == 0u32
+    }
+}
+
+test "core refuses a nested head but the whole fallback is selectable" {
+    let doc = fixture("x.card", r#","label":"Card","children":[{"id":"b","kind":"paragraph","content":[{"text":"abc"}]}]"#, "")?
+    provide { Shaper.Fixed } {
+        let rt = opened(move doc, 80.0, 100.0)
+        rt.update(.Focused { on: true })
+        let id = bloodyrichtext.BlockId.from_str("b")?
+        let ok = rt.edit(|mut s, _| {
+            let sel = bloodyrichtext.Selection { anchor: bloodyrichtext.Position.text(id, 0), head: bloodyrichtext.Position.text(id, 1) }
+            (try s.select(.Some(move sel))).is_ok()
+        })
+        assert !ok && rt.caret_area().is_none()
+        rt.edit(|mut s, _| {
+            let sel = bloodyrichtext.Selection.block(s.document().blocks()[0].id())
+            let _ = try s.select(.Some(move sel))
+        })
+        assert selection_fills(rt).len() == 1 && selection_fills(rt)[0] == box_at(0.0, 0.0, 80.0, 36.0)
+    }
+}
+
+test "caret requires focus and follows affinity even when scrolled away" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("abc   defghijkl")?, 24.0, 40.0)
+        assert rt.caret_area().is_none()
+        select_bytes(mut rt, 0, 6, 0, 6)
+        assert rt.caret_area() == .Some(box_at(0.0, 20.0, 1.5, 20.0)) && painted_caret(rt).is_none()
+        rt.update(.Focused { on: true })
+        assert painted_caret(rt) == rt.caret_area()
+        rt.set_affinity(.Upstream)
+        assert rt.caret_area() == .Some(box_at(48.0, 0.0, 1.5, 20.0))
+        assert painted_caret(rt) == .Some(box_at(22.5, 0.0, 1.5, 20.0))
+        rt.update(.Scroll { dy: 20.0 })
+        assert rt.caret_area() == .Some(box_at(48.0, -20.0, 1.5, 20.0)) && painted_caret(rt).is_none()
+        rt.set_affinity(.Downstream)
+        assert painted_caret(rt) == .Some(box_at(0.0, 0.0, 1.5, 20.0))
+        rt.update(.Focused { on: false })
+        assert !rt.is_focused() && painted_caret(rt).is_none()
+    }
+}
+
+test "one point node narrows only the painted caret" {
+    provide { Shaper.Fixed } {
+        let rt = RichText.open(bloodyrichtext.EditorState.blank(), bloodyrichtext.Registry.new(), Sheet {})
+        rt.update(.Resize { width: 1.0, height: 60.0 })
+        rt.update(.Focused { on: true })
+        assert rt.caret_area() == .Some(box_at(0.0, 0.0, 1.5, 20.0))
+        assert painted_caret(rt) == .Some(box_at(0.0, 0.0, 1.0, 20.0))
+        assert rt.input_cursor(ui.Rect.new(0.0, 0.0, 1.0, 60.0)).w == 1.5
+    }
+}
+
+test "input cursor uses UTF16 for emoji chips and both ends in the head block" {
+    let doc = widget_doc(r#"{"id":"a","kind":"paragraph","content":[{"text":"aaa"}]},{"id":"b","kind":"paragraph","content":[{"text":"😀"},{"kind":"x.tag","label":"T"},{"text":"abc"}]},{"id":"c","kind":"paragraph"}"#)?
+    provide { Shaper.Fixed } {
+        let rt = opened(move doc, 100.0, 60.0)
+        let origin = ui.Rect.new(5.0, 7.0, 100.0, 60.0)
+        select_bytes(mut rt, 1, 7, 1, 7)
+        assert rt.input_cursor(origin).active == 0u32
+        rt.update(.Focused { on: true })
+        let c = rt.input_cursor(origin)
+        assert c.active == 1u32 && c.sel_start == 3u32 && c.sel_end == 3u32
+        assert c.x == 37.0 && c.y == 35.0 && c.w == 1.5 && c.h == 20.0
+        select_bytes(mut rt, 1, 7, 1, 9)
+        let range = rt.input_cursor(origin)
+        assert range.sel_start == 3u32 && range.sel_end == 5u32
+        select_bytes(mut rt, 0, 2, 1, 8)
+        let forward = rt.input_cursor(origin)
+        assert forward.sel_start == 0u32 && forward.sel_end == 4u32
+        select_bytes(mut rt, 2, 0, 1, 8)
+        let back = rt.input_cursor(origin)
+        assert back.sel_start == 4u32 && back.sel_end == 6u32
+    }
+}
+
+test "cross block composition keeps committed lines and uses the head for the cursor" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 2)?, 80.0, 60.0)
+        select_bytes(mut rt, 0, 1, 1, 2)
+        rt.update(.Focused { on: true })
+        assert rt.edit(|mut s, _| (try s.begin_composition()).is_ok())
+        assert rt.edit(|mut s, _| (try s.update_composition("test")).is_ok())
+        assert rt.layouts_made() == 2
+        assert rt.caret_area() == .Some(box_at(16.0, 28.0, 1.5, 20.0))
+        assert painted_caret(rt) == rt.caret_area()
+    }
+}
+
+test "a scalar boundary inside a cluster has no layout or input caret" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("a\u{301}")?, 100.0, 60.0)
+        select_bytes(mut rt, 0, 1, 0, 1)
+        rt.update(.Focused { on: true })
+        assert rt.caret_area().is_none() && painted_caret(rt).is_none()
+        assert rt.input_cursor(ui.Rect.new(0.0, 0.0, 100.0, 60.0)).active == 0u32
+    }
+}

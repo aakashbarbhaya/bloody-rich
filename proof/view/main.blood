@@ -1,0 +1,128 @@
+namespace bloodyrichtext_view_proof
+
+priv struct App {
+    rt: bloodyrichtext_view.RichText
+    palette: bloodyrichtext_view.Palette
+    slots: bloodyrichtext_view.Slots
+    light: bool
+}
+
+priv fn draw(app: App, mut v: ui.View<bloodyrichtext_view.RichMsg>) {
+    let bg = if app.light { ui.Color.srgb(252u8, 251u8, 248u8, 1.0) } else { ui.Color.srgb(24u8, 26u8, 32u8, 1.0) }
+    let root = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(24.0) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        app.rt.draw(mut v, "editor", app.palette, app.slots, |m| m)
+    }
+}
+
+priv fn app_for(json: str, light: bool, scale: f32, mut sh: ui.Window, mut measured: Vec<bloodyrichtext_view.Measured>) -> Option<App> needs { ui.WindowHost } {
+    let state = bloodyrichtext.EditorState.blank()
+    if (try state.load(std.bytes.of_str(json))).is_err() { return .None }
+    let sheet = bloodyrichtext_view.Sheet { scale }
+    let slots = bloodyrichtext_view.live_fonts(mut sh, sheet, mut measured)
+    let palette = if light { bloodyrichtext_view.Palette.light() } else { bloodyrichtext_view.Palette.dark() }
+    .Some(App { rt: bloodyrichtext_view.RichText.open(move state, bloodyrichtext.Registry.new(), move sheet), palette, slots, light })
+}
+
+priv fn place(mut rt: bloodyrichtext_view.RichText, i: u64, offset: u64, range: bool, compose: bool) -> bool needs { bloodyrichtext_view.Shaper } {
+    let ok = rt.edit(|mut s, _| {
+        let blocks = s.document().blocks()
+        let anchor = bloodyrichtext.Position.text(blocks[i].id(), offset)
+        let head = if range { bloodyrichtext.Position.text(blocks[i + 1].id(), 20) } else { anchor.clone() }
+        let selected = try s.select(.Some(bloodyrichtext.Selection { anchor, head }))
+        selected.is_ok() && (!compose || ((try s.begin_composition()).is_ok() && (try s.update_composition("quiet ")).is_ok()))
+    })
+    rt.update(.Focused { on: true })
+    if rt.caret_area() is .Some(area) && area.y > rt.height() {
+        rt.update(.Scroll { dy: area.y - rt.height() * 0.5 })
+    }
+    ok && rt.caret_area().is_some()
+}
+
+priv fn shot(path: str, json: str, light: bool, scale: f32, middle: bool, list: bool) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    let sh = ui.Window.open(720.0, 900.0, "Bloody Rich Text", if light { .Light } else { .Dark }, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return false }
+    defer { sh.close() }
+    let measured: Vec<bloodyrichtext_view.Measured> = []
+    let .Some(app) = app_for(json, light, scale, mut sh, mut measured) else { return false }
+    let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        app.rt.update(.Resize { width: 672.0, height: 852.0 })
+        if middle {
+            if !place(mut app.rt, 250, 12, false, false) { return false }
+        } else if !list && scale == 1.0 {
+            if !place(mut app.rt, 2, 12, !light, light) { return false }
+        }
+    }
+    let kind = scene.step_host_with(app, mut sh, draw)
+    let _ = sh.present_offscreen(mut scene, kind, true)
+    let .Some(rect) = app.rt.after_frame(mut sh, scene, ui.key("root").child("editor")) else { return false }
+    if rect.w != app.rt.width() || rect.h != app.rt.height() || !sh.screenshot(path) { return false }
+    std.sys.Stdio.eprintln("$path  ${app.rt.paints().len()} paints  ${app.rt.block_count()} rows")
+    true
+}
+
+priv fn shots(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs } {
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return 3 }
+    if !shot("$dir/sample-dark.png", SAMPLE, false, 1.0, false, false) ||
+        !shot("$dir/sample-light.png", SAMPLE, true, 1.0, false, false) ||
+        !shot("$dir/list-dark.png", LIST, false, 1.0, false, true) ||
+        !shot("$dir/long-dark.png", bench_doc(500, 20), false, 1.0, true, false) ||
+        !shot("$dir/scaled-light.png", SAMPLE, true, 1.5, false, false) { return 4 }
+    0
+}
+
+priv fn window(seconds: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let sh = ui.Window.open(720.0, 900.0, "Bloody Rich Text", .Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 3 }
+    defer { sh.close() }
+    let measured: Vec<bloodyrichtext_view.Measured> = []
+    let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { return 4 }
+    let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+    let id = ui.key("root").child("editor")
+    let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let buffer = std.buf.filled<ui.engine.HostEvent>(64, blank)
+    let frames: u64 = 0
+    let cursors: u64 = 0
+    let start = std.perf.now_ns()
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        while (std.perf.now_ns() - start) / 1000000000 < seconds {
+            // Route the window's inputs through the widget's update.
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut buffer, 0, 64)
+            let open = sh.poll_inputs_with(16, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
+                s.rt.update(move msg)
+                cmds
+            }
+            if !open { break }
+            // Draw and present before reading the node's actual rectangle.
+            let kind = scene.step_host_with(app, mut sh, draw)
+            let _ = sh.present(mut scene, kind, true)
+            frames += 1
+            // Restore the input cursor. A new size takes effect on the next frame.
+            let rect = app.rt.after_frame(mut sh, scene, id)
+            cursors += 1
+            if rect is .Some(r) && (r.w != app.rt.width() || r.h != app.rt.height()) {
+                app.rt.update(.Resize { width: r.w, height: r.h })
+                scene.invalidate()
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("$frames frames, $cursors input cursor updates, ${app.rt.width()} by ${app.rt.height()} points")
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 2 {
+        provide { ui.WindowHost } {
+            if args[0] == "--shot" { return shots(args[1]) }
+            if args[0] == "--bench" { return benchmark(args[1]) }
+            if args[0] == "--window" {
+                let seconds = std.num.parse_u64(args[1]) ?? 0
+                if seconds > 0 { return window(seconds) }
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("usage: view-proof --shot DIR | --bench FILE | --window SECONDS")
+    2
+}

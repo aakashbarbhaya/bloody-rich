@@ -1,0 +1,12 @@
+Package {
+    name: "bloodyrichtext_view_proof"
+    entry: "bloodyrichtext_view_proof.main"
+    deps: [
+        Dep { name: "bloodyrichtext", source: .Path { path: "../../core" } }
+        Dep { name: "bloodyrichtext_view", source: .Path { path: "../../view" }, allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: .Some { value: Ffi { symbols: [] } }
+    caps: [.Env, .Fs, .Stdio]
+    test_caps: []
+}

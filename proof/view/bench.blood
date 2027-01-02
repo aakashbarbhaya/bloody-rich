@@ -1,0 +1,89 @@
+namespace bloodyrichtext_view_proof
+
+priv fn bench_doc(pars: u64, words: u64) -> str {
+    let out = std.text.with_capacity(pars * words * 8 + 64)
+    out.push(r#"{"format":"bloodyrichtext","version":1,"blocks":["#)
+    for p in 0..pars {
+        if p > 0 { out.push(",") }
+        out.push(r#"{"id":"b"#)
+        std.text.push_u64(mut out, p)
+        out.push(r#"","kind":"paragraph","content":[{"text":""#)
+        for w in 0..words {
+            if w % 10 == 3 {
+                out.push(r#""},{"text":"bolder ","marks":["bold"]},{"text":""#)
+            } else {
+                out.push(if w % 3 == 0 { "words " } else { if w % 3 == 1 { "of an " } else { "editor " } })
+            }
+        }
+        out.push(r#""}]}"#)
+    }
+    out.push("]}")
+    out
+}
+
+priv fn quantile(sorted: Vec<u64>, per_mille: u64) -> u64 {
+    sorted[(sorted.len() - 1) * per_mille / 1000]
+}
+
+priv fn timings(mut samples: Vec<u64>) -> str {
+    samples.sort()
+    "p50 ${quantile(samples, 500)} p95 ${quantile(samples, 950)} max ${quantile(samples, 1000)} ns"
+}
+
+priv fn insert_key(mut rt: bloodyrichtext_view.RichText, key: str) -> bool needs { bloodyrichtext_view.Shaper } {
+    rt.edit(|mut s, r| (try s.run(bloodyrichtext.Command.insert_text(key), r)).is_ok())
+}
+
+priv fn bench_case(pars: u64, words: u64, mut log: str) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    let sh = ui.Window.open(600.0, 1000.0, "Benchmark", .Dark, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return false }
+    defer { sh.close() }
+    let measured: Vec<bloodyrichtext_view.Measured> = []
+    let .Some(app) = app_for(bench_doc(pars, words), false, 1.0, mut sh, mut measured) else { return false }
+    let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(600.0, 1000.0)
+    let edits: Vec<u64> = []
+    let frames: Vec<u64> = []
+    let keys: Vec<u64> = []
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        let start = std.perf.now_ns()
+        app.rt.update(.Resize { width: 552.0, height: 952.0 })
+        let first = std.perf.now_ns() - start
+        if !place(mut app.rt, pars / 2, 12, false, false) { return false }
+        for i in 0..260u64 {
+            let before = app.rt.layouts_made()
+            let key = if i % 7 == 6 { " " } else { "x" }
+            let a = std.perf.now_ns()
+            let ok = insert_key(mut app.rt, key)
+            let b = std.perf.now_ns()
+            scene.invalidate()
+            let kind = scene.step_host_with(app, mut sh, draw)
+            let _ = sh.present_offscreen(mut scene, kind, true)
+            let c = std.perf.now_ns()
+            if !ok || app.rt.layouts_made() != before + 1 { return false }
+            if i >= 60 {
+                edits.push(b - a)
+                frames.push(c - b)
+                keys.push(c - a)
+            }
+        }
+        let old = app.rt.layouts_made()
+        let a = std.perf.now_ns()
+        app.rt.update(.Resize { width: 500.0, height: 952.0 })
+        let b = std.perf.now_ns()
+        app.rt.update(.Resize { width: 552.0, height: 952.0 })
+        let c = std.perf.now_ns()
+        if app.rt.layouts_made() != old + 2 * pars { return false }
+        let line = "$pars x $words  first $first ns  edit ${timings(mut edits)}  frame ${timings(mut frames)}  key ${timings(mut keys)}  layouts/key 1  resize ${b - a} ns  back ${c - b} ns"
+        std.sys.Stdio.eprintln(line)
+        log.push(line)
+        log.push("\n")
+    }
+    true
+}
+
+priv fn benchmark(path: str) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs } {
+    let log = ""
+    if !bench_case(500, 20, mut log) || !bench_case(25, 400, mut log) || !bench_case(1, 10000, mut log) { return 5 }
+    std.sys.write_text(path, log) catch { std.sys.IoError { .. } => return 6 }
+    0
+}

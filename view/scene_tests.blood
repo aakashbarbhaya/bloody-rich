@@ -1,0 +1,133 @@
+namespace bloodyrichtext_view
+
+priv struct TestApp { rt: RichText, palette: Palette, slots: Slots, seen: u64 = 0 }
+
+priv fn test_app(move rt: RichText) -> TestApp {
+    TestApp { rt, palette: Palette.dark(), slots: Slots { regular: 0, bold: 3, italic: 16, bold_italic: 17, mono: 4 } }
+}
+
+priv fn test_draw(app: TestApp, mut v: ui.View<RichMsg>) {
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        app.rt.draw(mut v, "editor", app.palette, app.slots, |m| m)
+    }
+}
+
+priv fn send_input(mut w: ui.Scene<RichMsg>, mut app: TestApp, input: ui.Input) {
+    provide { Shaper.Fixed } {
+        w.input_with(mut app, input, test_draw) { mut s, move msg, move cmds =>
+            s.seen += 1
+            s.rt.update(move msg)
+            cmds
+        }
+    }
+}
+
+test "clipped scene describes the group routes wheel and focus and ignores pointer input" {
+    let doc = widget_doc(r#"{"id":"a","kind":"task","attrs":{"checked":true},"content":[{"text":"A"}]},{"id":"b","kind":"numbered","content":[{"text":"B"}]},{"id":"c","kind":"code","content":[{"text":"C"}]},{"id":"d","kind":"paragraph"}"#)?
+    provide { Shaper.Fixed } {
+        let app = test_app(opened(move doc, 300.0, 80.0))
+        select_bytes(mut app.rt, 0, 1, 0, 1)
+        let w = ui.Scene.open<RichMsg>(64, 300.0, 80.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, test_draw)
+        let group = ui.key("root").child("editor")
+        assert w.rect_of(group) is .Some(r) && r.w == 300.0 && r.h == 80.0
+        assert w.a11y.speak(group).contains("Rich text")
+        send_input(mut w, mut app, .Wheel { x: 50.0, y: 50.0, dy: 12.0 })
+        assert app.seen == 1 && app.rt.scroll() == 12.0
+        send_input(mut w, mut app, .Move { x: 60.0, y: 60.0 })
+        assert app.seen == 1 && painted_caret(app.rt).is_none()
+        send_input(mut w, mut app, .Focus { id: group.child("input") })
+        assert app.seen == 2 && app.rt.is_focused() && painted_caret(app.rt).is_some()
+        // Focus first so a toolkit focus transition cannot mask a pointer message.
+        send_input(mut w, mut app, .Down { x: 60.0, y: 60.0 })
+        assert app.seen == 2
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, test_draw)
+    }
+}
+
+priv fn populated_state() -> bloodyrichtext.EditorState fails { bloodyrichtext.CommandError, bloodyrichtext.HistoryError, bloodyrichtext.PositionError, bloodyrichtext.CompositionError } {
+    let s = bloodyrichtext.EditorState.blank()
+    let r = bloodyrichtext.Registry.new()
+    let _ = s.run(bloodyrichtext.Command.insert_text("one two three four five six seven eight"), r)?
+    s.close_history_group()
+    let _ = s.run(bloodyrichtext.Command.insert_text("!"), r)?
+    let _ = s.undo(r)?
+    let id = s.document().blocks()[0].id().to_owned()
+    s.select(.Some(bloodyrichtext.Selection { anchor: bloodyrichtext.Position.text(id, 4), head: bloodyrichtext.Position.text(id, 7) }))?
+    s.begin_composition()?
+    s.update_composition("second")?
+    let policy = bloodyrichtext.Policy.new()
+    policy.disable(.Link)
+    s.set_policy(move policy)
+    s
+}
+
+priv fn unchanged(rt: RichText, original: bloodyrichtext.EditorState) needs { std.r#test.Asserts } {
+    let s = rt.state()
+    widget_same_state(s, original)
+    assert s.policy() == original.policy() && !s.policy().permits(.Link)
+    assert s.queued_changes() == original.queued_changes() && s.queued_changes() > 0
+    assert s.undo_depth() == 1 && s.redo_depth() == 1
+    assert s.composition().is_some() && s.selection() is .Some(sel) && !sel.is_collapsed()
+    for undo in [true, false] {
+        let twin = original.clone()
+        let copy = s.to_owned()
+        let _ = twin.cancel_composition()
+        let _ = copy.cancel_composition()
+        if undo {
+            assert (twin.undo(rt.registry()) ?? .None).is_some()
+            assert (copy.undo(rt.registry()) ?? .None).is_some()
+        } else {
+            assert (twin.redo(rt.registry()) ?? .None).is_some()
+            assert (copy.redo(rt.registry()) ?? .None).is_some()
+        }
+        widget_same_state(copy, twin)
+    }
+}
+
+test "rendering and window reads preserve bytes composition policy queue undo and redo" {
+    let original = populated_state()?
+    provide { Shaper.Fixed, ui.WindowHost } {
+        let app = test_app(RichText.open(populated_state()?, bloodyrichtext.Registry.new(), Sheet {}))
+        unchanged(app.rt, original)
+        app.rt.update(.Resize { width: 100.0, height: 40.0 })
+        unchanged(app.rt, original)
+        app.rt.update(.Scroll { dy: 10.0 })
+        unchanged(app.rt, original)
+        app.rt.update(.Focused { on: true })
+        unchanged(app.rt, original)
+        app.rt.set_sheet(Sheet { scale: 1.5 })
+        unchanged(app.rt, original)
+        app.rt.refresh()
+        unchanged(app.rt, original)
+        app.rt.set_affinity(.Upstream)
+        unchanged(app.rt, original)
+        let _ = app.rt.width()
+        let _ = app.rt.height()
+        let _ = app.rt.scroll()
+        let _ = app.rt.content_height()
+        let _ = app.rt.affinity()
+        let _ = app.rt.is_focused()
+        let _ = app.rt.block_count()
+        let _ = app.rt.block_top(0)
+        let _ = app.rt.block_at(0.0)
+        let _ = app.rt.layout(0)
+        let _ = app.rt.sheet()
+        let _ = app.rt.layouts_made()
+        let _ = app.rt.caret_area()
+        let _ = app.rt.input_cursor(ui.Rect.new(5.0, 10.0, 100.0, 40.0))
+        for p in app.rt.paints() { let _ = app.rt.paint_text(p) }
+        unchanged(app.rt, original)
+        let w = ui.Scene.open<RichMsg>(64, 100.0, 40.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, test_draw)
+        unchanged(app.rt, original)
+        let window = ui.Window.open(100.0, 40.0, "Test", .Dark, ui.SurfaceMode.Headless {})
+        assert app.rt.after_frame(mut window, w, ui.key("root").child("editor")).is_some()
+        unchanged(app.rt, original)
+        assert app.rt.after_frame(mut window, w, ui.key("missing")).is_none()
+        window.close()
+        unchanged(app.rt, original)
+    }
+}

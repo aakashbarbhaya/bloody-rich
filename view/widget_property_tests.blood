@@ -1,0 +1,318 @@
+namespace bloodyrichtext_view
+
+priv fn widget_doc(body: str) -> bloodyrichtext.Document fails { bloodyrichtext.DecodeError } {
+    bloodyrichtext.decode(std.bytes.of_str("{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[$body]}"))?
+}
+
+priv fn drawn_blocks(mut t: std.Tape) -> bloodyrichtext.Document fails { bloodyrichtext.DecodeError } {
+    let parts: Vec<str> = []
+    let numbered = t.pick(4) == 0
+    for i in 0..2 + t.pick(11) {
+        if numbered && i < 3 {
+            parts.push("{\"id\":\"p$i\",\"kind\":\"numbered\",\"content\":[{\"text\":\"abc\"}]}")
+        } else {
+            let one = bloodyrichtext.encode(drawn_doc(mut t)?)
+            let start = (one.find("[") ?? 0) + 1
+            let body = one[start..one.len() - 2].clone()
+            parts.push(body.replace("\"id\":\"a\"", "\"id\":\"p$i\"").replace("\"id\":\"b\"", "\"id\":\"child$i\""))
+        }
+    }
+    widget_doc(std.text.join(parts, ","))?
+}
+
+priv fn drawn_position(block: bloodyrichtext.Block, mut t: std.Tape) -> bloodyrichtext.Position {
+    if block.block_type().is_none() || block.block_type() == .Some(.Divider) {
+        if !block.children().is_empty() && t.pick(3) == 0 { return bloodyrichtext.Position.text(block.children()[0].id(), 0) }
+        if t.pick(2) == 0 { return bloodyrichtext.Position.before(block.id()) }
+        return bloodyrichtext.Position.after(block.id())
+    }
+    let at: u64 = 0
+    if t.pick(3) != 0 {
+        let goal = t.pick(block.text_len() + 1)
+        while at < goal {
+            let .Some(next) = block.next_cluster(at) ?? .None else { break }
+            at = next
+        }
+    }
+    bloodyrichtext.Position.text(block.id(), at)
+}
+
+priv struct WidgetChange {
+    op: u64
+    selection: Option<bloodyrichtext.Selection>
+    text: str
+    replacement: Option<bloodyrichtext.Document>
+}
+
+priv fn draw_change(doc: bloodyrichtext.Document, mut t: std.Tape) -> WidgetChange fails { bloodyrichtext.DecodeError } {
+    let op = t.pick(20)
+    let blocks = doc.blocks()
+    let selection: Option<bloodyrichtext.Selection> = .None
+    if blocks.len() > 0 {
+        let i = t.pick(blocks.len())
+        let a = drawn_position(blocks[i], mut t)
+        let h = if t.pick(4) == 0 { drawn_position(blocks[t.pick(blocks.len())], mut t) }
+            else if t.pick(4) == 0 { drawn_position(blocks[i], mut t) } else { a.clone() }
+        selection = .Some(bloodyrichtext.Selection { anchor: a, head: h })
+    }
+    let replacement: Option<bloodyrichtext.Document> = if op == 17 { .Some(drawn_blocks(mut t)?) } else { .None }
+    WidgetChange { op, selection, text: drawn_text(mut t), replacement }
+}
+
+priv fn widget_change(mut s: bloodyrichtext.EditorState, r: bloodyrichtext.Registry, step: WidgetChange) {
+    let _ = try s.select(step.selection.clone())
+    match step.op {
+        0 => { let _ = try s.run(bloodyrichtext.Command.insert_text(step.text), r) }
+        1 => { let _ = try s.run(bloodyrichtext.Command.delete_backward(), r) }
+        2 => { let _ = try s.run(bloodyrichtext.Command.delete_forward(), r) }
+        3 => { let _ = try s.run(bloodyrichtext.Command.split_block(), r) }
+        4 => { let _ = try s.run(bloodyrichtext.Command.toggle_mark(.Bold), r) }
+        5 => { let _ = try s.run(bloodyrichtext.Command.set_block_type(.Numbered), r) }
+        6 => { let _ = try s.run(bloodyrichtext.Command.indent(), r) }
+        7 => { let _ = try s.run(bloodyrichtext.Command.outdent(), r) }
+        8 => { let _ = try s.run(bloodyrichtext.Command.toggle_task(), r) }
+        9 => { let _ = try s.undo(r) }
+        10 => { let _ = try s.redo(r) }
+        11 => { let _ = try s.begin_composition() }
+        12 => { let _ = try s.update_composition(step.text) }
+        13 => { let _ = try s.commit_composition(r) }
+        14 => { let _ = s.cancel_composition() }
+        15 => { let _ = s.select_all() }
+        16 => {
+            let bytes = std.bytes.of_str(bloodyrichtext.encode(s.document()))
+            let _ = try s.load(bytes)
+        }
+        17 => { if step.replacement is .Some(d) { let _ = s.replace_document(d.clone()) } }
+        _ => {
+            let d = s.document().to_owned()
+            if step.op == 19 && d.blocks().len() > 0 { let _ = try d.remove_block(0) }
+            let _ = try s.update_document(move d)
+        }
+    }
+}
+
+priv fn apply_drawn(mut rt: RichText, change: WidgetChange) needs { Shaper } {
+    rt.edit(|mut s, r| widget_change(mut s, r, change))
+}
+
+priv struct WidgetKey {
+    id: bloodyrichtext.BlockId
+    stamp: u64
+    ordinal: Option<u64>
+    overlay: Option<Overlay>
+}
+
+priv fn widget_keys(s: bloodyrichtext.EditorState) -> Vec<WidgetKey> {
+    let keys: Vec<WidgetKey> = []
+    let counter = bloodyrichtext.ListCounter.new()
+    for b in s.document().blocks() {
+        let overlay: Option<Overlay> = .None
+        if s.composition() is .Some(c) && c.start().block == b.id() && c.end().block == b.id() {
+            if c.start().at is .Offset(a) && c.end().at is .Offset(z) {
+                overlay = .Some(Overlay { from: a, to: z, text: c.text().to_owned() })
+            }
+        }
+        keys.push(WidgetKey { id: b.id().to_owned(), stamp: b.stamp(), ordinal: counter.next(b), overlay })
+    }
+    keys
+}
+
+// W6. Match the two ends independently of the widget's row storage.
+priv fn expected_calls(old: Vec<WidgetKey>, now: Vec<WidgetKey>, reset: bool) -> u64 {
+    if reset { return now.len() }
+    let n = std.num.min(old.len(), now.len())
+    let p: u64 = 0
+    while p < n && now[p].id == old[p].id { p += 1 }
+    let suffix: u64 = 0
+    while suffix < n - p && old[old.len() - 1 - suffix].id == now[now.len() - 1 - suffix].id { suffix += 1 }
+    let calls = now.len() - p - suffix
+    for i in 0..now.len() {
+        if i >= p && i < now.len() - suffix { continue }
+        let j = if i < p { i } else { old.len() - (now.len() - i) }
+        if old[j].stamp != now[i].stamp || old[j].ordinal != now[i].ordinal || old[j].overlay != now[i].overlay { calls += 1 }
+    }
+    calls
+}
+
+priv fn widget_same_state(a: bloodyrichtext.EditorState, b: bloodyrichtext.EditorState) needs { std.r#test.Asserts } {
+    assert a.document() == b.document()
+    assert bloodyrichtext.encode(a.document()) == bloodyrichtext.encode(b.document())
+    assert a.selection() == b.selection()
+    assert a.revision() == b.revision()
+    assert a.composition().is_some() == b.composition().is_some()
+    if a.composition() is .Some(c) && b.composition() is .Some(d) {
+        assert c.start() == d.start() && c.end() == d.end() && c.text() == d.text()
+    }
+}
+
+priv fn widget_same_view(a: RichText, b: RichText) needs { std.r#test.Asserts } {
+    assert a.paints() == b.paints()
+    for p in a.paints() { assert a.paint_text(p) == b.paint_text(p) }
+    assert a.content_height() == b.content_height() && a.scroll() == b.scroll()
+    assert a.block_count() == b.block_count() && a.caret_area() == b.caret_area()
+    let origin = ui.Rect.new(7.0, 13.0, 300.0, 60.0)
+    let x = a.input_cursor(origin)
+    let y = b.input_cursor(origin)
+    assert x.active == y.active && x.sel_start == y.sel_start && x.sel_end == y.sel_end && x.pad == y.pad
+    assert x.x == y.x && x.y == y.y && x.w == y.w && x.h == y.h
+}
+
+priv fn widget_row(rt: RichText, i: u64) -> view BlockLayout needs { std.r#test.Asserts } {
+    assert rt.layout(i).is_some()
+    let .Some(l) = rt.layout(i) else { return rt.rows[0].layout }
+    l
+}
+
+priv fn widget_geometry(a: RichText, b: RichText, keys: Vec<WidgetKey>, y: f64) needs { std.r#test.Asserts } {
+    assert a.block_count() == (if a.width() > 0.0 { keys.len() } else { 0u64 })
+    let top: f64 = 0.0
+    let hit: Option<u64> = .None
+    let count: u64 = 0
+    let cursor: u64 = 0
+    let lines: Vec<LineBox> = []
+    let bottom = a.scroll() + a.height().to_f64()
+    for i in 0..a.block_count() {
+        let l = widget_row(a, i)
+        let fresh = widget_row(b, i)
+        assert a.block_top(i) == .Some(top) && b.block_top(i) == .Some(top)
+        assert l.height() == fresh.height() && l.line_count() == fresh.line_count()
+        assert l.made_for(a.width(), a.sheet(), keys[i].overlay, keys[i].ordinal)
+        assert a.block_at(top) == .Some(i)
+        if i > 0 { assert a.block_at(top - 0.001) == .Some(i - 1) }
+        else { assert a.block_at(top - 0.001).is_none() }
+        if y >= top && y < top + l.height().to_f64() { hit = .Some(i) }
+        if a.height() > 0.0 && top < bottom && top + l.height().to_f64() > a.scroll() {
+            for j in 0..l.line_count() {
+                if l.line(j) is .Some(line) {
+                    let start = top + line.y.to_f64()
+                    if start < bottom && start + line.height.to_f64() > a.scroll() {
+                        lines.push(LineBox { y: (start - a.scroll()).to_f32(), ..line })
+                        for k in 0..l.words(j).len() {
+                            while cursor < a.paints().len() && !(a.paints()[cursor] is .Word { .. }) { cursor += 1 }
+                            assert cursor < a.paints().len()
+                            assert a.paints()[cursor] is .Word { row, line: n, index, .. } && row == i && n == j && index == k
+                            count += 1
+                            cursor += 1
+                        }
+                    }
+                }
+            }
+        }
+        top += l.height().to_f64()
+    }
+    assert a.block_at(y) == hit && a.block_at(top).is_none()
+    assert top == a.content_height()
+    assert a.scroll() >= 0.0 && a.scroll() <= std.num.max(0.0, top - a.height().to_f64())
+    let words: u64 = 0
+    for p in a.paints() {
+        let area = match p {
+            .Fill { area, .. } => area
+            .Frame { area, .. } => area
+            .Label { at, .. } => at
+            .Word { at, row, line, index, .. } => {
+                words += 1
+                let l = widget_row(a, row)
+                assert index < l.words(line).len()
+                assert l.line(line) is .Some(box) && a.block_top(row) is .Some(t) &&
+                    t + box.y.to_f64() < bottom && t + box.y.to_f64() + box.height.to_f64() > a.scroll()
+                at
+            }
+        }
+        assert area.w >= 0.0 && area.h >= 0.0
+        // A sliver of leading makes a line visible even when its ink is outside.
+        if area.y > a.height() || area.y + area.h < 0.0 {
+            let inside = false
+            for line in lines {
+                if area.y >= line.y - 0.01 && area.y + area.h <= line.y + line.height + 0.01 { inside = true }
+            }
+            assert inside
+            assert !(p is .Fill { tint: .Selection, .. }) && !(p is .Fill { tint: .Caret, .. })
+        }
+    }
+    assert words == count
+}
+
+priv fn widget_caret(a: RichText) needs { std.r#test.Asserts } {
+    let paints = a.paints()
+    let seen = false
+    for i in 0..paints.len() {
+        if paints[i] is .Fill { tint: .Caret, .. } {
+            assert a.is_focused() && i + 1 == paints.len()
+            seen = true
+        }
+    }
+    if !a.is_focused() || a.state().composition().is_some() || a.width() == 0.0 { return }
+    let .Some(s) = a.state().selection() else { return }
+    if !s.is_collapsed() || !(s.head.at is .Offset(_)) { return }
+    let .Some(i) = a.state().document().block_index(s.head.block) else { return }
+    let .Some(c) = widget_row(a, i).caret(s.head.at, a.affinity()) else {
+        assert a.caret_area().is_none() && !seen
+        return
+    }
+    let .Some(top) = a.block_top(i) else {
+        assert false
+        return
+    }
+    let area = Area { x: c.x, y: (top + c.y.to_f64() - a.scroll()).to_f32(), w: 1.5 * a.sheet().scale, h: c.height }
+    assert a.caret_area() == .Some(area)
+    assert seen == (a.height() > 0.0 && area.y < a.height() && area.y + area.h > 0.0)
+    if seen {
+        let w = std.num.min(a.width(), area.w)
+        let x = std.num.min(a.width() - w, std.num.max(0.0, c.x))
+        assert paints[paints.len() - 1] == .Fill { area: Area { x, w, ..area }, radius: 0.0, tint: .Caret }
+    }
+}
+
+test "widget kept rows agree with fresh layouts and a plain state" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let doc = drawn_blocks(mut t)?
+    let a = RichText.open(bloodyrichtext.EditorState.new(doc.clone()), bloodyrichtext.Registry.new(), Sheet {})
+    let b = RichText.open(bloodyrichtext.EditorState.new(doc.clone()), bloodyrichtext.Registry.new(), Sheet {})
+    let plain_state = bloodyrichtext.EditorState.new(move doc)
+    let registry = bloodyrichtext.Registry.new()
+    provide { Shaper.Fixed } {
+        let resize = RichMsg.Resize { width: 120.0, height: 60.0 }
+        a.update(resize)
+        b.update(resize)
+        let old = widget_keys(plain_state)
+        for _ in 0..8 + t.pick(9) {
+            let before = a.layouts_made()
+            let width = a.width()
+            let scale = a.sheet().scale
+            let action = t.pick(16)
+            if action < 9 {
+                let change = draw_change(plain_state.document(), mut t)?
+                apply_drawn(mut a, change)
+                apply_drawn(mut b, change)
+                widget_change(mut plain_state, registry, change)
+            } else if action < 13 {
+                let widths: [f32; 4] = [0.0, 40.0, 120.0, 300.0]
+                let heights: [f32; 3] = [0.0, 60.0, 200.0]
+                let msg: RichMsg = if action == 9 {
+                    .Resize { width: if t.pick(40) == 0 { std.f32.NAN } else { widths[t.pick(4)] }, height: heights[t.pick(3)] }
+                } else if action == 10 { .Focused { on: t.pick(2) == 0 } }
+                else { .Scroll { dy: if t.pick(40) == 0 { std.f32.NAN } else { t.pick(1001).to_f32() - 500.0 } } }
+                a.update(msg)
+                b.update(msg)
+            } else if action == 13 {
+                let affinity: Affinity = if t.pick(2) == 0 { .Upstream } else { .Downstream }
+                a.set_affinity(affinity)
+                b.set_affinity(affinity)
+            } else if action == 14 {
+                let next = 1.0 + t.pick(3).to_f32() * 0.5
+                a.set_sheet(Sheet { scale: next })
+                b.set_sheet(Sheet { scale: next })
+            } else { a.refresh() }
+            b.refresh()
+            widget_same_view(a, b)
+            widget_same_state(a.state(), plain_state)
+            let now = widget_keys(plain_state)
+            widget_geometry(a, b, now, t.pick(4000).to_f64() - 5.0)
+            let reset = action == 15 || width != a.width() || scale != a.sheet().scale
+            let want = if a.width() == 0.0 { 0u64 } else { expected_calls(old, now, reset) }
+            assert a.layouts_made() - before == want
+            widget_caret(a)
+            old = move now
+        }
+    }
+}

@@ -1,0 +1,99 @@
+namespace bloodyrichtext_view
+
+pub fn RichText.update(mut rt: RichText, move msg: RichMsg) needs { Shaper } {
+    match move msg {
+        .Resize { width, height } => {
+            rt.height = points(height)
+            if rt.width != points(width) {
+                rt.width = points(width)
+                sync(mut rt)
+                return
+            }
+        }
+        .Scroll { dy } => {
+            if !std.f32.is_finite(dy) { return }
+            rt.scroll += dy.to_f64()
+        }
+        .Focused { on } => rt.focused = on
+    }
+    clamp_scroll(mut rt)
+    repaint(mut rt)
+}
+
+priv fn clamp_scroll(mut rt: RichText) {
+    rt.scroll = std.num.clamp(rt.scroll, 0.0, std.num.max(0.0, rt.total - rt.height.to_f64()))
+}
+
+// Only move rows when the sequence of IDs has changed. Keep the suffix
+// backwards so its next row can be popped in constant time.
+priv fn detach_tail(mut rows: Vec<Row>, blocks: [bloodyrichtext.Block]) -> Vec<Row> {
+    let p: u64 = 0
+    while p < rows.len() && p < blocks.len() && rows[p].id == blocks[p].id() { p += 1 }
+    let tail: Vec<Row> = []
+    while rows.len() > p && blocks.len() - tail.len() > p {
+        if rows[rows.len() - 1].id != blocks[blocks.len() - tail.len() - 1].id() { break }
+        let .Some(row) = rows.try_pop() else { break }
+        tail.push(move row)
+    }
+    rows.truncate(p)
+    tail
+}
+
+priv fn composition_for(state: bloodyrichtext.EditorState, block: bloodyrichtext.Block) -> Option<view bloodyrichtext.Composition> from { state } {
+    let c = state.composition()?
+    if c.start().block != block.id() || c.end().block != block.id() { return .None }
+    if c.start().at is .Offset(_) && c.end().at is .Offset(_) { return .Some(c) }
+    .None
+}
+
+// Borrow the old overlay for made_for when even a long preedit is unchanged.
+priv fn reusable(row: Row, stamp: u64, width: f32, sheet: Sheet, composition: Option<view bloodyrichtext.Composition>, ordinal: Option<u64>) -> bool {
+    if row.stamp != stamp { return false }
+    let l = row.layout
+    if composition is .Some(c) {
+        let .Some(o) = l.overlay else { return false }
+        if c.start().at != .Offset(o.from) || c.end().at != .Offset(o.to) || c.text() != o.text { return false }
+        return l.made_for(width, sheet, l.overlay, ordinal)
+    }
+    l.made_for(width, sheet, .None, ordinal)
+}
+
+priv fn new_overlay(composition: Option<view bloodyrichtext.Composition>) -> Option<Overlay> {
+    let c = composition?
+    let .Offset(from) = c.start().at else { return .None }
+    let .Offset(to) = c.end().at else { return .None }
+    .Some(Overlay { from, to, text: c.text().to_owned() })
+}
+
+priv fn sync(mut rt: RichText) needs { Shaper } {
+    rt.total = 0.0
+    if rt.width == 0.0 {
+        rt.rows.clear()
+    } else {
+        if rt.metrics.is_empty() {
+            for font in rt.sheet.fonts() { rt.metrics.push(Measured { font, metrics: Shaper.metrics(font) }) }
+        }
+        let blocks = rt.state.document().blocks()
+        let tail = detach_tail(mut rt.rows, blocks)
+        let counter = bloodyrichtext.ListCounter.new()
+        for i in 0..blocks.len() {
+            let block = blocks[i]
+            let ordinal = counter.next(block)
+            let composition = composition_for(rt.state, block)
+            if i == blocks.len() - tail.len() && tail.try_pop() is .Some(row) {
+                rt.rows.push(move row)
+            }
+            if i >= rt.rows.len() || !reusable(rt.rows[i], block.stamp(), rt.width, rt.sheet, composition, ordinal) {
+                let overlay = new_overlay(composition)
+                let layout = layout_block(block, rt.width, rt.sheet, overlay, ordinal, rt.registry, mut rt.measures)
+                rt.made += 1
+                let next = Row { id: block.id().to_owned(), stamp: block.stamp(), layout, top: rt.total }
+                if i < rt.rows.len() { rt.rows[i] = move next } else { rt.rows.push(move next) }
+            }
+            rt.rows[i].top = rt.total
+            rt.total += rt.rows[i].layout.height().to_f64()
+        }
+    }
+    clamp_scroll(mut rt)
+    repaint(mut rt)
+}

@@ -1,0 +1,135 @@
+namespace bloodyrichtext_view
+
+priv fn metrics_for(metrics: Vec<Measured>, font: Font) -> FontMetrics {
+    for m in metrics { if m.font == font { return m.metrics } }
+    return FontMetrics { ascent: font.size * 0.75, descent: font.size * 0.25, leading: 0.0 }
+}
+
+priv fn visible(a: Area, height: f32) -> bool {
+    a.h > 0.0 && a.y < height && a.y + a.h > 0.0
+}
+
+priv fn adorn(mut out: Vec<Paint>, decor: Adornment, y: f64, height: f32, scale: f32) {
+    let a = match decor {
+        .Plain => return
+        .Code { panel } => panel
+        .Quote { bar } => bar
+        .Divider { rule } => rule
+        .Fallback { frame } => frame
+    }
+    let area = Area { y: (y + a.y.to_f64()).to_f32(), ..a }
+    if !visible(area, height) { return }
+    match decor {
+        .Code { .. } => out.push(.Fill { area, tint: .Panel, radius: 4.0 * scale })
+        .Fallback { .. } => out.push(.Frame { area, tint: .Rule, radius: 4.0 * scale, line: scale })
+        _ => out.push(.Fill { area, tint: .Rule, radius: 0.0 })
+    }
+}
+
+priv fn ink_tint(ink: Ink, muted: bool) -> Tint {
+    if ink.link { .Link } else if muted { .Muted } else { .Text }
+}
+
+priv fn text_area(x: f32, w: f32, baseline: f64, metrics: FontMetrics) -> Area {
+    Area { x, w, y: (baseline - metrics.ascent.to_f64()).to_f32(), h: metrics.ascent + metrics.descent }
+}
+
+priv fn paint_line(mut out: Vec<Paint>, row: u64, l: BlockLayout, line: u64, box: LineBox, y: f64, scale: f32, metrics: Vec<Measured>) {
+    let pieces = l.pieces(line)
+    let words = l.words(line)
+    let muted = l.adornment() is .Fallback { .. }
+    let code = l.adornment() is .Code { .. }
+    let base = y + box.baseline.to_f64()
+    for p in pieces {
+        let ink = p.ink()
+        if ink.chip || (ink.code && !code) {
+            let area = Area { x: p.x(), w: p.width(), y: (y + box.y.to_f64()).to_f32() + box.height / 6.0, h: box.height * 2.0 / 3.0 }
+            out.push(.Fill { area, tint: if ink.chip { .Chip } else { .Panel }, radius: 3.0 * scale })
+        }
+    }
+    for index in 0..words.len() {
+        let w = words[index]
+        let piece = pieces[w.piece]
+        let font = piece.font()
+        let at = text_area(w.x, w.width, base, metrics_for(metrics, font))
+        out.push(.Word { row, line, index, at, font, tint: ink_tint(piece.ink(), muted) })
+    }
+    for p in pieces {
+        let ink = p.ink()
+        let size = p.font().size
+        let tint = ink_tint(ink, muted)
+        let area = Area { x: p.x(), w: p.width(), y: base.to_f32() + size * 0.12, h: std.num.max(1.0, size / 14.0) }
+        if ink.underline || ink.link { out.push(.Fill { area, tint, radius: 0.0 }) }
+        if ink.strike { out.push(.Fill { area: Area { y: base.to_f32() - size * 0.28, ..area }, tint, radius: 0.0 }) }
+        if ink.provisional { out.push(.Fill { area, tint: .Provisional, radius: 0.0 }) }
+    }
+}
+
+priv fn square(x: f32, y: f32, d: f32) -> Area {
+    Area { x: x - d * 0.5, y: y - d * 0.5, w: d, h: d }
+}
+
+priv fn paint_marker(mut out: Vec<Paint>, row: u64, m: Marker, y: f64, sheet: Sheet, metrics: Vec<Measured>) {
+    let scale = points(sheet.scale)
+    let size = points(points(sheet.size) * scale)
+    let x = m.area.x + m.area.w * 0.5
+    let mid = (y + m.area.y.to_f64()).to_f32() + m.area.h * 0.5
+    match m.kind {
+        .Bullet => out.push(.Fill { area: square(x, mid, size * 0.35), tint: .Muted, radius: size * 0.175 })
+        .Number => {
+            let font = Font { face: .Regular, size }
+            let at = text_area(m.area.x, m.area.w, y + m.baseline.to_f64(), metrics_for(metrics, font))
+            out.push(.Label { row, at, font, tint: .Muted })
+        }
+        .Task { checked } => {
+            let d = size * 0.8
+            out.push(.Frame { area: square(x, mid, d), tint: .Rule, radius: 2.0 * scale, line: scale })
+            if checked { out.push(.Fill { area: square(x, mid, d * 0.6), tint: .Link, radius: 0.0 }) }
+        }
+    }
+}
+
+priv fn first_line(l: BlockLayout, y: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = l.line_count()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let b = l.lines[mid].box
+        if y + b.y.to_f64() + b.height.to_f64() <= 0.0 { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn repaint(mut rt: RichText) {
+    rt.paints.clear()
+    if rt.height == 0.0 { return }
+    let .Some(start) = rt.block_at(rt.scroll) else { return }
+    let scale = points(rt.sheet.scale)
+    let selection = selected_rows(rt.state)
+    for i in start..rt.rows.len() {
+        let y = rt.rows[i].top - rt.scroll
+        if y >= rt.height.to_f64() { break }
+        let l = rt.rows[i].layout
+        if l.height() == 0.0 { continue }
+        let first = first_line(l, y)
+        adorn(mut rt.paints, l.adornment(), y, rt.height, scale)
+        if selection is .Some(range) && i >= range.first && i <= range.last {
+            paint_selection(mut rt.paints, range, i, rt.state.document().blocks()[i], l, first, y, rt.height)
+        }
+        for j in first..l.line_count() {
+            let b = l.lines[j].box
+            if y + b.y.to_f64() >= rt.height.to_f64() { break }
+            if b.height > 0.0 { paint_line(mut rt.paints, i, l, j, b, y, scale, rt.metrics) }
+        }
+        if first == 0 && l.marker() is .Some(m) && visible(Area { y: y.to_f32(), ..m.area }, rt.height) {
+            paint_marker(mut rt.paints, i, m, y, rt.sheet, rt.metrics)
+        }
+    }
+    if !rt.focused { return }
+    if rt.state.composition().is_none() && rt.state.selection() is .Some(s) && !s.is_collapsed() { return }
+    if rt.caret_area() is .Some(a) && visible(a, rt.height) {
+        let w = std.num.min(a.w, rt.width)
+        let area = Area { x: std.num.clamp(a.x, 0.0, rt.width - w), w, ..a }
+        rt.paints.push(.Fill { area, tint: .Caret, radius: 0.0 })
+    }
+}

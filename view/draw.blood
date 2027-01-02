@@ -1,0 +1,71 @@
+namespace bloodyrichtext_view
+
+priv fn route(e: ui.InputEvent) -> Option<RichMsg> {
+    match e.kind {
+        .Wheel { dy, .. } => .Some(RichMsg.Scroll { dy })
+        .Focus => .Some(RichMsg.Focused { on: true })
+        .Blur => .Some(RichMsg.Focused { on: false })
+        _ => .None
+    }
+}
+
+pub fn RichText.draw<M>(rt: RichText, mut v: ui.View<M>, key: str, palette: Palette, slots: Slots, wrap: |RichMsg| -> M) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+        for paint in rt.paints {
+            match paint {
+                .Fill { area, tint, radius } => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(area.x, area.y, area.w, area.h), fill: palette.tint(tint), radius }) }
+                .Frame { area, tint, radius, line } => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(area.x, area.y, area.w, area.h), fill: ui.Color.clear(), radius, border_w: line, border_color: palette.tint(tint) }) }
+                .Word { at, font, tint, .. } => draw_text(mut v, rt.paint_text(paint), at, font, slots, palette.tint(tint))
+                .Label { at, font, tint, .. } => draw_text(mut v, rt.paint_text(paint), at, font, slots, palette.tint(tint))
+            }
+        }
+        v.rect("input", ui.Box { w: .Fill, h: .Fill })
+        v.on_input_masked(ui.InputMask.empty().with(.Wheel).with(.Focus).with(.Blur), |move e| {
+            if route(e) is .Some(m) { ui.Reply.Send(wrap(m)) } else { ui.Reply.Pass }
+        })
+    }
+    v.describe_label("Rich text")
+}
+
+/// Call after each presented frame: tells the window where the input cursor is, and answers the node's place.
+pub fn RichText.after_frame<M>(rt: RichText, mut sh: ui.Window, scene: ui.Scene<M>, id: ui.Id) -> Option<ui.Rect> needs { ui.WindowHost } {
+    let place = scene.rect_of(id)
+    let cursor = if place is .Some(rect) { rt.input_cursor(rect) } else { ui.ImeCursor.inactive() }
+    let _ = sh.set_ime_cursor(cursor)
+    place
+}
+
+/// Registers the italic faces on a window and reads the metrics of every font a sheet can ask for.
+pub fn live_fonts(mut sh: ui.Window, sheet: Sheet, mut measured: Vec<Measured>) -> Slots needs { ui.WindowHost } {
+    let italic: u8 = 16
+    let bold_italic: u8 = 17
+    let _ = sh.font(italic, "HelveticaNeue-Italic", 0)
+    let _ = sh.font(bold_italic, "HelveticaNeue-BoldItalic", 0)
+    let slots = Slots { regular: ui.FACE_REGULAR, bold: ui.FACE_BOLD, italic, bold_italic, mono: ui.FACE_MONO }
+    measured.clear()
+    for font in sheet.fonts() {
+        let slot = face_slot(font, slots)
+        if sh.font_metrics(font.size, slot) is .Some(m) {
+            measured.push(Measured { font, metrics: FontMetrics { ascent: m.ascent, descent: m.descent, leading: m.leading } })
+        }
+    }
+    slots
+}
+
+
+priv fn face_slot(font: Font, slots: Slots) -> u8 {
+    match font.face {
+        .Regular => slots.regular
+        .Bold => slots.bold
+        .Italic => slots.italic
+        .BoldItalic => slots.bold_italic
+        .Mono => slots.mono
+    }
+}
+
+priv fn draw_text<M>(mut v: ui.View<M>, text: str, at: Area, font: Font, slots: Slots, color: ui.Color) {
+    // Allow overhang and rounding at the right edge. The group clips the result.
+    let rect = ui.Rect.new(at.x, at.y, at.w + font.size, at.h)
+    let _ = v.paint_text(text, ui.PaintText { at: rect, font: ui.Font.sized(font.size, face_slot(font, slots)), color })
+}

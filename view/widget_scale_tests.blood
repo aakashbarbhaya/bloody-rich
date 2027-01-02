@@ -1,0 +1,51 @@
+namespace bloodyrichtext_view
+
+test "unchanged widget walks allocate nothing for a thousand and ten thousand rows" {
+    provide { Shaper.Fixed } {
+        for n in [1000u64, 10000u64] {
+            let rt = opened(repeats("paragraph", n)?, 300.0, 200.0)
+            select_bytes(mut rt, 0, 0, 0, 0)
+            let start = std.perf.heap_allocs()
+            rt.edit(|_, _| ())
+            let allocations = std.perf.heap_allocs() - start
+            assert allocations == 0 && rt.layouts_made() == n
+        }
+    }
+}
+
+priv fn widget_time(move doc: bloodyrichtext.Document, scroll: bool) -> u64 needs { std.r#test.Asserts } {
+    let best = std.u64.MAX
+    provide { Shaper.Fixed } {
+        let rt = opened(move doc, 540.0, 250.0)
+        let i = rt.block_count() / 2
+        select_bytes(mut rt, i, 0, i, 0)
+        for trial in 0..6u64 {
+            let start = std.perf.now_ns()
+            if scroll {
+                for _ in 0..500u64 { rt.update(.Scroll { dy: 1.0 }) }
+            } else { assert type_key(mut rt) }
+            let elapsed = std.perf.now_ns() - start
+            if trial > 0 { best = std.num.min(best, elapsed) }
+        }
+        if scroll { assert rt.scroll() == 3000.0 } else { assert rt.layouts_made() == rt.block_count() + 6 }
+    }
+    best
+}
+
+test "widget scale a warm key across many rows" {
+    let small = widget_time(repeats("paragraph", 2500)?, false)
+    let large = widget_time(repeats("paragraph", 10000)?, false)
+    assert large < 10 * small
+}
+
+test "widget scale scrolling is independent of the number of rows" {
+    let small = widget_time(repeats("paragraph", 2500)?, true)
+    let large = widget_time(repeats("paragraph", 10000)?, true)
+    assert large < 3 * small
+}
+
+test "widget scale a warm key in a long paragraph" {
+    let small = widget_time(plain("word ".repeat(10000))?, false)
+    let large = widget_time(plain("word ".repeat(40000))?, false)
+    assert large < 10 * small
+}

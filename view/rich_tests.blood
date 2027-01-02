@@ -1,0 +1,204 @@
+namespace bloodyrichtext_view
+
+priv fn repeats(kind: str, count: u64) -> bloodyrichtext.Document fails { bloodyrichtext.DecodeError } {
+    let body = ""
+    for i in 0..count {
+        if i > 0 { body.push(",") }
+        body.push("{\"id\":\"p$i\",\"kind\":\"$kind\",\"content\":[{\"text\":\"abc\"}]}")
+    }
+    widget_doc(body)?
+}
+
+priv fn opened(move doc: bloodyrichtext.Document, width: f32, height: f32) -> RichText needs { Shaper } {
+    let rt = RichText.open(bloodyrichtext.EditorState.new(move doc), bloodyrichtext.Registry.new(), Sheet {})
+    rt.update(.Resize { width, height })
+    rt
+}
+
+priv fn select_bytes(mut rt: RichText, i: u64, x: u64, j: u64, y: u64) needs { Shaper, std.r#test.Asserts } {
+    let ok = rt.edit(|mut s, _| {
+        let blocks = s.document().blocks()
+        let anchor = bloodyrichtext.Position.text(blocks[i].id(), x)
+        let head = bloodyrichtext.Position.text(blocks[j].id(), y)
+        (try s.select(.Some(bloodyrichtext.Selection { anchor, head }))).is_ok()
+    })
+    assert ok
+}
+
+priv fn type_key(mut rt: RichText) -> bool needs { Shaper } {
+    rt.edit(|mut s, r| (try s.run(bloodyrichtext.Command.insert_text("x"), r)).is_ok())
+}
+
+test "zero width and nonfinite dimensions clear rows and scroll" {
+    provide { Shaper.Fixed } {
+        let rt = RichText.open(bloodyrichtext.EditorState.blank(), bloodyrichtext.Registry.new(), Sheet {})
+        assert rt.block_count() == 0 && rt.content_height() == 0.0 && rt.layouts_made() == 0
+        assert rt.paints().len() == 0 && rt.caret_area().is_none() && rt.affinity() == .Downstream
+        assert type_key(mut rt) && rt.layouts_made() == 0
+        for bad in [0.0f32, -1.0f32, std.f32.INFINITY, std.f32.NAN] {
+            rt.update(.Resize { width: 32.0, height: bad })
+            assert rt.block_count() == 1 && rt.height() == 0.0 && rt.paints().len() == 0
+            rt.update(.Scroll { dy: 44.0 })
+            assert rt.scroll() == 28.0
+            rt.update(.Resize { width: bad, height: 40.0 })
+            assert rt.block_count() == 0 && rt.content_height() == 0.0 && rt.width() == 0.0 && rt.scroll() == 0.0
+            assert rt.paints().len() == 0 && rt.block_at(0.0).is_none()
+        }
+        assert rt.layouts_made() == 4
+    }
+}
+
+test "flat lines and zero or nonfinite scale have no visible ink" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("x")?, 80.0, 60.0)
+        select_bytes(mut rt, 0, 0, 0, 0)
+        rt.update(.Focused { on: true })
+        rt.set_sheet(Sheet { spacing: std.f32.NAN })
+        assert rt.content_height() == 8.0 && rt.paints().len() == 0
+        for scale in [0.0f32, std.f32.NAN] {
+            rt.set_sheet(Sheet { scale })
+            assert rt.content_height() == 0.0 && rt.block_at(0.0).is_none() && rt.paints().len() == 0
+        }
+    }
+}
+
+test "block edges and gaps in every kind use document coordinates" {
+    let body = r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"heading","attrs":{"level":1}},{"id":"c","kind":"quote"},{"id":"d","kind":"code"},{"id":"e","kind":"bullet"},{"id":"f","kind":"numbered"},{"id":"g","kind":"task"},{"id":"h","kind":"divider"},{"id":"i","kind":"x.item","label":"Item"}"#
+    provide { Shaper.Fixed } {
+        let rt = opened(widget_doc(body)?, 300.0, 80.0)
+        let heights: [f64; 9] = [28.0, 56.0, 28.0, 41.5, 28.0, 28.0, 28.0, 28.0, 44.0]
+        let y: f64 = 0.0
+        assert rt.block_count() == heights.len()
+        for i in 0..heights.len() {
+            assert rt.block_top(i) == .Some(y) && rt.block_at(y) == .Some(i)
+            y += heights[i]
+            assert rt.block_at(y - 0.001) == .Some(i)
+        }
+        assert rt.block_top(9).is_none() && rt.layout(9).is_none() && rt.content_height() == y
+        for outside in [-1.0f64, y, y + 1.0, std.f64.NAN] { assert rt.block_at(outside).is_none() }
+    }
+}
+
+test "scroll clamps after shortening and ignores nonfinite deltas" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 3)?, 80.0, 40.0)
+        rt.update(.Scroll { dy: 200.0 })
+        assert rt.scroll() == 44.0
+        for dy in [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY] {
+            rt.update(.Scroll { dy })
+            assert rt.scroll() == 44.0
+        }
+        let ok = rt.edit(|mut s, r| {
+            let tx = bloodyrichtext.Transaction.new()
+            tx.push(bloodyrichtext.Step.remove_block(s.document().blocks()[0].id()))
+            (try s.apply(tx, r)).is_ok()
+        })
+        assert ok && rt.scroll() == 16.0
+        rt.update(.Scroll { dy: -40.0 })
+        assert rt.scroll() == 0.0
+        rt.update(.Resize { width: 80.0, height: 100.0 })
+        rt.update(.Scroll { dy: 5.0 })
+        assert rt.scroll() == 0.0
+    }
+}
+
+test "one key changes one of fifty rows and moves later tops" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 50)?, 24.0, 60.0)
+        select_bytes(mut rt, 25, 1, 25, 1)
+        rt.update(.Focused { on: true })
+        rt.update(.Scroll { dy: 30.0 })
+        rt.set_affinity(.Upstream)
+        rt.update(.Resize { width: 24.0, height: 90.0 })
+        assert rt.layouts_made() == 50
+        assert type_key(mut rt) && rt.layouts_made() == 51
+        assert rt.block_top(26) == .Some(748.0) && rt.content_height() == 1420.0
+        rt.update(.Resize { width: 120.0, height: 90.0 })
+        assert rt.layouts_made() == 101
+        rt.set_sheet(Sheet { scale: 1.5 })
+        assert rt.layouts_made() == 151
+        rt.set_sheet(Sheet { scale: 1.5 })
+        assert rt.layouts_made() == 151
+        rt.refresh()
+        assert rt.layouts_made() == 201
+        rt.edit(|mut s, _| { let _ = try s.update_document(s.document().to_owned()) })
+        assert rt.layouts_made() == 201
+        rt.edit(|mut s, _| { let _ = s.replace_document(s.document().to_owned()) })
+        assert rt.layouts_made() == 251
+    }
+}
+
+test "show discards matching IDs and stamps and returns the previous state" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("old")?, 120.0, 60.0)
+        let old = rt.show(bloodyrichtext.EditorState.new(plain("new")?))
+        assert old.document().blocks()[0].to_text() == "old"
+        assert rt.layouts_made() == 2 && rt.paint_text(rt.paints()[0]) == "new"
+    }
+}
+
+test "suffix rows survive middle insertion and only changed ordinals relayout" {
+    let body = r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"numbered"},{"id":"c","kind":"numbered"},{"id":"d","kind":"numbered"},{"id":"e","kind":"paragraph"}"#
+    provide { Shaper.Fixed } {
+        let rt = opened(widget_doc(body)?, 300.0, 200.0)
+        let removed = rt.edit(|mut s, r| {
+            let tx = bloodyrichtext.Transaction.new()
+            tx.push(bloodyrichtext.Step.remove_block(s.document().blocks()[1].id()))
+            (try s.apply(tx, r)).is_ok()
+        })
+        assert removed && rt.layouts_made() == 7 && rt.block_count() == 4
+        assert widget_row(rt, 1).marker_text() == "1." && widget_row(rt, 2).marker_text() == "2."
+        let added = rt.edit(|mut s, r| {
+            let tx = bloodyrichtext.Transaction.new()
+            tx.push(bloodyrichtext.Step.insert_paragraph(s.next_block_id(), .Some(s.document().blocks()[3].id().to_owned())))
+            (try s.apply(tx, r)).is_ok()
+        })
+        assert added && rt.layouts_made() == 8 && rt.block_count() == 5
+        // Remove the inserted row again. Even the first suffix row is unchanged.
+        let deleted = rt.edit(|mut s, r| {
+            let tx = bloodyrichtext.Transaction.new()
+            tx.push(bloodyrichtext.Step.remove_block(s.document().blocks()[3].id()))
+            (try s.apply(tx, r)).is_ok()
+        })
+        assert deleted && rt.layouts_made() == 8 && rt.block_count() == 4
+    }
+}
+
+test "composition replaces only its own layout through begin update and cancel" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 3)?, 160.0, 80.0)
+        select_bytes(mut rt, 1, 0, 1, 2)
+        rt.update(.Focused { on: true })
+        assert rt.edit(|mut s, _| (try s.begin_composition()).is_ok())
+        assert rt.layouts_made() == 4
+        assert rt.edit(|mut s, _| (try s.update_composition("xyz")).is_ok())
+        assert rt.layouts_made() == 5
+        assert rt.caret_area() == .Some(Area { x: 24.0, y: 28.0, w: 1.5, h: 20.0 })
+        assert rt.paints()[rt.paints().len() - 1] is .Fill { tint: .Caret, .. }
+        let provisional = false
+        for p in rt.paints() { if p is .Fill { tint: .Provisional, .. } { provisional = true } }
+        assert provisional
+        assert rt.edit(|mut s, _| s.cancel_composition())
+        assert rt.layouts_made() == 6
+    }
+}
+
+priv fn check_history_layout(mut rt: RichText, cmd: bloodyrichtext.Command) needs { Shaper, std.r#test.Asserts } {
+    let n = rt.layouts_made()
+    assert rt.edit(|mut s, r| (try s.run(cmd, r)).is_ok())
+    assert rt.layouts_made() == n + 1
+    assert rt.edit(|mut s, r| (s.undo(r) ?? .None).is_some())
+    assert rt.layouts_made() == n + 2
+    assert rt.edit(|mut s, r| (s.redo(r) ?? .None).is_some())
+    assert rt.layouts_made() == n + 3
+}
+
+test "undo and redo with empty mappings invalidate type mark and indent" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("task", 3)?, 120.0, 90.0)
+        select_bytes(mut rt, 1, 0, 1, 2)
+        check_history_layout(mut rt, bloodyrichtext.Command.set_block_type(.Bullet))
+        check_history_layout(mut rt, bloodyrichtext.Command.toggle_mark(.Bold))
+        check_history_layout(mut rt, bloodyrichtext.Command.indent())
+    }
+}
