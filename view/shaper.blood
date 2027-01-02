@@ -51,8 +51,14 @@ pub service Shaper {
     fn metrics(font: Font) -> FontMetrics
 }
 
+// The most a layout takes in as one number. It keeps every sum of them far below f32.MAX.
+priv const MOST_POINTS: f32 = 1_000_000.0
+
+// How a layout reads a number it did not make: the width, a sheet, a shaper's answer, and the
+// product of two such numbers.
 priv fn points(x: f32) -> f32 {
-    if std.f32.is_finite(x) && x > 0.0 { x } else { 0.0 }
+    if !std.f32.is_finite(x) || x <= 0.0 { return 0.0 }
+    if x > MOST_POINTS { MOST_POINTS } else { x }
 }
 
 // A chip asks for a single advance across the whole label.

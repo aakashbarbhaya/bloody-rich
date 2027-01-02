@@ -8,7 +8,9 @@ priv struct Edges {
 
 priv fn tab_width(x: f32, step: f32) -> f32 {
     if step == 0.0 { return 0.0 }
-    points((std.f32.floor(x / step) + 1.0) * step - x)
+    let gap = (std.f32.floor(x / step) + 1.0) * step - x
+    // Advances that add up to a stop can round to just short of it. The tab still stands on it.
+    points(if gap < step * 0.001 { gap + step } else { gap })
 }
 
 // Stop looking at a long stretch as soon as it overflows. On an empty line
@@ -43,15 +45,20 @@ priv fn fill(mut atoms: Vec<Atom>, start: u64, width: f32, step: f32, atomic: bo
     i
 }
 
-priv fn total(m: FontMetrics) -> f32 { points(m.ascent + m.descent + m.leading) }
+priv fn metrics_of(font: Font) -> FontMetrics needs { Shaper } {
+    let m = Shaper.metrics(font)
+    FontMetrics { ascent: points(m.ascent), descent: points(m.descent), leading: points(m.leading) }
+}
+
+priv fn total(m: FontMetrics) -> f32 { m.ascent + m.descent + m.leading }
 
 priv fn line_box(atoms: Vec<Atom>, start: u64, end: u64, base: Font, y: f32, spacing: f32) -> LineBox needs { Shaper } {
     let font = if start == end { base } else { atoms[start].style.font }
-    let best = Shaper.metrics(font)
+    let best = metrics_of(font)
     for i in start..end {
         if atoms[i].style.font != font {
             font = atoms[i].style.font
-            let m = Shaper.metrics(font)
+            let m = metrics_of(font)
             if total(m) > total(best) { best = m }
         }
     }
@@ -81,8 +88,8 @@ priv fn place_run(mut l: BlockLayout, atoms: Vec<Atom>, mut ends: Vec<Edges>, st
         l.pieces[p].w = right - l.pieces[p].x
         if a.word != 0 {
             if a.word != last_word {
-                let pad = if a.kind is .Chip { points(l.sheet.chip) * points(l.sheet.scale) } else { 0.0 }
-                l.words.push(Word { x: x + pad, width: points(a.width - 2.0 * pad), piece: p - first, from: a.from, to: a.to })
+                let pad = if a.kind is .Chip { chip_pad(l.sheet) } else { 0.0 }
+                l.words.push(Word { x: x + pad, width: a.width - 2.0 * pad, piece: p - first, from: a.from, to: a.to })
             } else {
                 let w = l.words.len() - 1
                 l.words[w].width = right - l.words[w].x
@@ -107,6 +114,7 @@ priv fn wrap(mut l: BlockLayout, mut atoms: Vec<Atom>, mut levels: Vec<u8>, mut 
         let end = fill(mut atoms, start, l.area.w, step, l.atomic)
         let first = l.pieces.len()
         let word = l.words.len()
+        let span = l.spans.len()
         let box = line_box(atoms, start, end, base, l.height, l.sheet.spacing)
         let tail = end
         while tail > start && white(atoms[tail - 1]) {
@@ -129,7 +137,7 @@ priv fn wrap(mut l: BlockLayout, mut atoms: Vec<Atom>, mut levels: Vec<u8>, mut 
             let edge = Edge { x: if l.rtl { left } else { x }, line: l.lines.len(), piece: if l.rtl { first } else { l.pieces.len() } }
             ends[end].before = edge
         }
-        l.lines.push(Line { box, first, count: l.pieces.len() - first, word, words: l.words.len() - word })
+        l.lines.push(Line { box, first, count: l.pieces.len() - first, word, words: l.words.len() - word, span, spans: l.spans.len() - span })
         l.height += box.height
         if l.atomic || end == atoms.len() { break }
         start = if hard { end + 1 } else { end }

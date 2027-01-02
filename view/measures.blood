@@ -38,15 +38,18 @@ priv fn measure(mut m: Measures, buffer: str, start: u64, end: u64, font: Font, 
     }
     let owned = text.clone()
     Shaper.advances(owned, font, stops, mut widths)
+    for i in 0..widths.len() { widths[i] = points(widths[i]) }
     let cost = text.len() + 80 + stops.len() * 8 + widths.len() * 4
-    if cost > m.limit - m.bytes { m.clear() }
     if cost > m.limit { return }
+    if cost > m.limit - m.bytes { m.clear() }
     let values = m.words.remove(owned).unwrap_or([])
     values.push(Sample { font, stops: stops.clone(), widths: widths.clone() })
     m.words.insert(move owned, move values)
     m.bytes += cost
     m.count += 1
 }
+
+priv fn chip_pad(sheet: Sheet) -> f32 { points(points(sheet.chip) * points(sheet.scale)) }
 
 priv fn measure_words(mut atoms: Vec<Atom>, levels: Vec<u8>, text: str, base: Font, sheet: Sheet, mut m: Measures) -> f32 needs { Shaper } {
     let stops: Vec<u64> = [0, 1]
@@ -89,7 +92,7 @@ priv fn measure_words(mut atoms: Vec<Atom>, levels: Vec<u8>, text: str, base: Fo
             atoms[j].width = widths[j - i]
             atoms[j].word = i + 1
         }
-        if a.kind is .Chip { atoms[i].width = points(widths[0] + 2.0 * points(sheet.chip) * points(sheet.scale)) }
+        if a.kind is .Chip { atoms[i].width = widths[0] + 2.0 * chip_pad(sheet) }
         i = end
     }
     step

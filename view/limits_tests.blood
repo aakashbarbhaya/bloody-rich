@@ -1,0 +1,508 @@
+namespace bloodyrichtext_view
+
+// The numbers of a sheet in turn, then all of them at once.
+priv const SHEET_NUMBERS: u64 = 14
+
+priv fn sheet_with(n: u64, v: f32) -> Sheet {
+    let s = Sheet {}
+    if n == 0 || n == SHEET_NUMBERS { s.size = v }
+    if n == 1 || n == SHEET_NUMBERS { s.scale = v }
+    if n == 2 || n == SHEET_NUMBERS { s.spacing = v }
+    if n == 3 || n == SHEET_NUMBERS { s.heading = [v, v, v, v, v, v] }
+    if n == 4 || n == SHEET_NUMBERS { s.code = v }
+    if n == 5 || n == SHEET_NUMBERS { s.gap = v }
+    if n == 6 || n == SHEET_NUMBERS { s.heading_gap = v }
+    if n == 7 || n == SHEET_NUMBERS { s.indent = v }
+    if n == 8 || n == SHEET_NUMBERS { s.gutter = v }
+    if n == 9 || n == SHEET_NUMBERS { s.quote = v }
+    if n == 10 || n == SHEET_NUMBERS { s.pad = v }
+    if n == 11 || n == SHEET_NUMBERS { s.chip = v }
+    if n == 12 || n == SHEET_NUMBERS { s.tab = v }
+    if n == 13 || n == SHEET_NUMBERS { s.rule = v }
+    s
+}
+
+// Every block kind, both ways round, with a chip, a tab, a code run, spaces that hang in a second
+// run, two directions and a hard break wherever the kind may hold them.
+priv fn limit_docs() -> Vec<bloodyrichtext.Document> fails { bloodyrichtext.DecodeError } {
+    let out: Vec<bloodyrichtext.Document> = []
+    let items = r#"{"text":"a   "},{"text":" \tb","marks":["bold"]},{"kind":"x.tag","label":"hi"},{"text":"אב 12"},{"kind":"break"},{"text":"cd","marks":["code"]},{"text":" 字\t\t"}"#
+    for dir in ["ltr", "rtl"] {
+        for kind in ["paragraph", "quote", "bullet", "numbered", "task"] {
+            let indent = if kind == "paragraph" || kind == "quote" { "" } else { ",\"indent\":8" }
+            out.push(fixture(kind, ",\"attrs\":{\"dir\":\"$dir\"$indent}", items)?)
+        }
+        for level in 1..=6u64 { out.push(fixture("heading", ",\"attrs\":{\"dir\":\"$dir\",\"level\":$level}", items)?) }
+        out.push(fixture("code", ",\"attrs\":{\"dir\":\"$dir\"}", r#"{"text":"\ta b\n\n\t\tc"}"#)?)
+        out.push(fixture("divider", ",\"attrs\":{\"dir\":\"$dir\"}", "")?)
+        out.push(fixture("x.card", ",\"label\":\"abc def\",\"attrs\":{\"dir\":\"$dir\"}", "")?)
+    }
+    out
+}
+
+priv fn finite_area(a: Area) -> bool {
+    std.f32.is_finite(a.x) && std.f32.is_finite(a.y) && std.f32.is_finite(a.w) && std.f32.is_finite(a.h) && a.w >= 0.0 && a.h >= 0.0
+}
+
+priv fn finite_caret(c: Option<Caret>) -> bool {
+    let .Some(k) = c else { return true }
+    std.f32.is_finite(k.x) && std.f32.is_finite(k.y) && std.f32.is_finite(k.height) && k.height >= 0.0
+}
+
+// Every number of every public read.
+priv fn check_finite(l: BlockLayout, length: u64) needs { std.r#test.Asserts } {
+    assert std.f32.is_finite(l.height()) && l.height() >= 0.0
+    assert finite_area(l.content())
+    if l.marker() is .Some(m) { assert finite_area(m.area) && std.f32.is_finite(m.baseline) }
+    match l.adornment() {
+        .Plain => assert true
+        .Quote { bar } => assert finite_area(bar)
+        .Code { panel } => assert finite_area(panel)
+        .Divider { rule } => assert finite_area(rule)
+        .Fallback { frame } => assert finite_area(frame)
+    }
+    for j in 0..l.line_count() {
+        assert l.line(j) is .Some(box) && std.f32.is_finite(box.y) && std.f32.is_finite(box.height) && std.f32.is_finite(box.baseline) && box.height >= 0.0
+        let ps = l.pieces(j)
+        for p in ps { assert std.f32.is_finite(p.x()) && std.f32.is_finite(p.width()) && p.width() >= 0.0 && std.f32.is_finite(p.font().size) }
+        for w in l.words(j) {
+            assert std.f32.is_finite(w.x) && std.f32.is_finite(w.width) && w.width >= 0.0
+            let p = ps[w.piece]
+            // A float keeps about seven digits, so a far edge is only as exact as that.
+            let slack = 0.01 + (std.f32.abs(p.x()) + p.width()) * 0.000001
+            assert w.x >= p.x() - slack && w.x + w.width <= p.x() + p.width() + slack
+        }
+        assert l.hit_on_line(j, 0.0).is_some()
+    }
+    for a in [Affinity.Upstream, Affinity.Downstream] {
+        for o in 0..=length { assert finite_caret(l.caret(.Offset(o), a)) }
+        assert finite_caret(l.caret(.Before, a)) && finite_caret(l.caret(.After, a))
+    }
+    for o in 0..8u64 { assert finite_caret(l.provisional_caret(o)) }
+    let areas: Vec<Area> = []
+    l.selection_areas(.Offset(0), .Offset(length), mut areas)
+    l.selection_areas(.Before, .After, mut areas)
+    for a in areas { assert finite_area(a) }
+}
+
+// Everything a layout answers from the two inputs is the same.
+priv fn check_same(l: BlockLayout, other: BlockLayout, length: u64) needs { std.r#test.Asserts } {
+    let stops: Vec<u64> = []
+    for o in 0..=length { stops.push(o) }
+    compare_layout(l, other, stops)
+    assert l.content() == other.content() && l.marker() == other.marker() && l.adornment() == other.adornment()
+    let a: Vec<Area> = []
+    let b: Vec<Area> = []
+    l.selection_areas(.Offset(0), .Offset(length), mut a)
+    other.selection_areas(.Offset(0), .Offset(length), mut b)
+    assert a == b
+}
+
+test "a sheet number above a million points is read as a million and every read is finite" {
+    for doc in limit_docs()? {
+        let length = doc.blocks()[0].text_len()
+        for n in 0..=SHEET_NUMBERS {
+            for width in [0.0f32, 100.0, std.f32.MAX] {
+                let million = sheet_with(n, 1000000.0)
+                let at = fixed(doc, width, million, .None)
+                check_finite(at, length)
+                for v in [1000001.0f32, 1e38, std.f32.MAX] {
+                    let s = sheet_with(n, v)
+                    let l = fixed(doc, width, s, .None)
+                    check_finite(l, length)
+                    check_same(l, at, length)
+                    // The comparison is of what was given, not of what was read.
+                    assert l.made_for(width, s, .None, .Some(12)) && !l.made_for(width, million, .None, .Some(12))
+                }
+            }
+        }
+    }
+}
+
+test "a width above a million points is read as a million and every read is finite" {
+    for doc in limit_docs()? {
+        let length = doc.blocks()[0].text_len()
+        let million = fixed(doc, 1000000.0, Sheet {}, .None)
+        check_finite(million, length)
+        assert million.content().x + million.content().w <= 1000000.0
+        let less = fixed(doc, 999999.0, Sheet {}, .None)
+        assert less.content().w == million.content().w - 1.0
+        for width in [1000001.0f32, 1e38, std.f32.MAX] {
+            let l = fixed(doc, width, Sheet {}, .None)
+            check_finite(l, length)
+            check_same(l, million, length)
+            assert l.made_for(width, Sheet {}, .None, .Some(12)) && !l.made_for(1000000.0, Sheet {}, .None, .Some(12))
+        }
+    }
+}
+
+test "the overflowing sheets of the review keep their words and pieces" {
+    let chip = fixed(fixture("paragraph", "", r#"{"kind":"x.tag","label":"hi"}"#)?, 100.0, Sheet { chip: 1e38, scale: 10.0 }, .None)
+    assert chip.words(0)[0].x == 1000000.0 && chip.words(0)[0].width == 160.0
+    assert chip.pieces(0)[0].x() == 0.0 && chip.pieces(0)[0].width() == 2000160.0
+    let bold = fixture("paragraph", "", r#"{"text":"a   "},{"text":" ","marks":["bold"]}"#)?
+    let l = fixed(bold, std.f32.MAX, Sheet { size: 2e38, spacing: 1.0 }, .None)
+    assert l.pieces(0)[1].x() == 2000000.0 && l.pieces(0)[1].width() == 500000.0
+    let tall = fixed(plain("abc")?, 1.0, Sheet { size: 3e38, spacing: 1.0 }, .None)
+    assert tall.line(1) == .Some(LineBox { y: 1000000.0, height: 1000000.0, baseline: 1750000.0 })
+    assert tall.line(2) is .Some(box) && box.y == 2000000.0
+    assert tall.height() == 3000008.0
+    // The bar stays a quarter of an inset that was read as a million.
+    let quote = fixed(fixture("quote", "", "")?, 2e6, Sheet { quote: 1e38, scale: 4.0 }, .None)
+    assert quote.content().x == 1000000.0 && quote.adornment() is .Quote { bar } && bar.w == 250000.0
+}
+
+test "provisional text is finite under a sheet of huge numbers" {
+    let doc = plain("ab cd")?
+    for v in [1e38f32, std.f32.MAX] {
+        for width in [0.0f32, v] {
+            for n in [0u64, 2, 12, SHEET_NUMBERS] {
+                let l = fixed(doc, width, sheet_with(n, v), .Some(Overlay { from: 1, to: 4, text: "x\tאy" }))
+                assert l.provisional_caret(0).is_some() && l.provisional_caret(5).is_some()
+                check_finite(l, 5)
+            }
+        }
+    }
+}
+
+// A font system that gives one answer to everything.
+priv layer Shaper.Stuck(answer: f32): Shaper {
+    fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>) {
+        let _ = text
+        let _ = font
+        out.clear()
+        for _ in 1..stops.len() { out.push(answer) }
+    }
+
+    fn metrics(font: Font) -> FontMetrics {
+        let _ = font
+        FontMetrics { ascent: answer, descent: answer, leading: answer }
+    }
+}
+
+priv fn stuck(doc: bloodyrichtext.Document, answer: f32, width: f32) -> BlockLayout {
+    provide { Shaper.Stuck(answer) } {
+        let m = Measures.new()
+        layout_block(doc.blocks()[0], width, Sheet {}, .None, .Some(12), bloodyrichtext.Registry.new(), mut m)
+    }
+}
+
+test "a shaper's answers are read like any other number" {
+    for doc in limit_docs()? {
+        let length = doc.blocks()[0].text_len()
+        for width in [0.0f32, 300.0] {
+            let none = stuck(doc, 0.0, width)
+            let most = stuck(doc, 1000000.0, width)
+            check_finite(none, length)
+            check_finite(most, length)
+            for v in [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, -3.0] { check_same(stuck(doc, v, width), none, length) }
+            for v in [1000001.0f32, 1e38, std.f32.MAX] { check_same(stuck(doc, v, width), most, length) }
+        }
+    }
+}
+
+test "a tab that stands on a stop takes a whole step at any font size" {
+    let doc = plain("a\t\tbcd\t\t\t\t\te\t\t")?
+    for n in 1..4000u64 {
+        let size = n.to_f32() * 0.01
+        let l = fixed(doc, 100000.0, Sheet { size }, .None)
+        let step = size * 2.0
+        // a fills a quarter of its step and bcd three quarters, and e a quarter again.
+        for (o, steps) in [(2u64, 1u64), (3, 2), (7, 3), (8, 4), (9, 5), (10, 6), (11, 7), (13, 8), (14, 9)] {
+            assert l.caret(.Offset(o), .Upstream) is .Some(c) && std.f32.abs(c.x - step * steps.to_f32()) < step * 0.01
+        }
+    }
+}
+
+test "a word too large to keep leaves the other measurements alone" {
+    let text = "hello "
+    text.push("x".repeat(256))
+    let doc = plain(text)?
+    let world = plain("world")?
+    let registry = bloodyrichtext.Registry.new()
+    provide { Shaper.Fixed } {
+        let m = Measures.with_limit(500)
+        let _ = layout_block(world.blocks()[0], 200.0, Sheet {}, .None, .Some(12), registry, mut m)
+        assert m.len() == 1
+        for _ in 0..2u64 {
+            let l = layout_block(doc.blocks()[0], 200.0, Sheet {}, .None, .Some(12), registry, mut m)
+            // world, hello and the space
+            assert m.len() == 3
+            check_same(l, fixed(doc, 200.0, Sheet {}, .None), 262)
+        }
+    }
+}
+
+// What the kept samples cost, counted again from the map itself.
+priv fn check_tally(m: Measures) needs { std.r#test.Asserts } {
+    let count: u64 = 0
+    let bytes: u64 = 0
+    for (text, samples) in m.words.entries_cloned() {
+        for s in samples {
+            count += 1
+            bytes += text.len() + 80 + 8 * s.stops.len() + 4 * s.widths.len()
+        }
+    }
+    assert m.len() == count && m.bytes == bytes && bytes <= m.limit
+}
+
+test "a measurement that just fits is kept and one byte more is not" {
+    // One letter costs its byte, 80, two stops of 8 and an advance of 4. So does the space.
+    let letter = plain("a")?
+    let spaced = plain("a ")?
+    let pair = plain("a b")?
+    let registry = bloodyrichtext.Registry.new()
+    provide { Shaper.Fixed } {
+        for (limit, one, two, three) in [(100u64, 0u64, 0u64, 0u64), (101, 1, 1, 1), (201, 1, 1, 1), (202, 1, 2, 1), (303, 1, 2, 3)] {
+            let m = Measures.with_limit(limit)
+            let _ = layout_block(letter.blocks()[0], 80.0, Sheet {}, .None, .None, registry, mut m)
+            assert m.len() == one
+            m.clear()
+            let _ = layout_block(spaced.blocks()[0], 80.0, Sheet {}, .None, .None, registry, mut m)
+            assert m.len() == two
+            m.clear()
+            let _ = layout_block(pair.blocks()[0], 80.0, Sheet {}, .None, .None, registry, mut m)
+            assert m.len() == three
+            check_tally(m)
+        }
+    }
+}
+
+test "the count and the bytes stay exact when one layout empties the cache midway" {
+    let doc = fixture("paragraph", "", r#"{"text":"aa bb cc aa dddddddd aa "},{"text":"aa bb","marks":["bold"]},{"kind":"x.tag","label":"aa"},{"text":" aa bb"}"#)?
+    let length = doc.blocks()[0].text_len()
+    let registry = bloodyrichtext.Registry.new()
+    let cold = fixed(doc, 60.0, Sheet {}, .None)
+    provide { Shaper.Fixed } {
+        for limit in 0..1200u64 {
+            let m = Measures.with_limit(limit)
+            for _ in 0..3u64 {
+                let l = layout_block(doc.blocks()[0], 60.0, Sheet {}, .None, .Some(12), registry, mut m)
+                check_tally(m)
+                check_same(l, cold, length)
+            }
+        }
+    }
+}
+
+test "a hit that is not a number reads as zero on a block with two places" {
+    let nan = std.f32.NAN
+    for dir in ["ltr", "rtl"] {
+        for kind in ["divider", "x.card"] {
+            let l = fixed(fixture(kind, ",\"attrs\":{\"dir\":\"$dir\"}", "")?, 100.0, Sheet {}, .None)
+            let edge: bloodyrichtext.Position.At = if dir == "rtl" { .After } else { .Before }
+            let far: bloodyrichtext.Position.At = if dir == "rtl" { .Before } else { .After }
+            for y in [0.0f32, 10.0, nan] {
+                assert l.hit(nan, y) == Hit { at: edge, affinity: .Downstream }
+                assert l.hit(0.0, y) == l.hit(nan, y)
+                assert l.hit(99.0, y).at == far
+            }
+            assert l.hit_on_line(0, nan) == .Some(l.hit(0.0, 0.0))
+        }
+        let text = fixed(fixture("paragraph", ",\"attrs\":{\"dir\":\"$dir\"}", r#"{"text":"ab"},{"kind":"break"},{"text":"cd"}"#)?, 16.0, Sheet {}, .None)
+        assert text.hit(nan, 30.0) == text.hit(0.0, 30.0) && text.hit(nan, 30.0).at == .Offset(5)
+        assert text.hit(nan, nan) == text.hit(0.0, 0.0) && text.hit(nan, nan).at == .Offset(0)
+    }
+}
+
+test "two stops at one x in one piece answer the smaller offset" {
+    let left = paragraph("a\u{200b}b", 100.0)?
+    let right = fixed(fixture("paragraph", r#","attrs":{"dir":"rtl"}"#, "{\"text\":\"א\u{200b}ב\"}")?, 100.0, Sheet {}, .None)
+    for (l, first, second, x) in [(left, 1u64, 4u64, 8.0f32), (right, 2, 5, 92.0)] {
+        assert l.pieces(0).len() == 1 && l.is_rtl() == l.pieces(0)[0].is_rtl()
+        for o in [first, second] {
+            assert l.caret(.Offset(o), .Upstream) is .Some(c) && c.x == x
+            assert l.caret(.Offset(o), .Downstream) is .Some(c) && c.x == x
+        }
+        for near in [x - 3.0, x, x + 3.0] { assert l.hit(near, 10.0) == Hit { at: .Offset(first), affinity: .Downstream } }
+    }
+}
+
+test "the baseline of a second line is measured from the top of the block" {
+    let l = paragraph("ab", 8.0)?
+    assert l.line(0) == .Some(LineBox { y: 0.0, height: 20.0, baseline: 14.0 })
+    assert l.line(1) == .Some(LineBox { y: 20.0, height: 20.0, baseline: 34.0 })
+    let code = fixed(fixture("code", "", r#"{"text":"a\nb"}"#)?, 100.0, Sheet {}, .None)
+    assert code.line(1) is .Some(box) && box.y == 25.5 && box.baseline == 37.75
+}
+
+test "white space that starts a line keeps the level it resolved to" {
+    // The break and the space stand between two Hebrew words, so they read right to left too.
+    let doc = fixture("paragraph", "", r#"{"text":"אב"},{"kind":"break"},{"text":" גד"}"#)?
+    let l = fixed(doc, 100.0, Sheet {}, .None)
+    assert l.line_count() == 2 && l.pieces(1).len() == 1 && l.pieces(1)[0].is_rtl()
+    assert l.words(1)[0].x == 0.0 && l.words(1)[0].width == 16.0
+    assert l.caret(.Offset(7), .Downstream) is .Some(a) && a.x == 24.0
+    assert l.caret(.Offset(8), .Upstream) is .Some(b) && b.x == 16.0
+}
+
+test "an empty composition at a soft wrap has its caret at the start of the lower line" {
+    let l = fixed(plain("ab")?, 8.0, Sheet {}, .Some(Overlay { from: 1, to: 1, text: "" }))
+    assert l.provisional_caret(0) == .Some(Caret { x: 0.0, y: 20.0, height: 20.0, line: 1 })
+    assert l.caret(.Offset(1), .Upstream) is .Some(c) && c.line == 0 && c.x == 8.0
+}
+
+// The selection as a walk over every cluster of the block, which is what it is defined as.
+priv fn whole_walk(l: BlockLayout, a: u64, b: u64) -> Vec<Area> {
+    let out: Vec<Area> = []
+    let last = std.u64.MAX
+    let right: f32 = 0.0
+    for span in l.spans {
+        if span.from < a || span.to > b { continue }
+        let row = l.lines[span.line].box
+        if last == span.line && right == span.left {
+            let n = out.len() - 1
+            out[n].w = span.right - out[n].x
+        } else { out.push(Area { x: span.left, y: row.y, w: span.right - span.left, h: row.height }) }
+        right = span.right
+        last = span.line
+    }
+    out
+}
+
+test "a selection read from its own lines equals one read from the whole block" {
+    for doc in limit_docs()? {
+        let block = doc.blocks()[0]
+        if block.block_type().is_none() || block.block_type() == .Some(.Divider) { continue }
+        let length = block.text_len()
+        let overlays: Vec<Option<Overlay>> = [.None]
+        for from in 0..=length {
+            for (to, text) in [(from, ""), (from, "xy אz"), (from + 1, ""), (from + 1, "xy"), (from + 5, ""), (from + 5, "x y z")] {
+                overlays.push(.Some(Overlay { from, to, text: text.clone() }))
+            }
+        }
+        for overlay in overlays {
+            for width in [0.0f32, 24.0, 64.0, 2000.0] {
+                let l = fixed(doc, width, Sheet {}, overlay)
+                for a in 0..length {
+                    if l.caret(.Offset(a), .Upstream).is_none() { continue }
+                    for b in a + 1..=length {
+                        if l.caret(.Offset(b), .Upstream).is_none() { continue }
+                        let out: Vec<Area> = []
+                        l.selection_areas(.Offset(a), .Offset(b), mut out)
+                        assert out == whole_walk(l, a, b)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Every two ranges that meet hold the whole answer between them, in its order.
+priv fn check_splits(l: BlockLayout, from: bloodyrichtext.Position.At, to: bloodyrichtext.Position.At) needs { std.r#test.Asserts } {
+    let whole: Vec<Area> = []
+    l.selection_areas(from, to, mut whole)
+    let count = l.line_count()
+    for cut in 0..=count + 1 {
+        let parts: Vec<Area> = []
+        l.selection_areas_in(from, to, 0, cut, mut parts)
+        l.selection_areas_in(from, to, cut, std.u64.MAX, mut parts)
+        assert parts == whole
+    }
+    let lines: Vec<Area> = []
+    for j in 0..count {
+        let n = lines.len()
+        l.selection_areas_in(from, to, j, j + 1, mut lines)
+        // A line with a height is known by its top.
+        for i in n..lines.len() {
+            if !l.is_atomic() { assert l.line(j) is .Some(box) && lines[i].y == box.y && lines[i].h == box.height }
+        }
+        l.selection_areas_in(from, to, j, j, mut lines)
+        l.selection_areas_in(from, to, j + 1, j, mut lines)
+    }
+    l.selection_areas_in(from, to, count, std.u64.MAX, mut lines)
+    l.selection_areas_in(from, to, std.u64.MAX, std.u64.MAX, mut lines)
+    assert lines == whole
+}
+
+test "the areas of a range of lines are those of the whole selection on them" {
+    for doc in limit_docs()? {
+        let length = doc.blocks()[0].text_len()
+        for width in [0.0f32, 24.0, 64.0, 2000.0] {
+            let l = fixed(doc, width, Sheet {}, .None)
+            check_splits(l, .Before, .After)
+            check_splits(l, .After, .Before)
+            check_splits(l, .Before, .Before)
+            for a in 0..=length {
+                // Backward and empty ranges too, and offsets that are no stop.
+                for b in 0..=length + 1 { check_splits(l, .Offset(a), .Offset(b)) }
+            }
+        }
+    }
+}
+
+test "one visible line of a wrapped selection has its own areas" {
+    // aאבb cd over lines of four cells, with spaces that hang, a chip and a hard break.
+    let doc = fixture("paragraph", "", r#"{"text":"aאבb   cd"},{"kind":"break"},{"kind":"x.tag","label":"hi"}"#)?
+    let l = fixed(doc, 32.0, Sheet {}, .None)
+    assert l.line_count() == 3
+    let out: Vec<Area> = []
+    l.selection_areas_in(.Offset(0), .Offset(17), 0, 1, mut out)
+    assert out == [Area { x: 0.0, y: 0.0, w: 56.0, h: 20.0 }]
+    l.selection_areas_in(.Offset(0), .Offset(17), 1, 2, mut out)
+    assert out.len() == 2 && out[1] == Area { x: 0.0, y: 20.0, w: 24.0, h: 20.0 }
+    l.selection_areas_in(.Offset(0), .Offset(17), 2, 9, mut out)
+    assert out.len() == 3 && out[2] == Area { x: 0.0, y: 40.0, w: 24.0, h: 20.0 }
+    l.selection_areas_in(.Offset(0), .Offset(17), 3, 9, mut out)
+    l.selection_areas_in(.Offset(17), .Offset(0), 0, 9, mut out)
+    l.selection_areas_in(.Offset(3), .Offset(3), 0, 9, mut out)
+    assert out.len() == 3
+    let rule = fixed(fixture("divider", "", "")?, 32.0, Sheet {}, .None)
+    rule.selection_areas_in(.Before, .After, 1, 2, mut out)
+    rule.selection_areas_in(.Before, .After, 0, 0, mut out)
+    assert out.len() == 3
+    rule.selection_areas_in(.Before, .After, 0, 1, mut out)
+    assert out.len() == 4 && out[3] == Area { x: 0.0, y: 0.0, w: 32.0, h: 20.0 }
+}
+
+// One sample: many selections in a row, several milliseconds long.
+priv fn selection_sample(l: BlockLayout, from: bloodyrichtext.Position.At, to: bloodyrichtext.Position.At, first: u64, end: u64, calls: u64, mut out: Vec<Area>) -> u64 {
+    let start = std.perf.now_ns()
+    for _ in 0..calls {
+        out.clear()
+        l.selection_areas_in(from, to, first, end, mut out)
+    }
+    let elapsed = std.perf.now_ns() - start
+    if out.is_empty() { std.u64.MAX } else { elapsed }
+}
+
+// What one selection asks for: its two offsets and the lines.
+@derive(Copy)
+priv struct Ask {
+    from: u64
+    to: u64
+    first: u64
+    end: u64
+}
+
+// The best of fifteen samples of each, taken in turns so that other work on the machine meets both.
+priv fn timed_selections(small: BlockLayout, a: Ask, large: BlockLayout, b: Ask, calls: u64) -> (u64, u64) {
+    let out: Vec<Area> = []
+    let one = std.u64.MAX
+    let other = std.u64.MAX
+    for _ in 0..15u64 {
+        one = std.num.min(one, selection_sample(small, .Offset(a.from), .Offset(a.to), a.first, a.end, calls, mut out))
+        other = std.num.min(other, selection_sample(large, .Offset(b.from), .Offset(b.to), b.first, b.end, calls, mut out))
+    }
+    (one, other)
+}
+
+test "selection scale follows what is selected and not the block" {
+    let small = paragraph("word ".repeat(10000), 540.0)?
+    let large = paragraph("word ".repeat(40000), 540.0)?
+    let all = std.u64.MAX
+    // One word in the middle of each.
+    let (one, same) = timed_selections(small, Ask { from: 25000, to: 25004, first: 0, end: all }, large, Ask { from: 100000, to: 100004, first: 0, end: all }, 20000)
+    assert same < 3 * one
+    let (whole, wider) = timed_selections(small, Ask { from: 0, to: 50000, first: 0, end: all }, large, Ask { from: 0, to: 200000, first: 0, end: all }, 40)
+    assert wider < 10 * whole
+}
+
+test "selection scale of one line of a whole selection is that of the line" {
+    let small = paragraph("word ".repeat(10000), 540.0)?
+    let large = paragraph("word ".repeat(40000), 540.0)?
+    let a = small.line_count() / 2
+    let b = large.line_count() / 2
+    let (one, same) = timed_selections(small, Ask { from: 0, to: 50000, first: a, end: a + 1 }, large, Ask { from: 0, to: 200000, first: b, end: b + 1 }, 20000)
+    assert same < 3 * one
+}

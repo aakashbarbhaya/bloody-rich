@@ -174,13 +174,14 @@ priv struct Span {
     right: f32
 }
 
-@derive(Copy)
 priv struct Line {
     box: LineBox
     first: u64
     count: u64
     word: u64
     words: u64
+    span: u64
+    spans: u64
     start: u64 = std.u64.MAX
     end: u64 = 0
 }
@@ -245,7 +246,7 @@ priv fn decorate(mut l: BlockLayout, block: bloodyrichtext.Block) {
         box.y = (first.height - box.h) * 0.5
         l.decor = .Divider { rule: box }
     } else if kind == .Some(.Quote) {
-        box.w = points(points(l.sheet.quote) * k * 0.25)
+        box.w = points(points(l.sheet.quote) * k) * 0.25
         if l.rtl { box.x = w - box.w }
         l.decor = .Quote { bar: box }
     } else if kind == .Some(.Bullet) || kind == .Some(.Numbered) || kind == .Some(.Task) {

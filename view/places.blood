@@ -97,9 +97,10 @@ pub fn BlockLayout.line_ends(layout: BlockLayout, line: u64) -> Option<(Hit, Hit
 }
 
 priv fn nearest(l: BlockLayout, line: u64, x: f32) -> Hit {
+    let target = if std.f32.is_nan(x) { 0.0 } else { x }
     if l.atomic {
         let middle = points(l.width) * 0.5
-        let before = if l.rtl { x > middle } else { x < middle }
+        let before = if l.rtl { target > middle } else { target < middle }
         return Hit { at: if before { .Before } else { .After }, affinity: .Downstream }
     }
     let row = l.lines[line]
@@ -111,7 +112,6 @@ priv fn nearest(l: BlockLayout, line: u64, x: f32) -> Hit {
     let distance: f32 = 0.0
     let best = Edge { line, x: 0.0, piece: 0 }
     let found = false
-    let target = if std.f32.is_nan(x) { 0.0 } else { x }
     for i in row.start..row.end {
         let s = l.stops[i]
         for edge in [s.up, s.down] {
@@ -150,6 +150,20 @@ pub fn BlockLayout.hit(layout: BlockLayout, x: f32, y: f32) -> Hit {
 }
 
 pub fn BlockLayout.selection_areas(layout: BlockLayout, from: bloodyrichtext.Position.At, to: bloodyrichtext.Position.At, mut out: Vec<Area>) {
+    layout.selection_areas_in(from, to, 0, layout.lines.len(), mut out)
+}
+
+/// The areas of `selection_areas` that lie on the lines from `first` up to, not including, `end`.
+/// It costs what those lines hold, whatever the size of the block or the selection.
+pub fn BlockLayout.selection_areas_in(
+    layout: BlockLayout,
+    from: bloodyrichtext.Position.At,
+    to: bloodyrichtext.Position.At,
+    first: u64,
+    end: u64,
+    mut out: Vec<Area>,
+) {
+    if first >= end || first >= layout.lines.len() { return }
     if layout.atomic {
         if from == .Before && to == .After {
             out.push(Area { x: 0.0, y: 0.0, w: points(layout.width), h: layout.area.h + 2.0 * layout.area.y })
@@ -158,15 +172,22 @@ pub fn BlockLayout.selection_areas(layout: BlockLayout, from: bloodyrichtext.Pos
     }
     let .Offset(a) = from else { return }
     let .Offset(b) = to else { return }
-    if a >= b || lookup(layout.stops, a).is_none() || lookup(layout.stops, b).is_none() { return }
+    if a >= b { return }
+    let .Some(head) = lookup(layout.stops, a) else { return }
+    let .Some(tail) = lookup(layout.stops, b) else { return }
     let last = std.u64.MAX
     let right: f32 = 0.0
-    for span in layout.spans {
+    // The cluster that starts at a is where a leads, the one that ends at b where b trails.
+    // When the two line ranges do not meet, the spans run backward and the walk is empty.
+    let low = std.num.max(head.down.line, first)
+    let high = std.num.min(tail.up.line, end - 1)
+    for i in layout.lines[low].span..layout.lines[high].span + layout.lines[high].spans {
+        let span = layout.spans[i]
         if span.from < a || span.to > b { continue }
         let row = layout.lines[span.line].box
         if last == span.line && right == span.left {
-            let i = out.len() - 1
-            out[i].w = span.right - out[i].x
+            let n = out.len() - 1
+            out[n].w = span.right - out[n].x
         } else {
             out.push(Area { x: span.left, y: row.y, w: span.right - span.left, h: row.height })
         }
