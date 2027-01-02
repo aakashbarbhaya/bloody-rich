@@ -273,6 +273,19 @@ function instrument(codes) {
           window.offsets?.push([Number(block), Number(index), unit]);
           return exports.bloodyrichtext_byte_offset(handle, block, index, unit, out);
         },
+        bloodyrichtext_state_selection(...args) {
+          if (window.noRange) {
+            window.noRange = false;
+            return codes.NO_SELECTION;
+          }
+          return exports.bloodyrichtext_state_selection(...args);
+        },
+        bloodyrichtext_state_import_html(...args) {
+          return window.importFailure ?? exports.bloodyrichtext_state_import_html(...args);
+        },
+        bloodyrichtext_state_export_length(...args) {
+          return window.exportFailure ? codes.INVALID_FLAVOUR : exports.bloodyrichtext_state_export_length(...args);
+        },
         bloodyrichtext_state_cut(...args) {
           if (window.refuseDelete) return codes.COMMAND_REFUSED;
           return exports.bloodyrichtext_state_cut(...args);
@@ -285,6 +298,7 @@ function instrument(codes) {
           return status;
         },
         bloodyrichtext_state_run(handle, command, param, ptr, length) {
+          window.lastCommand = command;
           if (window.refuseTask && command === codes.COMMAND_TOGGLE_TASK) return codes.COMMAND_DISABLED;
           if (window.refuseDelete && command === codes.COMMAND_DELETE_SELECTION) return codes.COMMAND_REFUSED;
           if (window.fault) throw new window.fault('In a mark');
@@ -308,7 +322,7 @@ function record({ method, params }) {
     problems.push(`status ${params.response.status}: ${params.response.url}`);
   }
   if (method === 'Runtime.exceptionThrown') problems.push('exception: ' + params.exceptionDetails.text);
-  if (method === 'Runtime.consoleAPICalled' && params.type === 'error') problems.push('console error');
+  if (method === 'Runtime.consoleAPICalled') problems.push('unexpected console ' + params.type);
   if (method === 'Log.entryAdded' && params.entry.level === 'error') problems.push(params.entry.text);
 }
 
@@ -2425,7 +2439,9 @@ async function richClipboard() {
   await focusView();
   await key('a', mod);
   await evaluate(() => { window.parts = {}; });
+  await evaluate(() => { window.originalRow = document.querySelector('#view > *'); });
   equal(await heard(() => clipboardKey('copy')), []);
+  equal(await evaluate(() => originalRow === document.querySelector('#view > *')), true, 'copy preserves the view');
   const copied = await readClipboard();
   equal(Object.keys(copied).sort(), [fragmentType, 'text/html', 'text/plain']);
   for (const [type, flavour] of [[fragmentType, codes.FLAVOUR_FRAGMENT], ['text/html', codes.FLAVOUR_HTML],
@@ -2452,6 +2468,10 @@ async function richClipboard() {
   for (const command of ['pasteAndMatchStyle', 'paste']) {
     const offered = await clipboardKey(command, true, mod + shift);
     equal(Object.keys(offered).length, command === 'paste' ? 3 : 1);
+    await tap('#calls-title');
+    equal((await text('#log li')).startsWith('state_paste(mask=4, flavour=plain text, text='), true);
+    await tap('#saved-title');
+    await focusView();
     equal(await text('#call'), 'state_paste → OK · Pasted plain text.');
     equal(await blocks(), ['Caféguide', 'Notes'].map(text => ({ kind: 'paragraph', content: [{ text }] })));
     for (const menu of [true, false]) {
@@ -2480,6 +2500,9 @@ async function richClipboard() {
     await clipboardKey('paste', false);
     equal(await value('#' + id), copied['text/plain']);
   }
+  await evaluate(() => document.getElementById('html').select());
+  await clipboardKey('cut', false);
+  equal(await value('#html'), '', 'cut in Load edits the native field');
   await invariant(empty, false, true);
   await tap('#saved-title');
   await focusView();
@@ -2597,8 +2620,12 @@ async function clipboard() {
   equal(await readClipboard(), previous);
   await focusView();
   await select([0, 0], [0, 1]);
-  await evaluate(() => { window.refuseDelete = true; });
+  await evaluate(() => {
+    window.refuseDelete = true;
+    window.originalRow = document.querySelector('#view > *');
+  });
   await clipboardKey('cut');
+  equal(await evaluate(() => originalRow === document.querySelector('#view > *')), true, 'a refused cut preserves the view');
   await evaluate(() => { window.refuseDelete = false; });
   equal((await invariant(note('rd'))).call, 'state_cut → COMMAND_REFUSED');
   equal(await readClipboard(), previous);
@@ -2607,6 +2634,7 @@ async function clipboard() {
   equal(await heard(async () => {
     await input('deleteByCut', null, note('rd'));
     await waitFor('#call', 'Cut blocked');
+    await pause();
   }), [['refusal', 'Cut blocked. Allow clipboard access and try again.']]);
   await invariant(note('rd'));
   await evaluate(() => {
@@ -2614,6 +2642,13 @@ async function clipboard() {
       write: ([item]) => new Promise((resolve, reject) => { window.cut = { item, resolve, reject }; }),
     } });
   });
+  // A synthetic copy can lack the writable transfer that Chrome supplies on real keys.
+  equal(await evaluate(() => {
+    window.cut = null;
+    const event = new ClipboardEvent('copy', { cancelable: true });
+    document.getElementById('view').dispatchEvent(event);
+    return [event.defaultPrevented, cut === null, document.getElementById('call').textContent];
+  }), [true, true, 'state_copy → OK'], 'copy with no transfer never starts an asynchronous cut');
   const readWrite = () => evaluate(async () => Object.fromEntries(await Promise.all(
     cut.item.types.map(async type => [type, await (await cut.item.getType(type)).text()]))));
   await input('deleteByCut', null, note('rd'));
@@ -2685,6 +2720,68 @@ async function clipboard() {
     [['refusal', 'Cut blocked. Allow clipboard access and try again.']], 'a late refusal is said once');
   equal(await evaluate(() => readState()), edited);
   await invariant(note('ax'));
+  // Compare each endpoint separately. A replacement with both endpoints moved
+  // cannot distinguish one guard from the other.
+  await loadSource(note('abcd'));
+  for (const [a, b] of [[0, 3], [1, 4]]) {
+    await select([0, 1], [0, 3]);
+    await input('deleteByCut', null, note('abcd'));
+    await select([0, a], [0, b]);
+    await evaluate(() => cut.resolve());
+    await invariant(note('abcd'));
+  }
+  await select([0, 1], [0, 3]);
+  await input('deleteByCut', null, note('abcd'));
+  await evaluate(() => { window.noRange = true; cut.resolve(); });
+  await invariant(note('abcd'));
+  equal(await evaluate(() => instances), 1, 'a vanished selection cancels without recovery');
+  await select([0, 1]);
+  await evaluate(() => { window.cut = null; });
+  await input('deleteByCut', null, note('abcd'));
+  await settled();
+  equal(await evaluate(() => cut), null, 'a caret has no clip to write');
+  equal(await text('#call'), 'state_copy → OK', 'no denial without a write');
+  const opaque = note([{ text: 'X', marks: ['app.pin', { kind: 'link', attrs: { href: 'javascript:x' } }] }]);
+  await loadSource(opaque);
+  await select([0, 0], [0, 1]);
+  await input('deleteByCut', null, opaque);
+  equal(await text('#call'), 'state_copy → OK');
+  const loss = 'Removed 1 unsafe link. HTML only. Removed 1 unrecognized mark.';
+  equal(await heard(() => evaluate(() => cut.resolve())), [['refusal', loss]]);
+  equal((await invariant(empty)).call, 'state_run(delete_selection) → OK · ' + loss);
+  equal(await evaluate(() => lastCommand), codes.COMMAND_DELETE_SELECTION);
+  await tap('#calls-title');
+  const copied = await text('#log');
+  equal(/state_copy\(fragment=\d+ bytes, html=\d+ bytes, text=1 bytes, unsafe_url=1, html\.unknown_mark=1\)/.test(copied),
+    true, copied);
+  equal(copied.includes('javascript:'), false);
+  await tap('#saved-title');
+  await focusView();
+  await loadSource(opaque);
+  await select([0, 0], [0, 1]);
+  equal(await heard(() => clipboardKey('copy')), [['refusal', loss]]);
+  await tap('#calls-title');
+  equal((await text('#log')).includes('state_copy(fragment='), true);
+  await tap('#saved-title');
+  await focusView();
+  // A refusal must bring the selection back into view even if no bytes changed.
+  const tall = note(...Array(40).fill('A line'));
+  await loadSource(tall);
+  await select([0, 0], [0, 1]);
+  const away = async () => equal(await evaluate(() => {
+    const sheet = document.querySelector('.sheet');
+    sheet.scrollTop = sheet.scrollHeight;
+    return sheet.scrollTop > 100;
+  }), true);
+  await away();
+  await input('insertFromPaste', '', tall);
+  equal(await evaluate(() => document.querySelector('.sheet').scrollTop < 50), true, 'refused paste reveals the selection');
+  await input('deleteByCut', null, tall);
+  await away();
+  await evaluate(() => { window.refuseDelete = true; cut.resolve(); });
+  equal((await invariant(tall)).call, 'state_run(delete_selection) → COMMAND_REFUSED');
+  equal(await evaluate(() => document.querySelector('.sheet').scrollTop < 50), true, 'refused delete reveals the selection');
+  await evaluate(() => { window.refuseDelete = false; });
   await evaluate(() => { ClipboardItem.supports = supports; delete navigator.clipboard; });
   await loadSource(note('rd'));
   for (const type of ['insertFromDrop', 'deleteByDrag', 'insertReplacementText', 'formatIndent']) {
@@ -2699,6 +2796,15 @@ async function clipboard() {
 }
 
 async function interchange() {
+  await tap('#load-title');
+  await loadSource(note('A'.repeat(5000)));
+  equal(await evaluate(() => {
+    const box = document.getElementById('source');
+    box.scrollTop = 80;
+    const scrolled = box.scrollTop > 0;
+    document.getElementById('load').click();
+    return [scrolled, box.scrollTop];
+  }), [true, 0], 'Replace scrolls the JSON box to its start');
   const source = note('aZb');
   await loadSource(source);
   await select([0, 1], [0, 2]);
@@ -2722,6 +2828,8 @@ async function interchange() {
   equal(log.includes('state_paste(mask=2, flavour=HTML, html=13 bytes, embed=1)'), true, log);
   equal(log.includes('<b>'), false);
   const before = await evaluate(() => readState());
+  equal(await evaluate(() => [...document.querySelectorAll('#samples optgroup[label="HTML"] option')].map(o => o.text)),
+    ['Travel page', 'Packing tasks', 'Right-to-left paragraph']);
   for (const sample of htmlSamples) {
     await evaluate(name => {
       const menu = document.getElementById('samples');
@@ -2738,6 +2846,8 @@ async function interchange() {
   await tap('#open-html');
   await invariant(documentOf(editable('f1', 'صباح الخير يا مونتريال!', { dir: 'rtl', lang: 'ar' })));
   equal(await value('#export'), htmlSamples[2].html);
+  equal(await text('#call'), 'state_import_html → OK · Opened HTML.');
+  equal(await active(), 'view');
   equal(await value('#source'), typed, 'Open as document leaves the JSON box alone');
   await tap('#load');
   equal(await problemLines(), ['DECODE_MALFORMED_JSON at byte 2. The current document is unchanged. !', '']);
@@ -2746,6 +2856,7 @@ async function interchange() {
   const losses = 'Opened HTML. Skipped 1 script or style. Skipped 1 embedded object. Flattened 1 table. Removed 1 unsafe link.';
   equal(await heard(() => tap('#open-html')), [['refusal', losses]]);
   equal(await text('#call'), 'state_import_html → OK · ' + losses);
+  equal(await text('#call span.report'), losses);
   const opened = documentOf(block('heading', 'Train to Kyoto', { level: 2 }, 'f1'), editable('f2', 'Timetable'),
     editable('f3', 'Osaka'), editable('f4', '08:30'));
   equal((await invariant(opened)).head, ['f1', 0]);
@@ -2788,6 +2899,32 @@ async function interchange() {
   equal(await text('#export-copied'), '');
   equal(await evaluate(() => readState()), state);
   await invariant(opened, false, true);
+  // A write for an old export cannot label the current one.
+  for (const [reject, change] of [[true, false], [true, true], [false, true]]) {
+    await format('text');
+    equal(await evaluate(async (reject, change) => {
+      const $ = id => document.getElementById(id);
+      let finish;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText: () => new Promise((ok, fail) => { finish = reject ? fail : ok; }),
+      } });
+      try {
+        const pending = $('copy-export').onclick();
+        if (change) {
+          $('format').value = 'html';
+          $('format').dispatchEvent(new Event('change'));
+        }
+        finish();
+        await pending;
+        return $('export-copied').textContent;
+      } finally {
+        delete navigator.clipboard;
+      }
+    }, reject, change), change ? '' : 'Copy blocked. Select the export and copy manually.');
+  }
+  await tap('#calls-title');
+  equal((await text('#log')).includes('state_export(flavour=plain text, text=' + Buffer.byteLength(plain) + ' bytes)'), true);
+  await tap('#load-title');
   await field('#html', '<div>'.repeat(257));
   const error = 'HTML is nested too deeply.';
   equal(await heard(() => tap('#open-html')), [['refusal', 'state_import_html → HTML_TOO_DEEP · ' + error]]);
@@ -2795,6 +2932,25 @@ async function interchange() {
   equal(await active(), 'html');
   equal(await evaluate(() => readState()), state);
   await invariant(opened, false, true);
+  // Refusals normally unreachable from a UTF-8 text field or a valid format.
+  for (const [status, message] of [[codes.HTML_NOT_UTF8, 'HTML is not valid UTF-8.'],
+    [codes.INVALID_HANDLE, 'Could not open HTML.']]) {
+    await evaluate(status => { window.importFailure = status; }, status);
+    await tap('#open-html');
+    equal(await text('#html-problem'), message + ' The current document is unchanged.');
+    equal(await evaluate(() => document.getElementById('html').ariaInvalid), 'true');
+    equal([await value('#source'), await value('#html')], [typed, '<div>'.repeat(257)]);
+  }
+  await evaluate(() => { delete window.importFailure; });
+  await evaluate(() => { window.exportFailure = true; });
+  await format('text');
+  equal(await text('#call'), 'state_export → INVALID_FLAVOUR');
+  equal([await value('#export'), await text('#export-report')], ['', '']);
+  equal(await evaluate(() => document.getElementById('copy-export').disabled), true);
+  await evaluate(() => { delete window.exportFailure; });
+  await format('html');
+  equal(await value('#export'), exported);
+  equal(await evaluate(() => document.getElementById('copy-export').disabled), false);
   for (const [action, line] of [['open-html', 'state_import_html → HTML_TOO_LARGE · HTML is too large to open.'],
     ['paste-html', 'state_paste → PASTE_TOO_LARGE · Too large to paste.']]) {
     equal(await heard(() => evaluate((action, size) => {
@@ -2810,6 +2966,8 @@ async function interchange() {
   equal(await text('#html-problem'), '');
   await tap('#open-html');
   equal(await evaluate(() => [...document.querySelectorAll('#view input')].map(el => el.checked)), [true, false]);
+  equal(await evaluate(() => [...document.querySelectorAll('#view [data-block]')].map(el => el.textContent)),
+    ['Pack a bag', 'Find the tickets']);
 
   for (const [target, source, line] of [
     [note('a'), '<details>b</details>', 'Flattened 1 unsupported element.'],
@@ -2831,6 +2989,32 @@ async function interchange() {
   await pickSample('Plain text');
   equal(await value('#html'), draft, 'a document sample leaves the HTML box alone');
 
+  await loadSource(empty);
+  await format('text');
+  equal(await value('#export'), '');
+  // Empty text is a valid export. A failed refresh has no export, even though its field looks the same.
+  equal(await evaluate(async () => {
+    const $ = id => document.getElementById(id);
+    let finish;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: () => new Promise(ok => { finish = ok; }),
+    } });
+    try {
+      const writing = $('copy-export').onclick();
+      window.exportFailure = true;
+      $('format').dispatchEvent(new Event('change'));
+      finish();
+      await writing;
+      return $('export-copied').textContent;
+    } finally {
+      delete window.exportFailure;
+      delete navigator.clipboard;
+    }
+  }), '', 'a failed export cannot be marked as copied');
+  await loadSource(note('\ufeffstart'));
+  await format('text');
+  equal(await value('#export'), '\ufeffstart');
+  await format('html');
   await tap('#saved-title');
   const opaque = documentOf(editable('p', [marked('A', 'app.pin'), { kind: 'app.user', label: 'Zoë' }]),
     { id: 'card', kind: 'app.card', label: 'Map' });
@@ -2839,12 +3023,15 @@ async function interchange() {
   equal(await heard(() => tap('#load-title')), [['refusal', 'Exported HTML. ' + report]]);
   equal(await value('#export'), '<p>AZoë</p><p>Map</p>');
   equal(await text('#export-report'), report);
+  equal(await heard(() => tap('#load-title')), [], 'the same export is not announced twice');
   await fitsPanel();
-  await format('text');
+  equal(await heard(() => format('text')), [], 'no announcement for an empty export report');
   equal(await text('#export-report'), '');
   equal(await value('#export'), 'AZoë\nMap');
   await invariant(opaque, false, true);
-  await format('html');
+  equal(await heard(() => format('html')), [['refusal', 'Exported HTML. ' + report]]);
+  await loadSource(note('A'));
+  equal(await heard(() => loadSource(opaque)), [], 'automatic refresh keeps writer losses silent');
   await tap('#saved-title');
   // A refused load shows Load, refreshing a previously hidden export with different losses.
   const markedOnly = note([marked('A', 'app.pin')]);
@@ -2887,6 +3074,14 @@ async function loadTab() {
     equal(await heard(action), [], name + ' announces nothing');
     equal(await problemLines(), left, name);
   }
+
+  // Toggling a pending mark repaints without committing new bytes.
+  await focusView();
+  await loadSource(note('unchanged'));
+  await refuseBoth();
+  await focusView();
+  await key('b', mod, note('unchanged'));
+  equal(await problemLines(), [jsonProblem, htmlProblem], 'a repaint alone preserves both refusals');
 
   // The server has to know the imported document, not the one before it.
   const long = '{ "note": ' + '\n'.repeat(60);
@@ -3308,6 +3503,8 @@ async function recovery() {
   equal(await evaluate(() => [document.getElementById('toolbar').inert, document.getElementById('load').disabled,
     document.getElementById('samples').disabled, document.getElementById('copy').disabled]), [true, true, true, false],
   'only copying is left');
+  equal(await evaluate(() => ['open-html', 'paste-html', 'format', 'copy-export'].map(id => document.getElementById(id).disabled)),
+    [true, true, true, true], 'interchange controls after failed recovery');
   await evaluate(() => { window.offsets = []; return selected([0, 1]); });
   equal(await evaluate(() => window.offsets), [], 'no reads from a discarded instance');
   await evaluate(() => document.getElementById('view').dispatchEvent(new KeyboardEvent('keydown', { key: 'x' })));

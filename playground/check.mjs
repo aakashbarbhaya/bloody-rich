@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { readFile, readdir } from 'node:fs/promises';
 import codes from '../dist/playground/status.mjs';
 import { mapping, first } from '../dist/playground/selection.mjs';
-import { keyAction, plainPaste, inputs } from '../dist/playground/input.mjs';
+import { keyAction, plainPaste, inputs, writeClipboard, writeClip, listen } from '../dist/playground/input.mjs';
 import { describeLosses, exchangeLog, lossKinds } from '../dist/playground/interchange.mjs';
 import { createBridge, statusName } from '../dist/playground/bridge.mjs';
 import { cut, toIndex } from '../dist/playground/offsets.mjs';
 import {
   excerpt, ordinals, preview, pretty, renderDocument, viewModel, viewNotice, PREVIEW_LIMIT, VIEW_LIMIT,
 } from '../dist/playground/render.mjs';
-import { samples, invalid } from '../dist/playground/samples.mjs';
+import { samples, invalid, htmlSamples } from '../dist/playground/samples.mjs';
 
 import { blockCode, blockState, listTarget, originName, masks, switches, insertLink, linkMode } from '../dist/playground/controls.mjs';
 
@@ -204,6 +205,24 @@ equal(pretty(ordered), '{\n  "10": [],\n  "2": {}\n}');
 const escaped = { text: '"{\\}[],:\n', extra: [false, null, {}] };
 equal(JSON.parse(pretty(JSON.stringify(escaped))), escaped);
 equal(pretty('"' + 'x'.repeat(16777214) + '"').length, 16777216);
+
+// Verify the compare adapter's ABI gate against the very same build.
+{
+  const previous = process.env.PLAYGROUND;
+  try {
+    process.env.PLAYGROUND = fileURLToPath(new URL('../dist/playground/', import.meta.url));
+    equal((await import('../compare/editors/bloody.mjs')).name, 'Bloody Rich Text');
+  } finally {
+    if (previous === undefined) delete process.env.PLAYGROUND;
+    else process.env.PLAYGROUND = previous;
+  }
+}
+
+
+// These parts of the sample are visible in the box but absent from the opened document.
+for (const part of ['href="javascript:void(0)"', 'alt="Station"', 'showMap()']) {
+  equal(htmlSamples[0].html.includes(part), true);
+}
 
 const module = await WebAssembly.compile(await read('../dist/playground/bloodyrichtext.wasm'));
 const bridge = createBridge(module);
@@ -606,6 +625,9 @@ equal(type(handle, 'x'), codes.INVALID_HANDLE);
   }
   equal(bridge.paste(other, { fragment: encode('bad'), html: encode(''), text: clip.text }),
     { status: OK, mask: 7, flavour: text, losses: {} });
+  for (const [key, mask] of [['fragment', fragment], ['text', text]]) {
+    equal(bridge.paste(other, { [key]: encode('') }), { status: codes.COMMAND_NOTHING_TO_CHANGE, mask });
+  }
   equal(bridge.paste(other, { html: encode('') }), { status: codes.COMMAND_NOTHING_TO_CHANGE, mask: html });
   const tooLarge = new Uint8Array(16777217);
   equal(bridge.paste(other, { text: tooLarge }), { status: codes.PASTE_TOO_LARGE, mask: text });
@@ -633,6 +655,14 @@ equal(type(handle, 'x'), codes.INVALID_HANDLE);
   const copied = bridge.copy(other);
   equal(copied.losses, { unsafe_url: 1 });
   equal(copied.htmlLosses, { unknown_mark: 1, unknown_node: 2, unknown_block: 3 });
+  equal(exchangeLog('copy', copied),
+    `state_copy(fragment=${copied.clip.fragment.length} bytes, html=${copied.clip.html.length} bytes, ` +
+    'text=22 bytes, unsafe_url=1, html.unknown_mark=1, html.unknown_node=2, html.unknown_block=3)');
+  equal(exchangeLog('paste', { mask: 0 }), 'state_paste(mask=0)');
+  equal(exchangeLog('paste', { mask: html, losses: { embed: 0 }, htmlLosses: { script: 0 } },
+    { fragment: null, html: encode(''), text: null }), 'state_paste(mask=2, html=0 bytes)');
+  equal(describeLosses({ script: 0, embed: 2, element: 0 }), 'Skipped 2 embedded objects.');
+
   equal(bridge.exportDocument(other, html), { status: OK, data: encode('<p>ATagTag</p>' + '<p>Card</p>'.repeat(3)),
     losses: { ...copied.losses, ...copied.htmlLosses } });
   equal(bridge.exportDocument(other, text), { status: OK, data: encode('ATagTag' + '\nCard'.repeat(3)), losses: {} });
@@ -1465,6 +1495,106 @@ for (const method of ['documentId', 'change', 'takeChange', 'saveBegin', 'saveSt
   equal(bridge[method](saving, 0), { status: codes.INVALID_HANDLE });
 }
 
+// Supply event combinations that Chrome's editing commands do not deliver together.
+// A lone beforeinput can carry the paste even when the key raised no clipboard event.
+{
+  const handlers = new Map();
+  const view = { addEventListener(type, handler) { handlers.set(type, handler); } };
+  const actions = [];
+  const rich = { types: ['text/html', 'text/plain'], getData: type => type === 'text/html' ? 'rich' : 'plain' };
+  const event = (type, values = {}) => {
+    let cancelled = false;
+    handlers.get(type)({ target: { matches: () => false }, preventDefault() { cancelled = true; }, ...values });
+    return cancelled;
+  };
+  const key = { key: 'v', shiftKey: true, ctrlKey: true, metaKey: false, altKey: false };
+  const paste = { inputType: 'insertFromPaste', dataTransfer: rich };
+  const offered = { fragment: null, html: encode('rich'), text: encode('plain') };
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform: 'Linux' } });
+    globalThis.document = { addEventListener() {} };
+    listen(view, fn => fn(), {
+      modal: () => false, composing: () => false, rtl: () => false,
+      capture: () => actions.push('capture'), paste: parts => actions.push(parts),
+    });
+    for (const [reset, values] of [['keyup', key], ['blur', {}], ['keydown', { ...key, shiftKey: false }]]) {
+      event('keydown', key);
+      event(reset, values);
+      actions.length = 0;
+      equal(event('beforeinput', paste), true);
+      equal(actions.splice(0), ['capture', offered]);
+    }
+    event('keydown', key);
+    actions.length = 0;
+    event('beforeinput', paste);
+    equal(actions.splice(0), ['capture', { ...offered, html: null }]);
+    event('keyup');
+    for (const data of [null, '']) {
+      event('beforeinput', { inputType: 'insertFromPaste', data });
+      equal(actions.splice(0), ['capture', { text: data === null ? null : encode('') }]);
+    }
+    event('paste', { clipboardData: null });
+    equal(actions.splice(0), ['capture', { text: null }]);
+  } finally {
+    delete globalThis.document;
+    if (prior) Object.defineProperty(globalThis, 'navigator', prior);
+    else delete globalThis.navigator;
+  }
+}
+
+// A leading byte order mark is content in a clipboard string.
+{
+  const data = {};
+  writeClip({ setData(type, text) { data[type] = text; } },
+    { text: encode('\ufeffplain'), html: encode('rich'), fragment: encode('envelope') });
+  equal(data['text/plain'], '\ufeffplain');
+}
+
+// Some hosts advertise custom items but refuse them on write.
+{
+  const clip = { text: encode('words'), html: encode('<p>words</p>'), fragment: encode('envelope') };
+  const custom = 'web application/x-bloodyrichtext-fragment';
+  const ordinary = { 'text/plain': ['text/plain', 'words'], 'text/html': ['text/html', '<p>words</p>'] };
+  const rich = { ...ordinary, [custom]: [custom.slice(4), 'envelope'] };
+  const writes = [];
+  let failure;
+  class Item {
+    constructor(parts) { this.parts = parts; }
+  }
+  const clipboard = {
+    async write([{ parts }]) {
+      const values = {};
+      for (const [key, blob] of Object.entries(parts)) values[key] = [blob.type, await blob.text()];
+      writes.push(values);
+      if (failure) throw new DOMException('rejected', failure);
+    },
+  };
+  const previousItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard } });
+    globalThis.ClipboardItem = Item;
+    await writeClipboard(clip);
+    equal(writes.splice(0), [ordinary]);
+    Item.supports = type => type === custom;
+    await writeClipboard(clip);
+    equal(writes.splice(0), [rich]);
+    for (failure of ['DataError', 'TypeError', 'NotSupportedError']) {
+      await assert.rejects(writeClipboard(clip), { name: failure });
+      equal(writes.splice(0), [rich, ordinary]);
+    }
+    failure = 'NotAllowedError';
+    await assert.rejects(writeClipboard(clip), { name: failure });
+    equal(writes, [rich]);
+  } finally {
+    if (previousItem) Object.defineProperty(globalThis, 'ClipboardItem', previousItem);
+    else delete globalThis.ClipboardItem;
+    if (prior) Object.defineProperty(globalThis, 'navigator', prior);
+    else delete globalThis.navigator;
+  }
+}
+
 // Count scratch memory across every way out of a call.
 const held = new Map();
 let allocations = 0;
@@ -1485,11 +1615,14 @@ WebAssembly.Instance = class {
       bloodyrichtext_state_save_begin: replace('saveBegin', exports.bloodyrichtext_state_save_begin),
       bloodyrichtext_state_save_finish: replace('saveFinish', exports.bloodyrichtext_state_save_finish),
       bloodyrichtext_state_clip: replace('clip', exports.bloodyrichtext_state_clip),
+      bloodyrichtext_state_clip_losses: replace('clipLosses', exports.bloodyrichtext_state_clip_losses),
       bloodyrichtext_state_clip_discard: replace('discard', exports.bloodyrichtext_state_clip_discard),
       bloodyrichtext_state_run: replace('run', exports.bloodyrichtext_state_run),
       blood_alloc(size, align) {
         assert.ok(size > 0);
         const ptr = exports.blood_alloc(size, align);
+        // A cut writes no presence flag. Do not let a preceding copy supply one by accident.
+        new Uint8Array(exports.memory.buffer, ptr >>> 0, size).fill(0);
         held.set(ptr >>> 0, size);
         allocations++;
         return ptr;
@@ -1536,15 +1669,30 @@ balanced(2, () => counted.save(document));
   equal(counted.select(h, at('a', 0, codes.PLACE_AFTER), at('c', 0, codes.PLACE_BEFORE)), OK);
   equal(counted.copy(h).clip.text, encode(''));
   equal(discarded, 1);
+  replaced.clip = (handle, flavour, ptr, size, out, api) => {
+    if (flavour === codes.FLAVOUR_TEXT) equal([ptr, size], [0, 0]);
+    return api.bloodyrichtext_state_clip(handle, flavour, ptr, size, out);
+  };
+  equal(counted.copy(h).clip.text, encode(''));
+  equal(discarded, 2);
+  // Both kinds of refused read discard the successful capture and return only the refusal.
+  for (const read of ['clip', 'clipLosses']) {
+    const before = discarded;
+    replaced[read] = () => codes.BUFFER_TOO_SMALL;
+    equal(counted.copy(h), { status: codes.BUFFER_TOO_SMALL });
+    equal([discarded, held.size], [before + 1, 0]);
+    delete replaced[read];
+  }
+
   replaced.clip = () => { throw new Error('read failed'); };
   assert.throws(() => counted.copy(h), /read failed/);
-  equal([discarded, held.size], [2, 0]);
+  equal([discarded, held.size], [5, 0]);
   assert.throws(() => counted.cut(h), /read failed/);
-  equal([discarded, held.size], [3, 0]);
+  equal([discarded, held.size], [6, 0]);
   delete replaced.clip;
   equal(counted.undo(h), success(1));
   equal(counted.cut(h).clip.text, encode(''));
-  equal(discarded, 4);
+  equal(discarded, 7);
   equal(counted.importHTML(h, encode('')), { status: OK, losses: {} });
   for (const flavour of [codes.FLAVOUR_TEXT, codes.FLAVOUR_HTML]) {
     equal(counted.exportDocument(h, flavour), { status: OK, data: encode(''), losses: {} });
@@ -1608,6 +1756,21 @@ equal(balanced(1, () => counted.load(encode(''))), { status: codes.DECODE_MALFOR
 // A publication failure has neither a handle nor a decode offset.
 replaced.load = () => codes.HANDLE_UNAVAILABLE;
 equal(balanced(2, () => counted.load(encode(samples[0].source))), { status: codes.HANDLE_UNAVAILABLE });
+// A trap while reading the slot abandons both its owner and its scratch allocations.
+{
+  replaced = {};
+  const isolated = createBridge(module);
+  const h = isolated.load(encode(samples[0].source)).handle;
+  equal(isolated.selectAll(h), success(1));
+  let discards = 0;
+  replaced.clip = () => { throw new WebAssembly.RuntimeError('clip trap'); };
+  replaced.discard = () => { discards++; };
+  assert.throws(() => isolated.copy(h), /clip trap/);
+  equal(discards, 0);
+  held.clear();
+  replaced = {};
+}
+
 // A trapped instance must not be called again, not even to free (ADR-022).
 replaced.load = () => { throw new WebAssembly.RuntimeError('unreachable'); };
 assert.throws(() => counted.load(encode('{}')), WebAssembly.RuntimeError);
