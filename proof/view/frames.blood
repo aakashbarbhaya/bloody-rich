@@ -1,0 +1,94 @@
+namespace bloodyrichtext_view_proof
+
+@derive(Copy, Eq, Show)
+priv enum Owner { None, First, Second, Field }
+
+priv fn owner(app: App, scene: ui.Scene<Msg>, suspended: bool) -> Owner {
+    if suspended { return .None }
+    if app.rt.is_focused() && !app.rt.state().policy().is_read_only() { return .First }
+    if app.peer.is_focused() && !app.peer.state().policy().is_read_only() { return .Second }
+    if scene.focused() == ui.key("root").child("field") { return .Field }
+    .None
+}
+
+// This example mounts one window with stable keys. A replacement under the
+// same key must advance generation before the next step.
+priv fn reconcile(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut app: App) -> bool
+    needs { ui.WindowHost, bloodyrichtext_view.Shaper } {
+    let repaired = follow_editor(mut app, mut scene, l.id)
+    let next = owner(app, scene, l.suspended)
+    let generation = match next {
+        .First => app.generation
+        .Second => app.peer_generation
+        _ => 0u64
+    }
+    if l.owner == next && l.generation == generation { return repaired }
+    let prior = l.owner
+    l.owner = next
+    l.generation = generation
+    if prior == .None { return repaired }
+    l.transfers += 1
+    l.ambiguous = true
+    if l.cursor.active != 0u32 {
+        let _ = sh.set_ime_cursor(ui.ImeCursor.inactive())
+        l.cursor = ui.ImeCursor.inactive()
+        l.releases += 1
+    }
+    let changed = false
+    match prior {
+        .First => {
+            changed = app.rt.state().composition().is_some()
+            app.rt.cancel_input()
+        }
+        .Second => {
+            changed = app.peer.state().composition().is_some()
+            app.peer.cancel_input()
+        }
+        .Field => { app.field.blur(); changed = true }
+        .None => {}
+    }
+    if changed { scene.invalidate() }
+    repaired || changed
+}
+
+priv fn resize(mut rt: bloodyrichtext_view.RichText, place: Option<ui.Rect>) -> bool needs { bloodyrichtext_view.Shaper } {
+    let .Some(r) = place else { return false }
+    let (w, h) = (rt.width(), rt.height())
+    if r.w == w && r.h == h { return false }
+    rt.update(.Resize { width: r.w, height: r.h })
+    rt.width() != w || rt.height() != h
+}
+
+priv fn present_due(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut app: App)
+    needs { ui.WindowHost, bloodyrichtext_view.Shaper } {
+    let rebuilt = false
+    for _ in 0..2u64 {
+        let .Some(kind) = encode_settled(mut app, mut scene, mut sh, mut l, mut rebuilt) else { return }
+        if sh.has_pending_submit() {
+            if kind is .Idle { l.idle_retries += 1 }
+            let _ = sh.present(mut scene, kind, false)
+            if sh.has_pending_submit() { return }
+            l.frames += 1
+        }
+        if sh.core.presented == l.encoded { return }
+        l.encoded = sh.core.presented
+        l.shown_prompt = app.prompt
+        if l.starts != 0 {
+            let end = std.perf.now_ns()
+            if end >= l.starts { l.latency.push(end - l.starts) }
+            l.starts = 0
+        }
+        let first = scene.rect_of(l.id)
+        let second = scene.rect_of(second_id())
+        l.cursor = scene.slab.shown.ime_cursor
+        if l.owner == .First && first is .Some(r) { l.cursor = app.rt.input_cursor(r) }
+        if l.owner == .Second && second is .Some(r) { l.cursor = app.peer.input_cursor(r) }
+        if l.suspended { l.cursor = ui.ImeCursor.inactive() }
+        let _ = sh.set_ime_cursor(l.cursor)
+        l.cursors += 1
+        let a = resize(mut app.rt, first)
+        let b = resize(mut app.peer, second)
+        if !a && !b { return }
+        scene.invalidate()
+    }
+}

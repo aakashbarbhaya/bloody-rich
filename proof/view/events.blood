@@ -1,0 +1,128 @@
+namespace bloodyrichtext_view_proof
+
+priv fn marked(ev: ui.engine.HostEvent) -> bool {
+    ev.kind == ui.engine.EV_COMMIT && (ev.mods & ui.engine.COMMIT_COMPOSED) != 0u32
+}
+
+priv fn paired(owner: Owner, ev: ui.engine.HostEvent, next: ui.engine.HostEvent) -> bool {
+    (owner == .First || owner == .Second) && ev.kind == ui.engine.EV_PREEDIT && ev.mods == 0u32 && marked(next)
+}
+
+// The public tick and dispatch halves leave room for the same route step
+// as poll_inputs_with. Keep pointer hits on the last displayed geometry.
+priv fn routes(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut app: App, ev: ui.engine.HostEvent)
+    needs { ui.WindowHost, bloodyrichtext_view.Shaper } {
+    if !ui.engine.ev_needs_routes(ev) || !scene.auto_confirm || !scene.needs_routes_step() { return }
+    if marked(ev) && scene.eph.deferred_selection.is_some() { return }
+    scene.routing.freeze_pointer(scene.latch.routes())
+    scene.routing.preserve_pointer = true
+    defer { scene.routing.preserve_pointer = false }
+    let rebuilt = false
+    let _ = encode_settled(mut app, mut scene, mut sh, mut l, mut rebuilt)
+}
+
+priv fn drain(mut app: App) needs { bloodyrichtext_view.Shaper } {
+    let now = std.perf.now_ns() / 1000000
+    observe(mut app.save, mut app.rt, now)
+    observe(mut app.other, mut app.peer, now)
+}
+
+priv fn turn_with(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut app: App, measured: Vec<bloodyrichtext_view.Measured>,
+    wait_ms: u64, miss_focus: bool = false) -> bool needs { ui.WindowHost, bloodyrichtext_pasteboard.Clipboard, ui.desktop.Host } {
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        present_due(mut l, mut sh, mut scene, mut app)
+        let wait = if scene.wants_frame() || sh.has_pending_submit() { 0u64 } else { wait_ms }
+        l.wait_ms = wait
+        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut l.events, 0, BATCH)
+        let n = sh.poll_window(wait, mut into, mut scene, ui.OutlineText {})
+        let requested = false
+        let application = false
+        let prior = app.prompt
+        let _ = reconcile(mut l, mut sh, mut scene, mut app)
+        for i in 0..n {
+            let ev = l.events[i]
+            if ev.kind < 64u32 { l.counts[ev.kind.to_u64()] += 1 }
+            if ev.kind == ui.engine.EV_QUIT {
+                requested = true
+                if (ev.mods & ui.QUIT_APP) != 0u32 { l.quits += 1; application = true } else { l.closes += 1 }
+                continue
+            }
+            if ev.kind == ui.engine.EV_KEY && ev.a == 27 && app.prompt.is_some() {
+                requested = false
+                prior = .None
+                app.prompt = .None
+                scene.invalidate()
+                continue
+            }
+            if ev.kind == ui.engine.EV_BLUR {
+                l.blurs += 1
+                drain(mut app)
+                background(mut app.save, app.rt.state())
+                background(mut app.other, app.peer.state())
+                l.suspended = true
+                scene.invalidate()
+            } else if ev.kind == ui.engine.EV_FOCUS {
+                l.focuses += 1
+                l.suspended = false
+                scene.invalidate()
+            }
+            let next = if i + 1 < n { l.events[i + 1] } else { ev }
+            route_one(mut l, mut sh, mut scene, mut app, measured, ev, next, miss_focus)
+        }
+        // A shorter buffer could leave a pair queued with one slot free.
+        if n + 1 < BATCH { l.ambiguous = false }
+        let now = std.perf.now_ns()
+        if now - l.last_tick >= 16000000 {
+            l.last_tick = now
+            let a = app.rt.drag_tick()
+            let b = app.peer.drag_tick()
+            if a || b { scene.invalidate() }
+        }
+        drain(mut app)
+        if requested {
+            let current = warning(app, application)
+            if current.is_none() || (current == prior && current == l.shown_prompt) { return false }
+            app.prompt = current
+            scene.invalidate()
+        } else if prior is .Some(w) && warning(app, w.application) != prior {
+            app.prompt = .None
+            scene.invalidate()
+        }
+        true
+    }
+}
+
+priv fn route_one(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut app: App, measured: Vec<bloodyrichtext_view.Measured>,
+    ev: ui.engine.HostEvent, next: ui.engine.HostEvent, miss_focus: bool) needs { ui.WindowHost, bloodyrichtext_pasteboard.Clipboard, ui.desktop.Host } {
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        let _ = ui.engine.route_event_tick_with(ev, mut scene, mut app, draw) { mut s, move msg, move cmds =>
+            accept(mut s, move msg, false, miss_focus)
+            cmds
+        }
+        let _ = reconcile(mut l, mut sh, mut scene, mut app)
+        routes(mut l, mut sh, mut scene, mut app, ev)
+        if paired(l.owner, ev, next) { return }
+        let composed = marked(ev)
+        if (composed || (ev.kind == ui.engine.EV_PREEDIT && ev.mods != 0u32)) && (l.ambiguous || l.owner == .None) {
+            let _ = sh.event_input(ev, 0.0, 0.0)
+            l.rejected += 1
+            return
+        }
+        let received = app.log.composed
+        let start = std.perf.now_ns()
+        let _ = ui.engine.route_event_dispatch_with(sh, ev, mut scene, mut app, draw) { mut s, move msg, move cmds =>
+            accept(mut s, move msg, composed, miss_focus)
+            cmds
+        }
+        // A missing or undecodable FIFO payload produces no leaf Text.
+        // The native composition still ended. Never turn it into a deletion.
+        if composed && app.log.composed == received && (l.owner == .First || l.owner == .Second) {
+            if l.owner == .First { app.rt.cancel_input() } else { app.peer.cancel_input() }
+            scene.invalidate()
+            l.rejected += 1
+        }
+        effects(mut app)
+        let _ = reconcile(mut l, mut sh, mut scene, mut app)
+        if l.starts == 0 && ui.engine.ev_needs_routes(ev) && scene.wants_frame() { l.starts = start }
+    }
+}

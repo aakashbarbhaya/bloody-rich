@@ -1,0 +1,141 @@
+namespace bloodyrichtext_view_proof
+
+priv enum Msg {
+    First(ui.InputEvent)
+    Second(ui.InputEvent)
+    Field(ui.FieldChange)
+}
+
+priv struct Evidence {
+    rich: bool = false
+    html: bool = false
+    plain: bool = false
+    copied: bool = false
+    replaced: bool = false
+    candidate: bool = false
+    undone: bool = false
+    redone: bool = false
+    keys: u64 = 0
+    text: u64 = 0
+    preedits: u64 = 0
+    composed: u64 = 0
+    refused: u64 = 0
+    linked: u64 = 0
+    opened: u64 = 0
+    clip_error: Option<bloodyrichtext_pasteboard.ClipError> = .None
+    outcome: Option<bloodyrichtext_pasteboard.Outcome> = .None
+    refusal: Option<bloodyrichtext_view.InputResult> = .None
+}
+
+priv fn bold_sample(doc: bloodyrichtext.Document) -> bool {
+    let blocks = doc.blocks()
+    if blocks.len() != 1 { return false }
+    let content = blocks[0].content()
+    content.len() == 1 && content[0].view() is .Text(run) && run.text() == "brtprobe" && run.marks().contains(.Bold)
+}
+
+priv fn clipboard(mut rt: bloodyrichtext_view.RichText, mut log: Evidence, action: bloodyrichtext_pasteboard.ClipAction, probe: bool)
+    needs { bloodyrichtext_view.Shaper, bloodyrichtext_pasteboard.Clipboard } {
+    let result = rt.edit(|mut s, r| try bloodyrichtext_pasteboard.transfer(mut s, r, action))
+    match move result {
+        .Err(e) => {
+            log.refused += 1
+            log.clip_error = .Some(move e)
+            log.outcome = .None
+        }
+        .Ok(outcome) => {
+            log.outcome = .Some(outcome.clone())
+            log.clip_error = .None
+            if outcome is .Cut(_) | .Pasted(_, _) { rt.reveal_caret() }
+            if !probe { return }
+            let doc = rt.state().document()
+            match outcome {
+                .Copied(_) => log.copied = bold_sample(doc)
+                .Pasted(.Fragment, _) => log.rich = log.copied && bold_sample(doc)
+                .Pasted(.Html, _) => log.html = doc.to_plain_text() == "brtexternal"
+                .Pasted(.Text, _) if action == .Plain => log.plain = doc.to_plain_text() == "brtexternalbrtplain"
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn open_link(mut log: Evidence, href: bloodyrichtext.Href, consumed: bool) needs { ui.desktop.Host } {
+    log.linked += 1
+    if consumed { return }
+    let url = href.as_str()
+    if (try ui.desktop.validate_open_url(url)).is_ok() && (try ui.desktop.open_url(url)).is_ok() {
+        log.opened += 1
+    } else { log.refused += 1 }
+}
+
+priv fn receive(mut rt: bloodyrichtext_view.RichText, mut log: Evidence, move event: ui.InputEvent, composed: bool, probe: bool)
+    -> bloodyrichtext_view.InputResult needs { bloodyrichtext_view.Shaper } {
+    let typed = false
+    let history = false
+    let redo = false
+    match event.kind {
+        .Key { key, .. } => {
+            log.keys += 1
+            history = event.mods.cmd && key is .Char { ch: 122 }
+            redo = event.mods.shift
+        }
+        .Text { .. } => {
+            typed = true
+            log.text += 1
+            if composed { log.composed += 1 }
+        }
+        .Composing { .. } => log.preedits += 1
+        _ => {}
+    }
+    let replace = probe && composed && rt.state().selection() is .Some(sel) && !sel.is_collapsed()
+        && rt.state().document().to_plain_text() == "axb"
+    let result = rt.input(move event, composed)
+    if probe && result is .Handled && (history || typed) {
+        let value = rt.state().document().to_plain_text()
+        if value == "aéb" {
+            log.candidate = true
+            if replace { log.replaced = true }
+            if history && redo && log.undone { log.redone = true }
+        }
+        if history && !redo && log.candidate && value == "aé" { log.undone = true }
+    }
+    move result
+}
+
+// The scene callback only changes the addressed widget. Run synchronous host
+// effects immediately on return, before the next event can change the selection.
+priv fn accept(mut app: App, move msg: Msg, composed: bool, miss: bool) needs { bloodyrichtext_view.Shaper } {
+    match move msg {
+        .Field(change) => { let _ = app.field.apply_change(change) }
+        .First(e) => {
+            if miss && e.kind is .Focus | .Blur { return }
+            app.pending = .Some((false, receive(mut app.rt, mut app.log, move e, composed, app.probe)))
+        }
+        .Second(e) => app.pending = .Some((true, receive(mut app.peer, mut app.log, move e, composed, false)))
+    }
+}
+
+priv fn effects(mut app: App) needs { bloodyrichtext_view.Shaper, bloodyrichtext_pasteboard.Clipboard, ui.desktop.Host } {
+    let pending = std.mem.replace(mut app.pending, .None)
+    let .Some((peer, result)) = move pending else { return }
+    match result {
+        .Action(intent) => {
+            let action: bloodyrichtext_pasteboard.ClipAction = match intent {
+                .Copy => bloodyrichtext_pasteboard.ClipAction.Copy
+                .Cut => .Cut
+                .Paste => .Paste
+                .PastePlain => .Plain
+                _ => return
+            }
+            if peer { clipboard(mut app.peer, mut app.log, action, false) }
+            else { clipboard(mut app.rt, mut app.log, action, app.probe) }
+        }
+        .Link(href) => open_link(mut app.log, href, app.consume_links)
+        .Handled | .Pass => {}
+        _ => {
+            app.log.refused += 1
+            app.log.refusal = .Some(move result)
+        }
+    }
+}

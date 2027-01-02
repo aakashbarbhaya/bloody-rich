@@ -1,7 +1,6 @@
 namespace bloodyrichtext_view_proof
 
-// The loop records the expected cursor for its single view by computing it again from
-// the rectangle after_frame returned. These headless tests cannot see the setter's argument.
+// The loop records the cursor it asks the native host to install.
 // Host receipt and a live input method remain for P4-04.
 
 priv fn test_window() -> ui.Window needs { ui.WindowHost } {
@@ -19,7 +18,7 @@ test "a frame the toolkit presents inside the poll reaches the view and its inpu
         defer { sh.close() }
         let measured: Vec<bloodyrichtext_view.Measured> = []
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
-        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
         let l = new_loop()
         provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
             // The first turn gives the view its size and draws it again before any wait.
@@ -66,7 +65,7 @@ test "a frame that was encoded and not presented is presented by the next turn" 
         defer { sh.close() }
         let measured: Vec<bloodyrichtext_view.Measured> = []
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
-        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
         let l = new_loop()
         assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
         for _ in 0..3u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
@@ -87,7 +86,7 @@ test "a turn presents the frame that is due before it waits" {
         defer { sh.close() }
         let measured: Vec<bloodyrichtext_view.Measured> = []
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
-        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
         let l = new_loop()
         provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
             // The poll ends the turn with the request to close. The frames came before it.
@@ -105,7 +104,7 @@ test "a blocked submit leaves the frame and its cursor for the retry" {
         defer { sh.close() }
         let measured: Vec<bloodyrichtext_view.Measured> = []
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
-        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
         let l = new_loop()
         // Start at the presented size so the retry needs no second frame for Resize.
         provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
@@ -138,10 +137,10 @@ test "a blocked submit leaves the frame and its cursor for the retry" {
     }
 }
 
-priv fn wider_padding(app: App, mut v: ui.View<bloodyrichtext_view.RichMsg>) {
+priv fn wider_padding(app: App, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { pad: ui.Insets.all(36.0) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
-        app.rt.draw(mut v, "editor", app.palette, app.slots, |m| m)
+        app.rt.draw_input(mut v, "editor", app.palette, app.slots, |move e| Msg.First(move e))
     }
 }
 
@@ -152,7 +151,7 @@ test "a second size change leaves a third frame due without a wait" {
         defer { sh.close() }
         let measured: Vec<bloodyrichtext_view.Measured> = []
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
-        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
         let l = new_loop()
         // The first pass sees 36 points of padding. The rebuild draws with the usual 24.
         let _ = scene.step_host_with(app, mut sh, wider_padding)
@@ -175,7 +174,7 @@ test "a node wider than the layout limit settles in two passes" {
         defer { sh.close() }
         let measured: Vec<bloodyrichtext_view.Measured> = []
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
-        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(1_000_100.0, 900.0)
+        let scene = ui.Scene.new<Msg>(1_000_100.0, 900.0)
         let l = new_loop()
         assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
         assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
@@ -194,7 +193,7 @@ test "two resizes in one poll move the focused cursor to the final layout" {
         defer { sh.close() }
         let measured: Vec<bloodyrichtext_view.Measured> = []
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
-        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
         let l = new_loop()
         provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
             assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
@@ -246,7 +245,7 @@ test "the loop repairs a missed focus before encoding the first frame, even afte
         defer { sh.close() }
         let measured: Vec<bloodyrichtext_view.Measured> = []
         let .Some(app) = app_for(bench_doc(1, 20), false, 1.0, mut sh, mut measured) else { assert false; return }
-        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
         let l = new_loop()
         provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
             present_due(mut l, mut sh, mut scene, mut app)
@@ -282,7 +281,7 @@ test "the poll repairs a missed notification before returning" {
         defer { sh.close() }
         let measured: Vec<bloodyrichtext_view.Measured> = []
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
-        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
         let l = new_loop()
         assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
         assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
@@ -291,5 +290,68 @@ test "the poll repairs a missed notification before returning" {
         assert turn(mut l, mut sh, mut scene, mut app, measured, 0, true)
         assert scene.focused() == l.id.child("input")
         assert app.rt.is_focused() && scene.wants_frame()
+    }
+}
+
+test "R4 adaptive layout spends the shared rebuild allowance" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(bench_doc(1, 20), false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(298.0, 168.0)
+        let l = new_loop()
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert place(mut app.rt, 0, 3, false, false)
+            request_focus(mut app, mut scene, sh, measured, l.id.child("input"))
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert l.cursor.active == 1u32 && l.cursor.sel_start == 3u32
+        }
+        let .Some(fresh_app) = app_for(bench_doc(1, 20), false, 1.0, mut sh, mut measured) else { assert false; return }
+        app = move fresh_app
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            app.rt.update(.Resize { width: 250.0, height: 120.0 })
+            assert place(mut app.rt, 0, 12, false, false)
+            scene.input_with(mut app, ui.Input.Resize { width: 720.0, height: 900.0 }, draw) { mut s, move msg, move cmds =>
+                accept(mut s, move msg, false, false)
+                cmds
+            }
+            assert !app.rt.is_focused() && scene.focused() == l.id.child("input")
+            scene.invalidate()
+            let (steps, count) = (l.steps, sh.core.presented)
+
+            let rebuilt = false
+            let .Some(k) = encode_settled(mut app, mut scene, mut sh, mut l, mut rebuilt) else { assert false; return }
+            assert rebuilt && l.steps == steps + 2 && sh.core.presented == count + 1
+            assert app.rt.is_focused() && scene.slab.v.decl.paints.len() == 1
+            let _ = sh.present(mut scene, k, false)
+            let .Some(r) = app.rt.after_frame(mut sh, scene, l.id) else { assert false; return }
+            assert r.w == 672.0 && !sh.has_pending_submit() && app.rt.input_cursor(r).sel_start == 12u32
+            app.rt.update(.Resize { width: r.w, height: r.h })
+            scene.invalidate()
+            app.editor_key = "wide"
+            l.id = ui.key("root").child("wide")
+            let second = encode_settled(mut app, mut scene, mut sh, mut l, mut rebuilt)
+            assert second.is_none() && l.steps == steps + 3
+            assert scene.focused().is_none() && !app.rt.is_focused()
+            assert scene.slab.v.decl.paints.len() == 1 && scene.wants_frame()
+            assert !sh.has_pending_submit() && sh.core.presented == count + 1
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut l.events, 0, 64)
+            let _ = sh.poll_window(0, mut into, mut scene, ui.OutlineText {})
+            let _ = reconcile(mut l, mut sh, mut scene, mut app)
+            assert scene.wants_frame() && sh.core.presented == count + 1
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert !scene.wants_frame() && !sh.has_pending_submit() && sh.core.presented == count + 2
+            assert scene.slab.v.decl.paints.is_empty() && l.cursor == ui.ImeCursor.inactive()
+        }
+    }
+}
+
+priv fn turn(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut app: App, measured: Vec<bloodyrichtext_view.Measured>,
+    wait_ms: u64, miss_focus: bool = false) -> bool needs { ui.WindowHost } {
+    provide { bloodyrichtext_pasteboard.Clipboard.Unavailable, ui.desktop.Host.Memory } {
+        turn_with(mut l, mut sh, mut scene, mut app, measured, wait_ms, miss_focus)
     }
 }

@@ -40,7 +40,7 @@ priv fn bench_case(pars: u64, words: u64, mut log: str) -> bool needs { ui.Windo
     defer { sh.close() }
     let measured: Vec<bloodyrichtext_view.Measured> = []
     let .Some(app) = app_for(bench_doc(pars, words), false, 1.0, mut sh, mut measured) else { return false }
-    let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(600.0, 1000.0)
+    let scene = ui.Scene.new<Msg>(600.0, 1000.0)
     let edits: Vec<u64> = []
     let frames: Vec<u64> = []
     let keys: Vec<u64> = []
@@ -60,7 +60,7 @@ priv fn bench_case(pars: u64, words: u64, mut log: str) -> bool needs { ui.Windo
             let kind = scene.step_host_with(app, mut sh, draw)
             let _ = sh.present_offscreen(mut scene, kind, true)
             let c = std.perf.now_ns()
-            follow_editor(mut app, mut scene, editor_id())
+            let _ = follow_editor(mut app, mut scene, editor_id())
             if !ok || app.rt.layouts_made() != before + 1 { return false }
             if i >= 60 {
                 edits.push(b - a)

@@ -5,23 +5,55 @@ priv struct App {
     palette: bloodyrichtext_view.Palette
     slots: bloodyrichtext_view.Slots
     light: bool
+    probe: bool = false
+    editor_key: str = "editor"
+    hide_first: bool = false
+    peer: bloodyrichtext_view.RichText
+    field: ui.TextField = ui.TextField { value: "" }
+    save: Protection
+    other: Protection
+    prompt: Option<Warning> = .None
+    pending: Option<(bool, bloodyrichtext_view.InputResult)> = .None
+    log: Evidence = Evidence {}
+    consume_links: bool = false
+    generation: u64 = 1
+    peer_generation: u64 = 1
 }
 
-priv fn draw(app: App, mut v: ui.View<bloodyrichtext_view.RichMsg>) {
+priv fn draw(app: App, mut v: ui.View<Msg>) {
     let bg = if app.light { ui.Color.srgb(252u8, 251u8, 248u8, 1.0) } else { ui.Color.srgb(24u8, 26u8, 32u8, 1.0) }
     let root = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(24.0) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
-        app.rt.draw(mut v, "editor", app.palette, app.slots, |m| m)
+        if app.prompt is .Some(w) {
+            v.label(if w.application { "Unsaved edits. Quit again to discard or press Escape to cancel." }
+                else { "Unsaved edits. Close again to discard or press Escape to cancel." })
+        }
+        if app.probe { v.label("Editor 1") }
+        if !app.hide_first {
+            app.rt.draw_input(mut v, app.editor_key, app.palette, app.slots, |move e| Msg.First(move e))
+        }
+        if app.probe {
+            v.label("Editor 2")
+            app.peer.draw_input(mut v, "second", app.palette, app.slots, |move e| Msg.Second(move e))
+            v.text_field("field", "Toolkit field", app.field, ui.FieldSpec { w: .Fill, h: .Fixed(48.0) }, |move c| Msg.Field(move c))
+        }
     }
 }
 
 priv fn app_for(json: str, light: bool, scale: f32, mut sh: ui.Window, mut measured: Vec<bloodyrichtext_view.Measured>) -> Option<App> needs { ui.WindowHost } {
     let state = bloodyrichtext.EditorState.blank()
-    if (try state.load(std.bytes.of_str(json))).is_err() { return .None }
+    if !json.is_empty() && (try state.load(std.bytes.of_str(json))).is_err() { return .None }
     let sheet = bloodyrichtext_view.Sheet { scale }
     let slots = bloodyrichtext_view.live_fonts(mut sh, sheet, mut measured)
     let palette = if light { bloodyrichtext_view.Palette.light() } else { bloodyrichtext_view.Palette.dark() }
-    .Some(App { rt: bloodyrichtext_view.RichText.open(move state, bloodyrichtext.Registry.new(), move sheet), palette, slots, light })
+    let peer = bloodyrichtext.EditorState.blank()
+    let save = protect(state)?
+    let other = protect(peer)?
+    .Some(App {
+        save, other, palette, slots, light
+        peer: bloodyrichtext_view.RichText.open(move peer, bloodyrichtext.Registry.new(), sheet.clone())
+        rt: bloodyrichtext_view.RichText.open(move state, bloodyrichtext.Registry.new(), move sheet)
+    })
 }
 
 priv fn place(mut rt: bloodyrichtext_view.RichText, i: u64, offset: u64, range: bool, compose: bool) -> bool needs { bloodyrichtext_view.Shaper } {
@@ -40,35 +72,40 @@ priv fn place(mut rt: bloodyrichtext_view.RichText, i: u64, offset: u64, range: 
 
 priv fn editor_id() -> ui.Id { ui.key("root").child("editor") }
 
-priv fn follow_editor(mut app: App, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, id: ui.Id) {
-    if app.rt.follow_focus(scene, id) { scene.invalidate() }
+priv fn second_id() -> ui.Id { ui.key("root").child("second") }
+
+priv fn follow_editor(mut app: App, mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let first = app.rt.follow_focus(scene, id)
+    let second = app.peer.follow_focus(scene, second_id())
+    if first || second { scene.invalidate() }
+    first || second
 }
 
-priv fn request_focus(mut app: App, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, sh: ui.Window, measured: Vec<bloodyrichtext_view.Measured>, id: ui.Id) needs { ui.WindowHost } {
+priv fn request_focus(mut app: App, mut scene: ui.Scene<Msg>, sh: ui.Window, measured: Vec<bloodyrichtext_view.Measured>, id: ui.Id) needs { ui.WindowHost } {
     provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
         scene.input_with(mut app, ui.Input.Focus { id }, draw) { mut s, move msg, move cmds =>
-            s.rt.update(move msg)
+            accept(mut s, move msg, false, false)
             cmds
         }
     }
 }
 
 // Mount the input leaf before asking for focus. No frame is encoded or submitted here.
-priv fn mount_focused(mut app: App, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut sh: ui.Window, measured: Vec<bloodyrichtext_view.Measured>) -> bool needs { ui.WindowHost } {
+priv fn mount_focused(mut app: App, mut scene: ui.Scene<Msg>, mut sh: ui.Window, measured: Vec<bloodyrichtext_view.Measured>) -> bool needs { ui.WindowHost } {
     let _ = scene.step_host_with_deferred(app, mut sh, draw)
-    follow_editor(mut app, mut scene, editor_id())
+    let _ = follow_editor(mut app, mut scene, editor_id())
     request_focus(mut app, mut scene, sh, measured, editor_id().child("input"))
     scene.focused() == editor_id().child("input")
 }
 
 // A step can retire the focused leaf after drawing its caret. Give focus one rebuild
 // across both size passes. If it changes again leave the scene invalidated for next turn.
-priv fn encode_settled(mut app: App, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut sh: ui.Window,
-    id: ui.Id, mut steps: u64, mut rebuilt: bool) -> Option<ui.engine.FrameKind> needs { ui.WindowHost } {
+priv fn encode_settled(mut app: App, mut scene: ui.Scene<Msg>, mut sh: ui.Window,
+    mut l: Loop, mut rebuilt: bool) -> Option<ui.engine.FrameKind> needs { ui.WindowHost, bloodyrichtext_view.Shaper } {
     loop {
         let kind = scene.step_host_with_deferred(app, mut sh, draw)
-        steps += 1
-        if !app.rt.follow_focus(scene, id) {
+        l.steps += 1
+        if !reconcile(mut l, mut sh, mut scene, mut app) {
             if !(kind is .Idle) { sh.encode(scene, kind) }
             return .Some(kind)
         }
@@ -84,7 +121,7 @@ priv fn shot(path: str, json: str, light: bool, scale: f32, middle: bool, list: 
     defer { sh.close() }
     let measured: Vec<bloodyrichtext_view.Measured> = []
     let .Some(app) = app_for(json, light, scale, mut sh, mut measured) else { return false }
-    let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+    let scene = ui.Scene.new<Msg>(720.0, 900.0)
     provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
         app.rt.update(.Resize { width: 672.0, height: 852.0 })
         if middle {
@@ -94,9 +131,12 @@ priv fn shot(path: str, json: str, light: bool, scale: f32, middle: bool, list: 
         }
         if (middle || (!list && scale == 1.0)) && !mount_focused(mut app, mut scene, mut sh, measured) { return false }
     }
-    let steps = 0u64
+    let l = new_loop()
     let rebuilt = false
-    let .Some(kind) = encode_settled(mut app, mut scene, mut sh, editor_id(), mut steps, mut rebuilt) else { return false }
+    let kind = provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        encode_settled(mut app, mut scene, mut sh, mut l, mut rebuilt)
+    }
+    let .Some(kind) = kind else { return false }
     if kind is .Idle { return false }
     let _ = sh.present_offscreen(mut scene, kind, true)
     let .Some(rect) = app.rt.after_frame(mut sh, scene, editor_id()) else { return false }
@@ -126,85 +166,31 @@ priv struct Loop {
     cursors: u64 = 0
     cursor: ui.ImeCursor = ui.ImeCursor.inactive()
     wait_ms: u64 = 0
+    owner: Owner = .None
+    generation: u64 = 0
+    suspended: bool = false
+    ambiguous: bool = false
+    rejected: u64 = 0
+    releases: u64 = 0
+    transfers: u64 = 0
+    closes: u64 = 0
+    quits: u64 = 0
+    blurs: u64 = 0
+    focuses: u64 = 0
+    shown_prompt: Option<Warning> = .None
+    starts: u64 = 0
+    latency: Vec<u64> = []
+    last_tick: u64 = 0
+    counts: [u64; 64] = [0u64; 64]
 }
+
+// The pinned macOS inbox is a 256-slot ring. Leave space for an entire
+// pump so a paired preedit clear and commit cannot straddle our buffer.
+priv const BATCH: u64 = 256
 
 priv fn new_loop() -> Loop {
     let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
-    Loop { id: editor_id(), events: std.buf.filled<ui.engine.HostEvent>(64, blank) }
-}
-
-// follow_editor has aligned this one view with the scene. With no toolkit fields, the fallback
-// is always inactive. Compute the expected cursor again before Resize can move it.
-// The host has no readback of the write.
-// Verifying receipt and a live input method belongs to P4-04.
-priv fn Loop.after_frame(mut l: Loop, rt: bloodyrichtext_view.RichText, mut sh: ui.Window, scene: ui.Scene<bloodyrichtext_view.RichMsg>) -> Option<ui.Rect> needs { ui.WindowHost } {
-    let rect = rt.after_frame(mut sh, scene, l.id)
-    l.cursor = if rect is .Some(r) { rt.input_cursor(r) } else { ui.ImeCursor.inactive() }
-    rect
-}
-
-// Give a changed size one more pass. Further work carries over to the next turn.
-priv fn present_due(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut app: App) needs { ui.WindowHost, bloodyrichtext_view.Shaper } {
-    let rebuilt = false
-    for _ in 0..2u64 {
-        let .Some(kind) = encode_settled(mut app, mut scene, mut sh, l.id, mut l.steps, mut rebuilt) else { return }
-        // A non-idle step encodes a frame. Even an idle step can have one left to submit.
-        if sh.has_pending_submit() {
-            if kind is .Idle { l.idle_retries += 1 }
-            let _ = sh.present(mut scene, kind, false)
-            if sh.has_pending_submit() { return }
-            l.frames += 1
-        }
-        // The poll may itself have submitted several frames. Only the last is still in the scene.
-        if sh.core.presented == l.encoded { return }
-        l.encoded = sh.core.presented
-        let rect = l.after_frame(app.rt, mut sh, scene)
-        l.cursors += 1
-        let .Some(r) = rect else { return }
-        let (w, h) = (app.rt.width(), app.rt.height())
-        if r.w == w && r.h == h { return }
-        app.rt.update(.Resize { width: r.w, height: r.h })
-        // Resize caps dimensions. Two different rectangles can give the view the same size.
-        if app.rt.width() == w && app.rt.height() == h { return }
-        scene.invalidate()
-    }
-}
-
-// One turn: the frames that are due first, then the wait for input, as the toolkit's own loop does.
-// Answers false when the window closes.
-priv fn turn(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut app: App, measured: Vec<bloodyrichtext_view.Measured>,
-    wait_ms: u64, miss_focus: bool = false) -> bool needs { ui.WindowHost } {
-    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
-        present_due(mut l, mut sh, mut scene, mut app)
-        // Route the window's inputs through the widget's update.
-        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut l.events, 0, 64)
-        let wait = if scene.wants_frame() || sh.has_pending_submit() { 0u64 } else { wait_ms }
-        l.wait_ms = wait
-        let open = sh.poll_inputs_with(wait, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
-            // Only the missed-notification test suppresses focus delivery.
-            if !miss_focus || !(msg is .Focused { .. }) { s.rt.update(move msg) }
-            cmds
-        }
-        // A poll can step the scene internally. Only its last frame is observable.
-        follow_editor(mut app, mut scene, l.id)
-        open
-    }
-}
-
-priv fn window(seconds: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
-    let sh = ui.Window.open(720.0, 900.0, "Bloody Rich Text", .Dark, ui.SurfaceMode.Standard {})
-    if !sh.is_open() { return 3 }
-    defer { sh.close() }
-    let measured: Vec<bloodyrichtext_view.Measured> = []
-    let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { return 4 }
-    let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
-    let l = new_loop()
-    let start = std.perf.now_ns()
-    while (std.perf.now_ns() - start) / 1000000000 < seconds {
-        if !turn(mut l, mut sh, mut scene, mut app, measured, 16) { break }
-    }
-    std.sys.Stdio.eprintln("${l.frames} frames submitted by the loop, ${l.steps} steps taken, ${l.cursors} input cursor updates, ${app.rt.width()} by ${app.rt.height()} points")
-    0
+    Loop { id: editor_id(), events: std.buf.filled<ui.engine.HostEvent>(BATCH, blank) }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -213,12 +199,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         provide { ui.WindowHost } {
             if args[0] == "--shot" { return shots(args[1]) }
             if args[0] == "--bench" { return benchmark(args[1]) }
-            if args[0] == "--window" {
+            if args[0] == "--window" || args[0] == "--probe" {
                 let seconds = std.num.parse_u64(args[1]) ?? 0
-                if seconds > 0 { return window(seconds) }
+                if seconds > 0 {
+                    provide { bloodyrichtext_pasteboard.Mac, ui.desktop.DesktopSys } {
+                        provide { bloodyrichtext_pasteboard.Clipboard.Live, ui.desktop.Host.Live } {
+                            return window(seconds, args[0] == "--probe")
+                        }
+                    }
+                }
             }
         }
     }
-    std.sys.Stdio.eprintln("usage: view-proof --shot DIR | --bench FILE | --window SECONDS")
+    std.sys.Stdio.eprintln("usage: view-proof --shot DIR | --bench FILE | --window SECONDS | --probe SECONDS")
     2
 }

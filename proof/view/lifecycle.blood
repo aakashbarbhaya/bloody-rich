@@ -1,0 +1,71 @@
+namespace bloodyrichtext_view_proof
+
+// The initial sample (or blank) is reproducible. The example has no permission
+// to persist edits. Keep a recovery copy in memory until explicit disposal.
+priv struct Protection {
+    controller: bloodyrichtext.SaveController
+    recovery: Option<bloodyrichtext.Snapshot> = .None
+    attempts: u64 = 0
+    changes: u64 = 0
+}
+
+priv fn protect(state: bloodyrichtext.EditorState) -> Option<Protection> {
+    let .Ok(base) = try bloodyrichtext.HostRevision.from_str("initial") else { return .None }
+    .Some(Protection { controller: bloodyrichtext.SaveController.new(state.change_id(), move base) })
+}
+
+priv fn observe(mut p: Protection, mut rt: bloodyrichtext_view.RichText, now: u64) needs { bloodyrichtext_view.Shaper } {
+    if rt.state().queued_changes() == 0 { return }
+    let events = rt.edit(|mut s, _| {
+        let queue: Vec<bloodyrichtext.ChangeEvent> = []
+        while s.take_change() is .Some(e) { queue.push(e) }
+        move queue
+    })
+    for event in events {
+        p.changes += event.count
+        if !p.controller.record(event, now) {
+            p.controller.restart_unsaved(rt.state().change_id(), .None, now)
+            return
+        }
+    }
+}
+
+// Only the storage provider can confirm an attempt. The demo deliberately
+// supplies no durable destination, so backgrounding leaves the warning up.
+priv fn background(mut p: Protection, state: bloodyrichtext.EditorState) {
+    suspend(mut p, state, |_, _| bloodyrichtext.SaveOutcome.Failed(.Interrupted))
+}
+
+priv fn suspend(mut p: Protection, state: bloodyrichtext.EditorState,
+    store: |bloodyrichtext.Snapshot, bloodyrichtext.SaveAttempt| -> bloodyrichtext.SaveOutcome) {
+    let id = state.change_id()
+    if p.controller.close_warning(id) == .None { return }
+    p.recovery = .Some(state.snapshot())
+    // A volatile copy cannot confirm a durable save, even if later writes
+    // are denied. Leave a failure and the warning visible to the owner.
+    if state.policy().is_read_only() { return }
+    let .Ok(attempt) = try p.controller.begin(id) else { return }
+    p.attempts += 1
+    if p.recovery is .Some(snapshot) {
+        let outcome = store(snapshot, attempt)
+        let _ = p.controller.finish(attempt, move outcome, id)
+    }
+}
+
+@derive(Copy, Eq)
+priv struct Warning {
+    first: bloodyrichtext.ChangeId
+    second: bloodyrichtext.ChangeId
+    generation: u64
+    peer_generation: u64
+    application: bool
+}
+
+priv fn warning(app: App, application: bool) -> Option<Warning> {
+    let first = app.rt.state().change_id()
+    let second = app.peer.state().change_id()
+    let a = app.save.controller.close_warning(first)
+    let b = app.other.controller.close_warning(second)
+    if a == .None && b == .None { return .None }
+    .Some(Warning { first, second, application, generation: app.generation, peer_generation: app.peer_generation })
+}

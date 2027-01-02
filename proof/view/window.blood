@@ -1,0 +1,62 @@
+namespace bloodyrichtext_view_proof
+
+priv fn report(l: Loop, app: App) needs { std.sys.Stdio } {
+    let e = app.log
+    std.sys.Stdio.eprintln("${l.frames} frames submitted by the loop, ${l.steps} steps taken, ${l.cursors} input cursor updates, ${app.rt.width()} by ${app.rt.height()} points")
+    for i in 0..64u64 {
+        if l.counts[i] > 0 { std.sys.Stdio.eprintln("kind=$i count=${l.counts[i]}") }
+    }
+    std.sys.Stdio.eprintln("keys=${e.keys} text=${e.text} preedits=${e.preedits} composed=${e.composed} rejected=${l.rejected} refused=${e.refused} links=${e.linked} opened=${e.opened}")
+    std.sys.Stdio.eprintln("owner=${l.owner} transfers=${l.transfers} releases=${l.releases} x=${l.cursor.x} y=${l.cursor.y} start=${l.cursor.sel_start} end=${l.cursor.sel_end}")
+    std.sys.Stdio.eprintln("blur=${l.blurs} focus=${l.focuses} close=${l.closes} quit=${l.quits} snapshots=${app.save.attempts + app.other.attempts} unsaved=${warning(app, false).is_some()}")
+    if app.probe {
+        std.sys.Stdio.eprintln("firstChanges=${app.save.changes} secondChanges=${app.other.changes} fieldBytes=${app.field.value.len()} undoDepth=${app.rt.state().undo_depth()} redoDepth=${app.rt.state().redo_depth()}")
+        let exact = app.rt.state().document().to_plain_text() == "aéb"
+        std.sys.Stdio.eprintln("exact=$exact candidate=${e.candidate} undo=${e.undone} redo=${e.redone} replacement=${e.replaced} copied=${e.copied} rich=${e.rich} html=${e.html} plain=${e.plain}")
+    }
+}
+
+priv fn launch(mut app: App, mut scene: ui.Scene<Msg>, mut sh: ui.Window, measured: Vec<bloodyrichtext_view.Measured>, probe: bool) -> bool
+    needs { ui.WindowHost } {
+    app.probe = probe
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        app.rt.update(.Resize { width: 672.0, height: if probe { 402.0 } else { 852.0 } })
+        if !place(mut app.rt, 0, 0, false, false) { return false }
+        if probe {
+            let ok = app.rt.edit(|mut s, r| (try s.run(bloodyrichtext.Command.toggle_mark(.Bold), r)).is_ok())
+            if !ok { return false }
+        }
+    }
+    mount_focused(mut app, mut scene, mut sh, measured)
+}
+
+priv fn window(seconds: u64, probe: bool) -> u8 needs { ui.WindowHost, std.sys.Stdio, bloodyrichtext_pasteboard.Clipboard, ui.desktop.Host } {
+    let sh = ui.Window.open(720.0, 900.0, "Bloody Rich Text", .Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 3 }
+    defer { sh.close() }
+    let measured: Vec<bloodyrichtext_view.Measured> = []
+    let .Some(app) = app_for(if probe { "" } else { SAMPLE }, false, 1.0, mut sh, mut measured) else { return 4 }
+    let scene = ui.Scene.new<Msg>(720.0, 900.0)
+    let l = new_loop()
+    if !launch(mut app, mut scene, mut sh, measured, probe) { return 4 }
+    let _ = sh.set_title("Bloody Rich Text — temporary session, discards after $seconds seconds")
+    std.sys.Stdio.eprintln("Temporary session. No disk saves. Timer discards edits after $seconds seconds.")
+    let start = std.perf.now_ns()
+    let expired = true
+    while (std.perf.now_ns() - start) / 1000000000 < seconds {
+        let before = l.cursors
+        let prompt = app.prompt
+        let open = turn_with(mut l, mut sh, mut scene, mut app, measured, 16)
+        if !open { expired = false; break }
+        if app.prompt.is_some() && app.prompt != prompt { std.sys.Stdio.eprintln("Unsaved edits. Repeat the same close request to discard or press Escape to cancel.") }
+        if probe && l.cursors != before {
+            std.sys.Stdio.eprintln("cursor=${l.owner} active=${l.cursor.active} x=${l.cursor.x} y=${l.cursor.y} start=${l.cursor.sel_start} end=${l.cursor.sel_end}")
+        }
+    }
+    if warning(app, false).is_some() {
+        std.sys.Stdio.eprintln(if expired { "Timed session ended. Unsaved edits discarded." } else { "Discard confirmed." })
+    }
+    if !l.latency.is_empty() { std.sys.Stdio.eprintln("dispatch to submission ${timings(mut l.latency)}") }
+    report(l, app)
+    0
+}

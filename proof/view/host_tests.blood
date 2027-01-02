@@ -1,0 +1,367 @@
+namespace bloodyrichtext_view_proof
+
+priv fn click(sh: ui.Window, y: i32) -> bool needs { ui.WindowHost } {
+    sh.post_event(ui.engine.EV_DOWN, 0u32, 80 * 16, y * 16) && sh.post_event(ui.engine.EV_UP, 0u32, 80 * 16, y * 16)
+}
+
+test "posted focus transfers deactivate once and preserve ordinary typing in one pump" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        app.probe = true
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert mount_focused(mut app, mut scene, mut sh, measured)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .First && l.cursor.active == 1u32
+        assert click(sh, 550)
+        assert sh.post_event(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 0, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 98)
+        assert click(sh, 100)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .First && l.transfers == 2 && l.releases == 1 && l.rejected == 1
+        assert app.rt.state().document().to_plain_text() == "a"
+        assert app.peer.state().document().to_plain_text() == "b"
+        assert app.rt.is_focused() && !app.peer.is_focused()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.cursor.active == 1u32
+        assert click(sh, 850)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 99)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .Field && app.field.value == "c" && l.releases == 2
+        assert !app.rt.is_focused() && !app.peer.is_focused()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.cursor.active == 1u32
+        assert click(sh, 100)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .First && l.releases == 3 && l.blurs == 0
+        assert app.save.attempts == 0 && app.other.attempts == 0
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        app.generation += 1
+        scene.invalidate()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.releases == 4 && l.cursor.active == 1u32
+        app.probe = false
+        app.hide_first = true
+        scene.invalidate()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .None && l.cursor.active == 0u32 && l.releases == 5
+        assert !app.rt.is_focused() && !scene.wants_frame()
+    }
+}
+
+test "posted quit drains later edits before veto and repeated confirmation expires on a change" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert mount_focused(mut app, mut scene, mut sh, measured)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 98)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.blurs == 1 && l.focuses == 1 && app.save.attempts == 1
+        assert app.save.recovery is .Some(s) && s.change.revision == 1
+        assert app.other.recovery.is_none()
+        assert app.rt.state().document().to_plain_text() == "ab" && app.save.changes == 2
+        assert app.prompt is .Some(w) && w.application && w.first.revision == 2
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 99)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt is .Some(w) && w.first.revision == 3
+        assert sh.post_event(ui.engine.EV_KEY, 0u32, 27, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt.is_none() && app.rt.state().document().to_plain_text() == "abc"
+        assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt is .Some(w) && !w.application
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert !turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    }
+}
+
+priv fn leaf(move kind: ui.InputKind, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent {
+    ui.InputEvent { kind, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 400.0, 100.0), mods, time_ns: 0 }
+}
+
+test "a paired clear belongs only to a rich owner and composing does not save" {
+    let clear = ui.engine.HostEvent { kind: ui.engine.EV_PREEDIT, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let commit = ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: ui.engine.COMMIT_COMPOSED, a: 2, b: 0, t_ns: 0 }
+    assert paired(.First, clear, commit) && paired(.Second, clear, commit)
+    assert !paired(.Field, clear, commit) && !paired(.None, clear, commit) && !paired(.First, clear, clear)
+    let plain = commit
+    plain.mods = 0u32
+    assert !paired(.First, clear, plain)
+    provide { bloodyrichtext_view.Shaper.Fixed } {
+        let rt = bloodyrichtext_view.RichText.open(bloodyrichtext.EditorState.blank(), bloodyrichtext.Registry.new(), bloodyrichtext_view.Sheet {})
+        let .Some(p) = protect(rt.state()) else { assert false; return }
+        let log = Evidence {}
+        rt.update(.Resize { width: 400.0, height: 100.0 })
+        assert receive(mut rt, mut log, leaf(.Composing { text: "x", caret: 0 }), false, true) is .Handled
+        observe(mut p, mut rt, 0)
+        background(mut p, rt.state())
+        assert p.recovery.is_none() && p.changes == 0 && p.attempts == 0
+        for _ in 0..2u64 { assert receive(mut rt, mut log, leaf(.Composing { text: "", caret: 0 }), false, true) is .Handled }
+        assert rt.state().composition().is_none()
+        assert receive(mut rt, mut log, leaf(.Text { text: "a" }), false, true) is .Handled
+        assert receive(mut rt, mut log, leaf(.Composing { text: "x", caret: 1 }), false, true) is .Handled
+        assert p.controller.close_warning(rt.state().change_id()) == .Unsaved
+        observe(mut p, mut rt, 1)
+        background(mut p, rt.state())
+        assert p.recovery is .Some(s) && s == rt.state().snapshot()
+        assert p.attempts == 1 && p.controller.failure() == .Some(.Interrupted)
+        assert receive(mut rt, mut log, leaf(.Text { text: "é" }), marked(commit), true) is .Handled
+        assert receive(mut rt, mut log, leaf(.Text { text: "b" }), false, true) is .Handled
+        assert log.candidate && log.composed == 1 && rt.state().undo_depth() == 3
+        for shift in [false, true] {
+            assert receive(mut rt, mut log, leaf(.Key { key: .Char { ch: 122 }, repeat: false }, ui.Mods { cmd: true, shift }), false, true) is .Handled
+        }
+        assert log.undone && log.redone && rt.state().document().to_plain_text() == "aéb"
+        for _ in 0..2u64 { assert receive(mut rt, mut log, leaf(.Text { text: "é" }), true, true) is .Handled }
+        assert rt.state().document().to_plain_text() == "aébéé"
+        rt.edit(|mut s, _| {
+            let policy = bloodyrichtext.Policy.new()
+            policy.set_read_only(true)
+            s.set_policy(move policy)
+        })
+        assert receive(mut rt, mut log, leaf(.Text { text: "z" }), true, true) is .Composition(.ReadOnly)
+        assert rt.state().composition().is_none()
+        observe(mut p, mut rt, 2)
+        background(mut p, rt.state())
+        assert p.attempts == 1 && p.controller.close_warning(rt.state().change_id()) == .Unsaved
+    }
+}
+
+test "checked link is consumed or attempted once with no unsupported default" {
+    provide { ui.desktop.Host.Memory } {
+        let log = Evidence {}
+        let .Ok(url) = try bloodyrichtext.Href.from_str("https://example.org") else { assert false; return }
+        let .Ok(tel) = try bloodyrichtext.Href.from_str("tel:123") else { assert false; return }
+        open_link(mut log, url, true)
+        open_link(mut log, tel, false)
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls().is_empty()
+        open_link(mut log, url, false)
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Unsupported))
+        open_link(mut log, url, false)
+        assert log.linked == 4 && log.opened == 1 && log.refused == 2
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls().len() == 1
+    }
+}
+
+test "posted clipboard chords preserve bold and distinguish HTML from forced plain paste" {
+    provide { ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        app.probe = true
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        for c in "brtprobe".chars() { assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, c.to_i32()) }
+        assert sh.post_event(ui.engine.EV_KEY, 1u32, 97, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        let .Some(clip) = app.rt.state().copy_selection() else { assert false; return }
+        let offer = bloodyrichtext_pasteboard.Offer { fragment: .Some(std.bytes.of_str(clip.fragment)) }
+        provide { bloodyrichtext_pasteboard.Clipboard.Fixed(offer) } {
+            assert sh.post_event(ui.engine.EV_KEY, 1u32, 99, 0)
+            assert sh.post_event(ui.engine.EV_KEY, 1u32, 118, 0)
+            assert sh.post_event(ui.engine.EV_KEY, 1u32, 97, 0)
+            assert turn_with(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert app.log.copied && app.log.rich
+        }
+        let external = bloodyrichtext_pasteboard.Offer {
+            html: .Some(std.bytes.of_str("<b>brtexternal</b>"))
+            text: .Some(std.bytes.of_str("brtplain"))
+        }
+        provide { bloodyrichtext_pasteboard.Clipboard.Fixed(external) } {
+            assert sh.post_event(ui.engine.EV_KEY, 1u32, 118, 0)
+            assert sh.post_event(ui.engine.EV_KEY, 3u32, 118, 0)
+            assert turn_with(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert app.log.html && app.log.plain && app.log.refused == 0
+        }
+        assert sh.post_event(ui.engine.EV_KEY, 1u32, 97, 0)
+        assert sh.post_event(ui.engine.EV_KEY, 1u32, 120, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.log.clip_error is .Some(.Unavailable)
+        assert app.rt.state().document().to_plain_text() == "brtexternalbrtplain"
+    }
+}
+
+test "a midbatch key reaches a newly mounted field while pointer geometry stays frozen" {
+    provide { ui.WindowHost, bloodyrichtext_pasteboard.Clipboard.Unavailable, ui.desktop.Host.Memory } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert mount_focused(mut app, mut scene, mut sh, measured)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        let field = ui.key("root").child("field")
+        // A message mounts a new route and requests its focus before draw.
+        scene.input_with(mut app, ui.Input.Commit { text: "x", composed: false }, draw) { mut s, move msg, move cmds =>
+            let _ = msg
+            s.probe = true
+            cmds.focus(field)
+            cmds
+        }
+        assert scene.needs_routes_step()
+        let key = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 99, t_ns: 0 }
+        route_one(mut l, mut sh, mut scene, mut app, measured, key, key, false)
+        assert scene.focused() == field && app.field.value == "c"
+        assert scene.routing.pointer_frozen && !scene.routing.preserve_pointer
+        assert sh.has_pending_submit()
+        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: 80 * 16, b: 550 * 16, t_ns: 0 }
+        route_one(mut l, mut sh, mut scene, mut app, measured, down, down, false)
+        assert app.rt.is_focused() && !app.peer.is_focused()
+    }
+}
+
+test "folded committed changes and an independent dirty peer both need protection" {
+    provide { ui.WindowHost, bloodyrichtext_view.Shaper.Fixed } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        for _ in 0..70u64 { assert insert_key(mut app.rt, "x") }
+        assert insert_key(mut app.peer, "y")
+        assert app.rt.state().queued_changes() == 64
+        assert warning(app, false).is_some()
+        drain(mut app)
+        assert app.save.changes == 70 && app.other.changes == 1
+        assert app.save.controller.current() == app.rt.state().change_id()
+        background(mut app.save, app.rt.state())
+        background(mut app.other, app.peer.state())
+        assert app.save.recovery is .Some(a) && a == app.rt.state().snapshot()
+        assert app.other.recovery is .Some(b) && b == app.peer.state().snapshot()
+        assert warning(app, true).is_some()
+    }
+}
+
+test "selection replacement reaches the focused leaf as one marked commit" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        for c in "axb".chars() { assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, c.to_i32()) }
+        assert sh.post_event(ui.engine.EV_KEY, 0u32, 63234, 0)
+        assert sh.post_event(ui.engine.EV_KEY, 2u32, 63234, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        let before = app.rt.state().snapshot()
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            scene.input_with(mut app, ui.Input.Preedit { text: "e", cursor_start: 0, cursor_end: 0 }, draw) { mut s, move msg, move cmds =>
+                accept(mut s, move msg, false, false)
+                cmds
+            }
+            assert app.rt.state().composition().is_some() && app.rt.state().snapshot() == before
+            let ev = ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: ui.engine.COMMIT_COMPOSED, a: 2, b: 233, t_ns: 0 }
+            let .Some(input) = ev.ime_input("é") else { assert false; return }
+            scene.input_with(mut app, input, draw) { mut s, move msg, move cmds =>
+                accept(mut s, move msg, marked(ev), false)
+                cmds
+            }
+            assert app.log.replaced && app.rt.state().document().to_plain_text() == "aéb"
+            assert app.rt.state().last_origin() == .Some(.Composition)
+            assert app.rt.state().change_id().revision == before.change.revision + 1
+            assert app.rt.state().composition().is_none()
+        }
+    }
+}
+
+test "only confirmed storage clears the warning for the snapshot the hook saw" {
+    provide { bloodyrichtext_view.Shaper.Fixed } {
+        let rt = bloodyrichtext_view.RichText.open(bloodyrichtext.EditorState.blank(), bloodyrichtext.Registry.new(), bloodyrichtext_view.Sheet {})
+        let .Some(p) = protect(rt.state()) else { assert false; return }
+        assert insert_key(mut rt, "q")
+        observe(mut p, mut rt, 1)
+        suspend(mut p, rt.state(), |_, _| bloodyrichtext.SaveOutcome.Failed(.Error))
+        assert p.controller.failure() == .Some(.Error)
+        assert p.controller.close_warning(rt.state().change_id()) == .Unsaved
+        let expected = rt.state().snapshot()
+        let .Ok(revision) = try bloodyrichtext.HostRevision.from_str("stored") else { assert false; return }
+        suspend(mut p, rt.state(), |snapshot, attempt| {
+            if snapshot == expected && attempt.change() == snapshot.change {
+                bloodyrichtext.SaveOutcome.Confirmed(revision.clone())
+            } else { bloodyrichtext.SaveOutcome.Failed(.Error) }
+        })
+        assert p.controller.close_warning(rt.state().change_id()) == .None && p.attempts == 2
+        background(mut p, rt.state())
+        assert p.attempts == 2
+    }
+}
+
+test "a paired clear with missing commit bytes cancels without deleting or swallowing the next key" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_KEY, 1u32, 97, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            assert app.rt.input(leaf(.Composing { text: "x", caret: 1 })) is .Handled
+        }
+        let before = app.rt.state().snapshot()
+        assert sh.post_event(ui.engine.EV_PREEDIT, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.rejected == 1 && app.log.preedits == 0 && app.rt.state().composition().is_none()
+        assert app.rt.state().snapshot() == before
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 98)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.rt.state().document().to_plain_text() == "b"
+    }
+}
+
+test "a held drag scrolls on an idle turn and stops after capture ends" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(bench_doc(50, 20), false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, false)
+        assert sh.post_event(ui.engine.EV_DOWN, 0u32, 60 * 16, 60 * 16)
+        assert sh.post_event(ui.engine.EV_MOVE, 0u32, 60 * 16, 890 * 16)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        let before = app.rt.scroll()
+        l.last_tick = 0
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.rt.scroll() > before
+        assert app.rt.state().selection() is .Some(s) && !s.is_collapsed()
+        assert sh.post_event(ui.engine.EV_UP, 0u32, 60 * 16, 890 * 16)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        let end = app.rt.scroll()
+        l.last_tick = 0
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.rt.scroll() == end
+    }
+}
