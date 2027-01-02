@@ -72,3 +72,76 @@ test "widget scale a warm key in a long paragraph" {
     let (small, large) = widget_times(plain("word ".repeat(5000))?, plain("word ".repeat(20000))?, .Key, 1)
     assert large < 10 * small
 }
+
+// Only the first line is in view. Each pair adds two runs and four bytes far beyond it.
+priv fn styled_selection(pairs: u64, across: bool) -> RichText needs { Shaper, std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
+    let runs = r#"{"text":"a "},{"text":"b ","marks":["bold"]},"#.repeat(pairs)
+    runs.push(r#"{"text":"z"}"#)
+    let doc = widget_doc("{\"id\":\"p\",\"kind\":\"paragraph\",\"content\":[$runs]},{\"id\":\"q\",\"kind\":\"paragraph\"}")?
+    let rt = opened(move doc, 80.0, 19.0)
+    if across { select_bytes(mut rt, 0, 0, 1, 0) }
+    else { select_bytes(mut rt, 0, 0, 0, 4 * pairs + 1) }
+    rt.update(.Focused { on: true })
+    assert selection_fills(rt).len() == 1
+    rt
+}
+
+priv fn styled_scroll_sample(mut rt: RichText) -> u64 needs { Shaper } {
+    let start = std.perf.now_ns()
+    for _ in 0..192u64 {
+        for _ in 0..50u64 {
+            rt.update(.Scroll { dy: 1.0 })
+            rt.update(.Scroll { dy: -1.0 })
+        }
+    }
+    std.perf.now_ns() - start
+}
+
+priv fn styled_scroll(across: bool) needs { std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
+    provide { Shaper.Fixed } {
+        let a = styled_selection(128, across)?
+        let b = styled_selection(8192, across)?
+        for dy in [1.0f32, -1.0] {
+            a.update(.Scroll { dy })
+            b.update(.Scroll { dy })
+            assert a.scroll() == (if dy > 0.0 { 1.0 } else { 0.0 })
+            assert a.scroll() == b.scroll() && a.paints() == b.paints()
+            assert selection_fills(a).len() == 1
+        }
+        let small = std.u64.MAX
+        let large = std.u64.MAX
+        for _ in 0..5u64 {
+            small = std.num.min(small, styled_scroll_sample(mut a))
+            large = std.num.min(large, styled_scroll_sample(mut b))
+        }
+        assert a.paints() == b.paints() && a.scroll() == 0.0 && b.scroll() == 0.0
+        assert large < 8 * small
+    }
+}
+
+test "widget scale scrolling a selection within a styled paragraph" { styled_scroll(false)? }
+test "widget scale scrolling a selection into the next block" { styled_scroll(true)? }
+
+priv fn cursor_sample(rt: RichText, end: u32) -> u64 needs { std.r#test.Asserts } {
+    let start = std.perf.now_ns()
+    for i in 0..1000u64 {
+        let cursor = rt.input_cursor(ui.Rect.new(i.to_f32(), 0.0, 80.0, 19.0))
+        assert cursor.active == 1u32 && cursor.sel_start == 0u32 && cursor.sel_end == end
+        assert cursor.x >= i.to_f32()
+    }
+    std.perf.now_ns() - start
+}
+
+test "widget scale reading the input cursor of a styled paragraph" {
+    provide { Shaper.Fixed } {
+        let a = styled_selection(128, false)?
+        let b = styled_selection(8192, false)?
+        let small = std.u64.MAX
+        let large = std.u64.MAX
+        for _ in 0..5u64 {
+            small = std.num.min(small, cursor_sample(a, 513u32))
+            large = std.num.min(large, cursor_sample(b, 32769u32))
+        }
+        assert large < 8 * small
+    }
+}

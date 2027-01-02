@@ -37,11 +37,12 @@ priv fn placed_cursor<M>(rt: RichText, scene: ui.Scene<M>, id: ui.Id) -> (Option
     (place, if own.active == 1u32 { own } else { scene.slab.shown.ime_cursor })
 }
 
-/// Call once after each presented frame, also one the toolkit presents inside the poll: tells the window where the
-/// input cursor is, and answers the node's place.
-/// Without the focus, and in a read-only session, it passes on the cursor the toolkit holds for its own fields.
-/// With several rich text views in one window, call it for the focused one last, or only for that one. Not verified
-/// in a real window yet.
+/// Sets the window's input cursor and returns the node's rectangle. Call on exactly one rich text view
+/// per presented frame, including a frame presented inside the poll. Choose the view whose is_focused()
+/// is true, or any one if none has focus. Without an active cursor it passes on the toolkit's cursor
+/// (a focused field's or inactive). An extra inactive write can discard the focused view's marked text.
+/// For every other view use scene.rect_of(id) and the same comparison with its stored size.
+/// This sequence has not been verified in a real window.
 pub fn RichText.after_frame<M>(rt: RichText, mut sh: ui.Window, scene: ui.Scene<M>, id: ui.Id) -> Option<ui.Rect> needs { ui.WindowHost } {
     let (place, cursor) = placed_cursor(rt, scene, id)
     let _ = sh.set_ime_cursor(cursor)

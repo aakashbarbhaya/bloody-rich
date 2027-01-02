@@ -122,10 +122,114 @@ test "cross block composition keeps committed lines and uses the head for the cu
 
 test "a scalar boundary inside a cluster has no layout or input caret" {
     provide { Shaper.Fixed } {
-        let rt = opened(plain("a\u{301}")?, 100.0, 60.0)
+        let rt = opened(plain("a\u{301}bc")?, 100.0, 60.0)
         select_bytes(mut rt, 0, 1, 0, 1)
         rt.update(.Focused { on: true })
         assert rt.caret_area().is_none() && painted_caret(rt).is_none()
         assert rt.input_cursor(ui.Rect.new(0.0, 0.0, 100.0, 60.0)).active == 0u32
+    }
+}
+
+test "a scalar boundary inside a cluster suppresses the whole row selection in either direction" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("a\u{301}bc")?, 100.0, 60.0)
+        rt.update(.Focused { on: true })
+        let origin = ui.Rect.new(0.0, 0.0, 100.0, 60.0)
+        for (anchor, head) in [(1u64, 5u64), (5, 1)] {
+            select_bytes(mut rt, 0, anchor, 0, head)
+            expect_paints(rt, [body_word(0.0, 2.0, 24.0)])
+            assert rt.paint_text(rt.paints()[0]) == "a\u{301}bc" && rt.layouts_made() == 1
+            // The head alone determines whether there is a place for the input cursor.
+            assert rt.input_cursor(origin).active == (if head == 1 { 0u32 } else { 1u32 })
+        }
+    }
+}
+
+test "a non-stop selection end skips only its own row across blocks" {
+    let doc = widget_doc(r#"{"id":"a","kind":"paragraph","content":[{"text":"a\u0301bc"}]},{"id":"b","kind":"paragraph","content":[{"text":"def"}]},{"id":"c","kind":"paragraph","content":[{"text":"ghi"}]}"#)?
+    provide { Shaper.Fixed } {
+        let rt = opened(move doc, 100.0, 100.0)
+        // All of the middle row and the first two letters of the last.
+        let expected: Vec<Area> = [box_at(0.0, 28.0, 24.0, 20.0), box_at(0.0, 56.0, 16.0, 20.0)]
+        select_bytes(mut rt, 0, 1, 2, 2)
+        assert selection_fills(rt) == expected
+        select_bytes(mut rt, 2, 2, 0, 1)
+        assert selection_fills(rt) == expected
+    }
+}
+
+priv fn expect_offsets(rt: RichText, start: u32, end: u32) needs { std.r#test.Asserts } {
+    let c = rt.input_cursor(ui.Rect.new(0.0, 0.0, rt.width(), rt.height()))
+    assert c.active == 1u32 && c.sel_start == start && c.sel_end == end
+}
+
+test "selection and UTF16 offsets follow editing playback refusal and a new state with the same IDs" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("a😀bc")?, 100.0, 60.0)
+        select_bytes(mut rt, 0, 5, 0, 1)
+        rt.update(.Focused { on: true })
+        expect_offsets(rt, 1, 3)
+        assert type_key(mut rt)
+        expect_offsets(rt, 2, 2)
+        assert selection_fills(rt).is_empty()
+        assert rt.edit(|mut s, r| (s.undo(r) ?? .None).is_some())
+        expect_offsets(rt, 1, 3)
+        assert selection_fills(rt)[0] == box_at(8.0, 0.0, 16.0, 20.0)
+        assert rt.edit(|mut s, r| (s.redo(r) ?? .None).is_some())
+        expect_offsets(rt, 2, 2)
+        let other = bloodyrichtext.EditorState.new(plain("abcd")?)
+        assert other.select_all()
+        let _ = rt.show(move other)
+        expect_offsets(rt, 0, 4)
+        assert selection_fills(rt)[0] == box_at(0.0, 0.0, 32.0, 20.0)
+        assert rt.edit(|mut s, _| {
+            let bad = bloodyrichtext.Position.text(s.document().blocks()[0].id(), 5)
+            (try s.select(.Some(bloodyrichtext.Selection.caret(bad)))).is_err()
+        })
+        expect_offsets(rt, 0, 4)
+        assert selection_fills(rt)[0] == box_at(0.0, 0.0, 32.0, 20.0)
+        assert rt.edit(|mut s, _| (try s.select(.None)).is_ok())
+        assert rt.input_cursor(ui.Rect.new(0.0, 0.0, 100.0, 60.0)) == ui.ImeCursor.inactive()
+        assert selection_fills(rt).is_empty()
+    }
+}
+
+test "the input cursor follows a composition as it moves and returns to the head on cancel" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 2)?, 100.0, 60.0)
+        rt.update(.Focused { on: true })
+        compose_in(mut rt, 0, 1, "xy")
+        select_bytes(mut rt, 1, 1, 1, 1)
+        expect_offsets(rt, 3, 3)
+        assert rt.caret_area() == .Some(box_at(24.0, 0.0, 1.5, 20.0))
+        assert rt.edit(|mut s, r| {
+            let tx = bloodyrichtext.Transaction.new()
+            tx.push(bloodyrichtext.Step.insert_text(s.document().blocks()[0].id(), 0, "😀"))
+            (try s.apply_host(tx, r)).is_ok()
+        })
+        expect_offsets(rt, 5, 5)
+        assert rt.caret_area() == .Some(box_at(40.0, 0.0, 1.5, 20.0))
+        assert rt.edit(|mut s, _| s.cancel_composition())
+        expect_offsets(rt, 1, 1)
+        assert rt.caret_area() == .Some(box_at(8.0, 28.0, 1.5, 20.0))
+    }
+}
+
+priv fn expect_first_row(mut rt: RichText, width: f32) needs { Shaper, std.r#test.Asserts } {
+    select_bytes(mut rt, 0, 0, 1, 0)
+    let fills = selection_fills(rt)
+    assert fills.len() == 1 && fills[0] == box_at(0.0, 0.0, width, 20.0)
+}
+
+test "selection through a changed row uses its new committed end on undo and redo" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 2)?, 100.0, 60.0)
+        select_bytes(mut rt, 0, 1, 0, 1)
+        assert type_key(mut rt)
+        expect_first_row(mut rt, 32.0)
+        assert rt.edit(|mut s, r| (s.undo(r) ?? .None).is_some())
+        expect_first_row(mut rt, 24.0)
+        assert rt.edit(|mut s, r| (s.redo(r) ?? .None).is_some())
+        expect_first_row(mut rt, 32.0)
     }
 }

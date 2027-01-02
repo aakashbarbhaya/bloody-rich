@@ -1,0 +1,105 @@
+namespace bloodyrichtext_view
+
+// The scene tests check the choice placed_cursor makes before the setter. They cannot
+// observe what the host receives or whether a live input method keeps its marked text.
+priv struct Editors { a: TestApp, b: TestApp }
+
+@derive(Copy)
+priv enum EditorMsg { A(RichMsg), B(RichMsg), Other }
+
+priv fn editors_draw(app: Editors, mut v: ui.View<EditorMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        app.a.rt.draw(mut v, "a", app.a.palette, app.a.slots, |m| EditorMsg.A(m))
+        app.b.rt.draw(mut v, "b", app.b.palette, app.b.slots, |m| EditorMsg.B(m))
+        v.field("name", "Name", "ab", ui.FieldSpec {}, |move _| EditorMsg.Other)
+        v.button("send", "Send", EditorMsg.Other)
+    }
+}
+
+priv fn focus_editor(mut w: ui.Scene<EditorMsg>, mut app: Editors, id: ui.Id) -> ui.ImeCursor {
+    provide { Shaper.Fixed } {
+        w.input_with(mut app, ui.Input.Focus { id }, editors_draw) { mut s, move msg, move cmds =>
+            match move msg {
+                .A(m) => s.a.rt.update(m)
+                .B(m) => s.b.rt.update(m)
+                .Other => ()
+            }
+            cmds
+        }
+    }
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, editors_draw)
+    // When neither is focused, either view can forward the toolkit's cursor.
+    let root = ui.key("root")
+    let (_, cursor) = if app.b.rt.is_focused() {
+        placed_cursor(app.b.rt, w, root.child("b"))
+    } else { placed_cursor(app.a.rt, w, root.child("a")) }
+    cursor
+}
+
+test "calling the unfocused view too would send an inactive cursor and risk discarding marked text" {
+    provide { Shaper.Fixed } {
+        let app = Editors {
+            a: test_app(opened(plain("one")?, 300.0, 60.0))
+            b: test_app(opened(plain("two")?, 300.0, 60.0))
+        }
+        compose_in(mut app.a.rt, 0, 1, "かな")
+        select_bytes(mut app.b.rt, 0, 2, 0, 2)
+        let w = ui.Scene.open<EditorMsg>(64, 300.0, 200.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, editors_draw)
+        let root = ui.key("root")
+        let a = root.child("a")
+        let b = root.child("b")
+        let first = focus_editor(mut w, mut app, a.child("input"))
+        assert app.a.rt.is_focused() && !app.b.rt.is_focused()
+        assert app.a.rt.state().composition().is_some() && first.active == 1u32 && first.sel_start == 1u32
+        assert w.rect_of(a) is .Some(r) && first == app.a.rt.input_cursor(r)
+        // Inspect the choice B would make, without issuing a second write.
+        let (other, hazard) = placed_cursor(app.b.rt, w, b)
+        assert other.is_some() && hazard == ui.ImeCursor.inactive()
+
+        let field = focus_editor(mut w, mut app, root.child("name"))
+        assert !app.a.rt.is_focused() && !app.b.rt.is_focused()
+        assert field.active == 1u32 && field == w.slab.shown.ime_cursor
+        let (missing, fallback) = placed_cursor(app.a.rt, w, root.child("gone"))
+        assert missing.is_none() && fallback == field
+
+        let button = focus_editor(mut w, mut app, root.child("send"))
+        assert w.focused() == root.child("send") && button == ui.ImeCursor.inactive()
+        let last = focus_editor(mut w, mut app, b.child("input"))
+        assert !app.a.rt.is_focused() && app.b.rt.is_focused()
+        assert last.active == 1u32 && last.sel_start == 2u32
+        assert w.rect_of(b) is .Some(r) && last == app.b.rt.input_cursor(r)
+    }
+}
+
+// The first letter of AV advances six points in the pair and nine on its own.
+priv layer Shaper.Contextual: Shaper {
+    fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>) {
+        let _ = font
+        out.clear()
+        for i in 1..stops.len() { out.push(if text == "AV" && i == 1 { 6.0 } else { 9.0 }) }
+    }
+
+    fn metrics(font: Font) -> FontMetrics {
+        let _ = font
+        FontMetrics { ascent: 12.0, descent: 4.0, leading: 0.0 }
+    }
+}
+
+test "a cut word keeps the stops of the whole sample even when the fragment is wider alone" {
+    provide { Shaper.Contextual } {
+        let rt = opened(plain("AV")?, 7.0, 60.0)
+        let .Some(l) = rt.layout(0) else { assert false; return }
+        assert l.line_count() == 2 && l.word_text(l.words(0)[0]) == "A" && l.word_text(l.words(1)[0]) == "V"
+        assert l.words(0)[0].width == 6.0
+        assert l.caret(.Offset(1), .Upstream) is .Some(c) && c.line == 0 && c.x == 6.0
+        assert l.caret(.Offset(1), .Downstream) is .Some(c) && c.line == 1 && c.x == 0.0
+        let alone = opened(plain("A")?, 7.0, 60.0)
+        assert alone.layout(0) is .Some(single) && single.words(0)[0].width == 9.0
+        select_bytes(mut rt, 0, 0, 0, 1)
+        assert selection_fills(rt)[0] == box_at(0.0, 0.0, 6.0, 20.0)
+    }
+}

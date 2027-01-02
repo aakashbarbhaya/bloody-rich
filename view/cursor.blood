@@ -25,15 +25,15 @@ priv fn caret_place(rt: RichText) -> Option<CaretPlace> {
 }
 
 pub fn RichText.caret_area(rt: RichText) -> Option<Area> {
-    .Some(caret_in(rt, caret_place(rt)?))
+    .Some(caret_in(rt, rt.caret?))
 }
 
 // An end of the selection in UTF-16 units of one block. An end in another block is this block's nearer edge.
 priv fn host_end(doc: bloodyrichtext.Document, row: u64, p: bloodyrichtext.Position) -> u32 {
     let block = doc.blocks()[row]
     if block.id() != p.block {
-        let .Some(path) = doc.block_path(p.block) else { return 0u32 }
-        return if path[0] > row { block.host_len(.Utf16).to_u32() } else { 0u32 }
+        let .Some(index) = doc.block_index(p.block) else { return 0u32 }
+        return if index > row { block.host_len(.Utf16).to_u32() } else { 0u32 }
     }
     let .Offset(o) = p.at else { return 0u32 }
     (block.to_host_offset(o, .Utf16) ?? 0u64).to_u32()
@@ -41,12 +41,8 @@ priv fn host_end(doc: bloodyrichtext.Document, row: u64, p: bloodyrichtext.Posit
 
 pub fn RichText.input_cursor(rt: RichText, origin: ui.Rect) -> ui.ImeCursor {
     if !rt.focused || rt.state.policy().is_read_only() { return ui.ImeCursor.inactive() }
-    let .Some(at) = caret_place(rt) else { return ui.ImeCursor.inactive() }
+    let .Some(at) = rt.caret else { return ui.ImeCursor.inactive() }
     let a = caret_in(rt, at)
     let rect = ui.Rect.new(origin.x + a.x, origin.y + a.y, a.w, a.h)
-    let .Some(range) = rt.state.selection_range() else { return ui.ImeCursor.at(rect, 0u32, 0u32) }
-    if rt.rows[at.row].layout.is_atomic() { return ui.ImeCursor.at(rect, 0u32, 0u32) }
-    let doc = rt.state.document()
-    // The caret's block is the one both numbers count in, also when the selection has left the composition.
-    ui.ImeCursor.at(rect, host_end(doc, at.row, range.start), host_end(doc, at.row, range.end))
+    ui.ImeCursor.at(rect, rt.selection.start, rt.selection.end)
 }

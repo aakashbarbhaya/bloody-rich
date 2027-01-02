@@ -8,26 +8,47 @@ priv struct SelectedRows {
     to: bloodyrichtext.Position.At
 }
 
-priv fn selected_rows(state: bloodyrichtext.EditorState) -> Option<SelectedRows> {
-    let s = state.selection()?
-    if s.is_collapsed() { return .None }
-    let range = state.selection_range()?
-    let doc = state.document()
-    let a = doc.block_path(range.start.block)?
-    let b = doc.block_path(range.end.block)?
+// Both the ordered range and its host offsets can cost a walk of hidden runs.
+// Keep them until the next sync, in row coordinates and in units of the caret's block.
+@derive(Copy)
+priv struct ViewSelection {
+    rows: Option<SelectedRows> = .None
+    start: u32 = 0
+    end: u32 = 0
+}
+
+priv fn view_selection(rt: RichText) -> ViewSelection {
+    if rt.rows.is_empty() { return ViewSelection {} }
+    let .Some(s) = rt.state.selection() else { return ViewSelection {} }
+    let doc = rt.state.document()
+    if s.is_collapsed() {
+        let .Some(at) = rt.caret else { return ViewSelection {} }
+        let offset = host_end(doc, at.row, s.head)
+        return ViewSelection { start: offset, end: offset }
+    }
+    let .Some(range) = rt.state.selection_range() else { return ViewSelection {} }
+    let rows = selected_rows(doc, range)
+    if rt.caret is .Some(at) && !rt.rows[at.row].layout.is_atomic() {
+        return ViewSelection { rows, start: host_end(doc, at.row, range.start), end: host_end(doc, at.row, range.end) }
+    }
+    ViewSelection { rows }
+}
+
+priv fn selected_rows(doc: bloodyrichtext.Document, range: bloodyrichtext.SelectionRange) -> Option<SelectedRows> {
+    // The core accepts positions only in top-level blocks. Ask for their indexes
+    // directly, without allocating a path for each end.
     .Some(SelectedRows {
-        first: a[0], last: b[0],
-        from: if a.len() > 1 { .Before } else { range.start.at },
-        to: if b.len() > 1 { .After } else { range.end.at }
+        first: doc.block_index(range.start.block)?, last: doc.block_index(range.end.block)?,
+        from: range.start.at, to: range.end.at
     })
 }
 
 // The areas are the layout's own. A text row is asked for its visible lines alone, and an area there
 // is as high as its line. An atomic row has one area, the whole box, which belongs to no line.
-priv fn paint_selection(mut out: Vec<Paint>, range: SelectedRows, i: u64, block: bloodyrichtext.Block, l: BlockLayout, first: u64, end: u64, top: f64, shown: Shown) {
+priv fn paint_selection(mut out: Vec<Paint>, range: SelectedRows, i: u64, bytes: u64, l: BlockLayout, first: u64, end: u64, top: f64, shown: Shown) {
     let atomic = l.is_atomic()
     let from: bloodyrichtext.Position.At = if i == range.first { range.from } else if atomic { .Before } else { .Offset(0) }
-    let to: bloodyrichtext.Position.At = if i == range.last { range.to } else if atomic { .After } else { .Offset(block.text_len()) }
+    let to: bloodyrichtext.Position.At = if i == range.last { range.to } else if atomic { .After } else { .Offset(bytes) }
     let areas: Vec<Area> = []
     l.selection_areas_in(from, to, if atomic { 0 } else { first }, if atomic { l.line_count() } else { end }, mut areas)
     for a in areas {

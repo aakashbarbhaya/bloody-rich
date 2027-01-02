@@ -87,13 +87,17 @@ priv fn sync(mut rt: RichText) needs { Shaper } {
                 let overlay = new_overlay(composition)
                 let layout = layout_block(block, rt.width, rt.sheet, overlay, ordinal, rt.registry, mut rt.measures)
                 rt.made += 1
-                let next = Row { id: block.id().to_owned(), stamp: block.stamp(), layout, top: rt.total }
+                let next = Row { id: block.id().to_owned(), stamp: block.stamp(), bytes: block.text_len(), layout, top: rt.total }
                 if i < rt.rows.len() { rt.rows[i] = move next } else { rt.rows.push(move next) }
             }
             rt.rows[i].top = rt.total
             rt.total += rt.rows[i].layout.height().to_f64()
         }
     }
+    // A composition can put the caret in a different row from the head. Resolve it
+    // against the new layouts before counting UTF-16 units, even without focus.
+    rt.caret = caret_place(rt)
+    rt.selection = view_selection(rt)
     clamp_scroll(mut rt)
     repaint(mut rt)
 }

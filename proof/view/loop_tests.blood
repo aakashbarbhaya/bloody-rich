@@ -1,5 +1,9 @@
 namespace bloodyrichtext_view_proof
 
+// The loop records the expected cursor for its single view by computing it again from
+// the rectangle after_frame returned. These headless tests cannot see the setter's argument.
+// Host receipt and a live input method remain for P4-04.
+
 priv fn test_window() -> ui.Window needs { ui.WindowHost } {
     ui.Window.open(720.0, 900.0, "Loop", .Dark, ui.SurfaceMode.Headless {})
 }
@@ -102,6 +106,11 @@ test "a blocked submit leaves the frame and its cursor for the retry" {
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
         let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
         let l = new_loop()
+        // Start at the presented size so the retry needs no second frame for Resize.
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            app.rt.update(.Resize { width: 672.0, height: 852.0 })
+            assert place(mut app.rt, 2, 12, false, false)
+        }
         // Reserve all eight leases before the first presentation.
         let .Some(first) = sh.core.begin_frame() else { assert false; return }
         let held = [first; 8]
@@ -110,14 +119,19 @@ test "a blocked submit leaves the frame and its cursor for the retry" {
             held[i] = fence
         }
         assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
-        assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
-        assert sh.has_pending_submit() && sh.core.presented == 1
-        assert l.frames == 0 && l.encoded == 0 && l.cursors == 0 && app.rt.width() == 0.0
-        assert l.steps == 1 && l.wait_ms == 0
+        for i in 1..=5u64 {
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
+            assert sh.has_pending_submit() && sh.core.presented == 1
+            assert l.frames == 0 && l.encoded == 0 && l.cursors == 0 && l.cursor == ui.ImeCursor.inactive()
+            assert l.steps == i && l.wait_ms == 0
+        }
         assert sh.core.gpu.complete(first)
         assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
-        assert !sh.has_pending_submit() && l.encoded == 2 && l.frames == 2 && l.cursors == 2
-        assert app.rt.width() == 672.0 && l.wait_ms == 16
+        assert !sh.has_pending_submit() && l.encoded == 1 && l.frames == 1 && l.cursors == 1
+        assert l.cursor.active == 1u32 && l.cursor.sel_start == 12u32 && l.cursor.sel_end == 12u32
+        assert l.steps == 6 && l.wait_ms == 16
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 16)
+        assert l.frames == 1 && l.cursors == 1 && l.wait_ms == 16
         for i in 1..8u64 { assert sh.core.gpu.complete(held[i]) }
     }
 }

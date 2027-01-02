@@ -89,8 +89,9 @@ priv fn new_loop() -> Loop {
     Loop { id: ui.key("root").child("editor"), events: std.buf.filled<ui.engine.HostEvent>(64, blank) }
 }
 
-// The host has no cursor readback. Keep the value at the call that sends it, before Resize
-// can move the caret. This example has just one input node and no toolkit fields.
+// This example has one view and no toolkit fields. Compute its expected cursor again from
+// the returned rectangle before Resize can move it. The host has no readback of the write.
+// Verifying receipt and a live input method belongs to P4-04.
 priv fn Loop.after_frame(mut l: Loop, rt: bloodyrichtext_view.RichText, mut sh: ui.Window, scene: ui.Scene<bloodyrichtext_view.RichMsg>) -> Option<ui.Rect> needs { ui.WindowHost } {
     let rect = rt.after_frame(mut sh, scene, l.id)
     l.cursor = if rect is .Some(r) { rt.input_cursor(r) } else { ui.ImeCursor.inactive() }

@@ -116,7 +116,9 @@ pub fn Piece.is_rtl(piece: Piece) -> bool { piece.rtl }
 pub fn Piece.font(piece: Piece) -> Font { piece.font }
 pub fn Piece.ink(piece: Piece) -> Ink { piece.ink }
 
-/// One word as it is measured and drawn: never white space, never more than one direction.
+/// One word to draw, in one direction and without white space. Its advances come from the measured
+/// sample. When a line cuts the sample, the fragment is drawn alone and its advance can differ
+/// by the kerning at the cut.
 @derive(Copy)
 pub struct Word {
     pub x: f32

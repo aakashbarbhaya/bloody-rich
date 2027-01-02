@@ -176,7 +176,6 @@ priv fn repaint(mut rt: RichText) {
     let .Some(start) = rt.block_at(rt.scroll) else { return }
     let scale = points(rt.sheet.scale)
     let shown = Shown { from: rt.scroll, to: rt.scroll + rt.height.to_f64() }
-    let selection = selected_rows(rt.state)
     for i in start..rt.rows.len() {
         let top = rt.rows[i].top
         if below(top, shown) { break }
@@ -190,8 +189,8 @@ priv fn repaint(mut rt: RichText) {
             if b.height > 0.0 { paint_boxes(mut rt.paints, l, end, b, y, scale) }
             end += 1
         }
-        if selection is .Some(range) && i >= range.first && i <= range.last {
-            paint_selection(mut rt.paints, range, i, rt.state.document().blocks()[i], l, first, end, top, shown)
+        if rt.selection.rows is .Some(range) && i >= range.first && i <= range.last {
+            paint_selection(mut rt.paints, range, i, rt.rows[i].bytes, l, first, end, top, shown)
         }
         for j in first..end {
             if l.line(j) is .Some(b) && b.height > 0.0 { paint_words(mut rt.paints, i, l, j, y + b.baseline.to_f64(), rt.metrics) }
@@ -204,8 +203,8 @@ priv fn repaint(mut rt: RichText) {
         }
     }
     if !rt.focused { return }
-    if rt.state.composition().is_none() && rt.state.selection() is .Some(s) && !s.is_collapsed() { return }
-    if caret_place(rt) is .Some(at) && visible(rt.rows[at.row].top + at.caret.y.to_f64(), at.caret.height, shown) {
+    if rt.selection.rows.is_some() && rt.state.composition().is_none() { return }
+    if rt.caret is .Some(at) && visible(rt.rows[at.row].top + at.caret.y.to_f64(), at.caret.height, shown) {
         let a = caret_in(rt, at)
         let w = std.num.min(a.w, rt.width)
         let area = Area { x: std.num.clamp(a.x, 0.0, rt.width - w), w, ..a }
