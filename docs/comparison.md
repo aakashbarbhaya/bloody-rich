@@ -1,8 +1,8 @@
 # Comparison with other web editors
 
-The [playground](playground.md) edits through WebAssembly ABI 6. The size table separates the reusable engine from the playground download. The speed tables exclude rendering. The [feature table](#features) describes the capabilities tested.
+The [playground](playground.md) edits through WebAssembly ABI 7. The tables separate the reusable engine, the playground download, Chrome’s clipboard paths and model operations without a view. The [feature table](#features) describes the capabilities tested.
 
-Measured 2027-01-01 with Node v26.13.0 on macOS arm64. Blood 0.0.26 built the native benchmarks and playground. The saved ABI 6 run of `cd969df` is the native baseline. The current tree adds fragments, HTML and clipboard operations to the core. The public bridge remains at ABI 6.
+Measured 2027-01-02 on macOS arm64 with Blood 0.0.26 and Node v26.13.0. The size runs started at one-minute loads of 19.83, 20.08, 25.96 and the full runs at 21.16, 19.59, 24.28. After the page fix, the Chrome-only runs started at 8.39, 8.11, 8.44. The web comparison uses the middle of three run medians per cell because the machine remained busy for ten minutes. Blood builds, fuzzing, Node and Chrome shared the machine. The native tables keep the saved core measurements at `831b3f5` and `6eb84b3` and their baseline at `cd969df`.
 
 ## Size
 
@@ -18,39 +18,73 @@ esbuild 0.28.2, minified browser modules, production conditions and NODE_ENV, gz
 | TipTap | @tiptap/core 3.35.4, @tiptap/starter-kit 3.35.4 | 399.1 KB | 126.7 KB | 108.6 KB |
 | Slate | slate 0.148.6, slate-history 0.148.5, slate-react 0.148.2, react 19.3.1, react-dom 19.3.1 | 494.7 KB | 145.6 KB | 121.4 KB |
 | Slate-core | slate 0.148.6, slate-history 0.148.5 | 147.3 KB | 39.1 KB | 30.7 KB |
-| Bloody Rich Text (Wasm) | Model, codec, Unicode, commands, history and proof bridge | 736.0 KB | 245.9 KB | 185.3 KB |
-| Bloody Rich Text (JS) | bridge.mjs and status.mjs | 13.1 KB | 4.4 KB | 3.8 KB |
+| Bloody Rich Text (Wasm) | Model, codec, Unicode, commands, history, HTML, clipboard and proof bridge | 872.5 KB | 297.6 KB | 223.6 KB |
+| Bloody Rich Text (JS) | bridge.mjs, interchange.mjs and status.mjs | 15.7 KB | 5.3 KB | 4.7 KB |
 
 A page using Bloody Rich Text needs both rows. The rows include commands and undo history and exclude the playground view and toolbar.
 
 The other browser entries include editing and history. Quill uses Snow, Lexical runs without React, and TipTap includes ProseMirror. Slate supplies the editing primitives and leaves formatting and list behavior to the app. Slate-core is an alternative without the view. CSS, fonts and app controls are excluded.
 
-### Playground and experimental WebAssembly exports
+### Playground and WebAssembly downloads
 
-| macOS arm64 build | Raw bytes | gzip bytes | Brotli bytes |
+| Build | Raw bytes | gzip bytes | Brotli bytes |
 | --- | ---: | ---: | ---: |
-| Saved ABI 6 module | 715,879 | 238,191 | 179,381 |
-| Current ABI 6 module | 735,954 | 245,896 | 185,329 |
-| Probe with HTML exports | 831,754 | 280,792 | 211,690 |
-| Probe with HTML, paste and copy exports | 851,011 | 287,291 | 215,932 |
-| Saved playground | 842,353 | 278,583 | 213,738 |
-| Current playground | 863,987 | 286,867 | 220,192 |
+| Saved macOS ABI 6 module | 735,954 | 245,896 | 185,329 |
+| macOS ABI 7 module | 872,527 | 297,564 | 223,609 |
+| Saved macOS playground | 863,987 | 286,867 | 220,192 |
+| macOS ABI 7 playground | 1,014,030 | 342,606 | 261,961 |
+| Served ABI 6 module at `6eb84b3` | 756,262 | 253,874 | — |
+| Served ABI 7 module at `4d28348` | 893,410 | 306,459 | — |
 
-The module grew by 20,075 raw bytes, 7,705 with gzip and 5,948 with Brotli. Exposing the reader and writer added 95,800 raw bytes, 34,896 with gzip and 26,361 with Brotli. Paste and copy added another 19,257 raw bytes, 6,499 with gzip and 4,242 with Brotli. These are incremental costs for reachable code and small experimental exports. The probe omits cut and the production ABI 7 contract.
+As GitHub Pages serves it, the ABI 7 module is 893,410 bytes and 306,459 with gzip: 137,148 and 52,585 more than the served ABI 6 module. The served build comes from the workflow's Linux runner, so it differs from the macOS build by about 21,000 bytes, as it did before.
 
-Playground totals include the module, HTML, icon, CSS, JavaScript and samples compressed file by file. They exclude network overhead and caching. Both totals include the generated `status.mjs` missing from the saved total (9,031 raw bytes, 2,228 gzip, 1,834 Brotli). Four scripts changed after the saved measurement and before this chunk.
+The macOS module grew by 136,573 raw bytes, 51,668 gzip and 38,280 Brotli. It is 651 bytes smaller than the 873,178-byte design probe. The code section shrank by 649 bytes and the type section by two. HTML import now shares document installation with JSON replacement. The import body shrank by 998 bytes and replacement grew by 337.
 
-The Linux workflow’s build at `430cb90` served 734,653 module bytes, 245,086 with gzip. Its build at `6eb84b3`, which the live page serves now, is 756,262 bytes and 253,874 as GitHub Pages sends it with gzip: 21,609 and 8,788 more. That module still exports proof ABI 6 only, so the reader, the writer and the clipboard calls are not reachable in it; the two probes above show what they add once they are.
+Playground totals include the module, HTML, icon, CSS, JavaScript including generated status codes and samples, compressed file by file. They exclude transfer overhead and caching. GitHub Pages serves a Linux build. The local numbers do not predict its exact size.
 
 ## Speed
 
 A fixed seed generates each document. The report approximates 50 pages. The multilingual case mixes scripts in the surrounding text and the sentence being formatted. Each of the four main typing trials enters the same 60 English characters.
 
+### Clipboard and HTML in headless Chrome
+
+Medians of 31 samples after 12 warm-ups in Chrome/159.0.8154.113. All HTML inputs use the article exported by Bloody Rich Text (13,950 UTF-8 bytes, 2,000 words, 30 blocks).
+
+| Editor | Paste HTML into a blank editor | Copy the whole article | Import then export HTML |
+| --- | ---: | ---: | ---: |
+| Bloody Rich Text | 0.29 ms | 0.10 ms | 0.30 ms |
+| Quill | 6.00 ms | 0.20 ms | 6.40 ms |
+| ProseMirror | 0.50 ms | 0.10 ms | 0.40 ms |
+| Lexical | 1.00 ms | 9.60 ms | 1.30 ms |
+| Slate | — | 0.90 ms | — |
+
+Paste supplies HTML alone. Each Bloody Rich Text paste sample averages eight independent sessions for timer resolution. Other samples time one operation. Copy produces all the editor’s formats from an existing selection. Import and export read a whole document and return HTML. Timers exclude setup, checks, system clipboard access and painting. These are different amounts of synchronous work, so the table cannot predict time to the next frame.
+
+Bloody Rich Text uses its WebAssembly reader and the page bridge, including buffer copies, loss reports and slot disposal. Copy returns a fragment, HTML and text. The peers use the browser’s HTML parser. Quill runs its clipboard handlers and HTML replacement with semantic export. ProseMirror uses view paste and slice serialization, then schema parsing and serialization for whole documents. Both update the view synchronously on paste. Both copy HTML and text.
+
+Lexical uses discrete updates without a mounted view, its rich clipboard helpers and its HTML converters. Copy includes HTML, text and namespace JSON. Slate React copies the same article from a mounted selection as a fragment, HTML and text. It recognizes its own encoded fragment in HTML but supplies no general HTML importer or round trip. A dash marks those missing paths.
+
+Bloody Rich Text pasted four copies of the same article in 1.08 ms and sixteen in 4.23 ms. The report (25,000 words, 400 blocks, 175,225 HTML bytes) took 3.39 ms. These are whole pastes, separate from the 500-word insertion and key timings below.
+
+For each fourfold increase in identical article HTML, the measured paste time grew 3.74× then 3.93×. These three sizes describe this fixture and machine only.
+
+### WebAssembly linear memory
+
+| Fresh instance in Node | Before (pages) | After load or import | After freeing session |
+| --- | ---: | ---: | ---: |
+| report | 17 | 32 | 32 |
+| 4 MiB HTML | 17 | 274 | 274 |
+| 16 MiB HTML | 17 | 1,042 | 1,042 |
+
+One page is 64 KiB. The report used 219,299 JSON bytes. Each HTML input was one paragraph and a trailing comment to leave room for JSON overhead at the 16 MiB limit. Input and output buffers were freed before the second reading. Linear memory retains its high-water mark after release. These counts show capacity. They do not measure live allocations or process memory.
+
+### Model timings in Node
+
 Engine packages include prosemirror-model 1.26.0, prosemirror-state 1.4.4, prosemirror-transform 1.14.0, prosemirror-history 1.5.3, prosemirror-schema-basic 1.2.5, prosemirror-schema-list 1.6.1, lexical 0.54.0, @lexical/headless 0.54.0, @lexical/history 0.54.0, @lexical/list 0.54.0, @lexical/link 0.54.0, @lexical/rich-text 0.54.0, slate 0.148.6, slate-history 0.148.5.
 
 Medians of 31 samples after 12 warm-ups per document and engine. A microsecond (µs) is one thousandth of a millisecond. Small differences (about 20% or less) can be noise.
 
-Quill needs a page. TipTap uses ProseMirror. All four engines track selections and history. Bloody Rich Text calls the editing state through WebAssembly ABI 6. Only its adapter measures taking a change and reading save status after one key. A dash means that trial was omitted.
+Quill needs a page. TipTap uses ProseMirror. All four engines track selections and history. Bloody Rich Text calls the editing state through WebAssembly ABI 7. Only its adapter measures taking a change and reading save status after one key. A dash means that trial was omitted.
 
 The engines load their own JSON and save it again. Bloody Rich Text takes UTF-8 bytes and validates them, ProseMirror checks its schema, Lexical parses and sets state, and Slate normalizes the parsed document.
 
@@ -60,17 +94,17 @@ Word counts use spaces, including in mixed scripts. Each text block, heading or 
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| Load JSON | 9.75 µs | 85.0 µs | 10.4 µs | 63.2 µs |
-| Save JSON | 6.37 µs | 6.42 µs | 2.42 µs | 2.08 µs |
-| Type 60 characters, per key | 3.78 µs | 4.33 µs | 2.00 µs | 21.9 µs |
-| Type one key, take event and read save status | 8.92 µs | — | — | — |
-| Delete a word backwards | 25.7 µs | 110.0 µs | 22.7 µs | 554.5 µs |
-| Bold a sentence and clear | 14.2 µs | 66.6 µs | 16.4 µs | 269.8 µs |
-| Split and rejoin | 18.5 µs | 89.1 µs | 12.0 µs | 246.1 µs |
-| Paste 500 words | 104.5 µs | 81.4 µs | 21.9 µs | 269.7 µs |
-| Select all and delete | 16.4 µs | 65.5 µs | 6.88 µs | 291.8 µs |
-| Undo deletion | 11.5 µs | 10.5 µs | 3.46 µs | 107.8 µs |
-| Undo 200 typed characters | 141.2 µs | 15.3 µs | 5.54 µs | 1.24 ms |
+| Load JSON | 13.2 µs | 70.8 µs | 10.8 µs | 63.4 µs |
+| Save JSON | 6.54 µs | 6.17 µs | 2.08 µs | 2.17 µs |
+| Type 60 characters, per key | 3.80 µs | 3.50 µs | 1.91 µs | 22.7 µs |
+| Type one key, take event and read save status | 11.6 µs | — | — | — |
+| Delete a word backwards | 25.7 µs | 114.0 µs | 21.3 µs | 549.5 µs |
+| Bold a sentence and clear | 16.0 µs | 59.7 µs | 17.4 µs | 285.3 µs |
+| Split and rejoin | 22.7 µs | 87.8 µs | 13.4 µs | 248.2 µs |
+| Insert 500 words from memory | 108.7 µs | 80.8 µs | 21.7 µs | 284.3 µs |
+| Select all and delete | 18.8 µs | 67.4 µs | 7.46 µs | 300.8 µs |
+| Undo deletion | 13.0 µs | 10.7 µs | 3.12 µs | 115.3 µs |
+| Undo 200 typed characters | 146.4 µs | 11.7 µs | 6.00 µs | 1.28 ms |
 
 This short note uses paragraphs, bold and italic in all four engines. These medians exclude rendering and input events.
 
@@ -78,75 +112,79 @@ This short note uses paragraphs, bold and italic in all four engines. These medi
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| Load JSON | 60.6 µs | 578.3 µs | 83.8 µs | 375.0 µs |
-| Save JSON | 28.2 µs | 75.9 µs | 39.4 µs | 10.0 µs |
-| Type 60 characters, per key | 3.49 µs | 13.2 µs | 1.67 µs | 22.8 µs |
-| Type one key, take event and read save status | 11.7 µs | — | — | — |
-| Delete a word backwards | 24.6 µs | 197.5 µs | 17.7 µs | 517.4 µs |
-| Bold a sentence and clear | 15.2 µs | 168.9 µs | 22.5 µs | 283.3 µs |
-| Split and rejoin | 26.0 µs | 208.0 µs | 18.0 µs | 248.8 µs |
-| Paste 500 words | 104.7 µs | 298.9 µs | 26.3 µs | 269.0 µs |
-| Select all and delete | 60.3 µs | 543.3 µs | 9.08 µs | 835.7 µs |
-| Undo deletion | 52.4 µs | 54.7 µs | 4.04 µs | 691.7 µs |
-| Undo 200 typed characters | 126.0 µs | 49.1 µs | 7.67 µs | 1.23 ms |
+| Load JSON | 58.1 µs | 591.5 µs | 86.4 µs | 398.7 µs |
+| Save JSON | 27.8 µs | 76.1 µs | 38.1 µs | 10.0 µs |
+| Type 60 characters, per key | 3.42 µs | 14.6 µs | 1.81 µs | 22.5 µs |
+| Type one key, take event and read save status | 10.8 µs | — | — | — |
+| Delete a word backwards | 24.4 µs | 199.7 µs | 19.8 µs | 536.8 µs |
+| Bold a sentence and clear | 14.4 µs | 97.8 µs | 25.8 µs | 285.5 µs |
+| Split and rejoin | 21.7 µs | 144.0 µs | 19.5 µs | 249.0 µs |
+| Insert 500 words from memory | 103.0 µs | 122.9 µs | 30.5 µs | 284.2 µs |
+| Select all and delete | 57.6 µs | 517.0 µs | 9.79 µs | 801.6 µs |
+| Undo deletion | 50.6 µs | 25.2 µs | 5.54 µs | 725.4 µs |
+| Undo 200 typed characters | 130.5 µs | 44.6 µs | 7.88 µs | 1.25 ms |
 
-All four engines retain headings, list items and links. The paste row includes fifteen bridge commands for Bloody Rich Text. It measures insertion from memory and excludes clipboard access.
+All four engines retain headings, list items and links. The 500-word row includes fifteen bridge commands for Bloody Rich Text. It measures insertion from memory and excludes clipboard access.
 
 ### report (25,000 words, 400 paragraphs) — engine only, no browser, no drawing
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| Load JSON | 694.5 µs | 6.21 ms | 968.7 µs | 12.08 ms |
-| Save JSON | 304.2 µs | 908.2 µs | 453.9 µs | 128.1 µs |
-| Type 60 characters, per key | 4.12 µs | 43.3 µs | 2.83 µs | 60.0 µs |
-| Type one key, take event and read save status | 22.2 µs | — | — | — |
-| Delete a word backwards | 34.8 µs | 391.7 µs | 39.4 µs | 685.2 µs |
-| Bold a sentence and clear | 29.4 µs | 324.2 µs | 76.4 µs | 517.6 µs |
-| Split and rejoin | 59.5 µs | 346.1 µs | 88.7 µs | 554.6 µs |
-| Paste 500 words | 173.4 µs | 205.9 µs | 83.5 µs | 821.3 µs |
-| Select all and delete | 532.9 µs | 5.29 ms | 31.8 µs | 16.02 ms |
-| Undo deletion | 470.1 µs | 86.4 µs | 15.1 µs | 19.30 ms |
-| Undo 200 typed characters | 138.0 µs | 152.7 µs | 31.6 µs | 2.45 ms |
+| Load JSON | 709.5 µs | 6.67 ms | 969.6 µs | 4.53 ms |
+| Save JSON | 311.0 µs | 952.2 µs | 452.3 µs | 118.1 µs |
+| Type 60 characters, per key | 4.26 µs | 44.9 µs | 2.87 µs | 32.2 µs |
+| Type one key, take event and read save status | 22.6 µs | — | — | — |
+| Delete a word backwards | 37.6 µs | 395.8 µs | 45.3 µs | 638.6 µs |
+| Bold a sentence and clear | 36.9 µs | 290.0 µs | 72.1 µs | 378.3 µs |
+| Split and rejoin | 65.0 µs | 429.4 µs | 87.4 µs | 463.4 µs |
+| Insert 500 words from memory | 179.9 µs | 214.2 µs | 75.7 µs | 394.2 µs |
+| Select all and delete | 543.5 µs | 5.38 ms | 25.8 µs | 8.74 ms |
+| Undo deletion | 469.5 µs | 89.8 µs | 15.7 µs | 9.01 ms |
+| Undo 200 typed characters | 143.7 µs | 190.8 µs | 37.8 µs | 1.35 ms |
 
-All four engines retain headings, list items and links. The paste row includes fifteen bridge commands for Bloody Rich Text. It measures insertion from memory and excludes clipboard access.
+All four engines retain headings, list items and links. The 500-word row includes fifteen bridge commands for Bloody Rich Text. It measures insertion from memory and excludes clipboard access.
 
 ### multilingual (2,000 words, 30 paragraphs) — engine only, no browser, no drawing
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| Load JSON | 79.2 µs | 599.9 µs | 96.1 µs | 414.9 µs |
-| Save JSON | 34.2 µs | 100.3 µs | 61.5 µs | 34.5 µs |
-| Type 60 characters, per key | 3.46 µs | 13.5 µs | 1.54 µs | 25.1 µs |
-| Type one key, take event and read save status | 13.3 µs | — | — | — |
-| Delete a word backwards | 24.5 µs | 177.3 µs | 16.6 µs | 536.5 µs |
-| Bold a sentence and clear | 15.9 µs | 106.9 µs | 26.6 µs | 306.7 µs |
-| Split and rejoin | 26.4 µs | 155.3 µs | 20.8 µs | 293.7 µs |
-| Paste 500 words | 97.5 µs | 112.8 µs | 30.9 µs | 285.3 µs |
-| Select all and delete | 56.5 µs | 437.7 µs | 10.8 µs | 854.1 µs |
-| Undo deletion | 47.0 µs | 25.1 µs | 5.54 µs | 694.5 µs |
-| Undo 200 typed characters | 119.4 µs | 51.2 µs | 8.50 µs | 1.68 ms |
+| Load JSON | 80.0 µs | 598.8 µs | 95.0 µs | 391.5 µs |
+| Save JSON | 35.2 µs | 98.1 µs | 59.4 µs | 33.3 µs |
+| Type 60 characters, per key | 3.40 µs | 13.9 µs | 1.53 µs | 22.3 µs |
+| Type one key, take event and read save status | 14.3 µs | — | — | — |
+| Delete a word backwards | 24.7 µs | 180.4 µs | 16.0 µs | 529.9 µs |
+| Bold a sentence and clear | 16.9 µs | 105.7 µs | 27.0 µs | 278.5 µs |
+| Split and rejoin | 27.0 µs | 142.4 µs | 23.0 µs | 253.2 µs |
+| Insert 500 words from memory | 99.4 µs | 109.8 µs | 31.7 µs | 272.6 µs |
+| Select all and delete | 58.7 µs | 430.7 µs | 10.3 µs | 755.8 µs |
+| Undo deletion | 49.4 µs | 25.0 µs | 6.71 µs | 658.0 µs |
+| Undo 200 typed characters | 117.8 µs | 47.5 µs | 8.87 µs | 1.24 ms |
 
-All four engines retain headings, list items and links. The paste row includes fifteen bridge commands for Bloody Rich Text. It measures insertion from memory and excludes clipboard access. Latin, Devanagari, Arabic, Chinese, Thai and emoji share these paragraphs.
+All four engines retain headings, list items and links. The 500-word row includes fifteen bridge commands for Bloody Rich Text. It measures insertion from memory and excludes clipboard access. Latin, Devanagari, Arabic, Chinese, Thai and emoji share these paragraphs.
 
 ### Stress test — engine only, no browser, no drawing
 
 | Action | Bloody Rich Text | Lexical | ProseMirror | Slate |
 | --- | ---: | ---: | ---: | ---: |
-| 10,000 × 100 characters · Load JSON | 7.27 ms | 87.68 ms | 7.83 ms | 79.94 ms |
-| 10,000 × 100 characters · Save JSON | 3.56 ms | 16.43 ms | 1.27 ms | 850.4 µs |
-| 10,000 × 100 characters · Insert one character | 42.2 µs | 1.11 ms | 78.2 µs | 268.3 µs |
-| 10,000 × 100 characters · Type one key, take event and read save status | 39.2 µs | — | — | — |
-| 1 × 100,000 characters · Insert one character | 28.3 µs | 97.0 µs | 18.1 µs | 26.3 µs |
-| 1 × 100,000 characters · Type one key, take event and read save status | 38.5 µs | — | — | — |
-| 1 × 100,000 characters · Bold 1,000 characters and clear | 68.5 µs | 59.2 µs | 33.5 µs | 190.5 µs |
+| 10,000 × 100 characters · Load JSON | 7.50 ms | 65.73 ms | 5.74 ms | 33.71 ms |
+| 10,000 × 100 characters · Save JSON | 3.19 ms | 11.59 ms | 1.20 ms | 728.0 µs |
+| 10,000 × 100 characters · Insert one character | 44.8 µs | 1.08 ms | 66.6 µs | 265.0 µs |
+| 10,000 × 100 characters · Type one key, take event and read save status | 39.8 µs | — | — | — |
+| 1 × 100,000 characters · Insert one character | 9.83 µs | 97.0 µs | 11.0 µs | 27.4 µs |
+| 1 × 100,000 characters · Type one key, take event and read save status | 11.9 µs | — | — | — |
+| 1 × 100,000 characters · Bold 1,000 characters and clear | 21.5 µs | 57.3 µs | 20.8 µs | 201.4 µs |
 
 These extremes use identical short paragraphs or one very long paragraph. They show what happens at unusual sizes. They exclude layout and painting.
 
 CMP-02 in Phase 4 will measure whole-editor keystroke latency in a browser.
 
+The largest Bloody Rich Text median across the per-key, single-character and key-plus-status rows was 44.8 µs. Lexical’s single insertion in 10,000 paragraphs took 1.08 ms. These timings exclude browser input, layout and paint.
+
+**A key typed into the page did not get slower with this chunk.** The page check timed one “x” in the Release checklist at 1.80 ms (capture to bubbling of one `beforeinput` event, with the synchronous work of the view and without the next paint), against 0.90 ms for the same single sample on a quiet machine a chunk earlier. One sample is not a measurement, so two hundred keys were typed into the page as it was before this chunk (`874464d`) and as it is now, six times each in turn, at a one-minute load of about 8: the medians were 1.2 to 2.2 ms before and 1.1 to 1.3 ms now, with a 95th percentile of 1.7 to 3.7 ms before and 1.5 to 1.9 ms now. The difference between the runs is the machine, not the page.
+
 ### Bloody Rich Text natively
 
-Native release build on macOS arm64, Blood 0.0.26. Each cell gives the median and p95. Group headers identify the three inputs. All timings exclude rendering. The native stories preserve the earlier paragraph, bold and italic baseline. They use the words and edit positions of the web stories. The web adapter also represents headings, lists and links.
+Saved native release run on macOS arm64 with Blood 0.0.26. The only production core change since the saved run moves an existing fragment into a document, outside the typing path. Each cell gives the median and p95. Group headers identify the three inputs. All timings exclude rendering. The native stories preserve the earlier paragraph, bold and italic baseline. They use the words and edit positions of the web stories. The web adapter also represents headings, lists and links.
 
 Setup applies extra formatting or block kinds outside the timer. The three-paragraph note gains eight items for the ten-item indent and outdent trials. Bulk indent has one extra parent. The report toolbar trial selects all text. The caret and sentence trials use 100,000 characters in 1,000 alternating runs. Each toolbar trial times five mark coverage reads, one selected-link read and thirteen permission checks together. The refusal timer averages 128 calls per sample. The host insertion drops either zero or 100 undo entries. Whole-document updates receive a prepared copy and include its disposal on equality. For a change, the caller drops the returned document outside the timer.
 
@@ -283,7 +321,7 @@ The interchange rows use each story’s own exported HTML and encoded selection.
 | Paste article envelope into a blank editor | µs | 86.08 / 86.71 | — | — |
 | Import about 100 KiB of hostile HTML | ms | 1.121 / 1.129 | — | — |
 
-The interchange rows above were measured again on the final tree (`6eb84b3`, load average 1.5), after the HTML reader’s later fixes; the first run at `831b3f5`, beside a fuzz campaign, had 1,390.54 µs for the report’s import and 1.141 ms for the hostile page. Between the note and report, word count rose 166.7× and the number of runs rose from 9 to 1,597. HTML import grew 172.09× for 166.7× the input bytes (1,026 to 171,072). Export grew 253.62× while the canonical document grew 159.6×. From article to report, export grew 15.05× for 12.5× as many words. The writer visits the runs and escapes their text. The three stories differ in structure. These ratios warrant attention, but do not establish an asymptotic rate. The separate scale tests passed, including repeated scripts with unfinished comments.
+The native interchange rows above were measured again on the preceding chunk’s final tree (`6eb84b3`, load average 1.5), after the HTML reader’s later fixes; the first run at `831b3f5`, beside a fuzz campaign, had 1,390.54 µs for the report’s import and 1.141 ms for the hostile page. Between the note and report, word count rose 166.7× and the number of runs rose from 9 to 1,597. HTML import grew 172.09× for 166.7× the input bytes (1,026 to 171,072). Export grew 253.62× while the canonical document grew 159.6×. From article to report, export grew 15.05× for 12.5× as many words. The writer visits the runs and escapes their text. The three stories differ in structure. These ratios warrant attention, but do not establish an asymptotic rate. The separate scale tests passed, including repeated scripts with unfinished comments.
 
 Holding structure constant, the release writer exported one, four and sixteen copies of the report’s 400 blocks in 1.287, 5.145 and 23.423 ms respectively (best of five, load 9.92). This is 4.00× then 4.55× for each fourfold increase, consistent with roughly linear work. Time per byte was 14% higher at the largest size. The regular writer scale test uses escaped text without the report’s marks.
 
@@ -291,11 +329,11 @@ Typing a single growing word took 25.441 ms at 25,000 characters and 430.871 ms 
 
 With four times as many paragraphs, creating state grew 4.04×, deleting all grew 5.07×, undo grew 4.31× and redo grew 4.92×. Bulk operations that exceeded the input ratio ranged from 4.02× to 4.94×. Recording isolated edits at the history limit grew 4.40×, undoing emoji Backspace and Delete groups grew 4.30× and 4.00×. Underlining and clearing all text grew 177.71× and 179.38× from note to report.
 
-Individual Bloody Rich Text keys stayed below 1 ms. Note, article and report keys via `EditorState.run` took 1.000, 1.292 and 1.750 µs against 0.959, 1.292 and 1.625 µs in the saved run. A single key in 100,000 characters took 6.041 µs plain, 16.084 µs with pending bold and 20.917 µs at a link edge. The Chrome playground check measured 0.90 ms for one Release checklist key including the view. One sample does not describe sustained input latency.
+Individual native keys in the saved run stayed below 1 ms. Note, article and report keys via `EditorState.run` took 1.000, 1.292 and 1.750 µs against 0.959, 1.292 and 1.625 µs in the saved run. A single key in 100,000 characters took 6.041 µs plain, 16.084 µs with pending bold and 20.917 µs at a link edge. The earlier Chrome playground check measured 0.90 ms for one Release checklist key including the view. One sample does not describe sustained input latency.
 
 #### Shared native measurements
 
-The full run started at one-minute load 6.50, with five Blood jobs, WindowServer and Chrome active. Load reached 22.89 during that run. The size and web runs started at 19.50 and 19.93. Of 260 shared medians, 32 moved more than 20% in either direction. A preliminary pair ran at loads 26.58 and 16.89, while five fuzz jobs and an injected-bug sweep ran beside it. That pair is recorded separately. The comparisons below use three fresh alternating pairs on an export of `c6afd89` and this tree after the fuzz run and measure the 100,000-character undo row separately. The native table uses the middle median and the p95 from that same run. No shared median remained more than 20% slower.
+The earlier native run started at one-minute load 6.50, with five Blood jobs, WindowServer and Chrome active. Load reached 22.89 during that run. The size and web runs started at 19.50 and 19.93. Of 260 shared medians, 32 moved more than 20% in either direction. A preliminary pair ran at loads 26.58 and 16.89, while five fuzz jobs and an injected-bug sweep ran beside it. That pair is recorded separately. The comparisons below use three fresh alternating pairs on an export of `c6afd89` and the saved core after the fuzz run and measure the 100,000-character undo row separately. The native table uses the middle median and the p95 from that same run. No shared median remained more than 20% slower.
 
 | Native row (ns) | Saved | First run | Base repeats | Current repeats | Base used | Current used | Change |
 | --- | ---: | ---: | --- | --- | ---: | ---: | ---: |
@@ -336,7 +374,7 @@ These are medians in nanoseconds. The saved and first runs started at loads 3.76
 
 ## Features
 
-Checked 2027-01-01 against [Phases 1–4](../requirements.md). The engine column records what works in this build. **Partly** includes features that still need host support, such as opening checked links, navigation across wrapped lines in a production view and handling application suspension. The playground now includes block and list controls, task checkboxes, a link dialog, feature switches and a Save tab with a simulated server.
+Interchange and policy checked 2027-01-02, other rows 2027-01-01, against [Phases 1–4](../requirements.md). The engine column records what works in this build. **Partly** includes features that still need host support, such as opening checked links, navigation across wrapped lines in a production view and handling application suspension. The playground includes editing controls, a link dialog, policy switches, clipboard events, HTML and plain-text views and a simulated save server.
 
 For peers, **yes** means the named capability is documented, **partly** means only part of the requirement was confirmed, and **plugin** points to an official add-on for the capability. **Not checked** means there was too little evidence to rate it. A plugin or a documented example does not establish every edge case in our requirements. The numbers identify the matching requirements. Build, bridge, test-only and publishing tasks are omitted.
 
@@ -360,7 +398,7 @@ For peers, **yes** means the named capability is documented, **partly** means on
 | P2-09 Lists and tasks | yes | partly[^qf] | partly[^pc] | plugin[^tp] | plugin[^lp] | not checked |
 | P2-10 Undo and redo | yes | yes[^qh] | plugin[^pc] | plugin[^tp] | plugin[^lh] | plugin[^sh] |
 | P2-11 Independent editors, controlled updates and disposal | partly | partly[^q] | partly[^pv] | partly[^t] | partly[^l] | partly[^sv] |
-| P2-12 Independent controls for UI, permissions and stored data | partly | partly[^qf] | not checked | partly[^tu] | partly[^lv] | not checked |
+| P2-12 Independent controls for UI, permissions and stored data | Paste respects permissions on both targets. Hiding a button preserves formatting. The page blocks disabled shortcuts. Blood host buttons await P4-06[^bclip] | partly[^qf] | not checked | partly[^tu] | partly[^lv] | not checked |
 | P3-01 Lossless persistence contract | yes, versioned canonical bytes, change ID and optional host ID[^brsave] | Delta via getContents and setContents[^qsave] | Node JSON with a matching schema[^psave] | getJSON and setContent with matching extensions[^tsave] | EditorState JSON with registered nodes[^lsave] | host serializes and restores children[^ssave] |
 | P3-02 Committed change events | yes, bounded queue with origin, base, resulting ID and count[^brsave] | text-change gives Delta, previous Delta and source[^qsave] | dispatchTransaction receives a transaction with steps, selection and metadata[^psave] | update gives editor, transaction and appended transactions[^tsave] | update listener gets current and previous state, dirty nodes and tags[^lsave] | onChange receives an optional operation, React onValueChange gets children[^ssave] |
 | P3-03 Save lifecycle states | yes, six states, explicit or debounced, stale results ignored[^brsave] | host tracks saves[^qsave] | host or plugin tracks saves[^psave] | host or extension tracks saves[^tsave] | host tracks saves[^lsave] | host tracks saves[^ssave] |
@@ -368,10 +406,10 @@ For peers, **yes** means the named capability is documented, **partly** means on
 | P3-05 Local draft recovery | scoped record, current, stale or foreign verdict, restore, copy and discard. The host stores the bytes[^brsave] | host stores and scopes a Delta[^qsave] | host stores and scopes Node JSON[^psave] | host stores and scopes editor JSON[^tsave] | host stores and scopes EditorState JSON[^lsave] | host stores and scopes children, as in the storage example[^ssave][^sn] |
 | P3-06 Conflict detection and safe retries | base revision, retry key, conflict state and explicit resolution. The store enforces conditional writes[^brsave] | host checks revisions and retries[^qsave] | host checks stored revisions and retries[^psave] | host checks stored revisions and retries[^tsave] | host checks revisions and retries[^lsave] | host checks revisions and retries[^ssave] |
 | P3-07 Read-only enforcement | refuses commands, composition, transactions, history and host updates. Explicit replacement and saving work[^brsave] | readOnly blocks user edits by default. API writes work[^qsave] | editable can block DOM edits. Transactions can still dispatch[^psave] | setEditable(false) disables view edits. Commands can still dispatch[^tsave] | setEditable(false) blocks user edits. update and setEditorState work[^lsave] | Editable readOnly blocks view edits. Core transforms work[^ssave] |
-| P3-08 Sanitization | Core allowlists elements, styles and destinations. Drops scripts, images and unsafe links, keeping link text. Rendering awaits P4-03[^bclip] | Matchers and registered formats. Link creation replaces `javascript:` with `about:blank`. Body script text can survive. Image checks its source scheme[^qclip] | Schema rules ignore scripts. Basic schema takes images and string destinations, including `javascript:`[^pclip] | ProseMirror rules ignore scripts. StarterKit drops `javascript:` links and has no image node[^tclip] | Registered node conversions skip scripts. LinkNode can store `javascript:` but renders `about:blank`. No image node in this set[^lclip] | No general HTML import. No link, script or image policy for the app’s own formats[^sclip] |
-| P3-09 HTML import and export | Core subset reader and writer with loss counts by kind[^bclip] | Browser DOMParser to Delta, getSemanticHTML out[^qclip] | Browser parses detached HTML, schema reads and serializes DOM[^pclip] | ProseMirror paste, browser DOMParser for HTML strings, getHTML out[^tclip] | Browser DOMParser and @lexical/html convert between DOM and nodes, generate HTML[^lclip] | Copies selected DOM as HTML. General HTML conversion belongs to the app[^sclip] |
-| P3-09 Plain-text extraction | LF between blocks, fallback labels and `---` for a divider[^bclip] | getText joins text inserts including line breaks, omits embeds[^qclip] | textBetween takes a block separator and leaf text or callback[^pclip] | getText takes a separator and per-node serializers[^tclip] | getTextContent joins child text with double breaks after non-inline elements[^lclip] | Node.string concatenates text. The DOM clipboard adds line breaks[^sclip] |
-| P3-10 Clipboard | Core copies three flavours. Cut and paste are atomic. Validated envelope, then HTML, then text. Host owns clipboard access[^bclip] | HTML and text. No separate Delta flavour by default[^qclip] | HTML with `data-pm-slice` context and plain text[^pclip] | ProseMirror slice metadata and a configurable text serializer[^tclip] | Matching namespace JSON in `application/x-lexical-editor`, then HTML, text and URI list[^lclip] | `application/x-slate-fragment` or encoded fragment in HTML, then plain text[^sclip] |
+| P3-08 Sanitization | Blood and Wasm allowlist elements, styles and URLs on import, paste and export. The page shows skipped scripts, images and unsafe links as losses, retaining link text. Library rendering awaits P4-03 on both targets[^bclip] | Matchers and registered formats. Link creation replaces `javascript:` with `about:blank`. Body script text can survive. Image checks its source scheme[^qclip] | Schema rules ignore scripts. Basic schema takes images and string destinations, including `javascript:`[^pclip] | ProseMirror rules ignore scripts. StarterKit drops `javascript:` links and has no image node[^tclip] | Registered node conversions skip scripts. LinkNode can store `javascript:` but renders `about:blank`. No image node in this set[^lclip] | No general HTML import. No link, script or image policy for the app’s own formats[^sclip] |
+| P3-09 HTML import and export | Blood and Wasm read and write the subset. The Load tab opens or pastes HTML and displays exported source with loss counts by kind[^bclip] | Browser DOMParser to Delta, getSemanticHTML out[^qclip] | Browser parses detached HTML, schema reads and serializes DOM[^pclip] | ProseMirror paste, browser DOMParser for HTML strings, getHTML out[^tclip] | Browser DOMParser and @lexical/html convert between DOM and nodes, generate HTML[^lclip] | Copies selected DOM as HTML. General HTML conversion belongs to the app[^sclip] |
+| P3-09 Plain-text extraction | Blood and Wasm export LF between blocks, fallback labels and `---` for a divider. The Load tab shows the text[^bclip] | getText joins text inserts including line breaks, omits embeds[^qclip] | textBetween takes a block separator and leaf text or callback[^pclip] | getText takes a separator and per-node serializers[^tclip] | getTextContent joins child text with double breaks after non-inline elements[^lclip] | Node.string concatenates text. The DOM clipboard adds line breaks[^sclip] |
+| P3-10 Clipboard | Atomic cut and paste on both targets. Chrome copies all three flavours. The core prefers a validated fragment, then HTML, then text. Shift offers text alone[^bclip] | HTML and text. No separate Delta flavour by default[^qclip] | HTML with `data-pm-slice` context and plain text[^pclip] | ProseMirror slice metadata and a configurable text serializer[^tclip] | Matching namespace JSON in `application/x-lexical-editor`, then HTML, text and URI list[^lclip] | `application/x-slate-fragment` or encoded fragment in HTML, then plain text[^sclip] |
 | P4-02 Headless JavaScript and TypeScript host controls | no | not checked | partly[^pm] | partly[^tc] | plugin[^lh] | partly[^s] |
 | P4-03 Editable views on desktop, web and mobile | no | partly[^qu] | partly[^pv] | partly[^tu] | partly[^lv] | partly[^sv] |
 | P4-04 IME and mobile input | no | partly[^qu] | partly[^pv] | not checked | partly[^lv] | partly[^sv] |
@@ -387,7 +425,7 @@ For peers, **yes** means the named capability is documented, **partly** means on
 
 The table records individual capabilities. On macOS, Blood tests cover independent editors, registries, transaction mapping and whole-document host updates. WebAssembly verifies creation, strict replacement, controlled whole-document updates, revision and origin, interleaved sessions and freeing a handle. The proof ABI omits the registry, direct host transactions and the version-aware load API.
 
-The four interchange rows describe the Blood core on macOS. The proof bridge and playground follow in [ADR-114](decisions.md). The peer columns describe defaults in the pinned packages. None of these five paste paths returns counts of skipped and flattened content by kind. A schema alone does not establish a URL policy.
+The [shared fixture](../proof/fixture/README.md) checks the same edits on Blood on macOS and WebAssembly. Headless Chrome also exercises the playground’s clipboard. A Blood host with a system clipboard and the library’s own views still wait for P4-03. Peer columns describe package defaults. None of the five peers reports skipped and flattened content by kind. A schema alone does not establish a URL policy.
 
 Browser editors have a substantial advantage on real-world paste. They can use the browser’s HTML parser and draw on years of handling Word and Google Docs markup. Quill ships normalizers for both. Our reader does not reconstruct misnested formatting with HTML’s adoption agency algorithm or clean up office markup. Both are scheduled for P5-08.
 
@@ -395,18 +433,18 @@ The save rows cover the [pinned packages](../compare/package.json) and their pub
 
 Bloody Rich Text keeps the host ID separately and reads it when draining. At 64 queued events further changes fold into the newest entry. On WebAssembly the host assembles the snapshot with serialized reads. The playground simulates writes in memory. A tab can restore a draft after reload. Durable storage, atomic revision checks and application lifecycle handling remain host responsibilities.
 
-Permission and visibility checks are independent. The playground exercises disabled and hidden shortcuts while keeping existing formatting. The core downgrades a paste under the active policy. The page still needs the clipboard calls. The playground can create, edit, remove and open checked links. A default product interface for links waits for P4-06.
+Permission and visibility checks are independent. The playground exercises disabled and hidden shortcuts while keeping existing formatting. Disabling headings, links and bold downgrades a rich paste to a plain paragraph. The page names each change and announces the report once. The playground can create, edit, remove and open checked links. A default product interface for links waits for P4-06.
 
 The sources below describe web capabilities. For instance, a read-only view can stop typing without blocking programmatic edits. Composition events show that an editor can detect input in progress. They do not establish how it saves that input. Slate’s custom formats and draft example require application code. Device parity and host storage guarantees need separate evidence.
 
-[^bclip]: [Interchange rules, loss reports and clipboard order](interchange.md), [policy](editing.md#feature-policies) and [clipboard tests](../core/clipboard/clipboard_tests.blood).
+[^bclip]: [Interchange rules, loss reports and clipboard order](interchange.md), [policy](editing.md#feature-policies), [clipboard tests](../core/clipboard/clipboard_tests.blood), [ABI 7](bridge.md#clipboard-import-and-export) and [Chrome checks](../playground/browser-check.mjs).
 [^qclip]: `quill@2.0.3`, `modules/clipboard.js` (17, 44–74, 100–157, 260–278, 447–476), `modules/normalizeExternalHTML/index.js`, `formats/link.js`, `formats/image.js`, `core/quill.js` (322–340) and `core/editor.js` (177–178). The ignore matcher targets style. Text under a script in the body can reach the text matcher.
 [^pclip]: `prosemirror-view@1.46.0`, `src/clipboard.ts` (6–91, 227–245), `src/input.ts` (854–915), `prosemirror-model@1.26.0`, `src/from_dom.ts` (325–327, 490), `src/fragment.ts` (54–70), and `prosemirror-schema-basic@1.2.5`, `src/schema-basic.ts` (74–93, 110–122).
 [^tclip]: The ProseMirror sources above plus `@tiptap/core@3.35.4`, `src/Editor.ts` (819–839), `src/utilities/elementFromString.ts`, `src/helpers/getHTMLFromFragment.ts`, `src/helpers/getTextBetween.ts`, `src/extensions/clipboardTextSerializer.ts`, `@tiptap/starter-kit@3.35.4/src/starter-kit.ts` and `@tiptap/extension-link@3.35.4/src/link.ts` (176–212, 322–358).
 [^lclip]: Version 0.54.0 of `@lexical/clipboard`, `src/ClipboardImportExtension.ts` (149–274) and `src/clipboard.ts` (683–715, 961–983), `@lexical/html/src/index.ts` (141–160, 254–268, 492), `@lexical/link/src/LexicalLinkNode.ts` (165–247, 498–514, 1082–1107) and `lexical/src/nodes/LexicalElementNode.ts` (601–619). The [Lexical entry](../compare/entries/lexical.js) includes rich text, list, link and history.
 [^sclip]: `slate@0.148.6/dist/index.js` (1178–1184) and `slate-dom@0.148.5/dist/index.js` (347–370, 378–414, 2372–2438) via `slate-react@0.148.2`. The HTML fallback looks for Slate’s fragment attribute.
 
-[^brsave]: [Snapshot contract and transitions](persistence.md), [change events](editing.md#change-events) and [ABI 6](bridge.md#change-events-and-saving), [drafts](persistence.md#drafts) and [read-only sessions](editing.md#read-only-sessions).
+[^brsave]: [Snapshot contract and transitions](persistence.md), [change events](editing.md#change-events) and [ABI 7](bridge.md#change-events-and-saving), [drafts](persistence.md#drafts) and [read-only sessions](editing.md#read-only-sessions).
 [^qsave]: `quill@2.0.3`, `core/quill.js` (getContents, setContents and modify at lines 279, 401 and 527–555) and `core/emitter.js`. Silent sources skip text-change but still emit editor-change. See also core/quill.js (172–206, 401–414, 529–535) for enable, readOnly and the user-source guard.
 [^psave]: `prosemirror-model@1.26.0/src/node.ts` (319–345), `prosemirror-view@1.46.0/src/index.ts` (481–483, 803), `prosemirror-state@1.4.4/src/transaction.ts` and `prosemirror-transform@1.14.0/src/transform.ts` (docChanged). The host can filter selection-only dispatches. See also the view (480–489, 521, 759) for editable and dispatch.
 [^tsave]: `@tiptap/core@3.35.4/src/Editor.ts` (730–778, 809), `src/commands/setContent.ts` and `@tiptap/starter-kit@3.35.4/src/starter-kit.ts`. In the dispatch path, preventUpdate or an unchanged document suppresses update. See also Editor.ts (310, 691–713), src/extensions/editable.ts and src/CommandManager.ts (46, 79) for setEditable and command dispatch.
@@ -442,8 +480,9 @@ Use Node 26 and npm. Build the playground once with `playground/build.sh` from t
 ```sh
 compare/run.sh size
 compare/run.sh model
+compare/run.sh clipboard
 compare/run.sh all
 compare/run.sh engine
 ```
 
-Each command prints Markdown. Use `all` for both web measurements and `engine` for the native table. The latter needs Blood 0.0.26 and Node 26 alone. It saves `engine.json` and uses 21 samples for word and cluster reads and the near-limit document codec. For commands, interchange and toolbar reads it takes the last 21 individual action times after at least three warm-ups, excluding resets and checks. Packages for the web measurements install with scripts disabled beside `size.json` and `model.json` in `${BLOODYRICHTEXT_COMPARE_HOME:-${TMPDIR:-/tmp}/bloodyrichtext-compare}`. Choose a dedicated folder outside the checkout. The [harness](../compare/README.md) stays out of the editor and playground and gates nothing. For the native baseline, use the archived tree and shared entry points described in the harness guide.
+Each command prints Markdown. Use `all` for size, Node model timings and headless Chrome clipboard trials (set `CHROME_BIN` if needed) and `engine` for the native table. The latter needs Blood 0.0.26 and Node 26 alone. It saves `engine.json` and uses 21 samples for word and cluster reads and the near-limit document codec. For commands, interchange and toolbar reads it takes the last 21 individual action times after at least three warm-ups, excluding resets and checks. Packages for the web measurements install with scripts disabled beside `size.json`, `model.json` and `clipboard.json` in `${BLOODYRICHTEXT_COMPARE_HOME:-${TMPDIR:-/tmp}/bloodyrichtext-compare}`. Choose a dedicated folder outside the checkout. The [harness](../compare/README.md) stays out of the editor and playground and gates nothing. For the native baseline, use the archived tree and shared entry points described in the harness guide.

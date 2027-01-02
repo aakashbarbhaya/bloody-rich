@@ -255,7 +255,7 @@ reject <status> import [html]
 
 `draftwrite` stores bytes in the host's `local` or `original` slot. For rejection tests `large`, `plain`, `future` and `truncated` supply invalid records. `reject` checks the exact numeric status and unchanged session. Supply only inputs to `restart`, `finish`, `copy`, `rebase`, `draftwrite`, `draftcheck` or `draftrestore`. Always include the revision token for rejected `finish`. For other refusals with 22 use `run command parameter [text]`, `begin`, `undo`, `redo` or `host json`.
 
-Steps 50–57 use the short form of `copy` to check clip presence. The four-field form still reports a saved copy. `cut` and `copy 1` keep a host copy of the bytes and reports. `copy 0` and `unclip` clear it. `offer` sets a single flavour or all three from the held clip. A paste consumes all offers even on refusal. For `clip`, `offer`, `import` and `export`, take the remaining bytes with script escapes, empty if absent. A report is `-` or a comma-separated list of nonzero `kind=count` pairs in the order above. A rejected cut, paste or import must give its exact status and leave the session unchanged.
+Steps 50–58 use the short form of `copy` to check clip presence. The four-field form still reports a saved copy. `cut` and `copy 1` keep a host copy of the bytes and reports. `copy 0` and `unclip` clear it. `offer` sets a single flavour or all three from the held clip. A paste consumes all offers even on refusal. For `clip`, `offer`, `import` and `export`, take the remaining bytes with script escapes, empty if absent. A report is `-` or a comma-separated list of nonzero `kind=count` pairs in the order above. A rejected cut, paste or import must give its exact status and leave the session unchanged.
 
 ### Commands
 
@@ -333,7 +333,7 @@ Prefix the names below with `BLOODYRICHTEXT_` in C. Compare with `OK` rather tha
 | 2 | `INVALID_HANDLE` | Unknown, freed, busy or wrong kind of handle |
 | 3 | `INVALID_UTF8` | Invalid text or argument bytes |
 | 4 | `INVALID_MARK` | Unknown numeric mark |
-| 5 | `BUFFER_TOO_SMALL` | Insufficient capacity for JSON, a block ID, a document ID, a base, a draft or a destination |
+| 5 | `BUFFER_TOO_SMALL` | Insufficient capacity for JSON, a block ID, a document ID, a base, a draft, a destination, a clip flavour, an export or a loss record |
 | 6 | `HANDLE_UNAVAILABLE` | Could not publish the document or state |
 | 7 | `INVALID_UNIT` | Unknown numeric host unit |
 | 8 | `INVALID_DIRECTION` | Unknown numeric cluster direction |

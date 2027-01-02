@@ -193,6 +193,8 @@ Apply an element's meaning first, then its style. For example, `<b style="font-w
 | `text-decoration`, `text-decoration-line` | Read words in order. `underline` and `line-through` add their marks. `none` clears both. |
 | `white-space` | `pre pre-wrap break-spaces` preserve white space. `normal nowrap pre-line` collapse it. |
 
+A style on a heading counts like any other. Chrome writes a `font-weight` into the markup it copies when the page's stylesheet sets one, so a heading copied from a page that styles its headings at 600 or more arrives as a heading with bold text. Nothing is lost and no count is made. Cleaning up browser and office markup on paste is a later item (P5-08).
+
 Each open element carries the formatting of its parent with its own changes. A boundary start closes a `p` with only inline elements above it. An `li` start closes the previous `li` unless a list, heading, `pre`, `blockquote` or `table` intervenes. An end tag closes the nearest match and everything above it. Unmatched ends do nothing. Formatting elements stay closed once popped. At the end of input all elements close.
 
 Content between boundaries becomes a block when it has text or a break. The innermost open `pre`, heading, `li` or `blockquote` gives its type. Otherwise it is a paragraph. Only the innermost boundary supplies `dir` and `lang`, including `hr` for its own divider. Lowercase the values and keep only `ltr`, `rtl` and valid language tags. IDs run from `f1` in order. Each end of the fragment is open exactly when its block is a paragraph.

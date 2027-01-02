@@ -42,9 +42,9 @@ Phases 1–4: MVP (`P0`) · Phase 5: Rich authoring (`P1`) · Phase 6: Publishin
 - [x] **Conflict detection** — Require atomic base-revision checks, reject stale saves, and make retries idempotent; preserve both versions for host reload, save-as-copy, or explicit resolution.
 - [x] **Read-only enforcement** — Block all editor, shortcut, API, and async host mutations in read-only or revoked sessions while letting the host independently authorize every durable write.
 - [ ] **Sanitization** — Enforce allowlists for elements, styles, URLs, and embeds on paste, import, render, and export; strip scripts and unsafe URLs while keeping unknown data inert.
-- [ ] **HTML and plain text** — Import/export a defined HTML subset and extract plain text with block separators and non-text labels; report skipped or flattened items without mutating the source document.
-- [ ] **Clipboard** — Support copy, cut, paste, and plain-text paste as atomic transactions; prefer validated editor fragments, then sanitized HTML, then plain text; failed cuts leave source intact.
-- [ ] **End-to-end core fuzzing** — Fuzz edit, undo/redo, HTML/clipboard import, and export sequences against bounds limits with zero crashes, silent truncation, or partial writes.
+- [x] **HTML and plain text** — Import/export a defined HTML subset and extract plain text with block separators and non-text labels; report skipped or flattened items without mutating the source document.
+- [x] **Clipboard** — Support copy, cut, paste, and plain-text paste as atomic transactions; prefer validated editor fragments, then sanitized HTML, then plain text; failed cuts leave source intact.
+- [x] **End-to-end core fuzzing** — Fuzz edit, undo/redo, HTML/clipboard import, and export sequences against bounds limits with zero crashes, silent truncation, or partial writes.
 
 ## Phase 4: Platform Bridges, UI & MVP Verification (P0)
 
