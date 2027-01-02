@@ -211,11 +211,19 @@ test "the first frame with no rich views hands the window back to the toolkit on
 }
 
 // The first letter of AV advances six points in the pair and nine on its own.
-priv layer Shaper.Contextual: Shaper {
+priv layer ContextualShaper: Shaper {
     fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>) {
         let _ = font
         out.clear()
-        for i in 1..stops.len() { out.push(if text == "AV" && i == 1 { 6.0 } else { 9.0 }) }
+        let n = stops.len() - 1
+        for i in 0..n {
+            if n == 1 { out.push(9.0) }
+            else if text == "XY" { out.push(4.0) }
+            else if text == "AV" && i == 1 { out.push(9.0) }
+            else if i == 0 { out.push(6.0) }
+            else if i == n - 1 { out.push(8.0) }
+            else { out.push(7.0) }
+        }
     }
 
     fn metrics(font: Font) -> FontMetrics {
@@ -224,36 +232,36 @@ priv layer Shaper.Contextual: Shaper {
     }
 }
 
-test "a cut word keeps the stops of the whole sample even when the fragment is wider alone" {
-    provide { Shaper.Contextual } {
+test "a cut word uses isolated stops even when one cluster overflows" {
+    provide { ContextualShaper } {
         let rt = opened(plain("AV")?, 7.0, 60.0)
         let .Some(l) = rt.layout(0) else { assert false; return }
         assert l.line_count() == 2 && l.word_text(l.words(0)[0]) == "A" && l.word_text(l.words(1)[0]) == "V"
-        assert l.words(0)[0].width == 6.0
-        assert l.caret(.Offset(1), .Upstream) is .Some(c) && c.line == 0 && c.x == 6.0
+        assert l.words(0)[0].width == 9.0 && l.words(1)[0].width == 9.0
+        assert l.caret(.Offset(1), .Upstream) is .Some(c) && c.line == 0 && c.x == 9.0
         assert l.caret(.Offset(1), .Downstream) is .Some(c) && c.line == 1 && c.x == 0.0
         let alone = opened(plain("A")?, 7.0, 60.0)
         assert alone.layout(0) is .Some(single) && single.words(0)[0].width == 9.0
         select_bytes(mut rt, 0, 0, 0, 1)
-        assert selection_fills(rt)[0] == box_at(0.0, 0.0, 6.0, 20.0)
+        assert selection_fills(rt)[0] == box_at(0.0, 0.0, 9.0, 20.0)
     }
 }
 
-test "P4-03a-cut pins a fitting sample split after a style change" {
-    provide { Shaper.Contextual } {
+test "P4-03a-cut backs up to the style change when the isolated letter no longer fits" {
+    provide { ContextualShaper } {
         let doc = widget_doc(r#"{"id":"a","kind":"paragraph","content":[{"text":"x","marks":["bold"]},{"text":"AV"}]}"#)?
-        let rt = opened(move doc, 15.0, 60.0)
-        let .Some(l) = rt.layout(0) else { assert false; return }
+        let m = Measures.new()
+        let registry = bloodyrichtext.Registry.new()
+        let l = layout_block(doc.blocks()[0], 15.0, Sheet {}, .None, .None, registry, mut m)
         assert l.line_count() == 2
-        assert l.word_text(l.words(0)[0]) == "x" && l.word_text(l.words(0)[1]) == "A"
-        assert l.word_text(l.words(1)[0]) == "V"
-        assert l.words(0)[1].width == 6.0 && l.words(0)[1].x == 9.0
-        let alone = opened(plain("AV")?, 15.0, 60.0)
-        assert alone.layout(0) is .Some(single) && single.line_count() == 1 && single.words(0)[0].width == 15.0
-        let fragment = opened(plain("A")?, 15.0, 60.0)
-        let .Some(first) = fragment.layout(0) else { assert false; return }
-        assert l.words(0)[1].x + l.words(0)[1].width == 15.0
-        assert l.words(0)[0].width + first.words(0)[0].width == 18.0
+        assert l.words(0).len() == 1 && l.word_text(l.words(0)[0]) == "x"
+        assert l.pieces(0)[0].font().face == .Bold && l.pieces(0)[0].width() == 9.0
+        assert l.words(1).len() == 1 && l.word_text(l.words(1)[0]) == "AV"
+        assert l.pieces(1)[0].font().face == .Regular && l.words(1)[0].width == 15.0
+        assert l.caret(.Offset(2), .Downstream) is .Some(c) && c.line == 1 && c.x == 6.0
+        let z = layout_block(doc.blocks()[0], 0.0, Sheet {}, .None, .None, registry, mut m)
+        assert z.line_count() == 3
+        for i in 0..3u64 { assert z.words(i).len() == 1 && z.words(i)[0].width == 9.0 }
     }
 }
 

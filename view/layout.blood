@@ -117,8 +117,8 @@ pub fn Piece.font(piece: Piece) -> Font { piece.font }
 pub fn Piece.ink(piece: Piece) -> Ink { piece.ink }
 
 /// One word to draw in one direction. Ordinary text words exclude the layout's separators.
-/// A chip label is one word, spaces included. Advances come from the measured sample. When
-/// a line cuts the sample, the fragment is drawn alone and can differ by the kerning at the cut.
+/// A chip label is one word, spaces included. Each fragment of a split sample is measured alone
+/// with the stops it uses on that line.
 @derive(Copy)
 pub struct Word {
     pub x: f32
@@ -303,7 +303,7 @@ pub fn layout_block(
         text, label: "", height: area.y, width, sheet: sheet.clone(), ordinal, overlay: overlay.clone(), rtl, atomic, area
     }
     let ends = Vec.filled<Edges>(n + 1, Edges {})
-    wrap(mut layout, mut atoms, mut levels, mut ends, base, step)
+    wrap(mut layout, mut atoms, mut levels, mut ends, base, step, mut measures)
     layout.area.h = layout.height - area.y
     if !atomic { places(mut layout, atoms, ends, splice, length) }
     decorate(mut layout, block)

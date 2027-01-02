@@ -17,9 +17,10 @@ priv fn tab_width(x: f32, step: f32) -> f32 {
     (if gap <= at * 4.0 * std.f32.EPSILON.to_f64() { gap + size } else { gap }).to_f32()
 }
 
-// Stop looking at a long stretch as soon as it overflows. On an empty line
-// that prefix is exactly the part we can take, so even a huge word costs one pass.
-priv fn fill(mut atoms: Vec<Atom>, start: u64, width: f32, step: f32, atomic: bool) -> u64 {
+// Propose a line at the first overflow. Keep x before the sample being cut so
+// retries use the same additions without walking earlier runs again.
+priv fn fill(mut atoms: Vec<Atom>, start: u64, width: f32, step: f32, atomic: bool) -> (u64, f32) {
+    let prefix: f32 = 0.0
     let i = start
     let x: f32 = 0.0
     while i < atoms.len() && !(atoms[i].kind is .Break) {
@@ -32,21 +33,52 @@ priv fn fill(mut atoms: Vec<Atom>, start: u64, width: f32, step: f32, atomic: bo
         let first = i
         while i < atoms.len() && !white(atoms[i]) && !(atoms[i].kind is .Break) {
             if i > first && (atoms[i].kind is .Wide || atoms[i - 1].kind is .Wide) { break }
+            if i == start || atoms[i].word != atoms[i - 1].word { prefix = x }
             x += atoms[i].width
             if x > width + 0.01 {
                 if atomic {
                     while i > first && atoms[i - 1].word == atoms[i].word { i -= 1 }
-                    return i
+                    return (i, prefix)
                 }
-                if first > start { return first }
-                if i > start { return i }
+                if first > start { return (first, prefix) }
+                if i > start { return (i, prefix) }
                 i += 1
                 break
             }
             i += 1
         }
     }
-    i
+    (i, prefix)
+}
+
+// Only a multi-cluster sample can straddle the proposed end. For r remaining
+// clusters try at most r-1 prefixes and one suffix, each at most 256 bytes.
+// Each cut consumes a cluster or leaves the entire sample for an empty line
+// once. Even with arbitrary advances that's at most n(n+1)/2 + n measurements
+// for an n-cluster sample, with n <= 256.
+priv fn fit_cut(mut atoms: Vec<Atom>, text: str, start: u64, proposed: u64, prefix: f32, width: f32,
+    mut measures: Measures, mut stops: Vec<u64>, mut widths: Vec<f32>) -> u64 needs { Shaper } {
+    if proposed == start || proposed == atoms.len() { return proposed }
+    let word = atoms[proposed].word
+    if word == 0 || atoms[proposed - 1].word != word { return proposed }
+    let first = std.num.max(start, word - 1)
+    let end = proposed
+    while end > first {
+        measure_fragment(atoms, text, first, end, mut measures, mut stops, mut widths)
+        let x = prefix
+        for w in widths { x += w }
+        if x <= width + 0.01 || end == start + 1 {
+            for i in first..end { atoms[i].width = widths[i - first] }
+            let last = proposed + 1
+            while last < atoms.len() && atoms[last].word == word { last += 1 }
+            measure_fragment(atoms, text, end, last, mut measures, mut stops, mut widths)
+            for i in end..last { atoms[i].width = widths[i - end] }
+            return end
+        }
+        end -= 1
+    }
+    // No trial touched the atoms. The whole sample still has its original widths.
+    first
 }
 
 priv fn metrics_of(font: Font) -> FontMetrics needs { Shaper } {
@@ -112,11 +144,14 @@ priv fn place_run(mut l: BlockLayout, atoms: Vec<Atom>, mut ends: Vec<Edges>, st
     x
 }
 
-priv fn wrap(mut l: BlockLayout, mut atoms: Vec<Atom>, mut levels: Vec<u8>, mut ends: Vec<Edges>, base: Font, step: f32) needs { Shaper } {
+priv fn wrap(mut l: BlockLayout, mut atoms: Vec<Atom>, mut levels: Vec<u8>, mut ends: Vec<Edges>, base: Font, step: f32, mut measures: Measures) needs { Shaper } {
+    let stops: Vec<u64> = []
+    let widths: Vec<f32> = []
     let start: u64 = 0
     let runs: Vec<ui.tokens.BidiRun> = []
     loop {
-        let end = fill(mut atoms, start, l.area.w, step, l.atomic)
+        let (proposed, prefix) = fill(mut atoms, start, l.area.w, step, l.atomic)
+        let end = fit_cut(mut atoms, l.text, start, proposed, prefix, l.area.w, mut measures, mut stops, mut widths)
         let first = l.pieces.len()
         let word = l.words.len()
         let span = l.spans.len()

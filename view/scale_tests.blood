@@ -57,3 +57,9 @@ test "editing one word reuses measurements and eviction preserves layout" {
         compare_layout(l, fixed(doc, 16.0, Sheet {}, .None), [0, 1, 2, 3])
     }
 }
+
+test "warm layout scale across repeated cuts of one unbreakable stretch" {
+    let small = timed_layout(plain("x".repeat(50000))?)
+    let large = timed_layout(plain("x".repeat(200000))?)
+    assert large < 10 * small
+}

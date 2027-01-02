@@ -229,71 +229,80 @@ test "block layout obeys cluster places geometry and warm measurements" (seed: u
     let width = drawn_width(mut t)
     let sheet = drawn_sheet(mut t)
     let ordinal: Option<u64> = if t.pick(2) == 0 { .None } else { .Some(1 + t.pick(100)) }
+    provide { Shaper.Fixed } {
+        check_layout(block, width, sheet, overlay, ordinal, atomic, valid, all, stops, mut t)
+    }
+    provide { ContextualShaper } {
+        check_layout(block, width, sheet, overlay, ordinal, atomic, valid, all, stops, mut t)
+    }
+}
+
+priv fn check_layout(block: bloodyrichtext.Block, width: f32, sheet: Sheet, overlay: Option<Overlay>,
+    ordinal: Option<u64>, atomic: bool, valid: Option<Overlay>, all: Vec<u64>, stops: Vec<u64>,
+    mut t: std.Tape) needs { Shaper, std.r#test.Asserts } {
     let registry = bloodyrichtext.Registry.new()
     let m = Measures.new()
     let zero = Measures.with_limit(0)
-    provide { Shaper.Fixed } {
-        let l = layout_block(block, width, sheet, overlay, ordinal, registry, mut m)
-        assert l.is_atomic() == atomic && l.line_count() > 0
-        assert l.made_for(width, sheet, overlay, ordinal)
-        assert !l.made_for(1000.0, sheet, overlay, ordinal)
-        assert !l.made_for(width, Sheet { tab: 10.0 }, overlay, ordinal)
-        assert !l.made_for(width, sheet, .Some(Overlay { from: 9999, to: 9999, text: "" }), ordinal)
-        assert !l.made_for(width, sheet, overlay, .Some(9999))
-        let w = if width > 0.0 { width } else { 0.0 }
-        check_lines(l, valid, w, mut t)
-        let simple = !l.is_rtl() && valid.is_none()
-        let text = block.to_text()
-        for c in text.chars() {
-            if c >= 0x590 && c <= 0x8ff { simple = false }
-        }
-        let index: u64 = 0
-        for o in 0..=block.text_len() + 4 {
-            let up = l.caret(.Offset(o), .Upstream)
-            let down = l.caret(.Offset(o), .Downstream)
-            if index < stops.len() && stops[index] == o {
-                index += 1
-                assert up.is_some() && down.is_some()
-                if up is .Some(a) && down is .Some(b) {
-                    if a.line != b.line {
-                        assert a.line < b.line
-                        let insertion = valid is .Some(v) && v.from == o && v.to == o && !v.text.is_empty()
-                        if !insertion { assert a.line + 1 == b.line }
-                    } else if simple { assert a == b }
-                    check_place(l, o, .Upstream, a, a != b, stops)
-                    check_place(l, o, .Downstream, b, a != b, stops)
-                }
-            } else { assert up.is_none() && down.is_none() }
-        }
-        assert index == stops.len()
-        for _ in 0..40u64 {
-            let x = if t.pick(50) == 0 { std.f32.NAN } else { t.pick(101).to_f32() * (w + 100.0) / 100.0 - 50.0 }
-            let y = if t.pick(50) == 0 { std.f32.NAN } else { t.pick(101).to_f32() * (l.height() + 40.0) / 100.0 - 20.0 }
-            let hit = l.hit(x, y)
-            if atomic { assert hit.at == .Before || hit.at == .After }
-            else { assert hit.at is .Offset(at) && stops.contains(at) }
-        }
-        for a in [Affinity.Upstream, Affinity.Downstream] {
-            if atomic {
-                assert l.line_count() == 1
-                assert l.caret(.Before, a) is .Some(p) && p.x == (if l.is_rtl() { w } else { 0.0 })
-                assert l.caret(.After, a) is .Some(q) && q.x == (if l.is_rtl() { 0.0 } else { w })
-                if w > 0.0 {
-                    assert l.caret(.Before, a) is .Some(p) && l.hit(p.x, p.y).at == .Before
-                    assert l.caret(.After, a) is .Some(q) && l.hit(q.x, q.y).at == .After
-                }
-            } else { assert l.caret(.Before, a).is_none() && l.caret(.After, a).is_none() }
-        }
-        if !atomic && overlay.is_none() { check_selection(l, stops, mut t) }
-        let warm = layout_block(block, width, sheet, overlay, ordinal, registry, mut m)
-        let cold = layout_block(block, width, sheet, overlay, ordinal, registry, mut zero)
-        compare_layout(l, warm, all)
-        compare_layout(l, cold, all)
-        if valid is .Some(v) {
-            for i in 0..=v.text.len() {
-                assert l.provisional_caret(i) == warm.provisional_caret(i)
-                assert l.provisional_caret(i) == cold.provisional_caret(i)
+    let l = layout_block(block, width, sheet, overlay, ordinal, registry, mut m)
+    assert l.is_atomic() == atomic && l.line_count() > 0
+    assert l.made_for(width, sheet, overlay, ordinal)
+    assert !l.made_for(1000.0, sheet, overlay, ordinal)
+    assert !l.made_for(width, Sheet { tab: 10.0 }, overlay, ordinal)
+    assert !l.made_for(width, sheet, .Some(Overlay { from: 9999, to: 9999, text: "" }), ordinal)
+    assert !l.made_for(width, sheet, overlay, .Some(9999))
+    let w = if width > 0.0 { width } else { 0.0 }
+    check_lines(l, valid, w, mut t)
+    let simple = !l.is_rtl() && valid.is_none()
+    let text = block.to_text()
+    for c in text.chars() {
+        if c >= 0x590 && c <= 0x8ff { simple = false }
+    }
+    let index: u64 = 0
+    for o in 0..=block.text_len() + 4 {
+        let up = l.caret(.Offset(o), .Upstream)
+        let down = l.caret(.Offset(o), .Downstream)
+        if index < stops.len() && stops[index] == o {
+            index += 1
+            assert up.is_some() && down.is_some()
+            if up is .Some(a) && down is .Some(b) {
+                if a.line != b.line {
+                    assert a.line < b.line
+                    let insertion = valid is .Some(v) && v.from == o && v.to == o && !v.text.is_empty()
+                    if !insertion { assert a.line + 1 == b.line }
+                } else if simple { assert a == b }
+                check_place(l, o, .Upstream, a, a != b, stops)
+                check_place(l, o, .Downstream, b, a != b, stops)
             }
+        } else { assert up.is_none() && down.is_none() }
+    }
+    assert index == stops.len()
+    for _ in 0..40u64 {
+        let x = if t.pick(50) == 0 { std.f32.NAN } else { t.pick(101).to_f32() * (w + 100.0) / 100.0 - 50.0 }
+        let y = if t.pick(50) == 0 { std.f32.NAN } else { t.pick(101).to_f32() * (l.height() + 40.0) / 100.0 - 20.0 }
+        let hit = l.hit(x, y)
+        if atomic { assert hit.at == .Before || hit.at == .After }
+        else { assert hit.at is .Offset(at) && stops.contains(at) }
+    }
+    for a in [Affinity.Upstream, Affinity.Downstream] {
+        if atomic {
+            assert l.line_count() == 1
+            assert l.caret(.Before, a) is .Some(p) && p.x == (if l.is_rtl() { w } else { 0.0 })
+            assert l.caret(.After, a) is .Some(q) && q.x == (if l.is_rtl() { 0.0 } else { w })
+            if w > 0.0 {
+                assert l.caret(.Before, a) is .Some(p) && l.hit(p.x, p.y).at == .Before
+                assert l.caret(.After, a) is .Some(q) && l.hit(q.x, q.y).at == .After
+            }
+        } else { assert l.caret(.Before, a).is_none() && l.caret(.After, a).is_none() }
+    }
+    if !atomic && overlay.is_none() { check_selection(l, stops, mut t) }
+    let warm = layout_block(block, width, sheet, overlay, ordinal, registry, mut m)
+    let cold = layout_block(block, width, sheet, overlay, ordinal, registry, mut zero)
+    compare_layout(l, warm, all)
+    compare_layout(l, cold, all)
+    if valid is .Some(v) {
+        for i in 0..=v.text.len() {
+            assert l.provisional_caret(i) == warm.provisional_caret(i)
+            assert l.provisional_caret(i) == cold.provisional_caret(i)
         }
     }
 }

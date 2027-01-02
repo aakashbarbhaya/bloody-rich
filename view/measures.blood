@@ -49,6 +49,15 @@ priv fn measure(mut m: Measures, buffer: str, start: u64, end: u64, font: Font, 
     m.count += 1
 }
 
+priv fn measure_fragment(atoms: Vec<Atom>, text: str, first: u64, end: u64,
+    mut m: Measures, mut stops: Vec<u64>, mut widths: Vec<f32>) needs { Shaper } {
+    let a = atoms[first]
+    stops.clear()
+    stops.push(0)
+    for i in first..end { stops.push(atoms[i].to - a.from) }
+    measure(mut m, text, a.from, atoms[end - 1].to, a.style.font, stops, mut widths)
+}
+
 priv fn chip_pad(sheet: Sheet) -> f32 { points(points(sheet.chip) * points(sheet.scale)) }
 
 priv fn measure_words(mut atoms: Vec<Atom>, levels: Vec<u8>, text: str, base: Font, sheet: Sheet, mut m: Measures) -> f32 needs { Shaper } {
