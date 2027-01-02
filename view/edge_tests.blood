@@ -140,3 +140,92 @@ test "a stored object replacement character keeps the toolkit's text class" {
     assert visual_words(l) == "א\u{fffc}ב"
     assert !l.pieces(0)[1].is_rtl() && !l.pieces(0)[1].ink().chip
 }
+
+test "fit includes the exact tolerance and a fallback drops the entire partial word" {
+    let exact = paragraph("ab", 15.99)?
+    assert exact.line_count() == 1
+    let doc = fixture("x.card", r#","label":"abc""#, "")?
+    let l = fixed(doc, 32.0, Sheet {}, .None)
+    assert l.words(0).is_empty() && l.pieces(0).is_empty()
+    assert l.line_count() == 1
+}
+
+test "the tallest font may be later and a shorter code run can stand alone" {
+    let doc = fixture("paragraph", "", r#"{"text":"a","marks":["code"]},{"text":"b"}"#)?
+    let together = fixed(doc, 40.0, Sheet {}, .None)
+    assert together.line(0) == .Some(LineBox { y: 0.0, height: 20.0, baseline: 14.0 })
+    let apart = fixed(doc, 8.0, Sheet {}, .None)
+    assert apart.line(0) == .Some(LineBox { y: 0.0, height: 17.5, baseline: 12.25 })
+    assert apart.line(1) == .Some(LineBox { y: 17.5, height: 20.0, baseline: 31.5 })
+}
+
+test "breaks skip the measurement cache and a level change splits one spelling" {
+    assert DEFAULT_MEASURE_BYTES == 4_194_304
+    let doc = fixture("paragraph", "", r#"{"text":"aאב"},{"kind":"break"}"#)?
+    let m = Measures.new()
+    provide { Shaper.Fixed } {
+        let l = layout_block(doc.blocks()[0], 80.0, Sheet {}, .None, .None, bloodyrichtext.Registry.new(), mut m)
+        assert m.len() == 2 && l.words(0).len() == 2
+        assert l.word_text(l.words(0)[0]) == "a" && l.word_text(l.words(0)[1]) == "אב"
+        assert l.line_ends(0) is .Some((_, h)) && h == Hit { at: .Offset(5), affinity: .Upstream }
+    }
+}
+
+test "trailing white space alone on a line takes the paragraph level" {
+    let doc = fixture("paragraph", "", r#"{"text":"א"},{"kind":"break"},{"text":" ב"}"#)?
+    let l = fixed(doc, 8.0, Sheet {}, .None)
+    assert l.line_count() == 3 && !l.pieces(1)[0].is_rtl()
+    assert l.caret(.Offset(5), .Downstream) is .Some(c) && c.line == 1 && c.x == 0.0
+}
+
+test "a Hebrew final edge faces left and an exact midpoint chooses the left stop" {
+    let l = paragraph("אב", 40.0)?
+    assert l.caret(.Offset(4), .Downstream) == .Some(Caret { x: 0.0, y: 0.0, height: 20.0, line: 0 })
+    assert l.hit(4.0, 10.0) == Hit { at: .Offset(4), affinity: .Downstream }
+    assert l.hit(std.f32.from_bits(0xff7fffff), 10.0).at == .Offset(4)
+}
+
+test "atomic edges mirror for both affinities and only the full pair selects" {
+    for rtl in [false, true] {
+        let attrs = if rtl { r#","attrs":{"dir":"rtl"}"# } else { "" }
+        let doc = fixture("divider", attrs, "")?
+        let l = fixed(doc, 50.0, Sheet {}, .None)
+        for affinity in [Affinity.Upstream, Affinity.Downstream] {
+            assert l.caret(.Before, affinity) == .Some(Caret { x: if rtl { 50.0 } else { 0.0 }, y: 0.0, height: 20.0, line: 0 })
+            assert l.caret(.After, affinity) == .Some(Caret { x: if rtl { 0.0 } else { 50.0 }, y: 0.0, height: 20.0, line: 0 })
+        }
+        let before = Hit { at: .Before, affinity: .Downstream }
+        let after = Hit { at: .After, affinity: .Downstream }
+        assert l.line_ends(0) == .Some((before, after))
+        assert l.hit(25.0, 0.0) == after && l.hit(if rtl { 26.0 } else { 24.0 }, 0.0) == before
+        let out: Vec<Area> = []
+        l.selection_areas(.Before, .Before, mut out)
+        l.selection_areas(.After, .After, mut out)
+        assert out.is_empty()
+    }
+}
+
+test "a break at the right edge loses a hit tie to the Hebrew piece" {
+    let doc = fixture("paragraph", "", r#"{"text":"aא"},{"kind":"break"}"#)?
+    let l = fixed(doc, 40.0, Sheet {}, .None)
+    assert l.hit(16.0, 0.0) == Hit { at: .Offset(1), affinity: .Downstream }
+}
+
+test "a zero width run between Hebrew pieces leaves the earlier visual edge first" {
+    let doc = fixture("paragraph", "", r#"{"text":"א"},{"text":"\u200b","marks":["bold"]},{"text":"ב"}"#)?
+    let l = fixed(doc, 40.0, Sheet {}, .None)
+    assert l.hit(8.0, 0.0).at == .Offset(5)
+}
+
+test "selection spans a whole chip even when its label is longer than three bytes" {
+    let doc = fixture("paragraph", "", r#"{"kind":"x.tag","label":"lengthy"}"#)?
+    let l = fixed(doc, 100.0, Sheet {}, .None)
+    let out: Vec<Area> = []
+    l.selection_areas(.Offset(0), .Offset(3), mut out)
+    assert out.len() == 1 && out[0] == Area { x: 0.0, y: 0.0, w: 64.0, h: 20.0 }
+}
+
+test "a missing horizontal coordinate is exactly zero for a one point cell" {
+    let l = fixed(plain("ab")?, 8.0, Sheet { size: 2.0 }, .None)
+    assert l.hit(std.f32.NAN, 0.0) == Hit { at: .Offset(0), affinity: .Downstream }
+}

@@ -231,3 +231,67 @@ test "nonfinite and negative dimensions terminate with usable reads" {
     assert flat.hit(0.0, 0.0).at == .Offset(1) && flat.hit(0.0, std.f32.NAN).at == .Offset(0)
     assert flat.hit_on_line(0, 0.0) is .Some(h) && h.at == .Offset(0)
 }
+
+test "each raw sheet value participates in reuse even when no line needs it" {
+    let doc = plain("x")?
+    let original = Sheet {}
+    let l = fixed(doc, 50.0, original, .None)
+    let ratios: [f32; 6] = [2.0, 1.5, 1.25, 1.125, 1.0, 0.875]
+    for i in 0..6u64 {
+        let s = Sheet {}
+        assert original.heading[i] == ratios[i]
+        s.heading[i] = 3.0
+        assert !l.made_for(50.0, s, .None, .Some(12))
+    }
+    for changed in [
+        Sheet { size: 17.0 }, Sheet { scale: 2.0 }, Sheet { spacing: 2.0 },
+        Sheet { code: 1.0 }, Sheet { gap: 7.0 }, Sheet { heading_gap: 7.0 },
+        Sheet { indent: 18.0 }, Sheet { gutter: 18.0 }, Sheet { quote: 18.0 },
+        Sheet { pad: 9.0 }, Sheet { chip: 6.0 }, Sheet { tab: 6.0 }, Sheet { rule: 3.0 }
+    ] {
+        assert !l.made_for(50.0, changed, .None, .Some(12))
+    }
+    let nan = std.f32.NAN
+    let other = fixed(doc, nan, Sheet {}, .None)
+    assert !l.made_for(nan, Sheet {}, .None, .Some(12))
+    assert !other.made_for(50.0, Sheet {}, .None, .Some(12))
+}
+
+test "custom heading inset and previous lines both contribute to the baseline" {
+    let doc = fixture("heading", r#","attrs":{"level":1}"#, r#"{"text":"ab"}"#)?
+    let l = fixed(doc, 16.0, Sheet { heading_gap: 5.0, gap: 3.0 }, .None)
+    assert l.line(0) == .Some(LineBox { y: 5.0, height: 40.0, baseline: 33.0 })
+    assert l.line(1) == .Some(LineBox { y: 45.0, height: 40.0, baseline: 73.0 })
+    assert l.height() == 88.0
+}
+
+test "isolated marks do not borrow each other's ink" {
+    let doc = fixture("paragraph", "", r#"{"text":"u","marks":["underline"]},{"text":"s","marks":["strikethrough"]},{"text":"c","marks":["code"]},{"text":"l","marks":[{"kind":"link","attrs":{"href":"/"}}]}"#)?
+    let l = fixed(doc, 100.0, Sheet {}, .None)
+    let ps = l.pieces(0)
+    assert ps.len() == 4
+    assert ps[0].ink() == Ink { underline: true }
+    assert ps[1].ink() == Ink { strike: true }
+    assert ps[2].ink() == Ink { code: true }
+    assert ps[3].ink() == Ink { link: true }
+}
+
+test "tab stops take the block font and spaces take the marked font" {
+    let doc = fixture("paragraph", "", r#"{"text":"x \t\t","marks":["code"]}"#)?
+    let l = fixed(doc, 100.0, Sheet { tab: 3.0 }, .None)
+    assert l.caret(.Offset(2), .Upstream) is .Some(a) && a.x == 14.0
+    assert l.caret(.Offset(3), .Upstream) is .Some(b) && b.x == 24.0
+    assert l.caret(.Offset(4), .Upstream) is .Some(c) && c.x == 48.0
+    let zero = fixed(doc, 100.0, Sheet { tab: 0.0 }, .None)
+    assert zero.caret(.Offset(4), .Upstream) is .Some(d) && d.x == 14.0
+}
+
+test "wide clusters split a stretch before and after a fitting prefix" {
+    let l = paragraph("a字bc", 32.0)?
+    assert l.line_count() == 2 && l.line_of(.Offset(4), .Downstream) == .Some(1)
+    assert l.word_text(l.words(0)[0]) == "a" && l.word_text(l.words(0)[1]) == "字"
+    assert l.word_text(l.words(1)[0]) == "bc"
+    let other = paragraph("a b字", 24.0)?
+    assert other.line_of(.Offset(2), .Downstream) == .Some(0)
+    assert other.line_of(.Offset(3), .Downstream) == .Some(1)
+}

@@ -1,0 +1,61 @@
+namespace bloodyrichtext_view
+
+test "live shaping without a host clears advances and uses the exact font for metrics" {
+    let slots = Slots { regular: 0, bold: 1, italic: 2, bold_italic: 3, mono: 4 }
+    let font = Font { face: .Bold, size: 16.0 }
+    let metrics = FontMetrics { ascent: 15.0, descent: 3.0, leading: 2.0 }
+    let measured: Vec<Measured> = [Measured { font, metrics }]
+    provide { ui.WindowHost, Shaper.Live(0, slots, measured) } {
+        let xs: Vec<f32> = [99.0]
+        Shaper.advances("a字b", font, [0, 1, 4, 5], mut xs)
+        assert xs.len() == 3 && xs[0] == 8.0 && xs[1] == 16.0 && xs[2] == 8.0
+        assert Shaper.metrics(font) == metrics
+        assert Shaper.metrics(Font { face: .Italic, size: 16.0 }) == FontMetrics { ascent: 12.0, descent: 4.0, leading: 0.0 }
+        assert Shaper.metrics(Font { face: .Bold, size: 8.0 }) == FontMetrics { ascent: 6.0, descent: 2.0, leading: 0.0 }
+    }
+}
+
+test "live shaping follows each face slot and descending Hebrew stops offscreen" {
+    provide { ui.WindowHost } {
+        let surface = ui.Window.open(64.0, 64.0, "measure", .Dark, .Headless {})
+        let host = surface.core.host_handle()
+        assert host != 0
+        let measured: Vec<Measured> = []
+        for face in [Face.Regular, Face.Bold, Face.Italic, Face.BoldItalic, Face.Mono] {
+            // Give just the requested face the monospaced slot. The other four are proportional.
+            let slots = Slots {
+                regular: if face == .Regular { ui.FACE_MONO } else { ui.FACE_REGULAR },
+                bold: if face == .Bold { ui.FACE_MONO } else { ui.FACE_REGULAR },
+                italic: if face == .Italic { ui.FACE_MONO } else { ui.FACE_REGULAR },
+                bold_italic: if face == .BoldItalic { ui.FACE_MONO } else { ui.FACE_REGULAR },
+                mono: if face == .Mono { ui.FACE_MONO } else { ui.FACE_REGULAR }
+            }
+            provide { Shaper.Live(host, slots, measured) } {
+                let xs: Vec<f32> = []
+                let font = Font { face, size: 16.0 }
+                Shaper.advances("iW", font, [0, 1, 2], mut xs)
+                assert xs.len() == 2 && xs[0] > 0.0 && std.f32.abs(xs[0] - xs[1]) < 0.01
+                let other = if face == .Regular { Face.Bold } else { Face.Regular }
+                Shaper.advances("iW", Font { face: other, size: 16.0 }, [0, 1, 2], mut xs)
+                assert xs.len() == 2 && xs[0] < xs[1]
+                Shaper.advances("אב", font, [0, 2, 4], mut xs)
+                assert xs.len() == 2 && xs[0] > 0.0 && xs[1] > 0.0
+            }
+        }
+        surface.close()
+    }
+}
+
+test "leading counts toward line height and equal totals keep the first font" {
+    let doc = fixture("paragraph", "", r#"{"text":"a"},{"text":"b","marks":["bold"]}"#)?
+    let slots = Slots { regular: 0, bold: 1, italic: 2, bold_italic: 3, mono: 4 }
+    let measured: Vec<Measured> = [
+        Measured { font: Font { face: .Regular, size: 16.0 }, metrics: FontMetrics { ascent: 10.0, descent: 4.0, leading: 6.0 } },
+        Measured { font: Font { face: .Bold, size: 16.0 }, metrics: FontMetrics { ascent: 16.0, descent: 4.0, leading: 0.0 } }
+    ]
+    provide { ui.WindowHost, Shaper.Live(0, slots, measured) } {
+        let m = Measures.new()
+        let l = layout_block(doc.blocks()[0], 80.0, Sheet {}, .None, .None, bloodyrichtext.Registry.new(), mut m)
+        assert l.line(0) == .Some(LineBox { y: 0.0, height: 25.0, baseline: 15.5 })
+    }
+}

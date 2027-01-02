@@ -95,3 +95,45 @@ test "line end white space resets to the base level before reordering" {
     assert ps[1].x() == 16.0 && ps[1].width() == 8.0
     assert l.caret(.Offset(5), .Upstream) is .Some(c) && c.x == 24.0
 }
+
+test "an overlay checks the final multibyte cluster on either side" {
+    let doc = plain("a字")?
+    for (a, b) in [(2u64, 4u64), (0, 3)] {
+        let l = fixed(doc, 48.0, Sheet {}, .Some(Overlay { from: a, to: b, text: "X" }))
+        assert l.provisional_caret(0).is_none() && l.caret(.Offset(4), .Upstream) is .Some(c) && c.x == 24.0
+    }
+}
+
+test "nonempty preedit within one run keeps its own text and the suffix" {
+    let l = fixed(plain("axb")?, 80.0, Sheet {}, .Some(Overlay { from: 1, to: 2, text: "pq" }))
+    let w = l.words(0)
+    assert w.len() == 3
+    assert l.word_text(w[0]) == "a" && l.word_text(w[1]) == "pq" && l.word_text(w[2]) == "b"
+    let all = fixed(plain("z")?, 80.0, Sheet {}, .Some(Overlay { from: 0, to: 1, text: "x" }))
+    assert all.pieces(0)[0].font() == Font { face: .Regular, size: 16.0 }
+}
+
+test "a wrapped replacement with no committed stop points to its far end" {
+    let l = fixed(plain("abcd")?, 8.0, Sheet {}, .Some(Overlay { from: 1, to: 3, text: "xyz" }))
+    let start = Hit { at: .Offset(1), affinity: .Downstream }
+    assert l.line_ends(1) == .Some((start, start))
+    assert l.line_ends(2).is_none()
+    assert l.hit_on_line(2, 3.0) == .Some(Hit { at: .Offset(3), affinity: .Upstream })
+    assert l.line_ends(3) is .Some((a, b)) && a.at == .Offset(3) && b.at == .Offset(3)
+    assert l.line_ends(4) is .Some((c, _)) && c.affinity == .Downstream
+}
+
+test "line ends choose the inward edges even when the same stop has both" {
+    let l = fixed(plain("")?, 80.0, Sheet {}, .Some(Overlay { from: 0, to: 0, text: "abc" }))
+    assert l.line_ends(0) == .Some((Hit { at: .Offset(0), affinity: .Downstream }, Hit { at: .Offset(0), affinity: .Upstream }))
+    let wrap = paragraph("ab", 8.0)?
+    assert wrap.line_ends(1) == .Some((Hit { at: .Offset(1), affinity: .Downstream }, Hit { at: .Offset(2), affinity: .Downstream }))
+}
+
+test "invalid selection ends preserve earlier rectangles" {
+    let l = paragraph("abc", 24.0)?
+    let out: Vec<Area> = []
+    l.selection_areas(.Offset(0), .Offset(1), mut out)
+    l.selection_areas(.Offset(0), .After, mut out)
+    assert out.len() == 1 && out[0] == Area { x: 0.0, y: 0.0, w: 8.0, h: 20.0 }
+}
