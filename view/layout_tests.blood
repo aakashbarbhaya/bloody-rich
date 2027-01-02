@@ -1,0 +1,233 @@
+namespace bloodyrichtext_view
+
+priv fn fixture(kind: str, attrs: str, items: str) -> bloodyrichtext.Document fails { bloodyrichtext.DecodeError } {
+    let body = if items.is_empty() { "" } else { ",\"content\":[$items]" }
+    let json = "{\"format\":\"bloodyrichtext\",\"version\":1,\"blocks\":[{\"id\":\"a\",\"kind\":\"$kind\"$attrs$body}]}"
+    bloodyrichtext.decode(std.bytes.of_str(json))?
+}
+
+priv fn plain(text: str) -> bloodyrichtext.Document fails { bloodyrichtext.DecodeError } {
+    fixture("paragraph", "", if text.is_empty() { "" } else { "{\"text\":${std.json.encode(text)}}" })?
+}
+
+priv fn fixed(doc: bloodyrichtext.Document, w: f32, s: Sheet, o: Option<Overlay>) -> BlockLayout {
+    provide { Shaper.Fixed } {
+        let m = Measures.new()
+        layout_block(doc.blocks()[0], w, s, o, .Some(12), bloodyrichtext.Registry.new(), mut m)
+    }
+}
+
+priv fn paragraph(text: str, w: f32) -> BlockLayout fails { bloodyrichtext.DecodeError } {
+    fixed(plain(text)?, w, Sheet {}, .None)
+}
+
+test "overlong word hangs spaces and wrap affinity chooses a line" {
+    let l = paragraph("abc   d", 16.0)?
+    assert l.line_count() == 3
+    assert l.caret(.Offset(2), .Upstream) == .Some(Caret { line: 0, x: 16.0, y: 0.0, height: 20.0 })
+    assert l.caret(.Offset(2), .Downstream) == .Some(Caret { line: 1, x: 0.0, y: 20.0, height: 20.0 })
+    assert l.caret(.Offset(6), .Upstream) is .Some(c) && c.x == 32.0
+    assert l.hit(4.0, -4.0).at == .Offset(0)
+    assert l.hit(90.0, 30.0) == Hit { at: .Offset(6), affinity: .Upstream }
+    assert l.hit(-90.0, 400.0).at == .Offset(6)
+    assert l.hit(90.0, 400.0).at == .Offset(7)
+}
+
+test "empty block and absent lines or offsets" {
+    let l = paragraph("", 50.0)?
+    assert l.line_count() == 1 && l.height() == 28.0
+    assert l.content() == Area { x: 0.0, y: 0.0, w: 50.0, h: 20.0 }
+    assert l.line(0) == .Some(LineBox { y: 0.0, height: 20.0, baseline: 14.0 })
+    assert l.adornment() == .Plain && l.marker().is_none() && l.marker_text() == ""
+    assert l.hit(99.0, 0.0) == Hit { at: .Offset(0), affinity: .Downstream }
+    assert l.line(1).is_none() && l.line_ends(1).is_none() && l.hit_on_line(1, 0.0).is_none()
+    assert l.pieces(1).len() == 0 && l.words(1).len() == 0
+    assert l.caret(.Offset(1), .Upstream).is_none() && l.line_of(.After, .Downstream).is_none()
+    assert l.caret(.Before, .Upstream).is_none() && l.provisional_caret(0).is_none()
+}
+
+test "heading sizes bold italic and scaling" {
+    let doc = fixture("heading", r#","attrs":{"level":2}"#, r#"{"text":"a"},{"text":"b","marks":["italic"]},{"text":"c","marks":["code"]}"#)?
+    let l = fixed(doc, 200.0, Sheet { scale: 2.0 }, .None)
+    assert l.content() == Area { x: 0.0, y: 16.0, w: 200.0, h: 60.0 }
+    assert l.height() == 92.0 && l.adornment() == .Plain
+    let ps = l.pieces(0)
+    assert ps[0].font() == Font { face: .Bold, size: 48.0 }
+    assert ps[1].font() == Font { face: .BoldItalic, size: 48.0 }
+    assert ps[2].font() == Font { face: .Mono, size: 42.0 }
+    let fonts = Sheet.fonts(Sheet { scale: 2.0 })
+    for p in ps { assert fonts.contains(p.font()) }
+    for i in 0..fonts.len() {
+        for j in 0..i { assert fonts[i] != fonts[j] }
+    }
+    assert fonts.len() == 20
+}
+
+test "marks set faces and ink across a split grapheme" {
+    let doc = fixture("paragraph", "", r#"{"text":"a","marks":["bold"]},{"text":"́b","marks":["italic"]},{"text":"c","marks":["bold","italic"]},{"text":"d","marks":["code",{"kind":"link","attrs":{"href":"/"}},"strikethrough","underline"]},{"text":"e","marks":["x.note"]}"#)?
+    let l = fixed(doc, 80.0, Sheet {}, .None)
+    let ps = l.pieces(0)
+    assert ps.len() == 5
+    assert ps[0].font().face == .Bold && ps[0].width() == 8.0
+    assert ps[1].font().face == .Italic && ps[1].x() == 8.0
+    assert ps[2].font().face == .BoldItalic
+    assert ps[3].font() == Font { face: .Mono, size: 14.0 }
+    assert ps[3].ink() == Ink { underline: true, strike: true, code: true, link: true }
+    assert ps[4].font().face == .Regular && ps[4].ink() == Ink {}
+    assert l.caret(.Offset(1), .Upstream).is_none() && l.caret(.Offset(2), .Downstream).is_none()
+    assert l.word_text(l.words(0)[0]) == "a\u{301}"
+}
+
+test "quote and list geometry mirrors its gutter" {
+    let quote = fixed(fixture("quote", r#","attrs":{"dir":"rtl"}"#, "")?, 100.0, Sheet {}, .None)
+    assert quote.content() == Area { x: 0.0, y: 0.0, w: 84.0, h: 20.0 }
+    assert quote.adornment() == .Quote { bar: Area { x: 96.0, y: 0.0, w: 4.0, h: 20.0 } }
+    assert quote.height() == 28.0 && quote.marker().is_none()
+    for kind in ["bullet", "numbered", "task"] {
+        let attrs = if kind == "task" { r#","attrs":{"checked":true,"indent":2,"dir":"rtl"}"# } else { r#","attrs":{"indent":2}"# }
+        let doc = fixture(kind, attrs, r#"{"text":"abcde"}"#)?
+        let l = fixed(doc, 100.0, Sheet {}, .None)
+        let rtl = kind == "task"
+        let k = if rtl { MarkerKind.Task { checked: true } } else if kind == "bullet" { MarkerKind.Bullet } else { MarkerKind.Number }
+        let gutter = Area { x: if rtl { 28.0 } else { 48.0 }, y: 0.0, w: 24.0, h: 20.0 }
+        assert l.marker() == .Some(Marker { kind: k, area: gutter, baseline: 14.0 })
+        assert l.marker_text() == (if kind == "numbered" { "12." } else { "" })
+        assert l.content() == Area { x: if rtl { 0.0 } else { 72.0 }, y: 0.0, w: 28.0, h: 40.0 }
+        assert l.height() == 48.0 && l.adornment() == .Plain
+    }
+}
+
+test "divider and fallback have two atomic places and one selected box" {
+    for divider in [true, false] {
+        let doc = if divider { fixture("divider", "", "")? } else { fixture("x.card", r#","label":"abc def","attrs":{"dir":"rtl"},"children":[{"id":"b","kind":"paragraph"}]"#, "")? }
+        let l = fixed(doc, 48.0, Sheet {}, .Some(Overlay { from: 0, to: 0, text: "xyz" }))
+        assert l.is_atomic() && l.line_count() == 1 && l.provisional_caret(0).is_none()
+        assert l.caret(.Offset(0), .Downstream).is_none()
+        assert l.hit(24.0, -1.0).at == .After
+        assert l.hit(0.0, 99.0).at == (if divider { .Before } else { .After })
+        assert l.line_ends(0) is .Some((a, b)) && a.at == .Before && b.at == .After
+        let out: Vec<Area> = []
+        l.selection_areas(.Before, .After, mut out)
+        assert out.len() == 1 && out[0] == Area { x: 0.0, y: 0.0, w: 48.0, h: if divider { 20.0 } else { 36.0 } }
+        assert l.height() == out[0].h + 8.0
+        if divider {
+            assert l.adornment() == .Divider { rule: Area { x: 0.0, y: 9.5, w: 48.0, h: 1.0 } }
+            assert l.words(0).len() == 0 && l.content() == out[0]
+        } else {
+            assert l.adornment() == .Fallback { frame: out[0] }
+            assert l.content() == Area { x: 8.0, y: 8.0, w: 32.0, h: 20.0 }
+            assert l.words(0).len() == 1 && l.word_text(l.words(0)[0]) == "abc"
+        }
+    }
+}
+
+test "chip keeps its whole label in a padded piece even at zero width" {
+    let label = "a".repeat(65)
+    let doc = fixture("paragraph", "", r#"{"kind":"x.tag"},{"kind":"x.tag","label":"A B"},{"kind":"pill"},{"kind":"pill","label":"LABEL"}"#.replace("LABEL", label))?
+    let reg = bloodyrichtext.Registry.new()
+    reg.register_inline(bloodyrichtext.InlineSpec { kind: bloodyrichtext.ExtensionName.from_str("x.tag")?, fallback_label: .Some("tag") })?
+    let m = Measures.new()
+    provide { Shaper.Fixed } {
+        let l = layout_block(doc.blocks()[0], 0.0, Sheet {}, .None, .None, reg, mut m)
+        assert l.line_count() == 4
+        let expected = ["tag", "A B", "pill", "a".repeat(64)]
+        for j in 0..4u64 {
+            let ps = l.pieces(j)
+            let ws = l.words(j)
+            assert ws.len() == 1 && ps.len() == 1 && ps[0].ink().chip
+            assert l.word_text(ws[0]) == expected[j]
+            assert ws[0].x == 4.0 && ws[0].width == 8.0 * expected[j].len().to_f32()
+            assert ps[0].width() == ws[0].width + 8.0
+            assert l.line_of(.Offset(j * 3), .Downstream) == .Some(j)
+            assert l.caret(.Offset(j * 3 + 1), .Upstream).is_none()
+        }
+    }
+}
+
+test "breaks first middle consecutive and last leave one stop on each empty line" {
+    let doc = fixture("paragraph", "", r#"{"kind":"break"},{"text":"a"},{"kind":"break"},{"kind":"break"},{"text":"b"},{"kind":"break"}"#)?
+    let l = fixed(doc, 40.0, Sheet {}, .None)
+    assert l.line_count() == 5 && l.height() == 108.0
+    let starts: [u64; 5] = [0, 3, 7, 10, 14]
+    for j in 0..5u64 {
+        assert l.caret(.Offset(starts[j]), .Downstream) == .Some(Caret { x: 0.0, y: 20.0 * j.to_f32(), line: j, height: 20.0 })
+        assert l.line_of(.Offset(starts[j]), .Upstream) == .Some(j)
+    }
+    let out: Vec<Area> = []
+    l.selection_areas(.Offset(3), .Offset(10), mut out)
+    assert out.len() == 2 && out[0].w == 16.0 && out[1].w == 8.0
+    l.selection_areas(.Offset(0), .Offset(3), mut out)
+    assert out.len() == 3 && out[2].y == 0.0
+    l.selection_areas(.Offset(0), .Offset(2), mut out)
+    l.selection_areas(.Offset(3), .Offset(0), mut out)
+    l.selection_areas(.Before, .After, mut out)
+    assert out.len() == 3
+}
+
+test "code line feeds and tabs at and between stops" {
+    let doc = fixture("code", "", r#"{"text":"\ta\t\r\nb\n"}"#)?
+    let l = fixed(doc, 100.0, Sheet {}, .None)
+    assert l.line_count() == 3
+    assert l.height() == 76.5 && l.content() == Area { x: 8.0, y: 8.0, w: 84.0, h: 52.5 }
+    assert l.adornment() == .Code { panel: Area { x: 0.0, y: 0.0, w: 100.0, h: 68.5 } }
+    assert l.pieces(0)[0].font() == Font { face: .Mono, size: 14.0 }
+    assert l.caret(.Offset(1), .Upstream) is .Some(p) && p.x == 36.0
+    assert l.caret(.Offset(3), .Downstream) is .Some(q) && q.x == 64.0
+    assert l.caret(.Offset(4), .Upstream).is_none()
+    assert l.line_of(.Offset(5), .Upstream) == .Some(1) && l.line_of(.Offset(7), .Upstream) == .Some(2)
+    let areas: Vec<Area> = []
+    l.selection_areas(.Offset(3), .Offset(5), mut areas)
+    assert areas.len() == 1 && areas[0].x == 64.0 && areas[0].w == 7.0
+}
+
+test "white space hangs with its own stops and no break space remains a word" {
+    for gap in [" ", "\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}", "\r\n", "\t"] {
+        let l = paragraph("ab${gap}cd", 16.0)?
+        assert l.line_count() == 2 && l.words(0).len() == 1
+        assert l.word_text(l.words(0)[0]) == "ab"
+        assert l.caret(.Offset(2 + gap.len()), .Upstream) is .Some(c) && c.x == (if gap == "\t" { 32.0 } else { 24.0 })
+    }
+    let l = paragraph("a\u{a0}b", 24.0)?
+    assert l.words(0).len() == 1 && l.word_text(l.words(0)[0]) == "a\u{a0}b"
+}
+
+test "wide clusters stay intact and admit breaks on both sides" {
+    for g in ["字", "👩‍👩‍👧"] {
+        let l = paragraph("ab${g} c", 24.0)?
+        assert l.line_count() == 3
+        assert l.words(1).len() == 1 && l.word_text(l.words(1)[0]) == g
+        assert l.words(1)[0].width == 16.0 && l.pieces(1)[0].width() == 24.0
+        assert l.line_of(.Offset(3), .Upstream).is_none()
+    }
+    let l = paragraph("x".repeat(300), 3000.0)?
+    assert l.words(0).len() == 2 && l.word_text(l.words(0)[0]).len() == 256
+}
+
+test "raw cache inputs include the ignored overlay and ordinal" {
+    let doc = plain("a字b")?
+    let bad = Overlay { from: 2, to: 4, text: "x" }
+    let l = fixed(doc, -1.0, Sheet {}, .Some(bad.clone()))
+    assert l.made_for(-1.0, Sheet {}, .Some(bad.clone()), .Some(12))
+    assert !l.made_for(0.0, Sheet {}, .Some(bad.clone()), .Some(12))
+    assert !l.made_for(-1.0, Sheet { rule: 2.0 }, .Some(bad.clone()), .Some(12))
+    assert !l.made_for(-1.0, Sheet {}, .None, .Some(12))
+    assert !l.made_for(-1.0, Sheet {}, .Some(bad.clone()), .Some(13))
+}
+
+test "nonfinite and negative dimensions terminate with usable reads" {
+    let doc = plain("ab")?
+    for x in [std.f32.NAN, -1.0, std.f32.from_bits(0x7f800000), 0.0] {
+        let l = fixed(doc, x, Sheet {}, .None)
+        assert l.line_count() == 2 && l.content().w == 0.0 && l.made_for(x, Sheet {}, .None, .Some(12))
+        let s = Sheet { size: x, scale: x, spacing: x, heading: [x, x, x, x, x, x], code: x, gap: x, heading_gap: x,
+            indent: x, gutter: x, quote: x, pad: x, chip: x, tab: x, rule: x }
+        let zero = fixed(doc, x, s, .None)
+        assert zero.height() == 0.0 && zero.made_for(x, s, .None, .Some(12))
+        assert zero.hit(x, x).at == .Offset(0)
+    }
+    let huge = fixed(doc, std.f32.from_bits(0x7f7fffff), Sheet {}, .None)
+    assert huge.line_count() == 1 && huge.words(0)[0].width == 16.0
+    let flat = fixed(doc, 8.0, Sheet { spacing: 0.0 }, .None)
+    assert flat.hit(0.0, 0.0).at == .Offset(1) && flat.hit(0.0, std.f32.NAN).at == .Offset(0)
+    assert flat.hit_on_line(0, 0.0) is .Some(h) && h.at == .Offset(0)
+}

@@ -1,0 +1,97 @@
+namespace bloodyrichtext_view
+
+test "insertion spans wrapped provisional lines and preserves the outside edges" {
+    let doc = plain("ab")?
+    let l = fixed(doc, 8.0, Sheet {}, .Some(Overlay { from: 1, to: 1, text: "xyz" }))
+    assert l.line_count() == 5
+    assert l.line_of(.Offset(1), .Upstream) == .Some(0)
+    assert l.line_of(.Offset(1), .Downstream) == .Some(4)
+    assert l.provisional_caret(0) is .Some(s) && s.line == 1 && s.x == 0.0
+    for i in 1..=3u64 {
+        assert l.pieces(i)[0].ink().provisional
+        assert l.provisional_caret(i) is .Some(c) && c.line == i && c.x == 8.0
+        assert l.line_ends(i).is_none()
+        assert l.hit_on_line(i, 0.0) == .Some(Hit { at: .Offset(1), affinity: .Upstream })
+    }
+    assert l.provisional_caret(4).is_none()
+}
+
+test "replacement hides interior stops and borrows the preceding font" {
+    let doc = fixture("paragraph", "", r#"{"text":"a","marks":["bold"]},{"text":"bcd","marks":["italic"]}"#)?
+    let l = fixed(doc, 100.0, Sheet {}, .Some(Overlay { from: 1, to: 3, text: "字" }))
+    assert l.caret(.Offset(2), .Upstream).is_none() && l.caret(.Offset(2), .Downstream).is_none()
+    assert l.pieces(0)[1].font().face == .Bold && l.pieces(0)[1].ink().provisional
+    assert l.provisional_caret(0) == l.caret(.Offset(1), .Downstream)
+    assert l.provisional_caret(3) == l.caret(.Offset(3), .Upstream)
+    assert l.provisional_caret(1).is_none()
+    let out: Vec<Area> = []
+    l.selection_areas(.Offset(0), .Offset(4), mut out)
+    assert out.len() == 2 && out[0].w == 8.0 && out[1].x == 24.0
+    let start = fixed(doc, 100.0, Sheet {}, .Some(Overlay { from: 0, to: 1, text: "q" }))
+    assert start.pieces(0)[0].font().face == .Italic
+    let end = fixed(doc, 100.0, Sheet {}, .Some(Overlay { from: 4, to: 4, text: "q" }))
+    assert end.caret(.Offset(4), .Downstream) is .Some(c) && c.x == 40.0
+    assert end.caret(.Offset(4), .Upstream) is .Some(d) && d.x == 32.0
+}
+
+test "empty replacement joins the display word and shares both places" {
+    let doc = plain("axb")?
+    let o: Option<Overlay> = .Some(Overlay { from: 1, to: 2, text: "" })
+    let l = fixed(doc, 8.0, Sheet {}, o)
+    assert l.line_count() == 2
+    assert l.line_ends(0) is .Some((_, b)) && b.at == .Offset(2)
+    assert l.line_ends(1) is .Some((a, _)) && a.at == .Offset(1)
+    for a in [Affinity.Upstream, Affinity.Downstream] {
+        assert l.caret(.Offset(1), a) == l.caret(.Offset(2), a)
+    }
+    let wide = fixed(doc, 16.0, Sheet {}, o)
+    assert wide.words(0).len() == 1 && wide.word_text(wide.words(0)[0]) == "ab"
+    let empty = fixed(doc, 16.0, Sheet {}, .Some(Overlay { from: 0, to: 3, text: "" }))
+    assert empty.line_count() == 1 && empty.words(0).len() == 0
+    assert empty.caret(.Offset(0), .Downstream) == empty.caret(.Offset(3), .Upstream)
+}
+
+test "invalid overlay endpoints are ignored in both directions" {
+    let doc = plain("a字b")?
+    let reference = fixed(doc, 16.0, Sheet {}, .None)
+    for (a, b) in [(2u64, 4u64), (1, 3), (4, 1), (5, 6), (6, 6), (1, std.u64.MAX)] {
+        let l = fixed(doc, 16.0, Sheet {}, .Some(Overlay { from: a, to: b, text: "xx" }))
+        assert l.provisional_caret(0).is_none()
+        compare_layout(l, reference, [0, 1, 4, 5])
+    }
+}
+
+test "Hebrew in English has two places and the earlier piece wins ties" {
+    let l = paragraph("aאבb", 32.0)?
+    let ps = l.pieces(0)
+    assert ps.len() == 3 && !ps[0].is_rtl() && ps[1].is_rtl() && !ps[2].is_rtl()
+    assert l.caret(.Offset(1), .Upstream) is .Some(a) && a.x == 8.0
+    assert l.caret(.Offset(1), .Downstream) is .Some(b) && b.x == 24.0
+    assert l.hit(8.0, 1.0) == Hit { at: .Offset(1), affinity: .Upstream }
+    assert l.hit(24.0, 1.0) == Hit { at: .Offset(1), affinity: .Downstream }
+    let areas: Vec<Area> = []
+    l.selection_areas(.Offset(0), .Offset(3), mut areas)
+    assert areas.len() == 2 && areas[0].x == 0.0 && areas[1].x == 16.0
+    let wrap = paragraph("aאב", 8.0)?
+    assert wrap.caret(.Offset(1), .Downstream) is .Some(c) && c.x == 8.0 && c.line == 1
+}
+
+test "RTL line orders English and Hebrew digits visually and hangs spaces left" {
+    let doc = fixture("paragraph", r#","attrs":{"dir":"rtl"}"#, r#"{"text":"אב12 cd  "}"#)?
+    let l = fixed(doc, 72.0, Sheet {}, .None)
+    let words = l.words(0)
+    assert l.is_rtl() && words.len() == 3
+    assert l.word_text(words[0]) == "cd" && words[0].x == 16.0
+    assert l.word_text(words[1]) == "12" && words[1].x == 40.0
+    assert l.word_text(words[2]) == "אב" && words[2].x == 56.0
+    assert l.caret(.Offset(11), .Upstream) is .Some(c) && c.x == 0.0
+}
+
+test "line end white space resets to the base level before reordering" {
+    let l = paragraph("אב גד", 16.0)?
+    assert l.line_count() == 2
+    let ps = l.pieces(0)
+    assert ps.len() == 2 && ps[0].is_rtl() && !ps[1].is_rtl()
+    assert ps[1].x() == 16.0 && ps[1].width() == 8.0
+    assert l.caret(.Offset(5), .Upstream) is .Some(c) && c.x == 24.0
+}

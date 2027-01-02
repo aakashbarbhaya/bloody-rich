@@ -1,4 +1,4 @@
 Workspace {
-    members: ["core", "bridge", "proof/desktop"]
+    members: ["core", "bridge", "proof/desktop", "view"]
     toolchain: "0.0.26"
 }

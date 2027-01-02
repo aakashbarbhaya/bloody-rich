@@ -39,6 +39,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # package.lock names the packages the Blood view depends on. This is the
+      # one step that uses the network for them; the build stays offline.
+      - name: Fetch Blood packages
+        env:
+          BLOOD_OFFLINE: "0"
+        run: blood pkg fetch
       - name: Build
         run: playground/build.sh
       - name: Check

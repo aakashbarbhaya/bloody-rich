@@ -1,0 +1,54 @@
+namespace bloodyrichtext_view
+
+// Count cells in complete words. Spaces never ask for a new line.
+priv fn expected_starts(text: str, cells: u64) -> Vec<u64> {
+    let lines: Vec<u64> = [0]
+    let i: u64 = 0
+    let column: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == ' ' {
+            i += 1
+            column += 1
+        } else {
+            let first = i
+            while i < text.len() && text.byte(i) == 'a' { i += 1 }
+            let length = i - first
+            if column > 0 && column + length > cells {
+                lines.push(first)
+                column = 0
+            }
+            let take = std.num.max(cells, 1)
+            while length > take {
+                length -= take
+                lines.push(i - length)
+            }
+            column += length
+        }
+    }
+    lines
+}
+
+test "every letter and space paragraph through ten cells matches a word model" {
+    for n in 1..=10u64 {
+        for bits in 0..(1u64 << n) {
+            let text = ""
+            for i in 0..n { text.push(if (bits & (1u64 << i)) == 0 { "a" } else { " " }) }
+            let doc = plain(text)?
+            for width in 0..=6u64 {
+                let l = fixed(doc, width.to_f32() * 8.0, Sheet {}, .None)
+                let lines = expected_starts(text, width)
+                assert l.line_count() == lines.len()
+                for j in 0..lines.len() {
+                    let start = lines[j]
+                    let end = if j + 1 == lines.len() { n } else { lines[j + 1] }
+                    assert l.line_ends(j) is .Some((a, b)) && a.at == .Offset(start) && b.at == .Offset(end)
+                    for o in start..=end {
+                        let c = Caret { x: (o - start).to_f32() * 8.0, y: j.to_f32() * 20.0, height: 20.0, line: j }
+                        if o > start || o == 0 { assert l.caret(.Offset(o), .Upstream) == .Some(c) }
+                        if o < end || o == n { assert l.caret(.Offset(o), .Downstream) == .Some(c) }
+                    }
+                }
+            }
+        }
+    }
+}

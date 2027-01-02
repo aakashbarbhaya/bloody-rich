@@ -1,0 +1,354 @@
+namespace bloodyrichtext_view
+
+/// Which of the two places one offset can have: with the text before it or with the text after it.
+@derive(Copy, Eq, Show)
+pub enum Affinity {
+    Upstream
+    Downstream
+}
+
+/// An input method's provisional text, shown in place of a range of the block.
+@derive(Eq)
+pub struct Overlay {
+    pub from: u64
+    pub to: u64
+    pub text: str
+}
+
+/// The measures a layout takes from a theme, in points. No colours.
+@derive(Eq, Show)
+pub struct Sheet {
+    pub size: f32 = 16.0
+    pub scale: f32 = 1.0
+    pub spacing: f32 = 1.25
+    pub heading: [f32; 6] = [2.0, 1.5, 1.25, 1.125, 1.0, 0.875]
+    pub code: f32 = 0.875
+    pub gap: f32 = 8.0
+    pub heading_gap: f32 = 8.0
+    pub indent: f32 = 24.0
+    pub gutter: f32 = 24.0
+    pub quote: f32 = 16.0
+    pub pad: f32 = 8.0
+    pub chip: f32 = 4.0
+    pub tab: f32 = 4.0
+    pub rule: f32 = 1.0
+}
+
+/// Every font a layout under this sheet can ask the shaper for.
+pub fn Sheet.fonts(sheet: Sheet) -> Vec<Font> {
+    let out: Vec<Font> = []
+    let size = points(points(sheet.size) * points(sheet.scale))
+    let sizes: Vec<f32> = [size]
+    for ratio in sheet.heading { sizes.push(points(size * points(ratio))) }
+    for n in sizes {
+        let faces: Vec<Face> = [.Bold, .BoldItalic]
+        if n == size {
+            faces.push(.Regular)
+            faces.push(.Italic)
+        }
+        for face in faces {
+            let f = Font { face, size: n }
+            if !out.contains(f) { out.push(f) }
+        }
+        let mono = Font { face: .Mono, size: points(n * points(sheet.code)) }
+        if !out.contains(mono) { out.push(mono) }
+    }
+    out
+}
+
+/// A rectangle in the layout's own coordinates: x from the block's left edge, y from its top.
+@derive(Copy, Eq, Show)
+pub struct Area {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// One visual line.
+@derive(Copy, Eq, Show)
+pub struct LineBox {
+    pub y: f32
+    pub height: f32
+    pub baseline: f32
+}
+
+/// Where a caret is drawn.
+@derive(Copy, Eq, Show)
+pub struct Caret {
+    pub x: f32
+    pub y: f32
+    pub height: f32
+    pub line: u64
+}
+
+/// The place a point or a move resolves to. Never inside provisional text.
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub at: bloodyrichtext.Position.At
+    pub affinity: Affinity
+}
+
+/// What is drawn over or under a piece besides its words.
+@derive(Copy, Eq, Show)
+pub struct Ink {
+    pub underline: bool = false
+    pub strike: bool = false
+    pub code: bool = false
+    pub link: bool = false
+    pub chip: bool = false
+    pub provisional: bool = false
+}
+
+/// One stretch of one run on one line in one direction.
+@derive(Copy)
+pub struct Piece {
+    priv x: f32
+    priv w: f32
+    priv rtl: bool
+    priv font: Font
+    priv ink: Ink
+}
+
+pub fn Piece.x(piece: Piece) -> f32 { piece.x }
+pub fn Piece.width(piece: Piece) -> f32 { piece.w }
+pub fn Piece.is_rtl(piece: Piece) -> bool { piece.rtl }
+pub fn Piece.font(piece: Piece) -> Font { piece.font }
+pub fn Piece.ink(piece: Piece) -> Ink { piece.ink }
+
+/// One word as it is measured and drawn: never white space, never more than one direction.
+@derive(Copy)
+pub struct Word {
+    pub x: f32
+    pub width: f32
+    pub piece: u64
+    priv from: u64
+    priv to: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum MarkerKind {
+    Bullet
+    Number
+    Task { checked: bool }
+}
+
+/// A list item's marker in its gutter.
+@derive(Copy, Eq, Show)
+pub struct Marker {
+    pub kind: MarkerKind
+    pub area: Area
+    pub baseline: f32
+}
+
+/// What a block kind draws besides its lines.
+@derive(Copy, Eq, Show)
+pub enum Adornment {
+    Plain
+    Quote { bar: Area }
+    Code { panel: Area }
+    Divider { rule: Area }
+    Fallback { frame: Area }
+}
+
+@derive(Copy)
+priv struct Edge {
+    x: f32
+    line: u64
+    piece: u64
+}
+
+@derive(Copy)
+priv struct Stop {
+    at: u64
+    up: Edge
+    down: Edge
+}
+
+@derive(Copy)
+priv struct Span {
+    from: u64
+    to: u64
+    line: u64
+    left: f32
+    right: f32
+}
+
+@derive(Copy)
+priv struct Line {
+    box: LineBox
+    first: u64
+    count: u64
+    word: u64
+    words: u64
+    start: u64 = std.u64.MAX
+    end: u64 = 0
+}
+
+/// One block laid out at one width.
+pub struct BlockLayout {
+    priv lines: Vec<Line>
+    priv pieces: Vec<Piece>
+    priv words: Vec<Word>
+    priv stops: Vec<Stop>
+    priv preedit: Vec<Stop>
+    priv spans: Vec<Span>
+    priv text: str
+    priv label: str
+    priv height: f32
+    priv width: f32
+    priv sheet: Sheet
+    priv ordinal: Option<u64>
+    priv overlay: Option<Overlay>
+    priv rtl: bool
+    priv atomic: bool
+    priv area: Area
+    priv marker: Option<Marker> = .None
+    priv decor: Adornment = .Plain
+}
+
+priv fn geometry(block: bloodyrichtext.Block, width: f32, s: Sheet, rtl: bool) -> Area {
+    let k = points(s.scale)
+    let pad = points(points(s.pad) * k)
+    let kind = block.block_type()
+    let area = Area { x: 0.0, y: 0.0, w: width, h: 0.0 }
+    if kind.is_none() || kind == .Some(.Code) {
+        area.x = pad
+        area.y = pad
+        area.w = points(width - pad * 2.0)
+    } else if block.heading_level().is_some() {
+        area.y = points(points(s.heading_gap) * k)
+    } else {
+        let inset: f32 = 0.0
+        if kind == .Some(.Quote) { inset = points(points(s.quote) * k) }
+        if kind == .Some(.Bullet) || kind == .Some(.Numbered) || kind == .Some(.Task) {
+            inset = points(points(s.indent) * k * block.indent().get().to_f32() + points(s.gutter) * k)
+        }
+        area.w = points(width - inset)
+        if !rtl { area.x = inset }
+    }
+    area
+}
+
+priv fn decorate(mut l: BlockLayout, block: bloodyrichtext.Block) {
+    let k = points(l.sheet.scale)
+    let w = points(l.width)
+    let first = l.lines[0].box
+    let box = Area { x: 0.0, y: 0.0, w, h: l.height }
+    let kind = block.block_type()
+    if kind.is_none() || kind == .Some(.Code) {
+        box.h += l.area.y
+        l.height = box.h
+        l.decor = if kind.is_none() { .Fallback { frame: box } } else { .Code { panel: box } }
+    } else if kind == .Some(.Divider) {
+        box.h = points(points(l.sheet.rule) * k)
+        box.y = (first.height - box.h) * 0.5
+        l.decor = .Divider { rule: box }
+    } else if kind == .Some(.Quote) {
+        box.w = points(points(l.sheet.quote) * k * 0.25)
+        if l.rtl { box.x = w - box.w }
+        l.decor = .Quote { bar: box }
+    } else if kind == .Some(.Bullet) || kind == .Some(.Numbered) || kind == .Some(.Task) {
+        box.w = points(points(l.sheet.gutter) * k)
+        box.x = if l.rtl { l.area.w } else { l.area.x - box.w }
+        box.h = first.height
+        let mark = MarkerKind.Bullet
+        if kind == .Some(.Numbered) {
+            mark = .Number
+            if l.ordinal is .Some(n) { l.label = "$n." }
+        }
+        if kind == .Some(.Task) { mark = .Task { checked: block.is_checked() } }
+        l.marker = .Some(Marker { kind: mark, area: box, baseline: first.baseline })
+    }
+    l.height += points(points(l.sheet.gap) * k)
+}
+
+pub fn layout_block(
+    block: bloodyrichtext.Block,
+    width: f32,
+    sheet: Sheet,
+    overlay: Option<Overlay>,
+    ordinal: Option<u64>,
+    registry: bloodyrichtext.Registry,
+    mut measures: Measures,
+) -> BlockLayout needs { Shaper } {
+    let base = base_font(block, sheet)
+    let rtl = block.direction() == .Some(.Rtl)
+    let area = geometry(block, points(width), sheet, rtl)
+    let atomic = block.block_type().is_none() || block.block_type() == .Some(.Divider)
+    let text = ""
+    let atoms: Vec<Atom> = []
+    let splice: Option<Splice> = .None
+    let length = block.text_len()
+    if atomic {
+        if block.block_type().is_none() {
+            text.push(registry.block_fallback_label(block))
+            let _ = append_run(text, 0, text.len(), 0, Style { font: base }, false, mut atoms)
+        }
+    } else {
+        text = block.to_text()
+        atoms = committed(block, base, sheet, registry, mut text)
+        splice = apply_overlay(mut atoms, mut text, overlay, length, base)
+    }
+    let levels = resolve(atoms, text, rtl)
+    let step = measure_words(mut atoms, levels, text, base, sheet, mut measures)
+    let n = atoms.len()
+    let layout = BlockLayout {
+        lines: Vec.with_capacity(n / 16 + 1), pieces: Vec.with_capacity(n / 8 + 1), words: Vec.with_capacity(n / 3 + 1),
+        stops: Vec.with_capacity(n + 2), preedit: [], spans: Vec.with_capacity(n),
+        text, label: "", height: area.y, width, sheet: sheet.clone(), ordinal, overlay: overlay.clone(), rtl, atomic, area
+    }
+    let ends = Vec.filled<Edges>(n + 1, Edges {})
+    wrap(mut layout, mut atoms, mut levels, mut ends, base, step)
+    layout.area.h = layout.height - area.y
+    if !atomic { places(mut layout, atoms, ends, splice, length) }
+    decorate(mut layout, block)
+    layout
+}
+
+pub fn BlockLayout.height(layout: BlockLayout) -> f32 { layout.height }
+pub fn BlockLayout.content(layout: BlockLayout) -> Area { layout.area }
+pub fn BlockLayout.is_rtl(layout: BlockLayout) -> bool { layout.rtl }
+pub fn BlockLayout.is_atomic(layout: BlockLayout) -> bool { layout.atomic }
+pub fn BlockLayout.line_count(layout: BlockLayout) -> u64 { layout.lines.len() }
+pub fn BlockLayout.marker(layout: BlockLayout) -> Option<Marker> { layout.marker }
+pub fn BlockLayout.marker_text(layout: BlockLayout) -> view str { layout.label }
+pub fn BlockLayout.adornment(layout: BlockLayout) -> Adornment { layout.decor }
+
+pub fn BlockLayout.line(layout: BlockLayout, index: u64) -> Option<LineBox> {
+    if index >= layout.lines.len() { return .None }
+    .Some(layout.lines[index].box)
+}
+
+pub fn BlockLayout.pieces(layout: BlockLayout, line: u64) -> [Piece] {
+    if line >= layout.lines.len() { return layout.pieces[0..0] }
+    let l = layout.lines[line]
+    layout.pieces[l.first..l.first + l.count]
+}
+
+pub fn BlockLayout.words(layout: BlockLayout, line: u64) -> [Word] {
+    if line >= layout.lines.len() { return layout.words[0..0] }
+    let l = layout.lines[line]
+    layout.words[l.word..l.word + l.words]
+}
+
+pub fn BlockLayout.word_text(layout: BlockLayout, word: Word) -> view str {
+    if word.to > layout.text.len() || !layout.text.is_char_boundary(word.from) || !layout.text.is_char_boundary(word.to) { return layout.text[0..0] }
+    layout.text[word.from..word.to]
+}
+
+priv fn equal_number(a: f32, b: f32) -> bool { a == b || (std.f32.is_nan(a) && std.f32.is_nan(b)) }
+
+priv fn equal_sheet(a: Sheet, b: Sheet) -> bool {
+    for i in 0..6u64 {
+        if !equal_number(a.heading[i], b.heading[i]) { return false }
+    }
+    equal_number(a.size, b.size) && equal_number(a.scale, b.scale) && equal_number(a.spacing, b.spacing) &&
+        equal_number(a.code, b.code) && equal_number(a.gap, b.gap) && equal_number(a.heading_gap, b.heading_gap) &&
+        equal_number(a.indent, b.indent) && equal_number(a.gutter, b.gutter) && equal_number(a.quote, b.quote) &&
+        equal_number(a.pad, b.pad) && equal_number(a.chip, b.chip) && equal_number(a.tab, b.tab) && equal_number(a.rule, b.rule)
+}
+
+pub fn BlockLayout.made_for(layout: BlockLayout, width: f32, sheet: Sheet, overlay: Option<Overlay>, ordinal: Option<u64>) -> bool {
+    equal_number(layout.width, width) && equal_sheet(layout.sheet, sheet) && layout.ordinal == ordinal && layout.overlay == overlay
+}

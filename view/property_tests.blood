@@ -1,0 +1,299 @@
+namespace bloodyrichtext_view
+
+priv fn drawn_text(mut t: std.Tape) -> str {
+    let samples = ["a", "abc def", "   ", "ab", "אב", "12", "אב12", "عربي", "字", "日本語", "👩‍👩‍👧",
+        "\u{301}", "a\u{301}", "\t", "\n", "\r\n", "\u{2028}", "\u{85}", "a  b", "a字b", "one", "b ", "\u{a0}"]
+    let n = t.pick(32)
+    if n == 31 { return "x".repeat(1 + t.pick(300)) }
+    if n >= samples.len() { return " ".repeat(1 + t.pick(4)) }
+    samples[n].clone()
+}
+
+priv fn drawn_doc(mut t: std.Tape) -> bloodyrichtext.Document fails { bloodyrichtext.DecodeError } {
+    let kinds = ["paragraph", "heading", "bullet", "numbered", "task", "code", "quote", "divider", "x.card", "paragraph", "paragraph"]
+    let kind = kinds[t.pick(kinds.len())]
+    let dir = if t.pick(3) == 0 { "rtl" } else { "ltr" }
+    let attrs = ",\"attrs\":{\"dir\":\"$dir\""
+    if kind == "heading" { attrs.push(",\"level\":${1 + t.pick(6)}") }
+    if kind == "task" || kind == "numbered" || kind == "bullet" { attrs.push(",\"indent\":${1 + t.pick(8)}") }
+    if kind == "task" && t.pick(2) == 1 { attrs.push(",\"checked\":true") }
+    attrs.push("}")
+    if kind == "x.card" { attrs.push(r#","label":"card label","children":[{"id":"b","kind":"paragraph"}]"#) }
+    if kind == "divider" || kind == "x.card" { return fixture(kind, attrs, "")? }
+    let items: Vec<str> = []
+    let styles = ["", "\"bold\"", "\"italic\"", "\"bold\",\"italic\"", "\"code\"", "\"underline\"", "\"strikethrough\"",
+        r#"{"kind":"link","attrs":{"href":"/"}}"#, "\"x.note\""]
+    let previous = styles.len()
+    for _ in 0..1 + t.pick(8) {
+        let item = t.pick(7)
+        if item == 0 && kind != "code" { items.push(r#"{"kind":"break"}"#) }
+        else if item == 1 { items.push(r#"{"kind":"x.chip","label":"Hi me"}"#) }
+        else {
+            let style = t.pick(styles.len())
+            if style == previous { style = (style + 1) % styles.len() }
+            if kind == "code" { style = if previous == 0 { styles.len() - 1 } else { 0 } }
+            let marks = if style == 0 { "" } else { ",\"marks\":[${styles[style]}]" }
+            items.push("{\"text\":${std.json.encode(drawn_text(mut t))}$marks}")
+            previous = style
+        }
+    }
+    fixture(kind, attrs, std.text.join(items, ","))?
+}
+
+priv fn drawn_overlay(mut t: std.Tape, stops: Vec<u64>) -> Option<Overlay> {
+    if t.pick(3) != 0 { return .None }
+    let a = stops[t.pick(stops.len())]
+    let b = stops[t.pick(stops.len())]
+    let from = std.num.min(a, b)
+    let to = if t.pick(3) == 0 { from } else { std.num.max(a, b) }
+    if t.pick(6) == 0 { to = stops[stops.len() - 1] + 1 }
+    .Some(Overlay { from, to, text: if t.pick(5) == 0 { "" } else { drawn_text(mut t) } })
+}
+
+priv fn drawn_width(mut t: std.Tape) -> f32 {
+    let n = t.pick(40)
+    if n == 0 { return std.f32.NAN }
+    if n == 1 { return -5.0 }
+    if n < 8 { return 0.0 }
+    if n < 25 { return 8.0 * (1 + t.pick(6)).to_f32() }
+    8.0 * (1 + t.pick(60)).to_f32()
+}
+
+priv fn drawn_sheet(mut t: std.Tape) -> Sheet {
+    let n = t.pick(40)
+    if n == 0 { return Sheet { spacing: std.f32.NAN } }
+    if n == 1 { return Sheet { size: std.f32.NAN } }
+    if n < 10 { return Sheet { scale: 1.5 } }
+    if n < 17 { return Sheet { scale: 2.0 } }
+    Sheet {}
+}
+
+priv fn compare_layout(l: BlockLayout, other: BlockLayout, stops: Vec<u64>) needs { std.r#test.Asserts } {
+    assert l.line_count() == other.line_count()
+    assert l.height() == other.height()
+    for j in 0..l.line_count() {
+        assert l.line(j) == other.line(j)
+        let ws = l.words(j)
+        let vs = other.words(j)
+        assert ws.len() == vs.len()
+        for i in 0..ws.len() {
+            assert ws[i].x == vs[i].x && ws[i].width == vs[i].width && ws[i].piece == vs[i].piece
+            assert l.word_text(ws[i]) == other.word_text(vs[i])
+        }
+    }
+    for o in stops {
+        for a in [Affinity.Upstream, Affinity.Downstream] {
+            assert l.caret(.Offset(o), a) == other.caret(.Offset(o), a)
+        }
+    }
+    for at in [bloodyrichtext.Position.At.Before, bloodyrichtext.Position.At.After] {
+        assert l.caret(at, .Downstream) == other.caret(at, .Downstream)
+    }
+}
+
+priv fn check_words(l: BlockLayout, j: u64) needs { std.r#test.Asserts } {
+    let pieces = l.pieces(j)
+    let words = l.words(j)
+    let area = l.content()
+    for i in 0..pieces.len() {
+        assert pieces[i].width() >= 0.0
+        if i > 0 { assert pieces[i - 1].x() + pieces[i - 1].width() <= pieces[i].x() + 0.01 }
+    }
+    for i in 0..words.len() {
+        let w = words[i]
+        assert w.piece < pieces.len()
+        let p = pieces[w.piece]
+        assert w.width >= 0.0 && w.x >= p.x() - 0.01 && w.x + w.width <= p.x() + p.width() + 0.01
+        if i > 0 { assert words[i - 1].x + words[i - 1].width <= w.x + 0.01 }
+        let text = l.word_text(w)
+        assert !text.is_empty()
+        if !p.ink().chip {
+            let n: u64 = 0
+            while n < text.len() {
+                let c = std.text.scalar_at(text, n)
+                assert c != 32 && (c < 9 || c > 13) && c != 133 && c != 8232 && c != 8233
+                n = std.text.next_grapheme(text, n)
+            }
+        }
+        if words.len() != 1 || (!p.ink().chip && std.text.next_grapheme(text, 0) != text.len()) {
+            assert w.x >= area.x - 0.01 && w.x + w.width <= area.x + area.w + 0.01
+        }
+    }
+}
+
+priv fn check_place(l: BlockLayout, at: u64, a: Affinity, c: Caret, distinct: bool, stops: Vec<u64>) needs { std.r#test.Asserts } {
+    assert l.line_of(.Offset(at), a) == .Some(c.line)
+    assert l.line(c.line) is .Some(box) && c.y == box.y && c.height == box.height
+    let .Some(h) = l.hit_on_line(c.line, c.x) else {
+        assert false
+        return
+    }
+    assert l.caret(h.at, h.affinity) is .Some(back) && back.line == c.line && back.x == c.x
+    if c.height > 0.0 { assert l.hit(c.x, c.y + c.height * 0.5) == h }
+    if h.at != .Offset(at) {
+        // The back read above witnesses a second stop right here.
+        assert h.at is .Offset(o) && stops.contains(o)
+    } else {
+        assert h.affinity == (if distinct { a } else { .Downstream })
+    }
+    assert l.line_ends(c.line) is .Some((low, high)) && low.at is .Offset(lo) && high.at is .Offset(hi) && lo <= at && at <= hi
+}
+
+priv fn check_selection(l: BlockLayout, stops: Vec<u64>, mut t: std.Tape) needs { std.r#test.Asserts } {
+    let a = stops[t.pick(stops.len())]
+    let b = stops[t.pick(stops.len())]
+    let from = std.num.min(a, b)
+    let to = std.num.max(a, b)
+    let areas: Vec<Area> = []
+    l.selection_areas(.Offset(from), .Offset(to), mut areas)
+    if from == to { assert areas.is_empty() }
+    for area in areas {
+        let found = false
+        for j in 0..l.line_count() {
+            if l.line(j) is .Some(box) && box.y == area.y && box.height == area.h { found = true }
+        }
+        assert found && area.w >= 0.0
+    }
+    for i in 1..stops.len() {
+        let s = stops[i - 1]
+        let e = stops[i]
+        if l.caret(.Offset(s), .Downstream) is .Some(p) && l.caret(.Offset(e), .Upstream) is .Some(q) && p.line == q.line {
+            let left = if p.x < q.x { p.x } else { q.x }
+            let right = if p.x > q.x { p.x } else { q.x }
+            let middle = (left + right) * 0.5
+            let covered = false
+            for area in areas {
+                if area.y != p.y { continue }
+                if area.x <= left && right <= area.x + area.w { covered = true }
+                // A zero-width cluster has no interior. At zero height every line
+                // can share this y, so a rectangle cannot identify its source line.
+                if (e <= from || s >= to) && p.height > 0.0 && left < right {
+                    assert middle < area.x || middle >= area.x + area.w
+                }
+            }
+            if from <= s && e <= to { assert covered }
+        }
+    }
+}
+
+priv fn check_lines(l: BlockLayout, collapse: Option<Overlay>, width: f32, mut t: std.Tape) needs { std.r#test.Asserts } {
+    let y = l.content().y
+    let previous: u64 = 0
+    for j in 0..l.line_count() {
+        check_words(l, j)
+        assert l.line(j) is .Some(box) && box.y == y && box.height >= 0.0
+        if l.line(j) is .Some(row) { y += row.height }
+        if l.line_ends(j) is .Some((a, b)) {
+            assert l.line_of(a.at, a.affinity) == .Some(j)
+            assert l.line_of(b.at, b.affinity) == .Some(j)
+            let x = t.pick(101).to_f32() * (width + 100.0) / 100.0 - 50.0
+            assert l.hit_on_line(j, x) is .Some(h) && l.line_of(h.at, h.affinity) == .Some(j)
+            if a.at is .Offset(lo) && b.at is .Offset(hi) {
+                assert lo <= hi
+                let lower = lo
+                if collapse is .Some(o) && o.text.is_empty() && lo == o.to { lower = o.from }
+                assert previous <= lower
+                previous = hi
+                if collapse is .Some(o) && o.text.is_empty() && hi == o.to { previous = o.from }
+            }
+        }
+    }
+    assert y == l.content().y + l.content().h && y <= l.height()
+}
+
+test "block layout obeys cluster places geometry and warm measurements" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let doc = drawn_doc(mut t)?
+    let block = doc.blocks()[0]
+    let all: Vec<u64> = [0]
+    let n: u64 = 0
+    let atomic = block.block_type().is_none() || block.block_type() == .Some(.Divider)
+    if !atomic {
+        while n < block.text_len() {
+            let .Some(next) = block.next_cluster(n)? else {
+                assert false
+                break
+            }
+            all.push(next)
+            n = next
+        }
+    }
+    let overlay = drawn_overlay(mut t, all)
+    let valid: Option<Overlay> = .None
+    if !atomic && overlay is .Some(o) && o.from <= o.to && all.contains(o.from) && all.contains(o.to) { valid = overlay.clone() }
+    let stops: Vec<u64> = []
+    for at in all {
+        if valid is .Some(o) && at > o.from && at < o.to { continue }
+        if !atomic { stops.push(at) }
+    }
+    let width = drawn_width(mut t)
+    let sheet = drawn_sheet(mut t)
+    let ordinal: Option<u64> = if t.pick(2) == 0 { .None } else { .Some(1 + t.pick(100)) }
+    let registry = bloodyrichtext.Registry.new()
+    let m = Measures.new()
+    let zero = Measures.with_limit(0)
+    provide { Shaper.Fixed } {
+        let l = layout_block(block, width, sheet, overlay, ordinal, registry, mut m)
+        assert l.is_atomic() == atomic && l.line_count() > 0
+        assert l.made_for(width, sheet, overlay, ordinal)
+        assert !l.made_for(1000.0, sheet, overlay, ordinal)
+        assert !l.made_for(width, Sheet { tab: 10.0 }, overlay, ordinal)
+        assert !l.made_for(width, sheet, .Some(Overlay { from: 9999, to: 9999, text: "" }), ordinal)
+        assert !l.made_for(width, sheet, overlay, .Some(9999))
+        let w = if width > 0.0 { width } else { 0.0 }
+        check_lines(l, valid, w, mut t)
+        let simple = !l.is_rtl() && valid.is_none()
+        let text = block.to_text()
+        for c in text.chars() {
+            if c >= 0x590 && c <= 0x8ff { simple = false }
+        }
+        let index: u64 = 0
+        for o in 0..=block.text_len() + 4 {
+            let up = l.caret(.Offset(o), .Upstream)
+            let down = l.caret(.Offset(o), .Downstream)
+            if index < stops.len() && stops[index] == o {
+                index += 1
+                assert up.is_some() && down.is_some()
+                if up is .Some(a) && down is .Some(b) {
+                    if a.line != b.line {
+                        assert a.line < b.line
+                        let insertion = valid is .Some(v) && v.from == o && v.to == o && !v.text.is_empty()
+                        if !insertion { assert a.line + 1 == b.line }
+                    } else if simple { assert a == b }
+                    check_place(l, o, .Upstream, a, a != b, stops)
+                    check_place(l, o, .Downstream, b, a != b, stops)
+                }
+            } else { assert up.is_none() && down.is_none() }
+        }
+        assert index == stops.len()
+        for _ in 0..40u64 {
+            let x = if t.pick(50) == 0 { std.f32.NAN } else { t.pick(101).to_f32() * (w + 100.0) / 100.0 - 50.0 }
+            let y = if t.pick(50) == 0 { std.f32.NAN } else { t.pick(101).to_f32() * (l.height() + 40.0) / 100.0 - 20.0 }
+            let hit = l.hit(x, y)
+            if atomic { assert hit.at == .Before || hit.at == .After }
+            else { assert hit.at is .Offset(at) && stops.contains(at) }
+        }
+        for a in [Affinity.Upstream, Affinity.Downstream] {
+            if atomic {
+                assert l.line_count() == 1
+                assert l.caret(.Before, a) is .Some(p) && p.x == (if l.is_rtl() { w } else { 0.0 })
+                assert l.caret(.After, a) is .Some(q) && q.x == (if l.is_rtl() { 0.0 } else { w })
+                if w > 0.0 {
+                    assert l.caret(.Before, a) is .Some(p) && l.hit(p.x, p.y).at == .Before
+                    assert l.caret(.After, a) is .Some(q) && l.hit(q.x, q.y).at == .After
+                }
+            } else { assert l.caret(.Before, a).is_none() && l.caret(.After, a).is_none() }
+        }
+        if !atomic && overlay.is_none() { check_selection(l, stops, mut t) }
+        let warm = layout_block(block, width, sheet, overlay, ordinal, registry, mut m)
+        let cold = layout_block(block, width, sheet, overlay, ordinal, registry, mut zero)
+        compare_layout(l, warm, all)
+        compare_layout(l, cold, all)
+        if valid is .Some(v) {
+            for i in 0..=v.text.len() {
+                assert l.provisional_caret(i) == warm.provisional_caret(i)
+                assert l.provisional_caret(i) == cold.provisional_caret(i)
+            }
+        }
+    }
+}

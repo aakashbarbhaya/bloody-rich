@@ -1,0 +1,59 @@
+namespace bloodyrichtext_view
+
+priv fn timed_layout(doc: bloodyrichtext.Document) -> u64 {
+    let m = Measures.new()
+    let registry = bloodyrichtext.Registry.new()
+    let best = std.u64.MAX
+    provide { Shaper.Fixed } {
+        for trial in 0..6u64 {
+            let start = std.perf.now_ns()
+            let l = layout_block(doc.blocks()[0], 540.0, Sheet {}, .None, .None, registry, mut m)
+            let elapsed = std.perf.now_ns() - start
+            if trial != 0 && elapsed < best && l.line_count() > 0 { best = elapsed }
+        }
+    }
+    best
+}
+
+test "warm paragraph layout scale" {
+    let small = timed_layout(plain("word ".repeat(10000))?)
+    let large = timed_layout(plain("word ".repeat(40000))?)
+    assert large < 10 * small
+}
+
+test "warm paragraph layout allocations" {
+    let doc = plain("word ".repeat(2000))?
+    let m = Measures.new()
+    let registry = bloodyrichtext.Registry.new()
+    provide { Shaper.Fixed } {
+        let cold = layout_block(doc.blocks()[0], 540.0, Sheet {}, .None, .None, registry, mut m)
+        let start = std.perf.heap_allocs()
+        let warm = layout_block(doc.blocks()[0], 540.0, Sheet {}, .None, .None, registry, mut m)
+        let used = std.perf.heap_allocs() - start
+        assert warm.line_count() == cold.line_count()
+        assert used < 64
+    }
+}
+
+test "editing one word reuses measurements and eviction preserves layout" {
+    let original = plain("word ".repeat(10000))?
+    let text = "word ".repeat(5000)
+    text.push("words ")
+    text.push("word ".repeat(4999))
+    let changed = plain(text)?
+    let registry = bloodyrichtext.Registry.new()
+    let m = Measures.new()
+    provide { Shaper.Fixed } {
+        let _ = layout_block(original.blocks()[0], 540.0, Sheet {}, .None, .None, registry, mut m)
+        let before = m.len()
+        let _ = layout_block(changed.blocks()[0], 540.0, Sheet {}, .None, .None, registry, mut m)
+        assert m.len() > before && m.len() <= before + 2
+        m.clear()
+        assert m.len() == 0
+        let tiny = Measures.with_limit(210)
+        let doc = plain("a b")?
+        let l = layout_block(doc.blocks()[0], 16.0, Sheet {}, .None, .None, registry, mut tiny)
+        assert tiny.len() == 1
+        compare_layout(l, fixed(doc, 16.0, Sheet {}, .None), [0, 1, 2, 3])
+    }
+}

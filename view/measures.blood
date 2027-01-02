@@ -1,0 +1,96 @@
+namespace bloodyrichtext_view
+
+priv struct Sample {
+    font: Font
+    stops: Vec<u64>
+    widths: Vec<f32>
+}
+
+/// A text key may have several fonts, or different stops for a chip and ordinary text.
+pub struct Measures {
+    priv words: std.BTreeMap<str, Vec<Sample>>
+    priv count: u64 = 0
+    priv bytes: u64 = 0
+    priv limit: u64
+}
+
+pub const DEFAULT_MEASURE_BYTES: u64 = 4_194_304
+
+pub fn Measures.new() -> Measures { Measures.with_limit(DEFAULT_MEASURE_BYTES) }
+pub fn Measures.with_limit(bytes: u64) -> Measures { Measures { words: std.BTreeMap.new(), limit: bytes } }
+pub fn Measures.len(measures: Measures) -> u64 { measures.count }
+pub fn Measures.clear(mut measures: Measures) {
+    measures.words.clear()
+    measures.count = 0
+    measures.bytes = 0
+}
+
+priv fn measure(mut m: Measures, buffer: str, start: u64, end: u64, font: Font, stops: Vec<u64>, mut widths: Vec<f32>) needs { Shaper } {
+    let text = buffer[start..end]
+    if m.words.get_view(text) is .Some(samples) {
+        for sample in samples {
+            if sample.font == font && sample.stops == stops {
+                widths.clear()
+                for w in sample.widths { widths.push(w) }
+                return
+            }
+        }
+    }
+    let owned = text.clone()
+    Shaper.advances(owned, font, stops, mut widths)
+    let cost = text.len() + 80 + stops.len() * 8 + widths.len() * 4
+    if cost > m.limit - m.bytes { m.clear() }
+    if cost > m.limit { return }
+    let values = m.words.remove(owned).unwrap_or([])
+    values.push(Sample { font, stops: stops.clone(), widths: widths.clone() })
+    m.words.insert(move owned, move values)
+    m.bytes += cost
+    m.count += 1
+}
+
+priv fn measure_words(mut atoms: Vec<Atom>, levels: Vec<u8>, text: str, base: Font, sheet: Sheet, mut m: Measures) -> f32 needs { Shaper } {
+    let stops: Vec<u64> = [0, 1]
+    let widths: Vec<f32> = []
+    let step: f32 = 0.0
+    let i: u64 = 0
+    while i < atoms.len() {
+        let a = atoms[i]
+        if a.kind is .Break {
+            i += 1
+            continue
+        }
+        stops.clear()
+        stops.push(0)
+        if white(a) {
+            stops.push(1)
+            if a.kind is .Tab {
+                measure(mut m, " ", 0, 1, base, stops, mut widths)
+                step = points(widths[0] * points(sheet.tab))
+            } else {
+                measure(mut m, " ", 0, 1, a.style.font, stops, mut widths)
+                atoms[i].width = widths[0]
+            }
+            i += 1
+            continue
+        }
+        let end = i + 1
+        stops.push(a.to - a.from)
+        if a.kind is .Letter {
+            while end < atoms.len() {
+                let next = atoms[end]
+                if !(next.kind is .Letter) || next.style.run != a.style.run || levels[end] != levels[i] ||
+                    next.from != atoms[end - 1].to || next.to - a.from > 256 { break }
+                stops.push(next.to - a.from)
+                end += 1
+            }
+        }
+        measure(mut m, text, a.from, atoms[end - 1].to, a.style.font, stops, mut widths)
+        for j in i..end {
+            atoms[j].width = widths[j - i]
+            atoms[j].word = i + 1
+        }
+        if a.kind is .Chip { atoms[i].width = points(widths[0] + 2.0 * points(sheet.chip) * points(sheet.scale)) }
+        i = end
+    }
+    step
+}

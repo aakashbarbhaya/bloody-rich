@@ -1,0 +1,11 @@
+Package {
+    name: "bloodyrichtext_view"
+    deps: [
+        Dep { name: "bloodyrichtext", source: .Path { path: "../core" } }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: .Some { value: Ffi { symbols: [] } }
+    caps: []
+    test_caps: []
+}

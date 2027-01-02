@@ -1,0 +1,111 @@
+namespace bloodyrichtext_view
+
+/// The face a word is set in.
+@derive(Copy, Eq, Show)
+pub enum Face {
+    Regular
+    Bold
+    Italic
+    BoldItalic
+    Mono
+}
+
+/// A face at a size in points.
+@derive(Copy, Eq, Show)
+pub struct Font {
+    pub face: Face
+    pub size: f32
+}
+
+/// The vertical measures of a font, in points.
+@derive(Copy, Eq, Show)
+pub struct FontMetrics {
+    pub ascent: f32
+    pub descent: f32
+    pub leading: f32
+}
+
+/// The window's font slot for each face, as the host registered them.
+@derive(Copy, Eq, Show)
+pub struct Slots {
+    pub regular: u8
+    pub bold: u8
+    pub italic: u8
+    pub bold_italic: u8
+    pub mono: u8
+}
+
+/// One font's metrics as the window reported them, kept by the live layer.
+@derive(Copy, Eq, Show)
+pub struct Measured {
+    pub font: Font
+    pub metrics: FontMetrics
+}
+
+/// The only door to a text system.
+pub service Shaper {
+    /// The advance of each cluster of `text` set alone on one line in `font`: one value for each
+    /// pair of neighbouring `stops`, none negative. `text` is one word in one direction.
+    fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>)
+    /// The vertical measures of `font`.
+    fn metrics(font: Font) -> FontMetrics
+}
+
+priv fn points(x: f32) -> f32 {
+    if std.f32.is_finite(x) && x > 0.0 { x } else { 0.0 }
+}
+
+// A chip asks for a single advance across the whole label.
+priv fn fixed_width(text: str, size: f32) -> f32 {
+    let cells: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let end = std.text.next_grapheme(text, i)
+        cells += std.text.grapheme_width(text[i..end])
+        i = end
+    }
+    points(cells.to_f32() * (size * 0.5))
+}
+
+/// Exact widths for tests: half an em per cell.
+pub layer Shaper.Fixed: Shaper {
+    fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>) {
+        out.clear()
+        for i in 1..stops.len() {
+            out.push(fixed_width(text[stops[i - 1]..stops[i]], font.size))
+        }
+    }
+
+    fn metrics(font: Font) -> FontMetrics {
+        FontMetrics { ascent: font.size * 0.75, descent: font.size * 0.25, leading: 0.0 }
+    }
+}
+
+/// Core Text through the window host.
+pub layer Shaper.Live(host: u64, slots: Slots, measured: Vec<Measured>): Shaper needs { ui.WindowHost } {
+    fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>) {
+        out.clear()
+        let slot: u8 = match font.face {
+            .Regular => slots.regular
+            .Bold => slots.bold
+            .Italic => slots.italic
+            .BoldItalic => slots.bold_italic
+            .Mono => slots.mono
+        }
+        let xs: Vec<f32> = []
+        let got = ui.host_field_offsets(host, std.bytes.of_str(text), font.size, slot.to_u64(), stops, mut xs)
+        for i in 1..stops.len() {
+            if got != stops.len() { out.push(fixed_width(text[stops[i - 1]..stops[i]], font.size)) } else {
+                let d = xs[i] - xs[i - 1]
+                out.push(points(std.f32.abs(d)))
+            }
+        }
+    }
+
+    fn metrics(font: Font) -> FontMetrics {
+        for m in measured {
+            if m.font == font { return m.metrics }
+        }
+        FontMetrics { ascent: font.size * 0.75, descent: font.size * 0.25, leading: 0.0 }
+    }
+}

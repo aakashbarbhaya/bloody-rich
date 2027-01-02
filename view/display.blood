@@ -1,0 +1,185 @@
+namespace bloodyrichtext_view
+
+@derive(Copy)
+priv struct Style {
+    font: Font
+    ink: Ink = Ink {}
+    run: u64 = 0
+}
+
+priv fn base_font(block: bloodyrichtext.Block, sheet: Sheet) -> Font {
+    let size = points(points(sheet.size) * points(sheet.scale))
+    if block.heading_level() is .Some(level) {
+        return Font { face: .Bold, size: points(size * points(sheet.heading[level.get().to_u64() - 1])) }
+    }
+    if block.block_type() == .Some(.Code) {
+        return Font { face: .Mono, size: points(size * points(sheet.code)) }
+    }
+    Font { face: .Regular, size }
+}
+
+priv fn styled(base: Font, sheet: Sheet, marks: bloodyrichtext.Marks, run: u64) -> Style {
+    if base.face == .Mono { return Style { font: base, run } }
+    let bold = base.face == .Bold || marks.contains(.Bold)
+    let italic = marks.contains(.Italic)
+    let font = base
+    if bold { font.face = if italic { .BoldItalic } else { .Bold } }
+    else if italic { font.face = .Italic }
+    let ink = Ink { underline: marks.contains(.Underline), strike: marks.contains(.Strikethrough), code: marks.contains(.Code) }
+    if ink.code {
+        font.face = .Mono
+        font.size = points(base.size * points(sheet.code))
+    }
+    for mark in marks.opaque() {
+        if mark.name().as_str() == "link" { ink.link = true }
+    }
+    Style { font, ink, run }
+}
+
+@derive(Copy)
+priv enum Kind { Letter, Wide, Space, Tab, Break, Chip }
+
+// from..to indexes the drawing buffer. at is a core byte offset or a preedit byte offset.
+@derive(Copy)
+priv struct Atom {
+    from: u64
+    to: u64
+    at: u64
+    style: Style
+    kind: Kind
+    width: f32 = 0.0
+    word: u64 = 0
+}
+
+priv fn white(a: Atom) -> bool { a.kind is .Space || a.kind is .Tab }
+
+priv fn classify(g: str, code: bool) -> Kind {
+    if code && g.contains("\n") { return .Break }
+    let c = std.text.scalar_at(g, 0)
+    if c == 9 { return .Tab }
+    if c == 32 || (c >= 10 && c <= 13) || c == 133 || c == 8232 || c == 8233 { return .Space }
+    if std.text.grapheme_width(g) == 2 { .Wide } else { .Letter }
+}
+
+priv fn append_run(text: str, start: u64, limit: u64, origin: u64, style: Style, code: bool, mut atoms: Vec<Atom>) -> u64 {
+    let i = start
+    while i < limit {
+        let end = std.text.next_grapheme(text, i)
+        atoms.push(Atom { from: origin + i, to: origin + end, at: i, style, kind: classify(text[i..end], code) })
+        i = end
+    }
+    i
+}
+
+// Walk whole stretches for segmentation, advancing the style only at cluster starts.
+priv fn committed(block: bloodyrichtext.Block, base: Font, sheet: Sheet, registry: bloodyrichtext.Registry, mut text: str) -> Vec<Atom> {
+    let items = block.content()
+    let atoms = Vec.with_capacity<Atom>(text.len())
+    let pos: u64 = 0
+    let i: u64 = 0
+    while i < items.len() {
+        if items[i].view() is .Node(node) {
+            let start = text.len()
+            let style = Style { font: base, run: i }
+            let kind = Kind.Break
+            if !node.is_break() {
+                kind = .Chip
+                style.ink.chip = true
+                let label = registry.inline_fallback_label(node)
+                let end: u64 = 0
+                for _ in 0..64u64 {
+                    if end == label.len() { break }
+                    end = std.text.next_grapheme(label, end)
+                }
+                text.push(label[0..end])
+            }
+            atoms.push(Atom { from: start, to: text.len(), at: pos, style, kind })
+            pos += bloodyrichtext.INLINE_OBJECT.len()
+            i += 1
+        } else {
+            let first = i
+            let end = pos
+            while i < items.len() {
+                let .Text(run) = items[i].view() else { break }
+                end += run.text().len()
+                i += 1
+            }
+            let cursor = pos
+            for j in first..i {
+                if items[j].view() is .Text(run) {
+                    pos += run.text().len()
+                    let style = styled(base, sheet, run.marks(), j)
+                    cursor = append_run(text[0..end], cursor, pos, 0, style, base.face == .Mono, mut atoms)
+                }
+            }
+        }
+    }
+    atoms
+}
+
+@derive(Copy)
+priv struct Splice {
+    first: u64
+    last: u64
+    from: u64
+    to: u64
+    bytes: u64
+}
+
+priv fn apply_overlay(mut atoms: Vec<Atom>, mut text: str, overlay: Option<Overlay>, length: u64, base: Font) -> Option<Splice> {
+    let .Some(o) = overlay else { return .None }
+    if o.from > o.to || o.to > length { return .None }
+    let first: u64 = 0
+    while first < atoms.len() && atoms[first].at < o.from { first += 1 }
+    let end = first
+    while end < atoms.len() && atoms[end].at < o.to { end += 1 }
+    if o.from != length && (first == atoms.len() || atoms[first].at != o.from) { return .None }
+    if o.to != length && (end == atoms.len() || atoms[end].at != o.to) { return .None }
+    let font = base
+    if first > 0 { font = atoms[first - 1].style.font }
+    else if end < atoms.len() { font = atoms[end].style.font }
+    let style = Style { font, ink: Ink { provisional: true }, run: std.u64.MAX }
+    let display = Vec.with_capacity<Atom>(atoms.len() + o.text.len())
+    for i in 0..first { display.push(atoms[i]) }
+    let _ = append_run(o.text, 0, o.text.len(), text.len(), style, base.face == .Mono, mut display)
+    text.push(o.text)
+    let last = display.len()
+    for i in end..atoms.len() { display.push(atoms[i]) }
+    // With no preedit bytes a single run can resume mid-word across the cut.
+    // Keep the word contiguous without resegmenting the committed clusters.
+    if o.text.is_empty() && first > 0 && end < atoms.len() && atoms[first - 1].style.run == atoms[end].style.run {
+        let gap = atoms[end].from - atoms[first - 1].to
+        if gap > 0 {
+            let joined = text[0..atoms[first - 1].to].clone()
+            joined.push(text[atoms[end].from..])
+            for a in mut display {
+                if a.from >= atoms[end].from {
+                    a.from -= gap
+                    a.to -= gap
+                }
+            }
+            text = move joined
+        }
+    }
+    atoms = move display
+    .Some(Splice { first, last, from: o.from, to: o.to, bytes: o.text.len() })
+}
+
+priv fn resolve(atoms: Vec<Atom>, text: str, rtl: bool) -> Vec<u8> {
+    let levels = Vec.with_capacity<u8>(atoms.len())
+    for a in atoms {
+        let c = ui.tokens.BidiCluster.new()
+        if a.kind is .Chip { c.push(0xfffc) }
+        else if a.kind is .Break { c.push(0x2028) }
+        else {
+            let p = a.from
+            while p < a.to {
+                c.push(std.text.scalar_at(text, p))
+                p += std.text.scalar_len(text.byte(p))
+            }
+        }
+        levels.push(c.finish())
+    }
+    ui.tokens.bidi_resolve_implicit_in_place(mut levels, rtl)
+    levels
+}

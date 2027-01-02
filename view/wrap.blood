@@ -1,0 +1,137 @@
+namespace bloodyrichtext_view
+
+@derive(Copy)
+priv struct Edges {
+    before: Edge = Edge { x: 0.0, line: 0, piece: 0 }
+    after: Edge = Edge { x: 0.0, line: 0, piece: 0 }
+}
+
+priv fn tab_width(x: f32, step: f32) -> f32 {
+    if step == 0.0 { return 0.0 }
+    points((std.f32.floor(x / step) + 1.0) * step - x)
+}
+
+// Stop looking at a long stretch as soon as it overflows. On an empty line
+// that prefix is exactly the part we can take, so even a huge word costs one pass.
+priv fn fill(mut atoms: Vec<Atom>, start: u64, width: f32, step: f32, atomic: bool) -> u64 {
+    let i = start
+    let x: f32 = 0.0
+    while i < atoms.len() && !(atoms[i].kind is .Break) {
+        if white(atoms[i]) {
+            if atoms[i].kind is .Tab { atoms[i].width = tab_width(x, step) }
+            x += atoms[i].width
+            i += 1
+            continue
+        }
+        let first = i
+        while i < atoms.len() && !white(atoms[i]) && !(atoms[i].kind is .Break) {
+            if i > first && (atoms[i].kind is .Wide || atoms[i - 1].kind is .Wide) { break }
+            x += atoms[i].width
+            if x > width + 0.01 {
+                if atomic {
+                    while i > first && atoms[i - 1].word == atoms[i].word { i -= 1 }
+                    return i
+                }
+                if first > start { return first }
+                if i > start { return i }
+                i += 1
+                break
+            }
+            i += 1
+        }
+    }
+    i
+}
+
+priv fn total(m: FontMetrics) -> f32 { points(m.ascent + m.descent + m.leading) }
+
+priv fn line_box(atoms: Vec<Atom>, start: u64, end: u64, base: Font, y: f32, spacing: f32) -> LineBox needs { Shaper } {
+    let font = if start == end { base } else { atoms[start].style.font }
+    let best = Shaper.metrics(font)
+    for i in start..end {
+        if atoms[i].style.font != font {
+            font = atoms[i].style.font
+            let m = Shaper.metrics(font)
+            if total(m) > total(best) { best = m }
+        }
+    }
+    let height = points(total(best) * points(spacing))
+    LineBox { y, height, baseline: y + (height - (best.ascent + best.descent)) * 0.5 + best.ascent }
+}
+
+priv fn add_span(mut l: BlockLayout, a: Atom, left: f32, right: f32) {
+    if l.atomic || a.style.ink.provisional { return }
+    let bytes = if a.kind is .Chip || (a.kind is .Break && a.from == a.to) { bloodyrichtext.INLINE_OBJECT.len() } else { a.to - a.from }
+    l.spans.push(Span { from: a.at, to: a.at + bytes, line: l.lines.len(), left, right })
+}
+
+priv fn place_run(mut l: BlockLayout, atoms: Vec<Atom>, mut ends: Vec<Edges>, start: u64, run: ui.tokens.BidiRun, origin: f32, first: u64) -> f32 {
+    let x = origin
+    let rtl = run.level % 2 == 1
+    let last_run = std.u64.MAX
+    let last_word: u64 = 0
+    for j in 0..run.len {
+        let i = start + run.start + (if rtl { run.len - 1 - j } else { j })
+        let a = atoms[i]
+        let right = x + a.width
+        if j == 0 || a.style.run != last_run {
+            l.pieces.push(Piece { x, w: 0.0, rtl, font: a.style.font, ink: a.style.ink })
+        }
+        let p = l.pieces.len() - 1
+        l.pieces[p].w = right - l.pieces[p].x
+        if a.word != 0 {
+            if a.word != last_word {
+                let pad = if a.kind is .Chip { points(l.sheet.chip) * points(l.sheet.scale) } else { 0.0 }
+                l.words.push(Word { x: x + pad, width: points(a.width - 2.0 * pad), piece: p - first, from: a.from, to: a.to })
+            } else {
+                let w = l.words.len() - 1
+                l.words[w].width = right - l.words[w].x
+                if rtl { l.words[w].from = a.from } else { l.words[w].to = a.to }
+            }
+        }
+        let left_edge = Edge { x, line: l.lines.len(), piece: p }
+        let right_edge = Edge { x: right, line: l.lines.len(), piece: p }
+        ends[i] = Edges { before: if rtl { right_edge } else { left_edge }, after: if rtl { left_edge } else { right_edge } }
+        add_span(mut l, a, x, right)
+        last_run = a.style.run
+        last_word = a.word
+        x = right
+    }
+    x
+}
+
+priv fn wrap(mut l: BlockLayout, mut atoms: Vec<Atom>, mut levels: Vec<u8>, mut ends: Vec<Edges>, base: Font, step: f32) needs { Shaper } {
+    let start: u64 = 0
+    let runs: Vec<ui.tokens.BidiRun> = []
+    loop {
+        let end = fill(mut atoms, start, l.area.w, step, l.atomic)
+        let first = l.pieces.len()
+        let word = l.words.len()
+        let box = line_box(atoms, start, end, base, l.height, l.sheet.spacing)
+        let tail = end
+        while tail > start && white(atoms[tail - 1]) {
+            tail -= 1
+            levels[tail] = if l.rtl { 1 } else { 0 }
+        }
+        ui.tokens.bidi_coalesce_and_reorder(levels[start..end], mut runs)
+        let x = l.area.x
+        if l.rtl {
+            x += l.area.w
+            for i in start..end { x -= atoms[i].width }
+        }
+        let left = x
+        let hard = !l.atomic && end < atoms.len() && atoms[end].kind is .Break
+        let half = base.size * 0.5
+        if hard && l.rtl { add_span(mut l, atoms[end], left - half, left) }
+        for run in runs { x = place_run(mut l, atoms, mut ends, start, run, x, first) }
+        if hard && !l.rtl { add_span(mut l, atoms[end], x, x + half) }
+        if hard || end == atoms.len() {
+            let edge = Edge { x: if l.rtl { left } else { x }, line: l.lines.len(), piece: if l.rtl { first } else { l.pieces.len() } }
+            ends[end].before = edge
+        }
+        l.lines.push(Line { box, first, count: l.pieces.len() - first, word, words: l.words.len() - word })
+        l.height += box.height
+        if l.atomic || end == atoms.len() { break }
+        start = if hard { end + 1 } else { end }
+    }
+}

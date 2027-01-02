@@ -92,6 +92,47 @@ Each pair below has one owner. The other side is derived from it and never store
 | What does a screen reader hear? | The pieces that are drawn | Inline nodes by their labels, never as U+FFFC |
 | Which offset, which block? | The core's UTF-8 byte offset in a block, and the block's ID | An inline node is three bytes on both sides; a block is never named by its index |
 
+## The layout
+
+[layout_block](../view/layout.blood) sets one block at one width, in points from the top left of the block. It needs a [Shaper](../view/shaper.blood). The fixed layer gives half an em per cell and puts three quarters of the em above the baseline. The live layer asks the window host for the x of each stop in a word and takes the distance between neighbours. It reads the metrics the window measured for the faces and sizes in `Sheet.fonts(sheet)`. Missing answers use the fixed measures.
+
+**What goes on the line.** The [display sequence](../view/display.blood) has one atom per grapheme cluster, walking adjacent text runs together. A letter and its accent can cross a mark boundary and take the first run's style. An inline node occupies three document bytes. It either breaks the line or draws a chip with up to 64 clusters of its fallback label. A valid composition replaces a range of whole clusters for display only. Its text has its own byte offsets and takes the preceding font, then the following font if there is no preceding one, then the block's font.
+
+**What gets measured.** The toolkit resolves direction once over that sequence. Within a run and a level, a word ends at white space, beside a two-cell cluster or before the next cluster would take it past 256 bytes. A single cluster stays whole. [Measures](../view/measures.blood) keeps advances by text, font and the stops requested, so the same spelling can serve both a chip and an ordinary word. It clears the ordered map before an insertion would exceed its byte limit. A zero limit keeps nothing. A space has its own measurement. Tabs go to the next multiple of the block's tab width from the start edge.
+
+**Where lines end.** The [wrapper](../view/wrap.blood) tries a whole stretch between possible breaks before cutting an overlong one at clusters. It always takes at least one. Spaces after a word hang past the edge and keep their stops. A hard break or a line feed in code ends the line, even at the end of the block, where it leaves an empty line. Trailing white space takes the block's level before the runs are put in visual order. The tallest font on a line supplies its height and baseline. The pieces and words on each line run left to right in storage. A word indexes the piece in that line's slice. Its text stays in logical order.
+
+**Where a caret goes.** [Upstream](../view/places.blood) follows the preceding cluster and Downstream leads the next. These places can differ at a wrap or a change of direction. A break has no trailing place. Provisional text inserted at a caret puts the two places outside the insertion. An empty replacement gives both ends the same pair of places. Hits choose the nearer committed place, then the one farther left, then the earlier piece. A line made entirely of provisional text with no committed place answers the end of the replaced range with Upstream.
+
+**What surrounds the lines.** A paragraph uses the whole width. A heading adds space above it. A quote has a bar and a list item has a marker gutter beyond its indent, both on the start side. Code has padding all round. A divider has a centred rule, an unknown block a padded frame and as many whole words of its fallback label as fit. These last two have just Before and After. Every block includes the gap below it in its height.
+
+**When to reuse it.** For the same block, registry and measuring service, `made_for` compares the supplied width, sheet, overlay and ordinal before cleaning dimensions or rejecting an overlay. Repeated NaNs compare alike here. Clear measurements when the font system changes.
+
+| Read | Answer |
+| --- | --- |
+| `height()` | The block's full height including the gap |
+| `content()` | The box for lines inside the insets |
+| `is_rtl()` | Whether the block starts on the right |
+| `is_atomic()` | Whether the only places are Before and After |
+| `made_for(width, sheet, overlay, ordinal)` | Whether all four inputs still match |
+| `line_count()` | The number of visual lines, at least one |
+| `line(index)` | The line's top, height and baseline if it exists |
+| `pieces(line)` | The visual stretches, each with x, width, direction, font and ink |
+| `words(line)` | The words to draw, their x, width and local piece index |
+| `word_text(word)` | The text to draw for that word |
+| `marker()` | The list marker's kind, gutter and baseline, if present |
+| `marker_text()` | The numbered item's ordinal with a full stop, or empty text |
+| `adornment()` | Plain, a quote bar, a code panel, a divider rule or a fallback frame |
+| `caret(at, affinity)` | The chosen place's x, y, height and line, if present |
+| `provisional_caret(offset)` | The caret at a cluster stop in the composition |
+| `hit(x, y)` | A document position and affinity at a point |
+| `line_of(at, affinity)` | The line of that place |
+| `hit_on_line(line, x)` | The hit at x on a particular line, even one of zero height |
+| `line_ends(line)` | The smallest and largest committed offsets present, or the atomic pair |
+| `selection_areas(from, to, mut out)` | Appends the selected rectangles in line and x order |
+
+**Not verified here.** The layout tests use the fixed layer. Real fonts, mirrored brackets standing alone in a right-to-left stretch, a no-break space at the end of a right-to-left word and shaping across a cut word remain to be checked.
+
 ## The web view
 
 The web view of P4-03 is a DOM view written in TypeScript over the real bridge: the browser lays out, measures, composes, selects and speaks, as it does for every editor on the web. The playground's hand-written view has already met most of its problems (`beforeinput`, composition, mapping the browser's selection, clipboard events, live regions) and is its starting point, not its code: the playground stays a page for engineers over the proof bridge until the real bridge and the web view replace its view.

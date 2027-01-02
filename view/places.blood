@@ -1,0 +1,176 @@
+namespace bloodyrichtext_view
+
+priv fn boundary(atoms: Vec<Atom>, ends: Vec<Edges>, i: u64, at: u64) -> Stop {
+    let down = ends[i].before
+    let up = down
+    if i > 0 && !(atoms[i - 1].kind is .Break) {
+        up = ends[i - 1].after
+        if i == atoms.len() { down = up }
+    }
+    Stop { at, up, down }
+}
+
+priv fn record(mut l: BlockLayout, stop: Stop) {
+    let i = l.stops.len()
+    l.stops.push(stop)
+    for line in [stop.up.line, stop.down.line] {
+        if l.lines[line].start > i { l.lines[line].start = i }
+        l.lines[line].end = i + 1
+    }
+}
+
+// A replacement has two distinct document stops, even if its display is empty.
+// An insertion has just one, borrowing one edge from each display boundary.
+priv fn places(mut l: BlockLayout, atoms: Vec<Atom>, ends: Vec<Edges>, splice: Option<Splice>, length: u64) {
+    for i in 0..=atoms.len() {
+        if splice is .Some(s) && i >= s.first && i <= s.last {
+            let p = if i == s.last { s.bytes } else { atoms[i].at }
+            let b = boundary(atoms, ends, i, p)
+            let edge = if i == s.first { b.down } else { b.up }
+            l.preedit.push(Stop { at: p, up: edge, down: edge })
+            if i == s.first {
+                let a = boundary(atoms, ends, i, s.from)
+                let z = boundary(atoms, ends, s.last, s.to)
+                if s.from == s.to {
+                    record(mut l, Stop { at: s.from, up: a.up, down: z.down })
+                } else {
+                    record(mut l, a)
+                    record(mut l, z)
+                }
+            }
+            continue
+        }
+        let at = if i == atoms.len() { length } else { atoms[i].at }
+        record(mut l, boundary(atoms, ends, i, at))
+    }
+}
+
+priv fn lookup(stops: Vec<Stop>, at: u64) -> Option<Stop> {
+    let lo: u64 = 0
+    let hi = stops.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if stops[mid].at < at { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < stops.len() && stops[lo].at == at { return .Some(stops[lo]) }
+    .None
+}
+
+priv fn caret_box(l: BlockLayout, edge: Edge) -> Caret {
+    let box = l.lines[edge.line].box
+    Caret { x: edge.x, y: box.y, height: box.height, line: edge.line }
+}
+
+pub fn BlockLayout.caret(layout: BlockLayout, at: bloodyrichtext.Position.At, affinity: Affinity) -> Option<Caret> {
+    if layout.atomic {
+        if at is .Offset(_) { return .None }
+        let x = if (at == .Before) == layout.rtl { points(layout.width) } else { 0.0 }
+        return .Some(caret_box(layout, Edge { x, line: 0, piece: 0 }))
+    }
+    let .Offset(o) = at else { return .None }
+    let s = lookup(layout.stops, o)?
+    .Some(caret_box(layout, if affinity == .Upstream { s.up } else { s.down }))
+}
+
+pub fn BlockLayout.provisional_caret(layout: BlockLayout, offset: u64) -> Option<Caret> {
+    .Some(caret_box(layout, lookup(layout.preedit, offset)?.up))
+}
+
+pub fn BlockLayout.line_of(layout: BlockLayout, at: bloodyrichtext.Position.At, affinity: Affinity) -> Option<u64> {
+    let c = layout.caret(at, affinity)?
+    .Some(c.line)
+}
+
+priv fn same(s: Stop) -> bool { s.up.x == s.down.x && s.up.line == s.down.line }
+
+priv fn on_line(s: Stop, line: u64, last: bool) -> Hit {
+    let up = !same(s) && s.up.line == line && (last || s.down.line != line)
+    Hit { at: .Offset(s.at), affinity: if up { .Upstream } else { .Downstream } }
+}
+
+pub fn BlockLayout.line_ends(layout: BlockLayout, line: u64) -> Option<(Hit, Hit)> {
+    if line >= layout.lines.len() { return .None }
+    if layout.atomic { return .Some((Hit { at: .Before, affinity: .Downstream }, Hit { at: .After, affinity: .Downstream })) }
+    let row = layout.lines[line]
+    if row.end == 0 { return .None }
+    .Some((on_line(layout.stops[row.start], line, false), on_line(layout.stops[row.end - 1], line, true)))
+}
+
+priv fn nearest(l: BlockLayout, line: u64, x: f32) -> Hit {
+    if l.atomic {
+        let middle = points(l.width) * 0.5
+        let before = if l.rtl { x > middle } else { x < middle }
+        return Hit { at: if before { .Before } else { .After }, affinity: .Downstream }
+    }
+    let row = l.lines[line]
+    let answer = Hit { at: .Offset(0), affinity: .Downstream }
+    if row.end == 0 {
+        if l.overlay is .Some(o) { return Hit { at: .Offset(o.to), affinity: .Upstream } }
+        return answer
+    }
+    let distance: f32 = 0.0
+    let best = Edge { line, x: 0.0, piece: 0 }
+    let found = false
+    let target = if std.f32.is_nan(x) { 0.0 } else { x }
+    for i in row.start..row.end {
+        let s = l.stops[i]
+        for edge in [s.up, s.down] {
+            if edge.line != line { continue }
+            let d = std.f32.abs(target - edge.x)
+            // Far outside a line, distinct distances can round to the same float.
+            // On the same side compare the coordinates directly.
+            let closer = if edge.x == best.x { edge.piece < best.piece }
+                else if edge.x <= target && best.x <= target { edge.x > best.x }
+                else if edge.x >= target && best.x >= target { edge.x < best.x }
+                else { d < distance || (d == distance && edge.x < best.x) }
+            if !found || closer {
+                best = edge
+                distance = d
+                found = true
+                answer = Hit { at: .Offset(s.at), affinity: if edge.line == s.up.line && edge.x == s.up.x && !same(s) { .Upstream } else { .Downstream } }
+            }
+        }
+    }
+    answer
+}
+
+pub fn BlockLayout.hit_on_line(layout: BlockLayout, line: u64, x: f32) -> Option<Hit> {
+    if line >= layout.lines.len() { return .None }
+    .Some(nearest(layout, line, x))
+}
+
+pub fn BlockLayout.hit(layout: BlockLayout, x: f32, y: f32) -> Hit {
+    let lo: u64 = 0
+    let hi = layout.lines.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if layout.lines[mid].box.y <= y { lo = mid } else { hi = mid }
+    }
+    nearest(layout, lo, x)
+}
+
+pub fn BlockLayout.selection_areas(layout: BlockLayout, from: bloodyrichtext.Position.At, to: bloodyrichtext.Position.At, mut out: Vec<Area>) {
+    if layout.atomic {
+        if from == .Before && to == .After {
+            out.push(Area { x: 0.0, y: 0.0, w: points(layout.width), h: layout.area.h + 2.0 * layout.area.y })
+        }
+        return
+    }
+    let .Offset(a) = from else { return }
+    let .Offset(b) = to else { return }
+    if a >= b || lookup(layout.stops, a).is_none() || lookup(layout.stops, b).is_none() { return }
+    let last = std.u64.MAX
+    let right: f32 = 0.0
+    for span in layout.spans {
+        if span.from < a || span.to > b { continue }
+        let row = layout.lines[span.line].box
+        if last == span.line && right == span.left {
+            let i = out.len() - 1
+            out[i].w = span.right - out[i].x
+        } else {
+            out.push(Area { x: span.left, y: row.y, w: span.right - span.left, h: row.height })
+        }
+        right = span.right
+        last = span.line
+    }
+}

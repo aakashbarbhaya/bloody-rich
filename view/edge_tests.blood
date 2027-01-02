@@ -1,0 +1,83 @@
+namespace bloodyrichtext_view
+
+test "fit tolerance and changes of face do not introduce line end opportunities" {
+    let fits = paragraph("ab", 15.995)?
+    let misses = paragraph("ab", 15.98)?
+    assert fits.line_count() == 1 && misses.line_count() == 2
+    let doc = fixture("paragraph", "", r#"{"text":"a b"},{"text":"c","marks":["bold"]}"#)?
+    let l = fixed(doc, 24.0, Sheet {}, .None)
+    assert l.line_count() == 2 && l.words(0).len() == 1 && l.words(1).len() == 2
+    assert l.line_of(.Offset(2), .Downstream) == .Some(1)
+    assert l.line_of(.Offset(3), .Upstream) == .Some(1)
+}
+
+test "a chip and a word sharing text use different measurement stops" {
+    let doc = fixture("paragraph", "", r#"{"kind":"chip","label":"abc"},{"text":"abc"},{"kind":"chip","label":"abc"}"#)?
+    let m = Measures.new()
+    provide { Shaper.Fixed } {
+        let l = layout_block(doc.blocks()[0], 200.0, Sheet {}, .None, .None, bloodyrichtext.Registry.new(), mut m)
+        assert m.len() == 2
+        assert l.words(0).len() == 3 && l.pieces(0).len() == 3
+        assert l.caret(.Offset(3), .Downstream) is .Some(a) && a.x == 32.0
+        assert l.caret(.Offset(4), .Downstream) is .Some(b) && b.x == 40.0
+        assert l.caret(.Offset(9), .Upstream) is .Some(c) && c.x == 88.0
+    }
+}
+
+test "fixed advances clear the output and measure every cell between stops" {
+    provide { Shaper.Fixed } {
+        let xs: Vec<f32> = [90.0]
+        let font = Font { face: .Regular, size: 16.0 }
+        Shaper.advances("a字b", font, [0, 1, 4, 5], mut xs)
+        assert xs.len() == 3 && xs[0] == 8.0 && xs[1] == 16.0 && xs[2] == 8.0
+        Shaper.advances("a字b", font, [0, 5], mut xs)
+        assert xs.len() == 1 && xs[0] == 32.0
+        assert Shaper.metrics(font) == FontMetrics { ascent: 12.0, descent: 4.0, leading: 0.0 }
+    }
+}
+
+test "a numbered item without an ordinal leaves its gutter blank" {
+    let doc = fixture("numbered", "", "")?
+    let m = Measures.with_limit(0)
+    provide { Shaper.Fixed } {
+        let l = layout_block(doc.blocks()[0], 100.0, Sheet {}, .None, .None, bloodyrichtext.Registry.new(), mut m)
+        assert l.marker() is .Some(marker) && marker.kind == .Number
+        assert l.marker_text().is_empty()
+        assert m.len() == 0
+    }
+}
+
+test "a code line feed in a composition moves the provisional caret to the next line" {
+    let doc = fixture("code", "", "")?
+    let l = fixed(doc, 100.0, Sheet {}, .Some(Overlay { from: 0, to: 0, text: "a\nb" }))
+    assert l.line_count() == 2
+    assert l.provisional_caret(2) is .Some(c) && c.line == 1 && c.x == 8.0
+    assert l.caret(.Offset(0), .Upstream) is .Some(a) && a.line == 0 && a.x == 8.0
+    assert l.caret(.Offset(0), .Downstream) is .Some(b) && b.line == 1 && b.x == 15.0
+}
+
+test "RTL break selection extends left of a hanging tab" {
+    let doc = fixture("paragraph", r#","attrs":{"dir":"rtl"}"#, r#"{"text":"א\t"},{"kind":"break"}"#)?
+    let l = fixed(doc, 24.0, Sheet {}, .None)
+    let areas: Vec<Area> = []
+    l.selection_areas(.Offset(3), .Offset(6), mut areas)
+    assert areas.len() == 1 && areas[0] == Area { x: -16.0, y: 0.0, w: 8.0, h: 20.0 }
+    assert l.caret(.Offset(6), .Upstream) is .Some(c) && c.line == 1 && c.x == 24.0
+}
+
+test "zero width clusters and flat lines can share selection coordinates" {
+    let zero = paragraph("\u{301}x", 16.0)?
+    let out: Vec<Area> = []
+    zero.selection_areas(.Offset(2), .Offset(3), mut out)
+    assert out.len() == 1 && out[0].x == 0.0 && out[0].w == 8.0
+    assert zero.caret(.Offset(0), .Downstream) == zero.caret(.Offset(2), .Upstream)
+    let flat = fixed(plain("ab")?, 8.0, Sheet { spacing: 0.0 }, .None)
+    flat.selection_areas(.Offset(1), .Offset(2), mut out)
+    assert out.len() == 2 && out[1].x == 0.0 && out[1].w == 8.0 && out[1].y == 0.0 && out[1].h == 0.0
+}
+
+test "hits far beyond f32 cell precision still pick the outside stop" {
+    let l = paragraph("ab", 32.0)?
+    assert l.hit(std.f32.from_bits(0x7f7fffff), 10.0).at == .Offset(2)
+    assert l.hit(std.f32.from_bits(0xff7fffff), 10.0).at == .Offset(0)
+}
