@@ -182,6 +182,7 @@ priv fn script_command(name: str, param: u64, text: str) -> Option<bloodyrichtex
         "insert_paragraph" => bloodyrichtext.Command.insert_paragraph()
         "indent" => bloodyrichtext.Command.indent()
         "outdent" => bloodyrichtext.Command.outdent()
+        "start_bullet_list" => bloodyrichtext.Command.start_bullet_list()
         "toggle_task" => bloodyrichtext.Command.toggle_task()
         "clear_formatting" => bloodyrichtext.Command.clear_formatting()
         "delete_selection" => bloodyrichtext.Command.delete_selection()

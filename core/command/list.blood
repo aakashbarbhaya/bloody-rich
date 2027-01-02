@@ -1,7 +1,10 @@
 namespace bloodyrichtext
 
 @derive(Copy, Eq)
-priv enum ListCommand { Indent, Outdent, ToggleTask }
+priv enum ListCommand { Indent, Outdent, ToggleTask, StartBulletList }
+
+/// Convert a typed, unformatted "- " prefix after insertion. Undo restores the literal marker.
+pub fn Command.start_bullet_list() -> Command { Command { data: .List(.StartBulletList) } }
 
 /// Move selected items one level deeper under the preceding item.
 pub fn Command.indent() -> Command { Command { data: .List(.Indent) } }
@@ -21,6 +24,19 @@ priv fn demote(block: Block) -> Step {
 }
 
 priv fn change_list(doc: Document, range: SelectionRange, action: ListCommand, mut tx: Transaction) fails { CommandError } {
+    if action == .StartBulletList {
+        if range.start != range.end || range.start.at != .Offset(2) { fail .NothingToChange }
+        let id = range.start.block
+        let .Some(block) = doc.block(id) else { fail .NotText }
+        // A cleared document can keep the first heading's type.
+        if !(block.block_type() is .Some(.Paragraph) | .Some(.Heading(_))) { fail .NothingToChange }
+        if block.content().is_empty() { fail .NothingToChange }
+        let .Text(run) = block.content()[0].view() else { fail .NothingToChange }
+        if !run.text().starts_with("- ") || run.marks() != (Marks {}) { fail .NothingToChange }
+        tx.push(Step.delete_text(id, 0, 2))
+        tx.push(Step.set_block_type(id, .Bullet))
+        return
+    }
     let blocks = blocks_between(doc, range.start.block, range.end.block, true)
     if action == .ToggleTask {
         let check = blocks.any { block => block.block_type() == .Some(.Task) && !block.is_checked() }

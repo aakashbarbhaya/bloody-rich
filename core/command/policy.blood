@@ -101,6 +101,7 @@ pub fn Command.feature(command: Command) -> Option<Feature> {
         .SetBlockType(to) => block_feature(to)
         .List(action) => match action {
             .ToggleTask => .Some(.TaskList)
+            .StartBulletList => .Some(.BulletList)
             .Indent | .Outdent => .None
         }
         .InsertDivider => .Some(.Divider)

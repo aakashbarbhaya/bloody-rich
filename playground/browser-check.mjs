@@ -1991,6 +1991,36 @@ async function formatting() {
 }
 
 async function blocksAndLists() {
+  await loadSource(empty);
+  await insert('-', note('-'));
+  const bullet = documentOf(block('bullet', undefined, undefined, 'p0'));
+  equal((await insert(' ', bullet)).head, ['p0', 0], 'dash and space start an empty bullet');
+  equal(await pressed('bullet'), 'true');
+  await key('z', mod, note('- '));
+  await key('z', mod | shift, bullet);
+  await insert('Tea', documentOf(block('bullet', 'Tea', undefined, 'p0')));
+  await key('Enter');
+  equal(await pressed('bullet'), 'true');
+  await key('Enter');
+  equal(await chosen(), 'paragraph');
+  await loadSource(empty);
+  await input('insertFromPaste', '- ', note('- '));
+  await loadSource(empty);
+  await insert('x-');
+  await insert(' ', note('x- '));
+  await loadSource(doc('code'));
+  await insert('-');
+  await insert(' ', doc('code', '- '));
+  await loadSource(empty);
+  await tap('#policy-title');
+  await changeFeature('Bullet list', 'Enabled');
+  await focusView();
+  await insert('- ');
+  await invariant(note('- '));
+  await changeFeature('Bullet list', 'Enabled');
+  await tap('#saved-title');
+  await focusView();
+
   for (const kind of ['paragraph', 'heading', 'quote', 'code', 'bullet', 'numbered', 'task']) {
     const attrs = kind === 'heading' ? { level: 3 } : kind === 'task' ? { checked: true } : undefined;
     const initial = doc(kind, 'a', attrs);

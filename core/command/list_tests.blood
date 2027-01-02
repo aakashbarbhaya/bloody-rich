@@ -9,6 +9,25 @@ priv const LIST_CHECKED: str = r#""task","attrs":{"checked":true,"indent":1}"#
 priv const LIST_OPEN: str = r#""task","attrs":{"indent":1}"#
 priv const LIST_P: str = r#"{"id":"p","kind":"paragraph"}"#
 
+test "a typed dash and space become one reversible bullet conversion" {
+    let id = BlockId.from_str("p")?
+    let cmd = Command.start_bullet_list()
+    for kind in [r#""paragraph""#, r#""heading","attrs":{"level":1}"#] {
+        for tail in ["", "tea"] {
+            block_key(key_block("p", kind, "- $tail"), span(id, 2, 2), cmd,
+                key_block("p", LIST_TOP, tail), span(id, 0, 0))?
+        }
+    }
+    for (kind, text, start, end) in [
+        ("code", "- ", 2u64, 2u64), ("bullet", "- ", 2, 2), ("paragraph", "x- ", 3, 3),
+        ("paragraph", "- ", 0, 2), ("paragraph", "--", 2, 2)] {
+        let input = key_block("p", "\"$kind\"", text)
+        let state = EditorState.new(checked_decode(with_blocks(input))?)
+        state.select(.Some(span(id, start, end)))?
+        expect_unavailable(state, cmd, .NothingToChange)
+    }
+}
+
 test "list commands at a caret need a preceding list item and stop at both bounds" {
     let id = BlockId.from_str("i")?
     let caret = span(id, 1, 1)

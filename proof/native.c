@@ -893,6 +893,7 @@ static void command(uint64_t h, Field line, int refused) {
         {"insert_paragraph", BLOODYRICHTEXT_COMMAND_INSERT_PARAGRAPH},
         {"indent", BLOODYRICHTEXT_COMMAND_INDENT},
         {"outdent", BLOODYRICHTEXT_COMMAND_OUTDENT},
+        {"start_bullet_list", BLOODYRICHTEXT_COMMAND_START_BULLET_LIST},
         {"toggle_task", BLOODYRICHTEXT_COMMAND_TOGGLE_TASK},
         {NULL, 0}
     };

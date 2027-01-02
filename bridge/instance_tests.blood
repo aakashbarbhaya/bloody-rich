@@ -148,7 +148,7 @@ test "session link validates framing and both UTF-8 parts before destination and
     assert state_create(mut h) == 1
     for handle in [0u64, h] {
         let cases: Vec<(u32, u32, Vec<u8>, i32)> = [
-            (19, 2, [255], 14), (18, 2, [255], 13), (18, std.u32.MAX, [], 13),
+            (20, 2, [255], 14), (18, 2, [255], 13), (18, std.u32.MAX, [], 13),
             (18, 1, [255, 'x'], 3), (18, 1, ['x', 255], 3), (18, 1, ['/', 255], 3),
             (18, 2, std.bytes.of_str("/é"), 3), (18, 0, [], 16),
             (18, 11, std.bytes.of_str("javascript:label"), 16)

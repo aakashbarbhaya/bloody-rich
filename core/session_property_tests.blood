@@ -640,6 +640,14 @@ priv fn session_refusal(state: EditorState, place: Selection, request: SessionRe
         .ToggleMark | .SetMark | .ClearMark | .ClearFormatting | .SetLink | .RemoveLink =>
             session_mark(state, id, place, range, world.registry)?
         .SetBlockType => session_convert(doc, range, request.to)
+        .StartBulletList => {
+            let marker = range.start == range.end && range.start.at == .Offset(2) &&
+                doc.block(range.start.block) is .Some(block) &&
+                (block.block_type() is .Some(.Paragraph) | .Some(.Heading(_))) &&
+                !block.content().is_empty() && block.content()[0].view() is .Text(run) &&
+                run.marks() == (Marks {}) && run.text().starts_with("- ")
+            if marker { .None } else { .Some(.NothingToChange) }
+        }
         .Indent | .Outdent | .ToggleTask => session_list(doc, range, id)
         .InsertBlock => if place.anchor.block != place.head.block { .Some(.SelectionSpansBlocks) } else { .None }
         .InsertFragment => if request.fragment is .Some(part) { session_insertion(part, state.policy(), code, covers, session_at_end(doc, range)) } else { .None }
@@ -873,7 +881,7 @@ priv fn session_command(mut t: std.Tape, state: EditorState) -> SessionRequest
     let mark = ExtensionName.from_str("0.m")?
     let href = Href.from_str(DRAW_HREFS[t.pick(DRAW_HREFS.len())])?
     let text = session_text(mut t)
-    match t.pick(22) {
+    match t.pick(23) {
         0 => SessionRequest { command: Command.insert_text(text), text }
         1 => SessionRequest { command: Command.delete_selection() }
         2 => SessionRequest { command: Command.delete_backward() }
@@ -912,6 +920,7 @@ priv fn session_command(mut t: std.Tape, state: EditorState) -> SessionRequest
         18 => SessionRequest { command: Command.indent() }
         19 => SessionRequest { command: Command.outdent() }
         20 => SessionRequest { command: Command.toggle_task(), feature: .Some(.TaskList) }
+        21 => SessionRequest { command: Command.start_bullet_list(), feature: .Some(.BulletList) }
         _ => session_insert(Fragment.from_plain_text(text)?)
     }
 }

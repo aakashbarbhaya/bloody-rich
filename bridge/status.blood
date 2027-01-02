@@ -192,6 +192,7 @@ priv const COMMAND_INDENT: u32 = 15
 priv const COMMAND_OUTDENT: u32 = 16
 priv const COMMAND_TOGGLE_TASK: u32 = 17
 priv const COMMAND_INSERT_LINK: u32 = 18
+priv const COMMAND_START_BULLET_LIST: u32 = 19
 
 priv const ORIGIN_NONE: u32 = 0
 priv const ORIGIN_COMMAND: u32 = 1

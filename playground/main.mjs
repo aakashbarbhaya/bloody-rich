@@ -416,7 +416,17 @@ function act(action, text = '', extend = false) {
     }
     return command('delete_selection', '');
   }
-  command(action, text);
+  const status = command(action, text);
+  // Commit the literal input first so Undo can restore it. Paste and IME commits have separate paths.
+  if (status === codes.OK && action === 'insert_text' && (text === ' ' || text === '- ') &&
+      !(policy.disabled & codes.FEATURE_BULLET_LIST)) {
+    const caret = current()?.head;
+    if (caret?.offset !== 2) return;
+    const line = blocks[map.index.get(caret.id)];
+    const first = line?.runs[0];
+    if ((line?.kind === 'paragraph' || line?.kind === 'heading') &&
+        first?.text.startsWith('- ') && !first.marks?.length) command('start_bullet_list');
+  }
 }
 
 function copy(cut, data) {

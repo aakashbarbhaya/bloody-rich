@@ -3,7 +3,7 @@ namespace bloodyrichtext_bridge
 test "session decoder checks the command, parameter, UTF-8 and argument in order" {
     let cases: Vec<(u32, bloodyrichtext.Command.Id)> = [
         (2, .DeleteSelection), (3, .DeleteBackward), (4, .DeleteForward), (7, .RemoveLink), (8, .ClearFormatting), (10, .SplitBlock), (11, .InsertBreak),
-        (13, .InsertDivider), (14, .InsertParagraph), (15, .Indent), (16, .Outdent), (17, .ToggleTask)
+        (13, .InsertDivider), (14, .InsertParagraph), (15, .Indent), (16, .Outdent), (17, .ToggleTask), (19, .StartBulletList)
     ]
     for (code, expected) in cases {
         assert decode_command(code, 0, "") is .Ok(c) && c.id() == expected
