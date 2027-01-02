@@ -1,33 +1,52 @@
 namespace bloodyrichtext_view
 
-priv fn caret_in(rt: RichText, i: u64, c: Caret) -> Area {
-    Area { x: c.x, y: (rt.rows[i].top - rt.scroll + c.y.to_f64()).to_f32(), w: 1.5 * points(rt.sheet.scale), h: c.height }
+@derive(Copy)
+priv struct CaretPlace {
+    row: u64
+    caret: Caret
+}
+
+priv fn caret_in(rt: RichText, at: CaretPlace) -> Area {
+    let c = at.caret
+    Area { x: c.x, y: (rt.rows[at.row].top - rt.scroll + c.y.to_f64()).to_f32(), w: 1.5 * points(rt.sheet.scale), h: c.height }
+}
+
+// The row and the place of the caret: the end of the provisional text while there is some,
+// otherwise the selection's head.
+priv fn caret_place(rt: RichText) -> Option<CaretPlace> {
+    if rt.rows.is_empty() { return .None }
+    let doc = rt.state.document()
+    if rt.state.composition() is .Some(c) && doc.block_index(c.start().block) is .Some(row) {
+        if rt.rows[row].layout.provisional_caret(c.text().len()) is .Some(caret) { return .Some(CaretPlace { row, caret }) }
+    }
+    let s = rt.state.selection()?
+    let row = doc.block_index(s.head.block)?
+    .Some(CaretPlace { row, caret: rt.rows[row].layout.caret(s.head.at, rt.affinity)? })
 }
 
 pub fn RichText.caret_area(rt: RichText) -> Option<Area> {
-    if rt.rows.is_empty() { return .None }
-    let doc = rt.state.document()
-    if rt.state.composition() is .Some(c) && doc.block_index(c.start().block) is .Some(i) {
-        if rt.rows[i].layout.provisional_caret(c.text().len()) is .Some(p) { return .Some(caret_in(rt, i, p)) }
-    }
-    let s = rt.state.selection()?
-    let i = doc.block_index(s.head.block)?
-    .Some(caret_in(rt, i, rt.rows[i].layout.caret(s.head.at, rt.affinity)?))
+    .Some(caret_in(rt, caret_place(rt)?))
 }
 
-priv fn host_end(block: bloodyrichtext.Block, p: bloodyrichtext.Position, last: bool) -> u32 {
-    if block.id() != p.block { return if last { block.host_len(.Utf16).to_u32() } else { 0u32 } }
+// An end of the selection in UTF-16 units of one block. An end in another block is this block's nearer edge.
+priv fn host_end(doc: bloodyrichtext.Document, row: u64, p: bloodyrichtext.Position) -> u32 {
+    let block = doc.blocks()[row]
+    if block.id() != p.block {
+        let .Some(path) = doc.block_path(p.block) else { return 0u32 }
+        return if path[0] > row { block.host_len(.Utf16).to_u32() } else { 0u32 }
+    }
     let .Offset(o) = p.at else { return 0u32 }
     (block.to_host_offset(o, .Utf16) ?? 0u64).to_u32()
 }
 
 pub fn RichText.input_cursor(rt: RichText, origin: ui.Rect) -> ui.ImeCursor {
     if !rt.focused { return ui.ImeCursor.inactive() }
-    let .Some(a) = rt.caret_area() else { return ui.ImeCursor.inactive() }
+    let .Some(at) = caret_place(rt) else { return ui.ImeCursor.inactive() }
+    let a = caret_in(rt, at)
     let rect = ui.Rect.new(origin.x + a.x, origin.y + a.y, a.w, a.h)
     let .Some(range) = rt.state.selection_range() else { return ui.ImeCursor.at(rect, 0u32, 0u32) }
-    let head = if range.backward { range.start } else { range.end }
-    let .Some(block) = rt.state.document().block(head.block) else { return ui.ImeCursor.inactive() }
-    if !(head.at is .Offset(_)) { return ui.ImeCursor.at(rect, 0u32, 0u32) }
-    ui.ImeCursor.at(rect, host_end(block, range.start, false), host_end(block, range.end, true))
+    if rt.rows[at.row].layout.is_atomic() { return ui.ImeCursor.at(rect, 0u32, 0u32) }
+    let doc = rt.state.document()
+    // The caret's block is the one both numbers count in, also when the selection has left the composition.
+    ui.ImeCursor.at(rect, host_end(doc, at.row, range.start), host_end(doc, at.row, range.end))
 }

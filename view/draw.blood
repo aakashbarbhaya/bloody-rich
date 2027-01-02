@@ -28,10 +28,19 @@ pub fn RichText.draw<M>(rt: RichText, mut v: ui.View<M>, key: str, palette: Pale
     v.describe_label("Rich text")
 }
 
-/// Call after each presented frame: tells the window where the input cursor is, and answers the node's place.
-pub fn RichText.after_frame<M>(rt: RichText, mut sh: ui.Window, scene: ui.Scene<M>, id: ui.Id) -> Option<ui.Rect> needs { ui.WindowHost } {
+// The node's place in the frame the scene holds now, and the cursor the window should have: the
+// view's own while it has the focus, otherwise the toolkit's for this frame. That is a focused
+// field's, or inactive. The toolkit writes it only when it changes, so it would not take back ours.
+priv fn placed_cursor<M>(rt: RichText, scene: ui.Scene<M>, id: ui.Id) -> (Option<ui.Rect>, ui.ImeCursor) {
     let place = scene.rect_of(id)
-    let cursor = if place is .Some(rect) { rt.input_cursor(rect) } else { ui.ImeCursor.inactive() }
+    (place, if rt.focused && place is .Some(rect) { rt.input_cursor(rect) } else { scene.slab.shown.ime_cursor })
+}
+
+/// Call once after each presented frame: tells the window where the input cursor is, and answers the node's place.
+/// Without the focus it passes on the cursor the toolkit holds for its own fields. With several rich text views in
+/// one window, call it for the focused one last, or only for that one. Not verified in a real window yet.
+pub fn RichText.after_frame<M>(rt: RichText, mut sh: ui.Window, scene: ui.Scene<M>, id: ui.Id) -> Option<ui.Rect> needs { ui.WindowHost } {
+    let (place, cursor) = placed_cursor(rt, scene, id)
     let _ = sh.set_ime_cursor(cursor)
     place
 }

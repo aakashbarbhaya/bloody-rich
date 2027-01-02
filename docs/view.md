@@ -148,11 +148,19 @@ Each pair below has one owner. The other side is derived from it and never store
 
 **What is drawn.** The [display list](../view/paint.blood) starts at the first visible row and line, found by binary search. It holds rectangles, words and numbered labels in node coordinates. A sliver of a line's leading can be visible while its text lies just outside the clip. The baseline comes from the block's top. Subtracting each font's ascent gives that word's top. `paint_text` lends the word or marker from its layout.
 
-A `Palette` gives each tint a colour. Text and muted labels, links, the selection, the caret, panels, rules, chips and provisional underlines can change colour without another layout. A link is underlined text. The widget reads no address. Unknown blocks show their framed fallback, unknown inline nodes their chip and unknown marks add no ink. A range uses the core's ordered ends. The focused caret follows the head and its affinity, or the end of valid provisional text. Only the painted caret moves inside the horizontal bounds and narrows if the node is narrower than the caret. The input cursor uses the true rectangle and the selection in UTF-16 units relative to the head's block.
+Whether something is visible is asked once, in `f64` and in document coordinates: its top and height against the scroll position and the height of the node. The words, boxes, underlines and selection of a line go by the line. An adornment, a marker, the caret and the selection of an atomic block go by their own areas, so a selected block shows its selection as long as its frame. Nothing is asked again after the numbers have become `f32`.
+
+Each row paints its adornment, then the boxes behind the chips and inline code of its visible lines, the selection, the words, the lines under and through them, and its marker. The toolkit draws all rectangles below all text, so a selection covers a chip's box and lies under an underline. The caret comes last of all. The selection's areas are the layout's own, from `selection_areas_in` for the visible lines. An underline, a strike and the provisional underline cover their whole piece except white space that ends the line. So a link with a bold word in it has one unbroken underline, and a link that wraps is not underlined past its last word.
+
+Every paint is one the toolkit draws. All its numbers are finite, and a corner or a frame's line is at most half the shorter side of its area and at most 65,504 points, the largest corner the toolkit takes. Text has no such limit. The font's measures are read as the layout reads them, so a word sits on its line whatever the shaper answers.
+
+A `Palette` gives each tint a colour. Text and muted labels, links, the selection, the caret, panels, rules, chips and provisional underlines can change colour without another layout. A link is underlined text. The widget reads no address. Unknown blocks show their framed fallback, unknown inline nodes their chip and unknown marks add no ink. A range uses the core's ordered ends. The focused caret follows the head and its affinity, or the end of valid provisional text. Only the painted caret moves inside the horizontal bounds and narrows if the node is narrower than the caret. The input cursor uses the true rectangle and the two ends of the selection in UTF-16 units of the block the caret is in. That is the composition's block while provisional text gives the caret, even if the selection has moved elsewhere. An end in another block counts as the nearer edge of this one.
 
 **The application loop.** Depend on `bloodyrichtext_view` with `allow_ffi: true`. Before layout call `live_fonts` and provide `Shaper.Live` with the host handle, returned slots and measured fonts. In the application's draw callback, `rt.draw` declares a clipped stack labelled “Rich text”, replays the list with the chosen palette and adds a single input leaf for wheel, focus and blur. Its last argument wraps a `RichMsg` in the application's message type.
 
-The [example](../proof/view/main.blood) uses `RichMsg` directly. The application forwards messages with `update`, calls `after_frame` after presenting to restore the window's input cursor, then sends `Resize` and invalidates the scene if the rectangle has changed. The new size appears on the next frame.
+The [example](../proof/view/main.blood) uses `RichMsg` directly. The application forwards messages with `update`, calls `after_frame` after presenting to restore the window's input cursor, then sends `Resize` and invalidates the scene if the rectangle has changed. The new size appears on the next frame. A step that found nothing to do is idle and is not presented. Only presenting can reset the window's input cursor, so `after_frame` follows each presented frame and no other step. An application that changes the view outside the callback calls `scene.invalidate()` itself.
+
+Call `after_frame` once per presented frame. While the view has the focus it sets the view's own input cursor. Without the focus it passes on the one the toolkit holds for that frame: a focused field's, or an inactive one. The toolkit writes its cursor to the window only when that cursor changes, so a view that lost the focus would otherwise leave its own active. With several rich text views in one window, call `after_frame` for the focused one last, or only for that one, since an unfocused view passes on what the toolkit holds. None of this has gone through a real window yet (P4-04).
 
 ```blood
 let open = sh.poll_inputs_with(16, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
@@ -161,7 +169,8 @@ let open = sh.poll_inputs_with(16, mut into, mut scene, mut app, ui.OutlineText 
 }
 if !open { break }
 let kind = scene.step_host_with(app, mut sh, draw)
-let _ = sh.present(mut scene, kind, true)
+if kind is .Idle && !sh.has_pending_submit() { continue }
+let _ = sh.present(mut scene, kind, false)
 let rect = app.rt.after_frame(mut sh, scene, id)
 if rect is .Some(r) && (r.w != app.rt.width() || r.h != app.rt.height()) {
     app.rt.update(.Resize { width: r.w, height: r.h })
@@ -169,12 +178,16 @@ if rect is .Some(r) && (r.w != app.rt.width() || r.h != app.rt.height()) {
 }
 ```
 
+**When fonts or labels change.** The metrics and measurements also go stale when the window moves to a display of another scale, or when the application registers a face later. Call `live_fonts` again, then `refresh`. The registry's labels are read when a block is laid out, so open a new view to show a document with another registry.
+
+**Focus.** A press on the view while it does not have the focus makes the toolkit focus the input node and deliver `Focused`, although the node listens for no pointer input. Once the view has the focus, a press sends no message.
+
 **Calls into the core.** These are all the core functions called by the view and layout outside tests. None takes a mutable document or state. Only the local list counter changes. The application supplies the editing calls inside `edit`.
 
 | Owner | Functions |
 | --- | --- |
 | `EditorState` | `document`, `selection`, `selection_range`, `composition` |
-| `Document` | `blocks`, `block`, `block_index`, `block_path` |
+| `Document` | `blocks`, `block_index`, `block_path` |
 | `Block` | `id`, `stamp`, `block_type`, `direction`, `heading_level`, `indent`, `is_checked`, `content`, `text_len`, `to_text`, `host_len`, `to_host_offset` |
 | `Selection`, `Composition` | `Selection.is_collapsed`, `Composition.start`, `Composition.end`, `Composition.text` |
 | `ListCounter`, `HeadingLevel`, `Indent` | `ListCounter.new`, `ListCounter.next`, `HeadingLevel.get`, `Indent.get` |

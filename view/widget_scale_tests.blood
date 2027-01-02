@@ -13,39 +13,62 @@ test "unchanged widget walks allocate nothing for a thousand and ten thousand ro
     }
 }
 
-priv fn widget_time(move doc: bloodyrichtext.Document, scroll: bool) -> u64 needs { std.r#test.Asserts } {
-    let best = std.u64.MAX
-    provide { Shaper.Fixed } {
-        let rt = opened(move doc, 540.0, 250.0)
-        let i = rt.block_count() / 2
-        select_bytes(mut rt, i, 0, i, 0)
-        for trial in 0..6u64 {
-            let start = std.perf.now_ns()
-            if scroll {
-                for _ in 0..500u64 { rt.update(.Scroll { dy: 1.0 }) }
-            } else { assert type_key(mut rt) }
-            let elapsed = std.perf.now_ns() - start
-            if trial > 0 { best = std.num.min(best, elapsed) }
+@derive(Copy)
+priv enum Work { Key, Scroll }
+
+// A widget with a caret in the middle row and the scroll away from both ends.
+priv fn timed_widget(move doc: bloodyrichtext.Document) -> RichText needs { Shaper, std.r#test.Asserts } {
+    let rt = opened(move doc, 540.0, 250.0)
+    let i = rt.block_count() / 2
+    select_bytes(mut rt, i, 0, i, 0)
+    rt.update(.Scroll { dy: 1000.0 })
+    rt
+}
+
+// Each round leaves the widget as it was, so every sample does the same work.
+priv fn widget_sample(mut rt: RichText, work: Work, rounds: u64) -> u64 needs { Shaper, std.r#test.Asserts } {
+    let made = rt.layouts_made()
+    let start = std.perf.now_ns()
+    for _ in 0..rounds {
+        if work is .Scroll {
+            rt.update(.Scroll { dy: 1.0 })
+            rt.update(.Scroll { dy: -1.0 })
+        } else {
+            assert type_key(mut rt)
+            assert rt.edit(|mut s, r| (try s.run(bloodyrichtext.Command.delete_backward(), r)).is_ok())
         }
-        if scroll { assert rt.scroll() == 3000.0 } else { assert rt.layouts_made() == rt.block_count() + 6 }
     }
-    best
+    let elapsed = std.perf.now_ns() - start
+    assert rt.scroll() == 1000.0 && rt.layouts_made() - made == (if work is .Key { 2 * rounds } else { 0u64 })
+    elapsed
+}
+
+// The best of fifteen samples of each, taken in turns so that other work on the machine meets both.
+priv fn widget_times(move a: bloodyrichtext.Document, move b: bloodyrichtext.Document, work: Work, rounds: u64) -> (u64, u64) needs { std.r#test.Asserts } {
+    let one = std.u64.MAX
+    let other = std.u64.MAX
+    provide { Shaper.Fixed } {
+        let small = timed_widget(move a)
+        let large = timed_widget(move b)
+        for _ in 0..15u64 {
+            one = std.num.min(one, widget_sample(mut small, work, rounds))
+            other = std.num.min(other, widget_sample(mut large, work, rounds))
+        }
+    }
+    (one, other)
 }
 
 test "widget scale a warm key across many rows" {
-    let small = widget_time(repeats("paragraph", 2500)?, false)
-    let large = widget_time(repeats("paragraph", 10000)?, false)
+    let (small, large) = widget_times(repeats("paragraph", 2500)?, repeats("paragraph", 10000)?, .Key, 5)
     assert large < 10 * small
 }
 
 test "widget scale scrolling is independent of the number of rows" {
-    let small = widget_time(repeats("paragraph", 2500)?, true)
-    let large = widget_time(repeats("paragraph", 10000)?, true)
+    let (small, large) = widget_times(repeats("paragraph", 2500)?, repeats("paragraph", 10000)?, .Scroll, 6000)
     assert large < 3 * small
 }
 
 test "widget scale a warm key in a long paragraph" {
-    let small = widget_time(plain("word ".repeat(10000))?, false)
-    let large = widget_time(plain("word ".repeat(40000))?, false)
+    let (small, large) = widget_times(plain("word ".repeat(5000))?, plain("word ".repeat(20000))?, .Key, 1)
     assert large < 10 * small
 }

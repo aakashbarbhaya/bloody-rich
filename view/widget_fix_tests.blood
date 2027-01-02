@@ -1,0 +1,648 @@
+namespace bloodyrichtext_view
+
+// The display list as one letter a paint, in order. Words are w, a number's label n and a frame f.
+priv fn paint_order(rt: RichText) -> str {
+    let out = ""
+    for p in rt.paints() {
+        out.push(match p {
+            .Word { .. } => "w"
+            .Label { .. } => "n"
+            .Frame { .. } => "f"
+            .Fill { tint, .. } => match tint {
+                .Selection => "S"
+                .Chip => "C"
+                .Panel => "P"
+                .Rule => "R"
+                .Link => "L"
+                .Text => "T"
+                .Muted => "M"
+                .Caret => "I"
+                .Provisional => "V"
+            }
+        })
+    }
+    out
+}
+
+test "selection lies over chips and panels and under words and lines" {
+    let chip = r#"{"kind":"x.user","label":"You"}"#
+    let code = r#"{"text":"ab","marks":["code"]}"#
+    let link = r#"{"text":"go","marks":[{"kind":"link","attrs":{"href":"/"}}]}"#
+    provide { Shaper.Fixed } {
+        for (kind, items, order) in [
+            ("paragraph", chip.clone(), "CSw"),
+            ("paragraph", code.clone(), "PSw"),
+            ("code", r#"{"text":"ab"}"#, "PSw"),
+            ("quote", "$chip,$code,$link", "RCPSwwwL"),
+            ("bullet", "$code,$link", "PSwwLM"),
+            ("numbered", "$code,$link", "PSwwLn"),
+            ("paragraph", r#"{"text":"a b","marks":["code","strikethrough"]}"#, "PSwwT")
+        ] {
+            let rt = opened(fixture(kind, "", items)?, 200.0, 60.0)
+            assert rt.edit(|mut s, _| s.select_all())
+            assert paint_order(rt) == order
+        }
+        // Over two lines every box comes before the first area and every word before the first line.
+        let rt = opened(fixture("paragraph", "", r#"{"text":"ab cd","marks":["code",{"kind":"link","attrs":{"href":"/"}}]}"#)?, 24.0, 60.0)
+        assert rt.edit(|mut s, _| s.select_all())
+        assert paint_order(rt) == "PPSSwwLL"
+        // Rows follow each other whole.
+        let body = "{\"id\":\"a\",\"kind\":\"code\",\"content\":[{\"text\":\"x\"}]},{\"id\":\"b\",\"kind\":\"paragraph\",\"content\":[$chip]}"
+        let rows = opened(widget_doc(body)?, 200.0, 100.0)
+        assert rows.edit(|mut s, _| s.select_all())
+        assert paint_order(rows) == "PSwCSw"
+    }
+}
+
+test "lines that only touch an edge of the node paint nothing" {
+    provide { Shaper.Fixed } {
+        let rt = opened(fixture("paragraph", "", r#"{"text":"a a a a a","marks":["code","underline"]}"#)?, 7.0, 35.0)
+        assert widget_row(rt, 0).line_count() == 5
+        assert rt.edit(|mut s, _| s.select_all())
+        // Lines of 17.5 points: the first ends at the top of the node, the fourth starts at its bottom.
+        rt.update(.Scroll { dy: 17.5 })
+        assert paint_order(rt) == "PPSSwwTT"
+        for p in rt.paints() { if p is .Word { line, .. } { assert line == 1 || line == 2 } }
+    }
+}
+
+test "lines without height paint nothing below the top of the node" {
+    provide { Shaper.Fixed } {
+        let doc = widget_doc(r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"paragraph","content":[{"text":"ab","marks":["code","strikethrough"]}]}"#)?
+        let rt = opened(move doc, 80.0, 60.0)
+        assert rt.edit(|mut s, _| s.select_all())
+        assert paint_order(rt) == "PSwT"
+        rt.set_sheet(Sheet { spacing: 0.0 })
+        assert rt.block_top(1) == .Some(8.0) && paint_order(rt) == ""
+        // Nor does a marker, a rule or a caret without height.
+        let flat = opened(widget_doc(r#"{"id":"a","kind":"paragraph"},{"id":"b","kind":"bullet","content":[{"text":"ab"}]},{"id":"c","kind":"divider"}"#)?, 80.0, 100.0)
+        flat.update(.Focused { on: true })
+        select_bytes(mut flat, 1, 1, 1, 1)
+        assert paint_order(flat) == "wMRI"
+        flat.set_sheet(Sheet { spacing: 0.0, rule: 0.0 })
+        assert flat.caret_area() is .Some(c) && c.y == 8.0 && c.h == 0.0
+        assert paint_order(flat) == ""
+    }
+}
+
+// The x and width of every line under or through text, in order.
+priv fn strokes(rt: RichText) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for p in rt.paints() {
+        if p is .Fill { area, tint, .. } && area.h < 2.0 && tint != .Caret { out.push((area.x, area.w)) }
+    }
+    out
+}
+
+test "lines under and through text leave out only the white space that ends their line" {
+    let link = r#""marks":[{"kind":"link","attrs":{"href":"/"}}]"#
+    let bold = r#""marks":["bold",{"kind":"link","attrs":{"href":"/"}}]"#
+    let strike = r#""marks":["strikethrough"]"#
+    let rtl = r#","attrs":{"dir":"rtl"}"#
+    provide { Shaper.Fixed } {
+        let rows: Vec<(str, str, f32, Vec<(f32, f32)>)> = [
+            // A link of a regular and a bold word. The two lines meet at one x.
+            ("", "{\"text\":\"tide \",$link},{\"text\":\"chart\",$bold}", 200.0, [(0.0, 40.0), (40.0, 40.0)]),
+            (rtl.clone(), "{\"text\":\"אב \",$link},{\"text\":\"גד\",$bold}", 200.0, [(160.0, 16.0), (176.0, 24.0)]),
+            // A link that wraps after a space, and the same two words on one line.
+            ("", "{\"text\":\"tide chart\",$link}", 48.0, [(0.0, 32.0), (0.0, 40.0)]),
+            ("", "{\"text\":\"tide chart\",$link}", 200.0, [(0.0, 80.0)]),
+            (rtl.clone(), "{\"text\":\"אב גד\",$link}", 24.0, [(8.0, 16.0), (8.0, 16.0)]),
+            (rtl.clone(), "{\"text\":\"אב גד\",$link}", 200.0, [(160.0, 40.0)]),
+            // A link that is only a space: inside a line, where the line wraps and where the block ends.
+            ("", "{\"text\":\"a\"},{\"text\":\" \",$link},{\"text\":\"b\"}", 200.0, [(8.0, 8.0)]),
+            ("", "{\"text\":\"ab\"},{\"text\":\" \",$link},{\"text\":\"cd\"}", 24.0, []),
+            ("", "{\"text\":\"ab\"},{\"text\":\" \",$link}", 200.0, []),
+            ("", "{\"text\":\" \",$link}", 200.0, []),
+            (rtl.clone(), "{\"text\":\"א\"},{\"text\":\" \",$link},{\"text\":\"ב\"}", 200.0, [(184.0, 8.0)]),
+            (rtl.clone(), "{\"text\":\"אב\"},{\"text\":\" \",$link},{\"text\":\"גד\"}", 24.0, []),
+            (rtl.clone(), "{\"text\":\"אב\"},{\"text\":\" \",$link}", 200.0, []),
+            // Three spaces that hang at the end of a line, before struck and before plain text.
+            ("", "{\"text\":\"ab   cd\",$strike}", 24.0, [(0.0, 16.0), (0.0, 16.0)]),
+            ("", "{\"text\":\"ab   \",$strike},{\"text\":\"cd\"}", 24.0, [(0.0, 16.0)]),
+            (rtl.clone(), "{\"text\":\"אב   \",$strike},{\"text\":\"גד\"}", 24.0, [(8.0, 16.0)]),
+            // White space that starts a line, and white space at both ends of a piece inside one.
+            ("", "{\"text\":\"  ab\",$strike}", 200.0, [(0.0, 32.0)]),
+            (rtl.clone(), "{\"text\":\"  אב\",$strike}", 200.0, [(168.0, 32.0)]),
+            ("", "{\"text\":\"a\"},{\"text\":\" bc \",$strike},{\"text\":\"d\"}", 200.0, [(8.0, 32.0)]),
+            // Two pieces with a plain one between them.
+            ("", "{\"text\":\"go\",$link},{\"text\":\" on \"},{\"text\":\"up\",$link}", 200.0, [(0.0, 16.0), (48.0, 16.0)]),
+            // The space that ends the line takes the line's direction, whatever stands before it. In the
+            // third row the last word, 12, is not the one beside that space.
+            ("", "{\"text\":\"אב \",$strike},{\"text\":\"cd\"}", 24.0, [(0.0, 16.0)]),
+            (rtl.clone(), "{\"text\":\"ab \",$strike},{\"text\":\"גד\"}", 24.0, [(8.0, 16.0)]),
+            ("", "{\"text\":\"אב 12 \",$strike},{\"text\":\"cd\"}", 48.0, [(0.0, 16.0), (16.0, 24.0)]),
+            // A space between two words of the other direction that a break divides starts its line at the far end.
+            ("", "{\"text\":\"אב\"},{\"kind\":\"break\"},{\"text\":\" \",$strike},{\"text\":\"גד\"}", 200.0, [(16.0, 8.0)]),
+            ("", "{\"text\":\"אב\"},{\"kind\":\"break\"},{\"text\":\" גד\",$strike}", 200.0, [(0.0, 24.0)]),
+            (rtl.clone(), "{\"text\":\"ab\"},{\"kind\":\"break\"},{\"text\":\" \",$strike},{\"text\":\"cd\"}", 200.0, [(176.0, 8.0)]),
+            (rtl.clone(), "{\"text\":\"ab\"},{\"kind\":\"break\"},{\"text\":\" cd\",$strike}", 200.0, [(176.0, 24.0)]),
+            // A chip is a word without a stroke. The space before it does not end the line.
+            ("", "{\"text\":\"a \",$strike},{\"kind\":\"x.user\",\"label\":\"You\"}", 200.0, [(0.0, 16.0)])
+        ]
+        for (attrs, items, width, want) in rows {
+            let rt = opened(fixture("paragraph", attrs, items)?, width, 200.0)
+            assert strokes(rt) == want
+        }
+    }
+}
+
+test "the provisional underline leaves out white space only at the end of a line" {
+    provide { Shaper.Fixed } {
+        // Before the committed b, and at the end of the block.
+        let rows: Vec<(u64, str, Vec<(f32, f32)>)> = [
+            (1, "quiet ", [(8.0, 48.0)]), (1, " x y ", [(8.0, 40.0)]), (1, " ", [(8.0, 8.0)]),
+            (2, "quiet ", [(16.0, 40.0)]), (2, " x y ", [(16.0, 32.0)]), (2, " ", [])
+        ]
+        for (at, text, want) in rows {
+            let rt = opened(plain("ab")?, 200.0, 60.0)
+            compose_in(mut rt, 0, at, text)
+            assert strokes(rt) == want
+        }
+    }
+}
+
+test "a selected atomic block shows its selection as long as its frame" {
+    let card = r#"{"id":"b","kind":"x.card","label":"Card"}"#
+    provide { Shaper.Fixed } {
+        let body = "{\"id\":\"a\",\"kind\":\"paragraph\"},$card,{\"id\":\"c\",\"kind\":\"paragraph\"},{\"id\":\"d\",\"kind\":\"paragraph\"}"
+        let rt = opened(widget_doc(body)?, 80.0, 10.0)
+        assert rt.edit(|mut s, _| s.select_all())
+        let l = widget_row(rt, 1)
+        let top = rt.block_top(1) ?? 0.0
+        let line = l.line(0) ?? LineBox { y: 0.0, height: 0.0, baseline: 0.0 }
+        assert l.adornment() is .Fallback { frame } && frame.y == 0.0 && line.y == 8.0
+        let bottom = top + line.y.to_f64() * 2.0 + line.height.to_f64()
+        // The scroll, a hair from it, and what shows: nothing, the padding alone, or the line too.
+        for (at, hair, want) in [
+            (top - 10.0, 0.0f32, ""), (top - 10.0, 0.000001, "fS"), (top - 2.0, 0.0, "fS"), (top, 0.0, "fSw"),
+            (bottom - 8.0, -0.000001, "fSw"), (bottom - 8.0, 0.0, "fS"), (bottom, -0.000001, "fS"), (bottom, 0.0, "")
+        ] {
+            scroll_to(mut rt, at, hair)
+            assert paint_order(rt) == want
+        }
+    }
+}
+
+// A selection from byte x of row i to byte y of row j, with i <= j.
+@derive(Copy)
+priv struct Ends {
+    i: u64
+    x: u64
+    j: u64
+    y: u64
+}
+
+// The areas the public reads give for a selection from a place in row i to one in row j: every area
+// of every selected row, moved by the row's top less the scroll, kept while it overlaps the node.
+priv fn expected_areas(rt: RichText, i: u64, x: bloodyrichtext.Position.At, j: u64, y: bloodyrichtext.Position.At) -> Vec<Area> needs { std.r#test.Asserts } {
+    let out: Vec<Area> = []
+    let blocks = rt.state().document().blocks()
+    for n in i..=j {
+        let l = widget_row(rt, n)
+        let from: bloodyrichtext.Position.At = if n == i { x } else if l.is_atomic() { .Before } else { .Offset(0) }
+        let to: bloodyrichtext.Position.At = if n == j { y } else if l.is_atomic() { .After } else { .Offset(blocks[n].text_len()) }
+        let all: Vec<Area> = []
+        l.selection_areas(from, to, mut all)
+        let top = rt.block_top(n) ?? 0.0
+        for a in all {
+            // An area on a line is as high as the line, so its own place answers for both kinds of row.
+            if !l.is_atomic() {
+                let on = false
+                for k in 0..l.line_count() { if l.line(k) is .Some(b) && b.y == a.y && b.height == a.h { on = true } }
+                assert on
+            }
+            if overlaps(rt, top + a.y.to_f64(), a.h) { out.push(Area { y: (top - rt.scroll() + a.y.to_f64()).to_f32(), ..a }) }
+        }
+    }
+    out
+}
+
+// Section 3.3 again: [top, top + h) against [scroll, scroll + height).
+priv fn overlaps(rt: RichText, top: f64, h: f32) -> bool {
+    h > 0.0 && top < rt.scroll() + rt.height().to_f64() && top + h.to_f64() > rt.scroll()
+}
+
+// Compares at every scroll position in steps of 7 points and answers how many areas that were.
+priv fn check_scrolled(mut rt: RichText, e: Ends) -> u64 needs { Shaper, std.r#test.Asserts } {
+    let painted: u64 = 0
+    rt.update(.Scroll { dy: -100000.0 })
+    loop {
+        let want = expected_areas(rt, e.i, .Offset(e.x), e.j, .Offset(e.y))
+        assert selection_fills(rt) == want
+        painted += want.len()
+        let before = rt.scroll()
+        rt.update(.Scroll { dy: 7.0 })
+        if rt.scroll() == before { break }
+    }
+    painted
+}
+
+test "painted selection equals the layout's areas on visible lines at every scroll" {
+    let mixed = "ab אב cd ef ".repeat(10)
+    let hang = "abc      def   ghi jkl"
+    let breaks = r#"{"text":"abc def"},{"kind":"break"},{"kind":"break"},{"text":"ghi jk"},{"kind":"break"}"#
+    let chip = r#"{"text":"ab cd "},{"kind":"x.user","label":"You"},{"text":"ef gh ij"}"#
+    let atoms = r#"{"id":"a","kind":"paragraph","content":[{"text":"abc def ghi"}]},{"id":"b","kind":"divider"},{"id":"c","kind":"x.card","label":"Card"},{"id":"d","kind":"paragraph","content":[{"text":"abc def ghi"}]}"#
+    let rows = r#"{"id":"a","kind":"quote","content":[{"text":"abc def ghi"}]},{"id":"b","kind":"code","content":[{"text":"ab\ncd\nef"}]},{"id":"c","kind":"bullet","content":[{"text":"abc def ghi"}]}"#
+    provide { Shaper.Fixed } {
+        for (doc, width, ends) in [
+            (plain(mixed)?, 64.0f32, [Ends { i: 0, x: 1, j: 0, y: mixed.len() - 2 }, Ends { i: 0, x: 0, j: 0, y: mixed.len() }, Ends { i: 0, x: 14, j: 0, y: 70 }].to_vec()),
+            (fixture("paragraph", "", breaks)?, 32.0, [Ends { i: 0, x: 0, j: 0, y: 22 }, Ends { i: 0, x: 2, j: 0, y: 15 }].to_vec()),
+            (plain(hang)?, 32.0, [Ends { i: 0, x: 0, j: 0, y: hang.len() }, Ends { i: 0, x: 5, j: 0, y: 14 }].to_vec()),
+            (fixture("paragraph", "", chip)?, 40.0, [Ends { i: 0, x: 0, j: 0, y: 17 }, Ends { i: 0, x: 6, j: 0, y: 9 }].to_vec()),
+            (widget_doc(atoms)?, 80.0, [Ends { i: 0, x: 4, j: 3, y: 9 }].to_vec()),
+            (widget_doc(rows)?, 64.0, [Ends { i: 0, x: 4, j: 2, y: 9 }, Ends { i: 0, x: 0, j: 2, y: 11 }, Ends { i: 1, x: 1, j: 1, y: 7 }].to_vec())
+        ] {
+            let rt = opened(doc.clone(), width, 50.0)
+            for e in ends {
+                select_bytes(mut rt, e.i, e.x, e.j, e.y)
+                let painted = check_scrolled(mut rt, e)
+                assert painted > 0
+                select_bytes(mut rt, e.j, e.y, e.i, e.x)
+                assert check_scrolled(mut rt, e) == painted
+            }
+        }
+    }
+}
+
+priv fn selected_paragraph(words: u64) -> RichText needs { Shaper, std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
+    let rt = opened(plain("word ".repeat(words))?, 540.0, 250.0)
+    assert rt.edit(|mut s, _| s.select_all())
+    rt.update(.Scroll { dy: (rt.content_height() / 2.0).to_f32() })
+    assert selection_fills(rt).len() > 10 && rt.scroll() > 1000.0
+    rt
+}
+
+priv fn scroll_sample(mut rt: RichText) -> u64 needs { Shaper } {
+    let start = std.perf.now_ns()
+    for _ in 0..1000u64 {
+        rt.update(.Scroll { dy: 1.0 })
+        rt.update(.Scroll { dy: -1.0 })
+    }
+    std.perf.now_ns() - start
+}
+
+test "widget scale scrolling a selected paragraph costs its visible lines" {
+    provide { Shaper.Fixed } {
+        let small = selected_paragraph(10000)?
+        let large = selected_paragraph(40000)?
+        let one = std.u64.MAX
+        let other = std.u64.MAX
+        // In turns, so that other work on the machine meets both.
+        for _ in 0..15u64 {
+            one = std.num.min(one, scroll_sample(mut small))
+            other = std.num.min(other, scroll_sample(mut large))
+        }
+        assert other < 3 * one
+    }
+}
+
+test "a scroll a hair off an edge paints a whole line or none of it" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("a ".repeat(10))?, 8.0, 60.0)
+        assert rt.edit(|mut s, _| s.select_all())
+        assert paint_order(rt) == "SSSwww"
+        rt.update(.Scroll { dy: 0.000001 })
+        assert paint_order(rt) == "SSSSwwww"
+        let body = r#"{"id":"a","kind":"bullet","content":[{"text":"x"}]},{"id":"b","kind":"paragraph","content":[{"text":"y"}]},{"id":"c","kind":"paragraph","content":[{"text":"z"}]}"#
+        let list = opened(widget_doc(body)?, 80.0, 40.0)
+        list.update(.Scroll { dy: 20.0 })
+        assert paint_order(list) == "ww"
+        list.update(.Scroll { dy: -0.0000001 })
+        assert paint_order(list) == "wMww"
+    }
+}
+
+priv fn scroll_to(mut rt: RichText, at: f64, hair: f32) needs { Shaper, std.r#test.Asserts } {
+    rt.update(.Scroll { dy: -1000000.0 })
+    rt.update(.Scroll { dy: at.to_f32() })
+    assert rt.scroll() == at
+    rt.update(.Scroll { dy: hair })
+}
+
+test "every kind of paint appears exactly while its line or its own area overlaps the node" {
+    let ab = r#"{"text":"ab"}"#
+    provide { Shaper.Fixed } {
+        for (kind, attrs, items, letter) in [
+            ("paragraph", "", ab.clone(), "w"), ("paragraph", "", ab.clone(), "S"), ("paragraph", "", ab.clone(), "I"),
+            ("paragraph", "", r#"{"text":"ab","marks":["code"]}"#, "P"), ("paragraph", "", r#"{"kind":"x.user","label":"You"}"#, "C"),
+            ("paragraph", "", r#"{"text":"ab","marks":[{"kind":"link","attrs":{"href":"/"}}]}"#, "L"),
+            ("quote", "", ab.clone(), "R"), ("code", "", ab.clone(), "P"), ("divider", "", "", "R"), ("x.card", r#","label":"Card""#, "", "f"),
+            ("bullet", "", ab.clone(), "M"), ("numbered", "", ab.clone(), "n"), ("task", "", ab, "f"), ("divider", "", "", "S")
+        ] {
+            let empty = ""
+            for i in 0..5u64 { empty.push("{\"id\":\"KEY$i\",\"kind\":\"paragraph\"},") }
+            let content = if items.is_empty() { "" } else { ",\"content\":[$items]" }
+            let before = empty.replace("KEY", "a")
+            let after = empty.replace("KEY", "c")
+            let rt = opened(widget_doc("$before{\"id\":\"b\",\"kind\":\"$kind\"$attrs$content},${after}{\"id\":\"z\",\"kind\":\"paragraph\"}")?, 80.0, 50.0)
+            if letter == "I" {
+                select_bytes(mut rt, 5, 0, 5, 0)
+                rt.update(.Focused { on: true })
+            }
+            if letter == "S" { assert rt.edit(|mut s, _| s.select_all()) }
+            let l = widget_row(rt, 5)
+            let line = l.line(0) ?? LineBox { y: 0.0, height: 0.0, baseline: 0.0 }
+            let own = Area { x: 0.0, y: line.y, w: 0.0, h: line.height }
+            // A marker's area is as high as its first line, so the two never disagree.
+            if l.marker() is .Some(m) { assert m.area.y == line.y && m.area.h == line.height }
+            if letter == "P" || letter == "R" || letter == "f" {
+                own = match l.adornment() { .Quote { bar } => bar, .Code { panel } => panel, .Divider { rule } => rule, .Fallback { frame } => frame, .Plain => own }
+            }
+            let top = (rt.block_top(5) ?? 0.0) + own.y.to_f64()
+            let bottom = top + own.h.to_f64()
+            for hair in [0.000001f32, 0.25] {
+                for (at, off, on) in [(top - 50.0, -hair, hair), (bottom, hair, -hair)] {
+                    for (step, seen) in [(0.0f32, false), (off, false), (on, true)] {
+                        scroll_to(mut rt, at, step)
+                        assert paint_order(rt).contains(letter) == seen
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn compose_in(mut rt: RichText, i: u64, x: u64, text: str) needs { Shaper, std.r#test.Asserts } {
+    select_bytes(mut rt, i, x, i, x)
+    assert rt.edit(|mut s, _| (try s.begin_composition()).is_ok() && (try s.update_composition(text)).is_ok())
+}
+
+test "input cursor counts in the caret's block when the selection leaves the composition" {
+    let body = r#"{"id":"a","kind":"paragraph","content":[{"text":"hello"}]},{"id":"b","kind":"paragraph","content":[{"text":"w😀rld"}]},{"id":"c","kind":"paragraph","content":[{"text":"again"}]}"#
+    provide { Shaper.Fixed } {
+        // The composition's row, the selection after it, and the two ends in that row.
+        for (row, e, start, end) in [
+            (0u64, Ends { i: 1, x: 0, j: 1, y: 5 }, 5u32, 5u32), (1, Ends { i: 0, x: 0, j: 0, y: 4 }, 0, 0), (1, Ends { i: 2, x: 1, j: 2, y: 4 }, 6, 6),
+            (1, Ends { i: 0, x: 1, j: 2, y: 1 }, 0, 6), (1, Ends { i: 1, x: 5, j: 2, y: 1 }, 3, 6), (1, Ends { i: 0, x: 1, j: 1, y: 5 }, 0, 3)
+        ] {
+            for back in [false, true] {
+                let rt = opened(widget_doc(body)?, 200.0, 100.0)
+                rt.update(.Focused { on: true })
+                compose_in(mut rt, row, 1, "XY")
+                if back { select_bytes(mut rt, e.j, e.y, e.i, e.x) } else { select_bytes(mut rt, e.i, e.x, e.j, e.y) }
+                let c = rt.input_cursor(ui.Rect.new(3.0, 4.0, 200.0, 100.0))
+                assert c.active == 1u32 && c.x == 27.0 && c.y == 4.0 + 28.0 * row.to_f32()
+                assert c.sel_start == start && c.sel_end == end
+            }
+        }
+    }
+}
+
+test "an atomic head gives the input cursor no offsets" {
+    let body = r#"{"id":"a","kind":"paragraph","content":[{"text":"hello"}]},{"id":"b","kind":"x.card","label":"Card","content":[{"text":"inside"}]},{"id":"c","kind":"paragraph","content":[{"text":"again"}]}"#
+    provide { Shaper.Fixed } {
+        for other in [0u64, 2] {
+            let rt = opened(widget_doc(body)?, 200.0, 100.0)
+            rt.update(.Focused { on: true })
+            let ok = rt.edit(|mut s, _| {
+                let blocks = s.document().blocks()
+                let head = if other == 0 { bloodyrichtext.Position.after(blocks[1].id()) } else { bloodyrichtext.Position.before(blocks[1].id()) }
+                (try s.select(.Some(bloodyrichtext.Selection { anchor: bloodyrichtext.Position.text(blocks[other].id(), 2), head }))).is_ok()
+            })
+            assert ok
+            let c = rt.input_cursor(ui.Rect.new(0.0, 0.0, 200.0, 100.0))
+            assert c.active == 1u32 && c.sel_start == 0u32 && c.sel_end == 0u32
+        }
+    }
+}
+
+priv const EVERY_KIND: str = r#"{"id":"a","kind":"paragraph","content":[{"text":"a b","marks":["code","strikethrough","underline"]},{"kind":"x.tag","label":"hi"},{"text":"אב 12","marks":[{"kind":"link","attrs":{"href":"/"}}]}]},{"id":"b","kind":"heading","attrs":{"level":1},"content":[{"text":"head"}]},{"id":"c","kind":"quote","content":[{"text":"q"}]},{"id":"d","kind":"code","content":[{"text":"x\ny"}]},{"id":"e","kind":"bullet","content":[{"text":"b"}]},{"id":"f","kind":"numbered","content":[{"text":"n"}]},{"id":"g","kind":"task","attrs":{"checked":true},"content":[{"text":"t"}]},{"id":"h","kind":"divider"},{"id":"i","kind":"x.card","label":"Card"}"#
+
+// What the toolkit's paint_rect and paint_text refuse, written out: a number that is not finite in the
+// area or at its far edges, a negative size, and a corner over 65,504.
+priv fn drawable(p: Paint) -> bool {
+    let (a, radius, line) = match p {
+        .Fill { area, radius, .. } => (area, radius, 0.0f32)
+        .Frame { area, radius, line, .. } => (area, radius, line)
+        .Word { at, font, .. } => (Area { w: at.w + font.size, ..at }, 0.0f32, 0.0f32)
+        .Label { at, font, .. } => (Area { w: at.w + font.size, ..at }, 0.0f32, 0.0f32)
+    }
+    let half = std.num.min(a.w, a.h) * 0.5
+    finite_area(a) && std.f32.is_finite(a.x + a.w) && std.f32.is_finite(a.y + a.h) &&
+        radius >= 0.0 && radius <= 65504.0 && radius <= half && line >= 0.0 && line <= half
+}
+
+// Every paint is drawable, and so is the caret, at the top of every row.
+priv fn check_drawable(mut app: TestApp, mut w: ui.Scene<RichMsg>) -> u64 needs { Shaper, std.r#test.Asserts } {
+    let seen: u64 = 0
+    for i in 0..app.rt.block_count() {
+        app.rt.update(.Scroll { dy: ((app.rt.block_top(i) ?? 0.0) - app.rt.scroll()).to_f32() })
+        let rects: u64 = 0
+        let texts: u64 = 0
+        for p in app.rt.paints() {
+            assert drawable(p)
+            match p {
+                .Fill { area, .. } => if area.w > 0.0 && area.h > 0.0 { rects += 1 }
+                .Frame { area, line, .. } => if area.w > 0.0 && area.h > 0.0 && line > 0.0 { rects += 1 }
+                .Word { at, font, .. } => if font.size > 0.0 && at.h > 0.0 { texts += 1 }
+                .Label { at, font, .. } => if font.size > 0.0 && at.h > 0.0 { texts += 1 }
+            }
+        }
+        // The scene keeps what the toolkit took from draw.
+        w.invalidate()
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, test_draw)
+        assert w.slab.v.decl.paints.len() == rects && w.slab.v.decl.paint_texts.len() == texts
+        seen += rects
+        assert app.rt.caret_area() is .Some(a) && finite_area(a)
+        let c = app.rt.input_cursor(ui.Rect.new(5.0, 10.0, 200.0, 100.0))
+        assert finite_area(Area { x: c.x, y: c.y, w: c.w, h: c.h })
+    }
+    seen
+}
+
+test "the toolkit draws every paint whatever the numbers of the sheet" {
+    provide { Shaper.Fixed } {
+        for range in [false, true] {
+            let app = test_app(opened(widget_doc(EVERY_KIND)?, 200.0, 100.0))
+            app.rt.update(.Focused { on: true })
+            select_bytes(mut app.rt, 0, 1, 0, 1)
+            if range { assert app.rt.edit(|mut s, _| s.select_all()) }
+            let w = ui.Scene.open<RichMsg>(64, 200.0, 100.0)
+            assert check_drawable(mut app, mut w) > 20
+            for n in 0..=SHEET_NUMBERS {
+                for v in [1000000.0f32, 1e38, std.f32.MAX] {
+                    app.rt.set_sheet(sheet_with(n, v))
+                    let _ = check_drawable(mut app, mut w)
+                }
+            }
+            // A tiny size under a huge scale leaves the layout ordinary and the corners not.
+            for (size, scale) in [(0.0008f32, 20000.0f32), (0.00003, 1000000.0), (1e-37, 3e38)] {
+                app.rt.set_sheet(Sheet { size, scale })
+                let _ = check_drawable(mut app, mut w)
+            }
+        }
+    }
+}
+
+// A font system whose line measures are not all numbers.
+priv layer Shaper.Odd(ascent: f32, descent: f32, leading: f32): Shaper {
+    fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>) {
+        let _ = text
+        let _ = font
+        out.clear()
+        for _ in 1..stops.len() { out.push(8.0) }
+    }
+
+    fn metrics(font: Font) -> FontMetrics {
+        let _ = font
+        FontMetrics { ascent, descent, leading }
+    }
+}
+
+// A font system that gives one answer to everything.
+priv layer Shaper.Even(answer: f32): Shaper {
+    fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>) {
+        let _ = text
+        let _ = font
+        out.clear()
+        for _ in 1..stops.len() { out.push(answer) }
+    }
+
+    fn metrics(font: Font) -> FontMetrics {
+        let _ = font
+        FontMetrics { ascent: answer, descent: answer, leading: answer }
+    }
+}
+
+test "a font's metrics are read as the layout reads them" {
+    for answer in [std.f32.NAN, std.f32.INFINITY, std.f32.MAX, -3.0] {
+        provide { Shaper.Even(answer) } {
+            let app = test_app(opened(widget_doc(EVERY_KIND)?, 200.0, 100.0))
+            app.rt.update(.Focused { on: true })
+            select_bytes(mut app.rt, 0, 1, 0, 1)
+            let w = ui.Scene.open<RichMsg>(64, 200.0, 100.0)
+            let _ = check_drawable(mut app, mut w)
+        }
+    }
+}
+
+test "tops past the whole numbers of f32 stay exact" {
+    provide { Shaper.Fixed } {
+        // Rows of 1,000,001 points: the seventeenth ends at 17,000,017, which f32 rounds to 17,000,016.
+        let rt = RichText.open(bloodyrichtext.EditorState.new(repeats("paragraph", 40)?), bloodyrichtext.Registry.new(), Sheet { gap: 999981.0 })
+        rt.update(.Resize { width: 80.0, height: 60.0 })
+        for i in 0..40u64 { assert rt.block_top(i) == .Some(1000001.0 * i.to_f64()) }
+        assert rt.content_height() == 40000040.0
+        assert rt.block_at(17000016.5) == .Some(16) && rt.block_at(17000017.0) == .Some(17)
+        rt.update(.Scroll { dy: 17000016.0 })
+        assert rt.paints().len() == 1 && rt.paints()[0] is .Word { row, at, .. } && row == 17 && at.y == 3.0
+    }
+}
+
+priv fn padded_draw(app: TestApp, mut v: ui.View<RichMsg>) {
+    let root = v.style(ui.Style { pad: ui.Insets.all(app.seen.to_f32()) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        app.rt.draw(mut v, "editor", app.palette, app.slots, |m| m)
+    }
+}
+
+test "the cursor of a frame lies where that frame put the node" {
+    provide { Shaper.Fixed } {
+        let app = test_app(opened(plain("abc")?, 200.0, 60.0))
+        app.rt.update(.Focused { on: true })
+        select_bytes(mut app.rt, 0, 2, 0, 2)
+        let w = ui.Scene.open<RichMsg>(64, 300.0, 200.0)
+        let sh = ui.FakeShell {}
+        let id = ui.key("root").child("editor")
+        for pad in [0u64, 24, 7] {
+            app.seen = pad
+            w.invalidate()
+            let _ = w.step_with(app, mut sh, ui.OutlineText {}, padded_draw)
+            let (place, c) = placed_cursor(app.rt, w, id)
+            assert place is .Some(r) && r.x == pad.to_f32() && r.y == pad.to_f32()
+            assert c.active == 1u32 && c.x == pad.to_f32() + 16.0 && c.y == pad.to_f32() && c.sel_start == 2u32
+        }
+        let (none, off) = placed_cursor(app.rt, w, ui.key("missing"))
+        assert none.is_none() && off.active == 0u32
+    }
+}
+
+// The view above one of the toolkit's own fields and a button.
+priv fn shared_draw(app: TestApp, mut v: ui.View<RichMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        app.rt.draw(mut v, "editor", app.palette, app.slots, |m| m)
+        v.field("name", "Name", "ab", ui.FieldSpec {}, |move _| RichMsg.Scroll { dy: 0.0 })
+        v.button("send", "Send", RichMsg.Scroll { dy: 0.0 })
+    }
+}
+
+// Gives a node the focus as an input does, draws the next frame and reads what after_frame would pass on.
+priv fn focused_cursor(mut w: ui.Scene<RichMsg>, mut app: TestApp, id: ui.Id) -> ui.ImeCursor {
+    provide { Shaper.Fixed } {
+        w.input_with(mut app, ui.Input.Focus { id }, shared_draw) { mut s, move msg, move cmds =>
+            s.rt.update(move msg)
+            cmds
+        }
+    }
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, shared_draw)
+    let (_, c) = placed_cursor(app.rt, w, ui.key("root").child("editor"))
+    c
+}
+
+test "without the focus a view passes on the cursor the toolkit holds" {
+    provide { Shaper.Fixed } {
+        let app = test_app(opened(plain("abc")?, 200.0, 60.0))
+        select_bytes(mut app.rt, 0, 2, 0, 2)
+        let w = ui.Scene.open<RichMsg>(64, 300.0, 200.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, shared_draw)
+        let root = ui.key("root")
+        let (_, none) = placed_cursor(app.rt, w, root.child("editor"))
+        assert w.focused().is_none() && none.active == 0u32
+        // The view, a field, the view, a button and the field again.
+        for _ in 0..2u64 {
+            let own = focused_cursor(mut w, mut app, root.child("editor").child("input"))
+            assert app.rt.is_focused() && own.active == 1u32 && own.x == 16.0 && own.y == 0.0 && own.sel_start == 2u32
+            let field = focused_cursor(mut w, mut app, root.child("name"))
+            assert !app.rt.is_focused() && w.focused() == root.child("name") && field.active == 1u32
+            assert w.rect_of(root.child("name")) is .Some(r) && r.y > 0.0 && field.y >= r.y && field.y + field.h <= r.y + r.h
+            let _ = focused_cursor(mut w, mut app, root.child("editor").child("input"))
+            let button = focused_cursor(mut w, mut app, root.child("send"))
+            assert !app.rt.is_focused() && w.focused() == root.child("send") && button.active == 0u32
+        }
+    }
+}
+
+priv fn word_widths(rt: RichText) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for p in rt.paints() { if p is .Word { at, .. } { out.push((at.w, at.h)) } }
+    out
+}
+
+test "refresh asks the shaper again and nothing else does" {
+    let doc = plain("ab cd")?
+    let rt = RichText.open(bloodyrichtext.EditorState.new(move doc), bloodyrichtext.Registry.new(), Sheet {})
+    provide { Shaper.Even(8.0) } { rt.update(.Resize { width: 200.0, height: 60.0 }) }
+    let old: Vec<(f32, f32)> = [(16.0, 16.0), (16.0, 16.0)]
+    let new: Vec<(f32, f32)> = [(20.0, 20.0), (20.0, 20.0)]
+    assert word_widths(rt) == old
+    provide { Shaper.Even(10.0) } {
+        rt.update(.Resize { width: 300.0, height: 60.0 })
+        assert rt.layouts_made() == 2 && word_widths(rt) == old
+        rt.refresh()
+        assert word_widths(rt) == new
+    }
+}
+
+test "a word sits on its line's baseline when the font's measures are not numbers" {
+    for (ascent, descent, leading) in [(12.0f32, std.f32.NAN, -2.0f32), (std.f32.NAN, 4.0, -2.0), (12.0, -4.0, std.f32.INFINITY), (std.f32.MAX, 4.0, 0.0)] {
+        provide { Shaper.Odd(ascent, descent, leading) } {
+            let rt = opened(plain("ab cd")?, 200.0, 60.0)
+            let line = widget_row(rt, 0).line(0) ?? LineBox { y: 0.0, height: 0.0, baseline: 0.0 }
+            let words: u64 = 0
+            for p in rt.paints() {
+                if p is .Word { at, .. } {
+                    words += 1
+                    // What the layout reads: 0 for what is not a number of points, at most a million.
+                    assert finite_area(at) && at.y == line.baseline - points(ascent) && at.h == points(ascent) + points(descent)
+                }
+            }
+            assert words == 2
+        }
+    }
+}

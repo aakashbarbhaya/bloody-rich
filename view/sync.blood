@@ -46,7 +46,7 @@ priv fn composition_for(state: bloodyrichtext.EditorState, block: bloodyrichtext
     .None
 }
 
-// Borrow the old overlay for made_for when even a long preedit is unchanged.
+// Reads the layout's own overlay, so that no Overlay is built per row per walk just to ask made_for.
 priv fn reusable(row: Row, stamp: u64, width: f32, sheet: Sheet, composition: Option<view bloodyrichtext.Composition>, ordinal: Option<u64>) -> bool {
     if row.stamp != stamp { return false }
     let l = row.layout
@@ -71,7 +71,7 @@ priv fn sync(mut rt: RichText) needs { Shaper } {
         rt.rows.clear()
     } else {
         if rt.metrics.is_empty() {
-            for font in rt.sheet.fonts() { rt.metrics.push(Measured { font, metrics: Shaper.metrics(font) }) }
+            for font in rt.sheet.fonts() { rt.metrics.push(Measured { font, metrics: metrics_of(font) }) }
         }
         let blocks = rt.state.document().blocks()
         let tail = detach_tail(mut rt.rows, blocks)

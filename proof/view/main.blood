@@ -82,6 +82,7 @@ priv fn window(seconds: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
     let id = ui.key("root").child("editor")
     let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let buffer = std.buf.filled<ui.engine.HostEvent>(64, blank)
+    let steps: u64 = 0
     let frames: u64 = 0
     let cursors: u64 = 0
     let start = std.perf.now_ns()
@@ -94,11 +95,16 @@ priv fn window(seconds: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
                 cmds
             }
             if !open { break }
-            // Draw and present before reading the node's actual rectangle.
+            // A step with nothing to do is idle and encodes nothing. Routing an input can have
+            // encoded a frame of its own, which then waits to be presented.
             let kind = scene.step_host_with(app, mut sh, draw)
-            let _ = sh.present(mut scene, kind, true)
+            steps += 1
+            if kind is .Idle && !sh.has_pending_submit() { continue }
+            // Nothing here animates, so the display need not ask for another frame.
+            let _ = sh.present(mut scene, kind, false)
             frames += 1
-            // Restore the input cursor. A new size takes effect on the next frame.
+            // Only presenting can reset the window's input cursor, and only a new frame moves the
+            // node. Set the cursor again after each. A new size takes effect on the next frame.
             let rect = app.rt.after_frame(mut sh, scene, id)
             cursors += 1
             if rect is .Some(r) && (r.w != app.rt.width() || r.h != app.rt.height()) {
@@ -107,7 +113,7 @@ priv fn window(seconds: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
             }
         }
     }
-    std.sys.Stdio.eprintln("$frames frames, $cursors input cursor updates, ${app.rt.width()} by ${app.rt.height()} points")
+    std.sys.Stdio.eprintln("$frames frames presented, $steps steps taken, $cursors input cursor updates, ${app.rt.width()} by ${app.rt.height()} points")
     0
 }
 

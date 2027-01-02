@@ -169,7 +169,6 @@ priv fn widget_geometry(a: RichText, b: RichText, keys: Vec<WidgetKey>, y: f64) 
     let hit: Option<u64> = .None
     let count: u64 = 0
     let cursor: u64 = 0
-    let lines: Vec<LineBox> = []
     let bottom = a.scroll() + a.height().to_f64()
     for i in 0..a.block_count() {
         let l = widget_row(a, i)
@@ -186,7 +185,6 @@ priv fn widget_geometry(a: RichText, b: RichText, keys: Vec<WidgetKey>, y: f64) 
                 if l.line(j) is .Some(line) {
                     let start = top + line.y.to_f64()
                     if start < bottom && start + line.height.to_f64() > a.scroll() {
-                        lines.push(LineBox { y: (start - a.scroll()).to_f32(), ..line })
                         for k in 0..l.words(j).len() {
                             while cursor < a.paints().len() && !(a.paints()[cursor] is .Word { .. }) { cursor += 1 }
                             assert cursor < a.paints().len()
@@ -205,62 +203,168 @@ priv fn widget_geometry(a: RichText, b: RichText, keys: Vec<WidgetKey>, y: f64) 
     assert a.scroll() >= 0.0 && a.scroll() <= std.num.max(0.0, top - a.height().to_f64())
     let words: u64 = 0
     for p in a.paints() {
-        let area = match p {
-            .Fill { area, .. } => area
-            .Frame { area, .. } => area
-            .Label { at, .. } => at
-            .Word { at, row, line, index, .. } => {
-                words += 1
-                let l = widget_row(a, row)
-                assert index < l.words(line).len()
-                assert l.line(line) is .Some(box) && a.block_top(row) is .Some(t) &&
-                    t + box.y.to_f64() < bottom && t + box.y.to_f64() + box.height.to_f64() > a.scroll()
-                at
-            }
-        }
-        assert area.w >= 0.0 && area.h >= 0.0
-        // A sliver of leading makes a line visible even when its ink is outside.
-        if area.y > a.height() || area.y + area.h < 0.0 {
-            let inside = false
-            for line in lines {
-                if area.y >= line.y - 0.01 && area.y + area.h <= line.y + line.height + 0.01 { inside = true }
-            }
-            assert inside
-            assert !(p is .Fill { tint: .Selection, .. }) && !(p is .Fill { tint: .Caret, .. })
-        }
+        if p is .Word { .. } { words += 1 }
+        assert widget_owned(a, p)
     }
     assert words == count
+    widget_selection(a)
+    widget_all_strokes(a)
+}
+
+// The x and width of every stroke of one line, piece by piece. The space that ends the line has the
+// line's direction and no word beyond it: a piece loses what lies past its last word, or all of itself.
+priv fn widget_strokes(l: BlockLayout, j: u64) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let pieces = l.pieces(j)
+    for i in 0..pieces.len() {
+        let p = pieces[i]
+        let ink = p.ink()
+        let beyond = false
+        let edge: Option<f32> = .None
+        for w in l.words(j) {
+            if (if l.is_rtl() { w.piece < i } else { w.piece > i }) { beyond = true }
+            if w.piece == i { if edge.is_none() || !l.is_rtl() { edge = .Some(if l.is_rtl() { w.x } else { w.x + w.width }) } }
+        }
+        let x = p.x()
+        let right = p.x() + p.width()
+        if !beyond && p.is_rtl() == l.is_rtl() {
+            let .Some(at) = edge else { continue }
+            if l.is_rtl() { x = at } else { right = at }
+        }
+        if right <= x { continue }
+        if ink.underline || ink.link { out.push((x, right - x)) }
+        if ink.strike { out.push((x, right - x)) }
+        if ink.provisional { out.push((x, right - x)) }
+    }
+    out
+}
+
+// Every stroke of every visible line, and no other. A task's mark is square and a bullet round.
+priv fn widget_all_strokes(a: RichText) needs { std.r#test.Asserts } {
+    let want: Vec<(f32, f32)> = []
+    if a.height() > 0.0 {
+        for i in 0..a.block_count() {
+            let l = widget_row(a, i)
+            let top = a.block_top(i) ?? 0.0
+            for j in 0..l.line_count() {
+                if l.line(j) is .Some(b) && overlaps(a, top + b.y.to_f64(), b.height) { for s in widget_strokes(l, j) { want.push(s) } }
+            }
+        }
+    }
+    let got: Vec<(f32, f32)> = []
+    for p in a.paints() {
+        if p is .Fill { area, tint, radius } && radius == 0.0 && area.w != area.h && (tint == .Text || tint == .Link || tint == .Muted || tint == .Provisional) { got.push((area.x, area.w)) }
+    }
+    assert got == want
+}
+
+priv fn inside(x: Area, y: Area) -> bool {
+    x.w >= 0.0 && x.h >= 0.0 && x.y >= y.y - 0.01 && x.y + x.h <= y.y + y.h + 0.01
+}
+
+// W3. A paint belongs to a line, an adornment or a marker that overlaps the node, and lies in it.
+priv fn widget_owned(a: RichText, p: Paint) -> bool needs { std.r#test.Asserts } {
+    // These two are compared whole, below and in W7.
+    if p is .Fill { tint, .. } && (tint == .Caret || tint == .Selection) { return true }
+    if p is .Word { at, row, line: j, index, .. } {
+        let l = widget_row(a, row)
+        let line = l.line(j) ?? LineBox { y: 0.0, height: 0.0, baseline: 0.0 }
+        let top = (a.block_top(row) ?? 0.0) + line.y.to_f64()
+        return index < l.words(j).len() && overlaps(a, top, line.height) && inside(at, Area { x: 0.0, y: (top - a.scroll()).to_f32(), w: 0.0, h: line.height })
+    }
+    for i in 0..a.block_count() {
+        let l = widget_row(a, i)
+        let top = a.block_top(i) ?? 0.0
+        if top >= a.scroll() + a.height().to_f64() { break }
+        if top + l.height().to_f64() <= a.scroll() { continue }
+        let at = top - a.scroll()
+        let own = match l.adornment() { .Quote { bar } => bar, .Code { panel } => panel, .Divider { rule } => rule, .Fallback { frame } => frame, .Plain => Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+        if overlaps(a, top + own.y.to_f64(), own.h) {
+            let area = Area { y: (at + own.y.to_f64()).to_f32(), ..own }
+            if p is .Fill { area: x, tint, .. } && x == area && (tint == .Rule || tint == .Panel) { return true }
+            if p is .Frame { area: x, .. } && x == area { return true }
+        }
+        if l.marker() is .Some(m) && overlaps(a, top + m.area.y.to_f64(), m.area.h) {
+            let box = Area { y: (at + m.area.y.to_f64()).to_f32(), ..m.area }
+            if p is .Label { row, at: x, .. } && row == i && inside(x, box) { return true }
+            if p is .Frame { area, .. } && inside(area, box) { return true }
+            if p is .Fill { area, tint, .. } && (tint == .Muted || tint == .Link) && area.x + area.w <= box.x + box.w && area.x >= box.x && inside(area, box) { return true }
+        }
+        for j in 0..l.line_count() {
+            let line = l.line(j) ?? LineBox { y: 0.0, height: 0.0, baseline: 0.0 }
+            if !overlaps(a, top + line.y.to_f64(), line.height) { continue }
+            let box = Area { x: 0.0, y: (at + line.y.to_f64()).to_f32(), w: 0.0, h: line.height }
+            if p is .Fill { area, tint, .. } && inside(area, box) {
+                if tint == .Chip || tint == .Panel {
+                    for x in l.pieces(j) { if x.x() == area.x && x.width() == area.w { return true } }
+                } else { for (x, w) in widget_strokes(l, j) { if x == area.x && w == area.w { return true } } }
+            }
+        }
+    }
+    false
+}
+
+// The painted selection is what the public reads of the rows give.
+priv fn widget_selection(a: RichText) needs { std.r#test.Asserts } {
+    let want: Vec<Area> = []
+    let doc = a.state().document()
+    if a.block_count() > 0 && a.height() > 0.0 && a.state().selection() is .Some(s) && !s.is_collapsed() {
+        if a.state().selection_range() is .Some(range) {
+            let first = doc.block_path(range.start.block) ?? []
+            let last = doc.block_path(range.end.block) ?? []
+            assert first.len() > 0 && last.len() > 0
+            let from: bloodyrichtext.Position.At = if first.len() > 1 { .Before } else { range.start.at }
+            let to: bloodyrichtext.Position.At = if last.len() > 1 { .After } else { range.end.at }
+            want = expected_areas(a, first[0], from, last[0], to)
+        }
+    }
+    assert selection_fills(a) == want
+}
+
+// W7. Where the caret is, from the state and the layouts: the end of provisional text that is
+// shown, otherwise the head of the selection.
+priv fn widget_caret_at(a: RichText) -> Option<(f64, Caret)> needs { std.r#test.Asserts } {
+    if a.block_count() == 0 { return .None }
+    let doc = a.state().document()
+    if a.state().composition() is .Some(c) && doc.block_index(c.start().block) is .Some(i) {
+        if widget_row(a, i).provisional_caret(c.text().len()) is .Some(at) { return .Some((a.block_top(i) ?? 0.0, at)) }
+    }
+    let s = a.state().selection()?
+    let i = doc.block_index(s.head.block)?
+    .Some((a.block_top(i) ?? 0.0, widget_row(a, i).caret(s.head.at, a.affinity())?))
 }
 
 priv fn widget_caret(a: RichText) needs { std.r#test.Asserts } {
     let paints = a.paints()
-    let seen = false
-    for i in 0..paints.len() {
-        if paints[i] is .Fill { tint: .Caret, .. } {
-            assert a.is_focused() && i + 1 == paints.len()
-            seen = true
-        }
-    }
-    if !a.is_focused() || a.state().composition().is_some() || a.width() == 0.0 { return }
-    let .Some(s) = a.state().selection() else { return }
-    if !s.is_collapsed() || !(s.head.at is .Offset(_)) { return }
-    let .Some(i) = a.state().document().block_index(s.head.block) else { return }
-    let .Some(c) = widget_row(a, i).caret(s.head.at, a.affinity()) else {
-        assert a.caret_area().is_none() && !seen
+    let carets: u64 = 0
+    for p in paints { if p is .Fill { tint: .Caret, .. } { carets += 1 } }
+    let .Some((top, c)) = widget_caret_at(a) else {
+        assert a.caret_area().is_none() && carets == 0
         return
     }
-    let .Some(top) = a.block_top(i) else {
-        assert false
-        return
-    }
-    let area = Area { x: c.x, y: (top + c.y.to_f64() - a.scroll()).to_f32(), w: 1.5 * a.sheet().scale, h: c.height }
+    let area = Area { x: c.x, y: (top - a.scroll() + c.y.to_f64()).to_f32(), w: 1.5 * a.sheet().scale, h: c.height }
     assert a.caret_area() == .Some(area)
-    assert seen == (a.height() > 0.0 && area.y < a.height() && area.y + area.h > 0.0)
-    if seen {
+    // A range has no caret unless a composition is open.
+    let range = a.state().selection() is .Some(s) && !s.is_collapsed()
+    let shown = a.is_focused() && a.height() > 0.0 && (!range || a.state().composition().is_some()) && overlaps(a, top + c.y.to_f64(), c.height)
+    assert carets == (if shown { 1 } else { 0u64 })
+    if shown {
         let w = std.num.min(a.width(), area.w)
         let x = std.num.min(a.width() - w, std.num.max(0.0, c.x))
         assert paints[paints.len() - 1] == .Fill { area: Area { x, w, ..area }, radius: 0.0, tint: .Caret }
     }
+}
+
+// A scroll to where a line of a drawn row starts or ends at an edge of the node.
+priv fn edge_scroll(a: RichText, mut t: std.Tape) -> f32 {
+    if a.block_count() == 0 { return 0.0 }
+    let i = t.pick(a.block_count())
+    let .Some(l) = a.layout(i) else { return 0.0 }
+    let line = l.line(t.pick(l.line_count())) ?? LineBox { y: 0.0, height: 0.0, baseline: 0.0 }
+    let at = (a.block_top(i) ?? 0.0) + line.y.to_f64()
+    if t.pick(2) == 0 { at += line.height.to_f64() }
+    if t.pick(2) == 0 { at -= a.height().to_f64() }
+    (at - a.scroll()).to_f32()
 }
 
 test "widget kept rows agree with fresh layouts and a plain state" (seed: u64, mut t: std.Tape) {
@@ -279,7 +383,7 @@ test "widget kept rows agree with fresh layouts and a plain state" (seed: u64, m
             let before = a.layouts_made()
             let width = a.width()
             let scale = a.sheet().scale
-            let action = t.pick(16)
+            let action = t.pick(18)
             if action < 9 {
                 let change = draw_change(plain_state.document(), mut t)?
                 apply_drawn(mut a, change)
@@ -302,13 +406,27 @@ test "widget kept rows agree with fresh layouts and a plain state" (seed: u64, m
                 let next = 1.0 + t.pick(3).to_f32() * 0.5
                 a.set_sheet(Sheet { scale: next })
                 b.set_sheet(Sheet { scale: next })
-            } else { a.refresh() }
+            } else if action == 15 { a.refresh() }
+            else if action == 16 {
+                let next = drawn_blocks(mut t)?
+                let old_state = a.show(bloodyrichtext.EditorState.new(next.clone()))
+                let _ = b.show(bloodyrichtext.EditorState.new(next.clone()))
+                widget_same_state(old_state, plain_state)
+                plain_state = bloodyrichtext.EditorState.new(move next)
+            } else {
+                // The hair is a message of its own: added to a long way it would be rounded off.
+                let hairs: [f32; 3] = [0.0, 0.000001, -0.000001]
+                for dy in [edge_scroll(a, mut t), hairs[t.pick(3)]] {
+                    a.update(.Scroll { dy })
+                    b.update(.Scroll { dy })
+                }
+            }
             b.refresh()
             widget_same_view(a, b)
             widget_same_state(a.state(), plain_state)
             let now = widget_keys(plain_state)
             widget_geometry(a, b, now, t.pick(4000).to_f64() - 5.0)
-            let reset = action == 15 || width != a.width() || scale != a.sheet().scale
+            let reset = action == 15 || action == 16 || width != a.width() || scale != a.sheet().scale
             let want = if a.width() == 0.0 { 0u64 } else { expected_calls(old, now, reset) }
             assert a.layouts_made() - before == want
             widget_caret(a)
