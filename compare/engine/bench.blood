@@ -68,12 +68,15 @@ priv fn percentiles(times: Vec<u64>) -> u64 {
     sample.sort()
     let median = sample[10]
     let p95 = sample[19]
-    if p95 >= 1_000_000_000 {
-        assert median > 0 && p95 < 1_000_000_000_000
-        return (1_000_000_000 + (median + 999) / 1000) * 1_000_000_000 + (p95 + 999) / 1000
-    }
-    assert median > 0 && p95 < 1_000_000_000
-    median * 1_000_000_000 + p95
+    assert median > 0
+    let field = 1_000_000_000u64
+    if p95 < field { return median * field + p95 }
+    // Tag the median and round both fields up to microseconds. Even the
+    // rounded p95 must fit in nine digits or it would carry into the median.
+    let high = (median - 1) / 1000 + 1
+    let low = (p95 - 1) / 1000 + 1
+    assert low < field
+    (field + high) * field + low
 }
 
 priv fn choose(mut state: EditorState, id: BlockId, a: u64, b: u64) {

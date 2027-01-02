@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
+// The median carries a tag when both nine-digit fields are in microseconds.
+function unpack(checksum, name) {
+  const field = 1_000_000_000n;
+  const high = checksum / field;
+  const low = checksum % field;
+  if (high < field) return [Number(high), Number(low)];
+  assert.ok(high < 2n * field && low >= 1_000_000n, name);
+  return [Number(high - field) * 1000, Number(low) * 1000];
+}
+
 // The packed pair can exceed Number.MAX_SAFE_INTEGER on long operations.
 const result = JSON.parse(readFileSync(process.argv[2], 'utf8'),
   (key, value, context) => key === 'checksum' ? BigInt(context.source) : value);
@@ -11,9 +21,7 @@ for (const { name, stats, checksum } of result.benchmarks) {
   const key = raw.replace(/_batch$/, '');
   const [median, p95] = /^(word_|cluster_|decode_|encode_)/.test(key)
     ? [stats.median_ns_per_iter, stats.p95_ns_per_iter]
-    : checksum >= 1000000000000000000n
-    ? [Number(checksum / 1000000000n - 1000000000n) * 1000, Number(checksum % 1000000000n) * 1000]
-    : [Number(checksum / 1000000000n), Number(checksum % 1000000000n)];
+    : unpack(checksum, name);
   assert.ok(checksum > 0n && median > 0 && p95 >= median, name);
   const divisor = raw.endsWith('_batch') ? 128 : 1;
   rows.set(key, [median / divisor, p95 / divisor]);
