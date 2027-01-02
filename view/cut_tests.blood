@@ -161,7 +161,8 @@ priv fn compare_live_fragments(doc: bloodyrichtext.Document, width: f32, rtl: bo
             let size = std.f32.abs(x - start)
             assert std.f32.abs(word.width - size) < 0.01 && std.f32.abs(piece.width() - size) < 0.01
             assert std.f32.abs(word.x - (if rtl { x } else { start })) < 0.01
-            assert size <= width + 0.01 || stops.len() == 2
+            let used = if rtl { width - x } else { x }
+            assert used <= width + 0.01 || (count == 1 && stops.len() == 2)
             at += text.len()
         }
     }

@@ -42,6 +42,13 @@ test "live transfer on a private Mac board" {
         assert state.undo(registry)?.is_some()
 
         assert Mac.publish("bad", "<b>H</b>", "A\0Z")
+        // An external editor can supply HTML without our own format.
+        Board.fault(0, false, -1)
+        assert transfer(mut state, registry, .Paste)? is .Pasted(.Html, _)
+        assert state.document().to_plain_text() == "H" && state.undo(registry)?.is_some()
+        Board.fault(1, false, -1)
+        assert transfer(mut state, registry, .Paste)? is .Pasted(.Text, _)
+        assert state.document().to_plain_text() == "A\0Z" && state.undo(registry)?.is_some()
         Board.fault(0, false, -3)
         assert transfer(mut state, registry, .Plain)? is .Pasted(.Text, _)
         assert Board.calls() == 2 && state.document().to_plain_text() == "A\0Z"
