@@ -1,15 +1,13 @@
 import { createBridge, statusName } from './bridge.mjs';
 import codes from './status.mjs';
+import { output } from './output.mjs';
 import { showFailure } from './boot.mjs';
 import { cut, toIndex } from './offsets.mjs';
 import { count, excerpt, marks, renderDocument, viewModel, viewNotice } from './render.mjs';
 import { listen, visualMove, writeClip, writeClipboard } from './input.mjs';
 import { mapping, display, first, same } from './selection.mjs';
 import { blockNames, blockCode, blockState, lists, listTarget, switches, originName, linkMode, insertLink } from './controls.mjs';
-import { savePanel } from './save.mjs';
-import { inspector } from './inspector.mjs';
 import { describeLosses, exchangeLog, flavourName } from './interchange.mjs';
-import { samples, invalid, htmlSamples } from './samples.mjs';
 
 const $ = id => document.getElementById(id);
 const view = $('view');
@@ -33,16 +31,9 @@ if (!response.ok) throw new Error('Could not fetch Wasm');
 const bytes = await response.arrayBuffer();
 const module = await WebAssembly.compile(bytes);
 let bridge = createBridge(module);
-$('abi').textContent = 'proof ABI ' + bridge.version;
-$('wasm').textContent = 'wasm ' + count(bytes.byteLength) + ' B';
 const dialog = $('link-dialog');
 const blockMenu = $('block');
 for (const [type, label] of blockNames) blockMenu.append(new Option(label, type));
-const panel = inspector(({ disabled, hidden }) => run(() => {
-  report(`state_set_policy(${disabled}, ${hidden})`, bridge.setPolicy(handle, disabled, hidden));
-  readPolicy();
-  toolbar();
-}), explicit => run(() => showExport(explicit)));
 let handle, saved, blocks, map, policy, block;
 let announcement;
 // The browser owns text whose composition the core refused to start. An open composition is
@@ -50,16 +41,37 @@ let announcement;
 let refused = false;
 const composing = () => handle !== undefined && Boolean(bridge.composing(handle).value);
 const provisional = () => refused || composing();
-const saves = savePanel(run, toolbar, report, record => {
-  source.value = decoder.decode(record.data);
-  load(false, record.data, record);
-}, data => {
-  source.value = decoder.decode(data);
-  source.scrollTop = 0;
-  showDocument();
-}, announce);
+const updateOutput = menu ? null : output(() => bridge.exportDocument(handle, codes.FLAVOUR_HTML), run);
+$('output-area').hidden = Boolean(menu);
+let panel, saves;
+if (menu) {
+  const { inspector } = await import('./inspector.mjs');
+  const { savePanel } = await import('./save.mjs');
+  $('abi').textContent = 'proof ABI ' + bridge.version;
+  $('wasm').textContent = 'wasm ' + count(bytes.byteLength) + ' B';
+  panel = inspector(({ disabled, hidden }) => run(() => {
+    report(`state_set_policy(${disabled}, ${hidden})`, bridge.setPolicy(handle, disabled, hidden));
+    readPolicy();
+    toolbar();
+  }), explicit => run(() => showExport(explicit)));
+  saves = savePanel(run, toolbar, report, record => {
+    source.value = decoder.decode(record.data);
+    load(false, record.data, record);
+  }, data => {
+    source.value = decoder.decode(data);
+    source.scrollTop = 0;
+    showDocument();
+  }, announce);
+}
 
 function report(text, status, { log = text, message = '', speak = false } = {}) {
+  if (!panel) {
+    const feedback = $('feedback');
+    feedback.textContent = status === undefined ? text : status !== codes.OK ? message || statusName(status) : speak ? message : '';
+    feedback.classList.toggle('error', status !== codes.OK);
+    announce(feedback.textContent);
+    return;
+  }
   const call = $('call');
   call.classList.toggle('error', status !== codes.OK);
   call.textContent = text;
@@ -97,7 +109,7 @@ function current() {
 function readPolicy() {
   policy = bridge.policy(handle).value;
   policy.readOnly = Boolean(bridge.readOnly(handle).value);
-  $('read-only').checked = policy.readOnly;
+  if (panel) $('read-only').checked = policy.readOnly;
   view.setAttribute('aria-readonly', String(policy.readOnly));
   $('indent').disabled = $('outdent').disabled = policy.readOnly;
   const controls = new Map(switches(policy).map(row => [row.name, row]));
@@ -136,10 +148,11 @@ function toolbar(range = current()) {
     button.dataset.title ??= button.title;
     button.title = button.dataset.title + (button.disabled ? ' · No history available' : '');
   }
-  const { revision, origin } = bridge.revision(handle).value;
-  $('revision').textContent = `Revision ${revision} · ${originName.get(origin)}`;
   const link = bridge.link(handle).value;
   $('link').setAttribute('aria-pressed', String(Boolean(link)));
+  if (!panel) return;
+  const { revision, origin } = bridge.revision(handle).value;
+  $('revision').textContent = `Revision ${revision} · ${originName.get(origin)}`;
   panel.update({ ...saves.update(), range, block, coverage, link, revision, origin, history,
     composing: composing(), policy });
 }
@@ -169,17 +182,22 @@ function refresh(initial = false) {
   map = mapping(view, blocks, bridge, handle);
   if (initial && blocks.length) bridge.select(handle, first(blocks[0]));
   paint();
-  const changed = panel.document(text);
-  // Both lines can say that the current document is unchanged.
-  if (initial || changed) {
-    clearError();
-    clearHTMLProblem();
+  if (panel) {
+    const changed = panel.document(text);
+    // Both lines can say that the current document is unchanged.
+    if (initial || changed) {
+      clearError();
+      clearHTMLProblem();
+    }
+    if (changed && !$('loader').hidden) showExport(false);
+    $('size').textContent = `${count(result.data.length)} of 16,777,216 bytes`;
+    $('copied').textContent = '';
   }
-  if (changed && !$('loader').hidden) showExport(false);
-  $('size').textContent = `${count(result.data.length)} of 16,777,216 bytes`;
-  $('copied').textContent = '';
   saved = result.data;
-  sync(!initial);
+  updateOutput?.(text);
+  // Let the visitor choose where to start without opening a mobile keyboard on load.
+  if (initial && !panel) toolbar();
+  else sync(!initial);
 }
 
 // No call, including disposal, is safe on a trapped instance (ADR-022).
@@ -196,8 +214,8 @@ function run(action) {
       const restored = bridge.load(saved);
       if (restored.status !== codes.OK) throw new Error('Reload failed');
       handle = restored.handle;
-      saves.bind(bridge, handle);
-      saves.replaced(saved);
+      saves?.bind(bridge, handle);
+      saves?.replaced(saved);
       dialog.close();
       bridge.setPolicy(handle, policy.disabled, policy.hidden);
       bridge.setReadOnly(handle, policy.readOnly);
@@ -207,10 +225,12 @@ function run(action) {
       handle = undefined;
       $('toolbar').inert = view.inert = true;
       dialog.close();
-      $('save').inert = $('policy').inert = true;
-      $('load').disabled = $('host').disabled = menu.disabled = true;
-      $('open-html').disabled = $('paste-html').disabled = $('format').disabled = $('copy-export').disabled = true;
-      showFailure(reason + ' Recovery failed. Copy the saved JSON before retrying.');
+      if (panel) {
+        $('save').inert = $('policy').inert = true;
+        $('load').disabled = $('host').disabled = menu.disabled = true;
+        $('open-html').disabled = $('paste-html').disabled = $('format').disabled = $('copy-export').disabled = true;
+      }
+      showFailure(reason + ' Recovery failed.' + (panel ? ' Copy the saved JSON before retrying.' : ''));
     }
   }
 }
@@ -558,19 +578,21 @@ listen(view, run, {
   },
 });
 
-// Keep focus in the editing host until the switch has revoked any open
-// composition. Otherwise the browser commits it on blur before change.
-$('read-only').closest('label').onmousedown = event => event.preventDefault();
-$('read-only').onchange = () => run(() => {
-  const value = $('read-only').checked;
-  const open = provisional();
-  report(`state_set_read_only(${Number(value)})`, bridge.setReadOnly(handle, value));
-  if (open) refresh();
-  else {
-    readPolicy();
-    toolbar();
-  }
-});
+if (panel) {
+  // Keep focus in the editing host until the switch has revoked any open
+  // composition. Otherwise the browser commits it on blur before change.
+  $('read-only').closest('label').onmousedown = event => event.preventDefault();
+  $('read-only').onchange = () => run(() => {
+    const value = $('read-only').checked;
+    const open = provisional();
+    report(`state_set_read_only(${Number(value)})`, bridge.setReadOnly(handle, value));
+    if (open) refresh();
+    else {
+      readPolicy();
+      toolbar();
+    }
+  });
+}
 
 // Disabled controls do not fire click. A pointer attempt still reaches the
 // same core command as a shortcut, so the strip can show the refusal.
@@ -613,62 +635,84 @@ view.addEventListener('click', event => {
     box.focus({ preventScroll: true });
   });
 });
-$('load').onclick = () => run(load);
-$('host').onclick = () => run(() => load(true));
-source.oninput = clearError;
-html.oninput = clearHTMLProblem;
-$('open-html').onclick = () => run(openHTML);
-$('paste-html').onclick = () => run(() => paste({ html: encoder.encode(html.value) }));
-$('format').onchange = () => run(showExport);
-$('copy-export').onclick = async () => {
-  const text = exported;
-  try {
-    await navigator.clipboard.writeText(text);
-    if (text === exported) $('export-copied').textContent = 'Copied';
-  } catch {
-    if (text === exported) $('export-copied').textContent = 'Copy blocked. Select the export and copy manually.';
-  }
-};
-$('copy').onclick = async () => {
-  const data = saved;
-  try {
-    await navigator.clipboard.writeText(decoder.decode(data));
-    if (data === saved) $('copied').textContent = 'Copied';
-  } catch {
-    if (data !== saved) return;
-    $('copied').textContent = panel.complete() ? 'Copy blocked. Select the JSON and copy manually.'
-      : 'Copy blocked. Allow clipboard access for this page and try again.';
-  }
-};
+if (panel) {
+  $('load').onclick = () => run(load);
+  $('host').onclick = () => run(() => load(true));
+  source.oninput = clearError;
+  html.oninput = clearHTMLProblem;
+  $('open-html').onclick = () => run(openHTML);
+  $('paste-html').onclick = () => run(() => paste({ html: encoder.encode(html.value) }));
+  $('format').onchange = () => run(showExport);
+  $('copy-export').onclick = async () => {
+    const text = exported;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (text === exported) $('export-copied').textContent = 'Copied';
+    } catch {
+      if (text === exported) $('export-copied').textContent = 'Copy blocked. Select the export and copy manually.';
+    }
+  };
+  $('copy').onclick = async () => {
+    const data = saved;
+    try {
+      await navigator.clipboard.writeText(decoder.decode(data));
+      if (data === saved) $('copied').textContent = 'Copied';
+    } catch {
+      if (data !== saved) return;
+      $('copied').textContent = panel.complete() ? 'Copy blocked. Select the JSON and copy manually.'
+        : 'Copy blocked. Allow clipboard access for this page and try again.';
+    }
+  };
 
-const options = [...samples, ...invalid, ...htmlSamples];
-for (const [label, group] of [['Documents', samples], ['Refused loads', invalid], ['HTML', htmlSamples]]) {
-  const list = document.createElement('optgroup');
-  list.label = label;
-  for (const sample of group) list.append(new Option(sample.name, options.indexOf(sample)));
-  menu.append(list);
-}
-menu.onchange = () => {
-  const sample = options[menu.value];
-  menu.value = '';
-  if (sample.html !== undefined) {
-    html.value = sample.html;
-    clearHTMLProblem();
-    panel.show('loader');
-    html.focus();
-    return;
+  const { samples, invalid, htmlSamples } = await import('./samples.mjs');
+  source.value = samples[0].source;
+  const options = [...samples, ...invalid, ...htmlSamples];
+  for (const [label, group] of [['Documents', samples], ['Refused loads', invalid], ['HTML', htmlSamples]]) {
+    const list = document.createElement('optgroup');
+    list.label = label;
+    for (const sample of group) list.append(new Option(sample.name, options.indexOf(sample)));
+    menu.append(list);
   }
-  source.value = sample.source;
-  run(load);
-};
+  menu.onchange = () => {
+    const sample = options[menu.value];
+    menu.value = '';
+    if (sample.html !== undefined) {
+      html.value = sample.html;
+      clearHTMLProblem();
+      panel.show('loader');
+      html.focus();
+      return;
+    }
+    source.value = sample.source;
+    run(load);
+  };
+}
 
 const created = bridge.create();
 if (created.status !== codes.OK) throw new Error(statusName(created.status));
 handle = created.handle;
-saves.bind(bridge, handle);
-source.value = samples[0].source;
 $('workspace').hidden = false;
-load();
+if (panel) {
+  saves.bind(bridge, handle);
+  load();
+} else {
+  const postcard = { format: 'bloodyrichtext', version: 1, blocks: [
+    { id: 'title', kind: 'heading', attrs: { level: 1 }, content: [{ text: 'Postcard from Kyoto' }] },
+    { id: 'morning', kind: 'paragraph', content: [
+      { text: 'By sunrise the ' },
+      { text: 'Kamo River', marks: [{ kind: 'link', attrs: { href: 'https://en.wikipedia.org/wiki/Kamo_River' } }] },
+      { text: ' was ' }, { text: 'silver', marks: ['italic'] },
+      { text: '. We followed the path north to a little café by the bridge.' },
+    ] },
+    { id: 'order', kind: 'paragraph', content: [
+      { text: 'Two coffees', marks: ['bold'] }, { text: ', one slice of matcha cake and a window seat.' },
+    ] },
+    { id: 'signoff', kind: 'quote', content: [{ text: 'Wish you were here.' }] },
+  ] };
+  const { status } = bridge.replace(handle, encoder.encode(JSON.stringify(postcard)));
+  if (status !== codes.OK) throw new Error(statusName(status));
+  refresh(true);
+}
 $('startup').hidden = true;
 window.addEventListener('pagehide', event => {
   if (event.isTrusted && !event.persisted && handle !== undefined) {
