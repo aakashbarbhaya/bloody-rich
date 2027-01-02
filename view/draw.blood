@@ -32,10 +32,11 @@ priv fn owns_focus<M>(scene: ui.Scene<M>, id: ui.Id) -> bool {
     scene.focused() == id.child("input")
 }
 
-/// Brings the view's focus in line with the scene, which owns it. The view has focus exactly
-/// when its input leaf does. Pass the view's group ID as for after_frame. Returns true on a
-/// change and repaints the view. Invalidate the scene then. Call after every scene step for
-/// every rich text view the application keeps, drawn or not, before choosing one for after_frame.
+/// Matches focus to the scene's input leaf. Give each kept view its own group ID, even
+/// while hidden. Call for all of them after every application step and every poll return.
+/// True means focus changed, even if nothing visible changed. Invalidate then. Step deferred
+/// and encode only a non-idle frame for which all calls returned false. See “The application
+/// loop” in docs/view.md for the bounded retry.
 pub fn RichText.follow_focus<M>(mut rt: RichText, scene: ui.Scene<M>, id: ui.Id) -> bool {
     set_focus(mut rt, owns_focus(scene, id))
 }
@@ -50,15 +51,12 @@ priv fn placed_cursor<M>(rt: RichText, scene: ui.Scene<M>, id: ui.Id) -> (Option
     (place, scene.slab.shown.ime_cursor)
 }
 
-/// Sets the window's input cursor and returns the node's rectangle. After every scene step call
-/// follow_focus for every rich text view the application keeps, drawn or not. Invalidate the
-/// scene if any answered true. For each presented frame, including one presented inside the poll,
-/// call after_frame on exactly one drawn view. Choose the one whose is_focused() is true, or
-/// any drawn view if none has focus. Use scene.rect_of(id) for the others and compare sizes.
-/// On the first frame that draws no rich text view after one that did, the application calls
-/// sh.set_ime_cursor(scene.slab.shown.ime_cursor) once. The toolkit may still have the same
-/// cursor (a focused field's or inactive) and skip the write. An extra inactive write can
-/// discard marked text. This sequence has not been verified in a real window.
+/// Sets the window's input cursor and returns the group rectangle. After follow_focus,
+/// call once per newly submitted frame still observable (only the last in a poll). Among
+/// drawn views choose the one whose is_focused() is true, else any one. Size the others
+/// with scene.rect_of(id). On the first frame with no rich view after one with a view,
+/// call sh.set_ime_cursor(scene.slab.shown.ime_cursor) once instead. See “The application
+/// loop” in docs/view.md. This sequence has not been verified in a real window.
 pub fn RichText.after_frame<M>(rt: RichText, mut sh: ui.Window, scene: ui.Scene<M>, id: ui.Id) -> Option<ui.Rect> needs { ui.WindowHost } {
     let (place, cursor) = placed_cursor(rt, scene, id)
     let _ = sh.set_ime_cursor(cursor)

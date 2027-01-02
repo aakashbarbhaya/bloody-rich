@@ -239,7 +239,43 @@ test "two resizes in one poll move the focused cursor to the final layout" {
     }
 }
 
-test "the loop repairs a missed focus on an idle step and invalidates for the caret" {
+test "the loop repairs a missed focus before encoding the first frame, even after an idle step" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(bench_doc(1, 20), false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let l = new_loop()
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            present_due(mut l, mut sh, mut scene, mut app)
+            assert place(mut app.rt, 0, 12, false, false)
+            request_focus(mut app, mut scene, sh, measured, l.id.child("input"))
+            present_due(mut l, mut sh, mut scene, mut app)
+            let cursor = l.cursor
+            assert cursor.active == 1u32 && !scene.wants_frame()
+            let .Some(area) = app.rt.caret_area() else { assert false; return }
+            for dirty in [true, false] {
+                // With a rebuild pending the first draw lacks the caret. With an idle
+                // step the old declaration survives until the focus repair rebuilds it.
+                app.rt.update(.Focused { on: false })
+                if dirty { scene.invalidate() }
+                let (steps, frames, cursors, encoded) = (l.steps, l.frames, l.cursors, sh.core.presented)
+                present_due(mut l, mut sh, mut scene, mut app)
+                assert app.rt.is_focused() && !scene.wants_frame() && !sh.has_pending_submit()
+                assert l.steps == steps + 2 && sh.core.presented == encoded + 1
+                assert l.frames == frames + 1 && l.cursors == cursors + 1 && l.cursor == cursor
+                let d = scene.slab.v.decl
+                assert d.paints.len() == 1 && d.id[d.paints[0].node.to_u64()] == l.id
+                let r = d.paints[0].mark.at
+                assert r.x == area.x && r.y == area.y && r.w == area.w && r.h == area.h
+            }
+        }
+    }
+}
+
+test "the poll repairs a missed notification before returning" {
     provide { ui.WindowHost } {
         let sh = test_window()
         assert sh.is_open()
@@ -248,20 +284,12 @@ test "the loop repairs a missed focus on an idle step and invalidates for the ca
         let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
         let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
         let l = new_loop()
-        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
-            present_due(mut l, mut sh, mut scene, mut app)
-            assert place(mut app.rt, 2, 12, false, false)
-            request_focus(mut app, mut scene, sh, measured, l.id.child("input"))
-            present_due(mut l, mut sh, mut scene, mut app)
-            let cursor = l.cursor
-            assert cursor.active == 1u32 && !scene.wants_frame()
-            // Simulate a missed event while the leaf still has the scene's focus.
-            app.rt.update(.Focused { on: false })
-            let frames = l.frames
-            present_due(mut l, mut sh, mut scene, mut app)
-            assert app.rt.is_focused() && scene.wants_frame() && l.frames == frames
-            present_due(mut l, mut sh, mut scene, mut app)
-            assert l.frames == frames + 1 && !scene.wants_frame() && l.cursor == cursor
-        }
+        assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert !app.rt.is_focused()
+        assert sh.post_event(ui.engine.EV_DOWN, 0u32, 50 * 16, 50 * 16)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0, true)
+        assert scene.focused() == l.id.child("input")
+        assert app.rt.is_focused() && scene.wants_frame()
     }
 }

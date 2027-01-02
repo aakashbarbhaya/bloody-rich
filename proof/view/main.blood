@@ -61,6 +61,23 @@ priv fn mount_focused(mut app: App, mut scene: ui.Scene<bloodyrichtext_view.Rich
     scene.focused() == editor_id().child("input")
 }
 
+// A step can retire the focused leaf after drawing its caret. Give focus one rebuild
+// across both size passes. If it changes again leave the scene invalidated for next turn.
+priv fn encode_settled(mut app: App, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut sh: ui.Window,
+    id: ui.Id, mut steps: u64, mut rebuilt: bool) -> Option<ui.engine.FrameKind> needs { ui.WindowHost } {
+    loop {
+        let kind = scene.step_host_with_deferred(app, mut sh, draw)
+        steps += 1
+        if !app.rt.follow_focus(scene, id) {
+            if !(kind is .Idle) { sh.encode(scene, kind) }
+            return .Some(kind)
+        }
+        scene.invalidate()
+        if rebuilt { return .None }
+        rebuilt = true
+    }
+}
+
 priv fn shot(path: str, json: str, light: bool, scale: f32, middle: bool, list: bool) -> bool needs { ui.WindowHost, std.sys.Stdio } {
     let sh = ui.Window.open(720.0, 900.0, "Bloody Rich Text", if light { .Light } else { .Dark }, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return false }
@@ -77,8 +94,10 @@ priv fn shot(path: str, json: str, light: bool, scale: f32, middle: bool, list: 
         }
         if (middle || (!list && scale == 1.0)) && !mount_focused(mut app, mut scene, mut sh, measured) { return false }
     }
-    let kind = scene.step_host_with(app, mut sh, draw)
-    follow_editor(mut app, mut scene, editor_id())
+    let steps = 0u64
+    let rebuilt = false
+    let .Some(kind) = encode_settled(mut app, mut scene, mut sh, editor_id(), mut steps, mut rebuilt) else { return false }
+    if kind is .Idle { return false }
     let _ = sh.present_offscreen(mut scene, kind, true)
     let .Some(rect) = app.rt.after_frame(mut sh, scene, editor_id()) else { return false }
     if rect.w != app.rt.width() || rect.h != app.rt.height() || !sh.screenshot(path) { return false }
@@ -126,10 +145,9 @@ priv fn Loop.after_frame(mut l: Loop, rt: bloodyrichtext_view.RichText, mut sh: 
 
 // Give a changed size one more pass. Further work carries over to the next turn.
 priv fn present_due(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut app: App) needs { ui.WindowHost, bloodyrichtext_view.Shaper } {
+    let rebuilt = false
     for _ in 0..2u64 {
-        let kind = scene.step_host_with(app, mut sh, draw)
-        follow_editor(mut app, mut scene, l.id)
-        l.steps += 1
+        let .Some(kind) = encode_settled(mut app, mut scene, mut sh, l.id, mut l.steps, mut rebuilt) else { return }
         // A non-idle step encodes a frame. Even an idle step can have one left to submit.
         if sh.has_pending_submit() {
             if kind is .Idle { l.idle_retries += 1 }
@@ -154,7 +172,8 @@ priv fn present_due(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyri
 
 // One turn: the frames that are due first, then the wait for input, as the toolkit's own loop does.
 // Answers false when the window closes.
-priv fn turn(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut app: App, measured: Vec<bloodyrichtext_view.Measured>, wait_ms: u64) -> bool needs { ui.WindowHost } {
+priv fn turn(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut app: App, measured: Vec<bloodyrichtext_view.Measured>,
+    wait_ms: u64, miss_focus: bool = false) -> bool needs { ui.WindowHost } {
     provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
         present_due(mut l, mut sh, mut scene, mut app)
         // Route the window's inputs through the widget's update.
@@ -162,7 +181,8 @@ priv fn turn(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_
         let wait = if scene.wants_frame() || sh.has_pending_submit() { 0u64 } else { wait_ms }
         l.wait_ms = wait
         let open = sh.poll_inputs_with(wait, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
-            s.rt.update(move msg)
+            // Only the missed-notification test suppresses focus delivery.
+            if !miss_focus || !(msg is .Focused { .. }) { s.rt.update(move msg) }
             cmds
         }
         // A poll can step the scene internally. Only its last frame is observable.

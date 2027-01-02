@@ -2,7 +2,16 @@ namespace bloodyrichtext_view
 
 // The scene tests check the choice placed_cursor makes before the setter. They cannot
 // observe what the host receives or whether a live input method keeps its marked text.
-priv struct Editors { a: TestApp, b: TestApp, draw_a: bool = true, draw_b: bool = true }
+priv struct Editors {
+    a: TestApp
+    b: TestApp
+    draw_a: bool = true
+    draw_b: bool = true
+    change: PairChange = .None
+}
+
+@derive(Copy)
+priv enum PairChange { None, Swap, Rekey, Replace }
 
 priv fn editors() -> Editors needs { Shaper, std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
     let app = Editors {
@@ -246,4 +255,154 @@ test "P4-03a-cut pins a fitting sample split after a style change" {
         assert l.words(0)[1].x + l.words(0)[1].width == 15.0
         assert l.words(0)[0].width + first.words(0)[0].width == 18.0
     }
+}
+
+test "a zero-height replacement follows focus once even with no paints" {
+    provide { Shaper.Fixed } {
+        let app = editors()?
+        let w = ui.Scene.open<EditorMsg>(64, 300.0, 200.0)
+        let b = ui.key("root").child("b")
+        let _ = editor_frame(mut w, mut app)
+        let _ = focus_editor(mut w, mut app, b.child("input"))
+        for width in [0.0f32, 300.0] {
+            app.b = test_app(opened(plain("xyz")?, width, 0.0))
+            select_bytes(mut app.b.rt, 0, 2, 0, 2)
+            assert app.b.rt.paints().is_empty()
+            let (_, changed, cursor) = editor_frame(mut w, mut app)
+            assert changed && app.b.rt.is_focused() && app.b.rt.paints().is_empty()
+            assert !app.b.rt.follow_focus(w, b)
+            assert (cursor.active == 1u32) == (width > 0.0)
+        }
+    }
+}
+
+test "a stale flag cannot give an active cursor when the scene has no focus" {
+    provide { Shaper.Fixed } {
+        let app = editors()?
+        let w = ui.Scene.open<EditorMsg>(64, 300.0, 200.0)
+        let a = ui.key("root").child("a")
+        let _ = editor_frame(mut w, mut app)
+        assert w.focused().is_none()
+        app.a.rt.update(.Focused { on: true })
+        assert w.rect_of(a) is .Some(r) && app.a.rt.input_cursor(r).active == 1u32
+        let (_, guarded) = placed_cursor(app.a.rt, w, a)
+        assert guarded == ui.ImeCursor.inactive()
+    }
+}
+
+// Two plain paragraphs. The only rectangle either group can draw is its caret.
+priv fn pair_draw(app: Editors, mut v: ui.View<EditorMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if app.change is .Swap {
+            app.b.rt.draw(mut v, "a", app.b.palette, app.b.slots, |m| EditorMsg.B(m))
+            app.a.rt.draw(mut v, "b", app.a.palette, app.a.slots, |m| EditorMsg.A(m))
+        } else {
+            app.a.rt.draw(mut v, "a", app.a.palette, app.a.slots, |m| EditorMsg.A(m))
+            app.b.rt.draw(mut v, if app.change is .Rekey { "c" } else { "b" }, app.b.palette, app.b.slots, |m| EditorMsg.B(m))
+        }
+    }
+}
+
+priv fn pair_frame(mut app: Editors, mut w: ui.Scene<EditorMsg>, mut sh: ui.Window, settle: bool) -> ui.ImeCursor
+    needs { ui.WindowHost, std.r#test.Asserts } {
+    let root = ui.key("root")
+    let a = root.child(if app.change is .Swap { "b" } else { "a" })
+    let b = root.child(if app.change is .Swap { "a" } else if app.change is .Rekey { "c" } else { "b" })
+    w.invalidate()
+    let before = sh.core.presented
+    let kind = if settle { w.step_host_with_deferred(app, mut sh, pair_draw) }
+        else { w.step_host_with(app, mut sh, pair_draw) }
+    let ca = app.a.rt.follow_focus(w, a)
+    let cb = app.b.rt.follow_focus(w, b)
+    if ca || cb {
+        w.invalidate()
+        if settle {
+            kind = w.step_host_with_deferred(app, mut sh, pair_draw)
+            assert !app.a.rt.follow_focus(w, a)
+            assert !app.b.rt.follow_focus(w, b)
+        }
+    }
+    if settle {
+        assert !(kind is .Idle) && sh.core.presented == before
+        sh.encode(w, kind)
+    }
+    assert sh.has_pending_submit() && sh.core.presented == before + 1
+    let _ = sh.present(mut w, kind, false)
+    assert !sh.has_pending_submit()
+    let (_, cursor) = if app.b.rt.is_focused() {
+        let _ = app.b.rt.after_frame(mut sh, w, b)
+        placed_cursor(app.b.rt, w, b)
+    } else {
+        let _ = app.a.rt.after_frame(mut sh, w, a)
+        placed_cursor(app.a.rt, w, a)
+    }
+    cursor
+}
+
+priv fn expect_pair_caret(w: ui.Scene<EditorMsg>, group: ui.Id, x: f32) needs { std.r#test.Asserts } {
+    let d = w.slab.v.decl
+    assert d.paints.len() == 1 && d.id[d.paints[0].node.to_u64()] == group
+    let r = d.paints[0].mark.at
+    assert r.x == x && r.y == 0.0 && r.w == 1.5 && r.h == 20.0
+}
+
+priv fn pair_changes(settle: bool) needs { std.r#test.Asserts, ui.WindowHost } fails { bloodyrichtext.DecodeError } {
+    provide { Shaper.Fixed } {
+        for change in [PairChange.Swap, PairChange.Rekey, PairChange.Replace] {
+            let app = editors()?
+            app.a = test_app(opened(plain("one")?, 300.0, 60.0))
+            select_bytes(mut app.a.rt, 0, 1, 0, 1)
+            let w = ui.Scene.open<EditorMsg>(64, 300.0, 120.0)
+            let b = ui.key("root").child("b")
+            let sh = ui.Window.open(300.0, 120.0, "Pair", .Dark, ui.SurfaceMode.Headless {})
+            assert sh.is_open()
+            defer { sh.close() }
+            let _ = pair_frame(mut app, mut w, mut sh, settle)
+            w.input_with(mut app, ui.Input.Focus { id: b.child("input") }, pair_draw) { mut s, move msg, move cmds =>
+                match move msg {
+                    .A(m) => s.a.rt.update(m)
+                    .B(m) => s.b.rt.update(m)
+                    .Other => ()
+                }
+                cmds
+            }
+            assert pair_frame(mut app, mut w, mut sh, settle) == ui.ImeCursor.at(ui.Rect.new(16.0, 60.0, 1.5, 20.0), 2, 2)
+            expect_pair_caret(w, b, 16.0)
+            app.change = change
+            if change is .Replace {
+                app.b = test_app(opened(plain("new")?, 300.0, 60.0))
+                select_bytes(mut app.b.rt, 0, 3, 0, 3)
+            }
+            for first in [true, false] {
+                let cursor = pair_frame(mut app, mut w, mut sh, settle)
+                assert app.a.rt.is_focused() == (change is .Swap)
+                assert app.b.rt.is_focused() == (change is .Replace)
+                let x = if change is .Swap { 8.0f32 } else { 24.0 }
+                if change is .Rekey {
+                    assert w.focused().is_none() && cursor == ui.ImeCursor.inactive()
+                } else {
+                    let offset = if change is .Swap { 1u32 } else { 3u32 }
+                    assert w.focused() == b.child("input")
+                    assert cursor == ui.ImeCursor.at(ui.Rect.new(x, 60.0, 1.5, 20.0), offset, offset)
+                }
+                if first && !settle {
+                    // The writer is already right but the submitted declaration is one step behind.
+                    match change {
+                        .Swap => expect_pair_caret(w, ui.key("root").child("a"), 16.0)
+                        .Rekey => expect_pair_caret(w, ui.key("root").child("c"), 16.0)
+                        _ => { assert w.slab.v.decl.paints.is_empty() }
+                    }
+                } else if change is .Rekey { assert w.slab.v.decl.paints.is_empty() }
+                else { expect_pair_caret(w, b, x) }
+            }
+        }
+    }
+}
+
+test "the first settled submission has the right caret after a swap, key change or replacement" {
+    provide { ui.WindowHost } { pair_changes(true)? }
+}
+
+test "settling prevents one submitted frame with a stray caret on swap or rekey and a missing caret on replacement" {
+    provide { ui.WindowHost } { pair_changes(false)? }
 }
