@@ -2553,6 +2553,157 @@ async function richClipboard() {
   await focusView();
 }
 
+// Every element that can take the focus keeps a deferred cut from deleting. Only the editor and what
+// is around it do not. Needs the deferred clipboard of clipboard().
+async function deferredFocus() {
+  const link = { kind: 'link', attrs: { href: 'https://example.org/kyoto' } };
+  const every = documentOf(
+    editable('p', [{ text: 'abcd' }, marked('guide', link), { kind: 'break' }, { kind: 'app.user', label: '@Zoë' }, marked('x', 'code')]),
+    block('heading', 'Kyoto', { level: 2 }, 'h'), block('quote', 'Rain', undefined, 'q'), block('code', 'a', undefined, 'c'),
+    block('bullet', 'Tea', undefined, 'b'), block('numbered', 'Train', undefined, 'n'),
+    block('task', [marked('Pack', link)], undefined, 't'), block('task', 'Book', { checked: true }, 'u'),
+    { id: 'd', kind: 'divider' }, { ...box('w', 'Map'), children: [{ ...box('w2', 'Inset'), content: [marked('Key', link)] }] });
+  await evaluate(() => document.getElementById('load-title').click());
+  await focusView();
+  await loadSource(every);
+  const visit = () => evaluate(async source => {
+    const $ = id => document.getElementById(id);
+    const view = $('view'), dialog = $('link-dialog');
+    const turn = () => new Promise(resolve => setTimeout(resolve));
+    // The page focuses the editor on the close event, which can come after a zero timer.
+    const shut = () => new Promise(resolve => {
+      dialog.addEventListener('close', () => resolve(), { once: true });
+      dialog.close();
+    });
+    const place = e => e === view ? 'editor' : e.contains(view) ? 'around' : view.contains(e) ? 'inside' : dialog.contains(e) ? 'dialog' : 'outside';
+    // Show and enable a control of a closed panel, so that no state of the page hides it from this check.
+    function focus(element) {
+      const hidden = [];
+      for (let e = element; e; e = e.parentElement) if (e.hidden) hidden.push(e);
+      const disabled = element.disabled;
+      for (const e of hidden) e.hidden = false;
+      if (disabled) element.disabled = false;
+      element.focus();
+      return () => {
+        for (const e of hidden) e.hidden = true;
+        if (disabled) element.disabled = true;
+      };
+    }
+    async function start() {
+      $('source').value = source;
+      $('load').click();
+      view.focus();
+      await selected([0, 1], [0, 3]);
+      view.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteByCut', cancelable: true }));
+    }
+    await start();
+    const found = [];
+    const inside = [...view.querySelectorAll('*')];
+    for (const element of document.querySelectorAll('body *')) {
+      const where = place(element);
+      if (where === 'dialog') $('link').click();
+      const undo = focus(element);
+      if (document.activeElement === element) found.push([element, where]);
+      undo();
+      if (where === 'dialog') {
+        await shut();
+      } else document.activeElement.blur();
+    }
+    const kinds = new Set(), wrong = [], stays = $('view').textContent;
+    for (const [original, where] of found) {
+      await start();
+      if (where === 'dialog') $('link').click();
+      // Loading replaced the blocks. Find the same place in the new ones.
+      const element = where === 'inside' ? view.querySelectorAll('*')[inside.indexOf(original)] : original;
+      const undo = focus(element);
+      const type = element.localName + (element.localName === 'input' ? ':' + element.type : '');
+      const name = where + ' ' + type;
+      const held = document.activeElement === element;
+      cut.resolve();
+      await turn();
+      const deletes = where === 'editor' || where === 'around';
+      const text = deletes ? stays.replace('bc', '') : stays;
+      const call = deletes ? 'state_run(delete_selection) → OK' : 'state_copy → OK';
+      if (!held || view.textContent !== text || $('call').textContent !== call || (!deletes && document.activeElement !== element)) {
+        wrong.push([name, element.id, held, view.textContent, $('call').textContent, document.activeElement?.id]);
+      }
+      kinds.add(name);
+      undo();
+      if (where === 'dialog') {
+        await shut();
+      }
+    }
+    return { kinds: [...kinds].sort(), wrong, count: found.length };
+  }, every);
+  let result;
+  equal(await heard(async () => { result = await visit(); }), [], 'no focus is announced');
+  equal(result.wrong, [], 'focus on any control keeps the text');
+  // The scrolling frame around the editor takes focus from a script only. It is no control.
+  equal(result.kinds, ['around div', 'dialog button', 'dialog dialog', 'dialog input:text', 'editor div',
+    'inside input:checkbox', 'outside a', 'outside button', 'outside div', 'outside input:checkbox', 'outside input:number',
+    'outside input:text', 'outside ol', 'outside pre', 'outside select', 'outside summary', 'outside textarea'],
+  'what can take the focus');
+  atLeast(result.count, 80, 'focusable elements');
+  checks += result.count;
+
+  // The same by keyboard. Escape then Tab leaves the editor, Shift+Tab goes the other way.
+  const tasks = documentOf(block('task', 'abcd', undefined, 't'), editable('p', 'end'));
+  for (const [tab, target, flags = 0] of [
+    ['load', '#view input[type=checkbox]'], ['load', '#keys'], ['load', '#load-title'], ['load', '#source'],
+    ['load', '#format'], ['saved', '#json'], ['state', '#state'], ['calls', '#log'], ['policy', '#read-only'],
+    ['save', '#document-id'], ['save', '#delay'], ['load', '#samples', shift], ['load', 'header a', shift],
+  ]) {
+    await evaluate(() => document.getElementById('load-title').click());
+    await focusView();
+    await loadSource(tasks);
+    await evaluate(tab => document.getElementById(tab + '-title').click(), tab);
+    await focusView();
+    await select([0, 1], [0, 3]);
+    await input('deleteByCut', null, tasks);
+    const press = async (key, modifiers = 0) => {
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await chrome.send('Input.dispatchKeyEvent', { type, key, code: key, modifiers, windowsVirtualKeyCode: keys[key] });
+      }
+    };
+    const at = () => evaluate(q => document.activeElement === document.querySelector(q), target);
+    await press('Escape');
+    for (let i = 0; i < 24 && !await at(); i++) await press('Tab', flags);
+    equal(await at(), true, 'keys reach ' + target);
+    equal(await heard(() => evaluate(() => cut.resolve())), [], target);
+    equal(await at(), true, target + ' keeps the focus');
+    equal((await invariant(tasks, false, true)).call, 'state_copy → OK', target);
+  }
+  // The dialog links to an existing address only for a selected link.
+  const linked = note([marked('guide', link)]);
+  await loadSource(linked);
+  await select([0, 0], [0, 5]);
+  await input('deleteByCut', null, linked);
+  await key('k', mod);
+  const open = () => evaluate(() => document.activeElement.matches('#link-dialog a'));
+  for (let i = 0; i < 6 && !await open(); i++) await key('Tab');
+  equal(await open(), true, 'keys reach Open');
+  await evaluate(() => cut.resolve());
+  await settled();
+  equal(await open(), true, 'Open keeps the focus');
+  await invariant(linked, false, true);
+  await tap('#cancel-link');
+  // With Load open the repaint exports again. Calls lists the deletion before that export, newest first.
+  await evaluate(() => document.getElementById('load-title').click());
+  await focusView();
+  await loadSource(note('abcd'));
+  await select([0, 1], [0, 3]);
+  await input('deleteByCut', null, note('abcd'));
+  await evaluate(() => cut.resolve());
+  await settled();
+  equal(await evaluate(() => {
+    document.getElementById('calls-title').click();
+    return [...document.querySelectorAll('#log li')].slice(0, 2).map(item => item.textContent.split('(')[0]);
+  }), ['state_export', 'state_run'], 'calls in the order they were made');
+  await evaluate(() => document.getElementById('load-title').click());
+  await focusView();
+  equal((await invariant(note('ad'))).call, 'state_run(delete_selection) → OK');
+}
+
 async function clipboard() {
   for (const op of ['deleteWord', 'deleteSoftLine', 'deleteHardLine']) {
     const word = op === 'deleteWord';
@@ -2684,8 +2835,10 @@ async function clipboard() {
   await chrome.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
   // A refused composition counts too. In a read-only session the core would refuse the deletion as well,
   // so the forced refusal in a writable one shows that the page's note alone stops it. Chrome's own
-  // input event would end the attempt, so send the start alone.
-  for (const [setting, status] of [['read-only', 'READ_ONLY'], ['refuseStart', 'COMPOSITION_REFUSED']]) {
+  // input event would end the attempt, so send the start alone. An accepted start has changed neither
+  // the document nor the range yet, so the open composition alone stops it.
+  for (const [setting, status] of [['read-only', 'READ_ONLY'], ['refuseStart', 'COMPOSITION_REFUSED'],
+    ['acceptStart', 'OK']]) {
     const set = on => evaluate((setting, on) => {
       if (setting === 'read-only') document.getElementById(setting).click();
       else window[setting] = on;
@@ -2699,7 +2852,8 @@ async function clipboard() {
     equal(await text('#call'), 'state_begin_composition → ' + status);
     await pause();
     equal(await heard(() => evaluate(() => cut.resolve())), []);
-    equal((await invariant(note('ab'))).call, 'state_begin_composition → ' + status, 'no cut during a refused composition');
+    equal((await invariant(note('ab'), status === 'OK')).call, 'state_begin_composition → ' + status,
+      'no cut once a composition has started: ' + status);
     await evaluate(() => document.getElementById('view').dispatchEvent(new CompositionEvent('compositionend')));
     await set(false);
   }
@@ -2707,7 +2861,15 @@ async function clipboard() {
   await select([0, 1], [0, 2]);
   await input('deleteByCut', null, note('ab'));
   await key('k', mod);
-  equal(await evaluate(() => document.getElementById('link-dialog').open), true);
+  // With its field blurred and the copied range selected again, the open dialog alone has to stop the deletion.
+  equal(await evaluate(async () => {
+    document.activeElement.blur();
+    const run = document.querySelector('#view span').firstChild;
+    getSelection().setBaseAndExtent(run, 1, run, 2);
+    await new Promise(resolve => setTimeout(resolve));
+    return [document.activeElement.localName, document.getElementById('link-dialog').open,
+      getSelection().anchorNode === run, getSelection().anchorOffset, getSelection().focusOffset];
+  }), ['body', true, true, 1, 2]);
   await evaluate(() => cut.resolve());
   await settled();
   await invariant(note('ab'), false, true);
@@ -2731,8 +2893,7 @@ async function clipboard() {
     await invariant(note('abcd'));
   }
   // Delete only while the browser's selection is still the copied range and no other control has the
-  // focus. Resolve in the task of the
-  // move, before selectionchange, and again after it.
+  // focus. Resolve in the task of the move, before selectionchange, and again after it.
   const copiedRange = { anchor: ['p0', 1], head: ['p0', 3] };
   const defer = async () => {
     await evaluate(() => document.getElementById('load-title').click());
@@ -2778,6 +2939,7 @@ async function clipboard() {
         window.dispatchEvent(new Event('blur'));
       }],
       ['the editor without focus', () => document.getElementById('view').blur()],
+      ['no active element', () => Object.defineProperty(document, 'activeElement', { configurable: true, value: null })],
       ['away and back', () => {
         const { anchorNode, focusNode } = getSelection();
         getSelection().removeAllRanges();
@@ -2786,10 +2948,24 @@ async function clipboard() {
     ]) {
       await defer();
       await resolveAfter(move, wait);
-      await evaluate(() => { delete document.hasFocus; });
+      await evaluate(() => { delete document.hasFocus; delete document.activeElement; });
       equal((await invariant(note('ad'))).call, 'state_run(delete_selection) → OK', name);
     }
   }
+  // The end of one run and the start of the next are one position. The browser can move between them.
+  const runs = note([{ text: 'ab' }, marked('cd', 'bold')]);
+  await loadSource(runs);
+  await select([0, 2], [0, 4]);
+  await input('deleteByCut', null, runs);
+  equal(await evaluate(() => {
+    const [first, second] = [...document.querySelectorAll('#view p > span')].map(run => run.firstChild);
+    const before = getSelection().anchorNode === first;
+    getSelection().setBaseAndExtent(second, 0, second, 2);
+    cut.resolve();
+    return before && getSelection().anchorNode === second;
+  }), true);
+  equal((await invariant(note('ab'))).call, 'state_run(delete_selection) → OK', 'an equal range at another boundary');
+  await deferredFocus();
   // The page itself places the ends of a box and of a range past the preview.
   const beside = [{ id: 'd', kind: 'divider' }, editable('p', 'ab')];
   await loadSource(documentOf(...beside));
@@ -3566,7 +3742,23 @@ async function recovery() {
     equal(await text('#call'), `state_run(toggle_mark, ${mark}) → OK`, 'the new instance works');
     await clean(i);
   }
-  await evaluate(() => selected([0, 0]));
+  // The deferred deletion can trap too, and its write can finish after the page has given up.
+  await evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      write: () => new Promise(resolve => { window.cut = { resolve }; }),
+    } });
+  });
+  const uncut = await text('#json');
+  await evaluate(() => selected([0, 0], [0, 3]));
+  await input('deleteByCut');
+  await evaluate(() => { window.fault = WebAssembly.RuntimeError; cut.resolve(); });
+  await settled();
+  await evaluate(() => { window.fault = undefined; });
+  equal(await text('#call'), 'WebAssembly trapped. Restored the last saved document in a new instance. Selection and undo history lost.');
+  equal(await text('#json'), uncut);
+  await clean(5);
+  await evaluate(() => selected([0, 0], [0, 3]));
+  await input('deleteByCut');
 
   await evaluate(() => { window.trap = window.broken = true; });
   await chrome.send('Input.insertText', { text: 'lost' });
@@ -3582,7 +3774,9 @@ async function recovery() {
   await evaluate(() => { window.offsets = []; return selected([0, 1]); });
   equal(await evaluate(() => window.offsets), [], 'no reads from a discarded instance');
   await evaluate(() => document.getElementById('view').dispatchEvent(new KeyboardEvent('keydown', { key: 'x' })));
-  await clean(5);
+  await evaluate(() => cut.resolve());
+  await settled();
+  await clean(6);
 }
 
 // The targets are 300 ms and 1 s. The ceilings and the better of two runs allow for a busy machine.
@@ -3624,7 +3818,7 @@ async function largeInputs() {
     const element = id => document.getElementById(id);
     // Keeps the check away from the real clipboard.
     let copied;
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { copied = text; } } });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copied = text; } } });
     element('copy').click();
     const view = element('view');
     getSelection().collapse(view.querySelector('span').firstChild, view.textContent.length);

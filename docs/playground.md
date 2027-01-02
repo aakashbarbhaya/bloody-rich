@@ -13,7 +13,7 @@ node playground/browser-check.mjs   # drives headless Chrome: interaction, style
 node playground/serve.mjs           # serves the build on a loopback port and prints the address
 ```
 
-`browser-check.mjs` needs Chrome and has a 60-second timeout. Set `CHROME_BIN` if Chrome is not in its usual place. Its time ceilings suit a developer machine, so it is a local check.
+`browser-check.mjs` needs Chrome and has a 180-second timeout. Set `CHROME_BIN` if Chrome is not in its usual place. Its time ceilings suit a developer machine, so it is a local check.
 
 ## Type in the document
 
@@ -29,7 +29,7 @@ Use the block menu for paragraphs, six heading levels, quotes and code. **Mixed*
 
 ## Clipboard
 
-Select text or whole blocks and copy or cut. The page writes the [editor fragment, HTML and plain text](interchange.md#the-clipboard) together. At a caret, copy leaves the clipboard alone. A refused cut keeps the selection and clipboard intact. When the browser asks to cut without a writable clipboard event, the page copies first. It deletes only after the browser accepts the write, and only if the document is unchanged, the browser’s own selection is still the range that was copied and no other control on the page has the focus. Otherwise the text stays. A browser permission prompt does not count as another control. An open composition or link dialog at that moment also stops the deletion.
+Select text or whole blocks and copy or cut. The page writes the [editor fragment, HTML and plain text](interchange.md#the-clipboard) together. At a caret, copy leaves the clipboard alone. A refused cut keeps the selection and clipboard intact. When the browser asks to cut without a writable clipboard event, the page copies first. It deletes only after the browser accepts the write, and only if the document is unchanged, the browser’s own selection is still the range that was copied and the focus is on the document itself or on nothing. Otherwise the text stays. A button, a field, a scrolling panel or a task’s checkbox in the document stops the cut when it has the focus. A browser permission prompt does not. An open composition or link dialog at that moment also stops the deletion.
 
 Paste into the document. The core tries the editor fragment, HTML and plain text in that order. The strip names the flavour used and counts what was skipped or changed. For example, a table becomes paragraphs and an image is skipped. Paste as plain text to offer only text. That choice covers the paste of the same key press and no later one. A cut or paste makes one undo step. The editor ignores clipboard events during composition. In other fields the browser handles them.
 

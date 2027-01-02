@@ -423,9 +423,10 @@ function cutAfterWrite() {
   if (!result.clip) return;
   writeClipboard(result.clip).then(() => run(() => {
     if (before !== saved || provisional() || dialog.open) return;
-    // A permission prompt leaves the focus in the page alone, or on the body. Another control has taken over.
-    const focus = document.activeElement ?? document.body;
-    if (!view.contains(focus) && !focus.contains(view)) return;
+    // A permission prompt leaves the page's focus on the editor or drops it to the body. Any other control
+    // has taken over, a task's checkbox inside the editor included.
+    const focus = document.activeElement;
+    if (focus && !focus.contains(view)) return;
     // The browser may have moved the selection before delivering selectionchange. Capture follows it
     // inside the editor. Outside, or with none, the core keeps the old range and the browser does not.
     capture();
