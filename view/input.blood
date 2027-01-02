@@ -1,0 +1,189 @@
+namespace bloodyrichtext_view
+
+/// A keyboard operation. Custom IDs are local to the application.
+@derive(Copy, Eq, Show)
+pub enum Intent {
+    Backward, Forward, WordBack, WordForward, LineStart, LineEnd, Up, Down, Start, End,
+    SelectAll, Backspace, Delete, Split, Break, Space, Bold, Italic, Underline, Undo, Redo,
+    Copy, Cut, Paste, PastePlain, OpenLink, Custom(u64)
+}
+
+/// One explicit override of a shortcut.
+@derive(Copy, Eq, Show)
+pub struct Binding { pub key: ui.KeyIn, pub mods: ui.Mods, pub intent: Intent }
+
+/// Only Pass falls through. Action delegates to the host, and Link carries a checked destination.
+pub enum InputResult {
+    Handled
+    Pass
+    Action(Intent)
+    Link(bloodyrichtext.Href)
+    Refused(bloodyrichtext.CommandError)
+    History(bloodyrichtext.HistoryError)
+    Composition(bloodyrichtext.CompositionError)
+}
+
+priv fn canonical_key(key: ui.KeyIn) -> ui.KeyIn {
+    if key is .Char { ch } && ch >= 65 && ch <= 90 { return .Char { ch: ch + 32 } }
+    key
+}
+
+priv fn menu(key: ui.KeyIn, mods: ui.Mods) -> Option<Intent> {
+    if !mods.cmd || mods.ctrl || mods.opt { return .None }
+    let .Char { ch } = key else { return .None }
+    if ch == 122 { return .Some(if mods.shift { Intent.Redo } else { Intent.Undo }) }
+    if mods.shift { return .None }
+    match ch {
+        97 => .Some(.SelectAll)
+        99 => .Some(.Copy)
+        120 => .Some(.Cut)
+        118 => .Some(.Paste)
+        _ => .None
+    }
+}
+
+/// Replace all overrides together. The native Edit menu and printable text keep their meanings.
+pub fn RichText.set_bindings(mut rt: RichText, move bindings: Vec<Binding>) -> bool {
+    for i in 0..bindings.len() {
+        let key = canonical_key(bindings[i].key)
+        let m = bindings[i].mods
+        if key == .Tab || key == .Escape || key is .Hotkey { .. } || menu(key, m).is_some() { return false }
+        if !m.cmd && !m.ctrl && (key is .Char { .. } || key == .Space) { return false }
+        for j in 0..i {
+            if bindings[j].key == key && bindings[j].mods == m { return false }
+        }
+        bindings[i].key = key
+    }
+    rt.bindings = move bindings
+    true
+}
+
+priv fn resolve_key(rt: RichText, raw: ui.KeyIn, m: ui.Mods) -> Option<Intent> {
+    let key = canonical_key(raw)
+    for b in rt.bindings { if b.key == key && b.mods == m { return .Some(b.intent) } }
+    if menu(key, m) is .Some(action) { return .Some(action) }
+    if m.ctrl { return .None }
+    if m.cmd {
+        if m.shift && key is .Char { ch: 118 } { return .Some(.PastePlain) }
+        if m.opt { return .None }
+        match key {
+            .Left => .Some(.LineStart)
+            .Right => .Some(.LineEnd)
+            .Up | .Home => .Some(.Start)
+            .Down | .End => .Some(.End)
+            .Enter if !m.shift => .Some(.OpenLink)
+            .Char { ch: 98 } if !m.shift => .Some(.Bold)
+            .Char { ch: 105 } if !m.shift => .Some(.Italic)
+            .Char { ch: 117 } if !m.shift => .Some(.Underline)
+            _ => .None
+        }
+    } else if m.opt {
+        match key {
+            .Left => .Some(.WordBack)
+            .Right => .Some(.WordForward)
+            _ => .None
+        }
+    } else {
+        match key {
+            .Left => .Some(.Backward)
+            .Right => .Some(.Forward)
+            .Up => .Some(.Up)
+            .Down => .Some(.Down)
+            .Home => .Some(.LineStart)
+            .End => .Some(.LineEnd)
+            .Enter => .Some(if m.shift { Intent.Break } else { Intent.Split })
+            .Space => .Some(.Space)
+            .Backspace => .Some(.Backspace)
+            .Delete => .Some(.Delete)
+            _ => .None
+        }
+    }
+}
+
+priv fn claims(rt: RichText, e: ui.InputEvent) -> bool {
+    match e.kind {
+        .Key { key, .. } => resolve_key(rt, key, e.mods).is_some()
+        .Move | .Up { button: .Left } => rt.grip.is_some()
+        .Down { button: .Left, .. } | .Cancel | .Text { .. } | .Composing { .. } | .Focus | .Blur | .Wheel { .. } => true
+        _ => false
+    }
+}
+
+priv fn repeatable(intent: Intent) -> bool {
+    match intent {
+        .Backward | .Forward | .WordBack | .WordForward | .LineStart | .LineEnd | .Up | .Down | .Start | .End |
+        .Backspace | .Delete | .Split | .Break | .Space => true
+        _ => false
+    }
+}
+
+priv fn type_command(mut rt: RichText, command: bloodyrichtext.Command) -> InputResult needs { Shaper } {
+    let result = rt.edit(|mut s, r| try s.run(command, r))
+    if result is .Err(e) { return .Refused(e) }
+    rt.set_affinity(.Downstream)
+    rt.reveal_caret()
+    .Handled
+}
+
+priv fn activate(span: Option<bloodyrichtext.LinkSpan>) -> InputResult {
+    if span is .Some(link) && link.destination is .Some(href) { return .Link(href.clone()) }
+    .Handled
+}
+
+priv fn dispatch(mut rt: RichText, intent: Intent, shift: bool) -> InputResult needs { Shaper } {
+    rt.grip = .None
+    match intent {
+        .Copy | .Cut | .Paste | .PastePlain | .Custom(_) => .Action(intent)
+        .OpenLink => activate(rt.state.selected_link())
+        .Undo | .Redo => {
+            let result = rt.edit(|mut s, r| if intent == .Undo { try s.undo(r) } else { try s.redo(r) })
+            if result is .Err(e) { return .History(e) }
+            rt.set_affinity(.Downstream)
+            rt.reveal_caret()
+            .Handled
+        }
+        .Backspace => type_command(mut rt, bloodyrichtext.Command.delete_backward())
+        .Delete => type_command(mut rt, bloodyrichtext.Command.delete_forward())
+        .Split => type_command(mut rt, bloodyrichtext.Command.split_block())
+        .Break => type_command(mut rt, bloodyrichtext.Command.insert_break())
+        .Space => type_command(mut rt, bloodyrichtext.Command.insert_text(" "))
+        .Bold => type_command(mut rt, bloodyrichtext.Command.toggle_mark(.Bold))
+        .Italic => type_command(mut rt, bloodyrichtext.Command.toggle_mark(.Italic))
+        .Underline => type_command(mut rt, bloodyrichtext.Command.toggle_mark(.Underline))
+        _ => { navigate(mut rt, intent, shift); .Handled }
+    }
+}
+
+/// Only a marked commit carries composed=true. The host suppresses its paired clear.
+pub fn RichText.input(mut rt: RichText, move event: ui.InputEvent, composed: bool = false) -> InputResult needs { Shaper } {
+    if route(event) is .Some(msg) {
+        rt.update(msg)
+        if msg is .Focused { on: false } { rt.cancel_input() }
+        if msg is .Scroll { .. } { wheel_grip(mut rt) }
+        return .Handled
+    }
+    let m = event.mods
+    let x = event.x
+    let y = event.y
+    match move event.kind {
+        .Key { key, repeat } => {
+            let .Some(intent) = resolve_key(rt, key, m) else { return .Pass }
+            if rt.state.composition().is_some() || (repeat && !repeatable(intent)) { return .Handled }
+            dispatch(mut rt, intent, m.shift)
+        }
+        .Text { text } => {
+            rt.grip = .None
+            if composed { return preedit(mut rt, text, .None) }
+            type_command(mut rt, bloodyrichtext.Command.insert_text(text))
+        }
+        .Composing { text, caret } => {
+            if text.is_empty() { rt.cancel_input(); return .Handled }
+            preedit(mut rt, text, .Some(caret))
+        }
+        .Down { button: .Left, clicks } => press(mut rt, x, y, m, clicks)
+        .Move => drag_to(mut rt, x, y, false, m.cmd)
+        .Up { button: .Left } => drag_to(mut rt, x, y, true, m.cmd)
+        .Cancel => { rt.cancel_input(); .Handled }
+        _ => .Pass
+    }
+}

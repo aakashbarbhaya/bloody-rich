@@ -245,7 +245,7 @@ test "a preedit in the second row keeps its own caret when the selection is clea
         assert rt.edit(|mut s, _| (try s.update_composition("xy")).is_ok())
         assert rt.edit(|mut s, _| (try s.select(.None)).is_ok())
         assert rt.caret_area() == .Some(box_at(24.0, 28.0, 1.5, 20.0))
-        assert rt.input_cursor(ui.Rect.new(2.0, 3.0, 120.0, 80.0)) == ui.ImeCursor.at(ui.Rect.new(26.0, 31.0, 1.5, 20.0), 0, 0)
+        assert rt.input_cursor(ui.Rect.new(2.0, 3.0, 120.0, 80.0)) == ui.ImeCursor.at(ui.Rect.new(26.0, 31.0, 1.5, 20.0), 1, 1)
     }
 }
 

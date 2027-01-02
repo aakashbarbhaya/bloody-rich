@@ -96,6 +96,10 @@ pub struct RichText {
     priv scroll: f64 = 0.0
     priv total: f64 = 0.0
     priv focused: bool = false
+    priv bindings: Vec<Binding> = []
+    priv goal: Option<f32> = .None
+    priv grip: Option<Grip> = .None
+    priv provisional: Option<u64> = .None
     priv affinity: Affinity = .Downstream
     priv caret: Option<CaretPlace> = .None
     priv selection: ViewSelection = ViewSelection {}
@@ -116,6 +120,7 @@ pub fn RichText.height(rt: RichText) -> f32 { rt.height }
 pub fn RichText.is_focused(rt: RichText) -> bool { rt.focused }
 pub fn RichText.affinity(rt: RichText) -> Affinity { rt.affinity }
 pub fn RichText.set_affinity(mut rt: RichText, affinity: Affinity) {
+    rt.goal = .None
     rt.affinity = affinity
     // Affinity changes the place within a row, never the row or the selection's offsets.
     rt.caret = caret_place(rt)
@@ -152,18 +157,27 @@ pub fn RichText.layouts_made(rt: RichText) -> u64 { rt.made }
 /// Show another editing state; every layout is made again. The scroll position stays, as far as the new
 /// document reaches. Answers the state shown before.
 pub fn RichText.show(mut rt: RichText, move state: bloodyrichtext.EditorState) -> bloodyrichtext.EditorState needs { Shaper } {
+    rt.grip = .None
+    rt.goal = .None
+    rt.provisional = .None
     let old = std.mem.replace(mut rt.state, move state)
     rt.rows.clear()
     sync(mut rt)
     old
 }
 pub fn RichText.set_sheet(mut rt: RichText, move sheet: Sheet) needs { Shaper } {
-    if !equal_sheet(rt.sheet, sheet) { rt.metrics.clear() }
+    if !equal_sheet(rt.sheet, sheet) {
+        rt.goal = .None
+        rt.grip = .None
+        rt.metrics.clear()
+    }
     rt.sheet = move sheet
     sync(mut rt)
 }
 /// Forget every measurement and layout, after the window's fonts changed.
 pub fn RichText.refresh(mut rt: RichText) needs { Shaper } {
+    rt.goal = .None
+    rt.grip = .None
     rt.measures.clear()
     rt.metrics.clear()
     rt.rows.clear()
@@ -179,7 +193,21 @@ pub fn RichText.layout(rt: RichText, index: u64) -> Option<view BlockLayout> fro
 /// Change the lent state through its own calls. Use show to replace the state.
 /// Swapping it here would compare block stamps from different states (ADR-129).
 pub fn RichText.edit<R>(mut rt: RichText, change: |mut bloodyrichtext.EditorState, bloodyrichtext.Registry| -> R) -> R needs { Shaper } {
+    // Draining change events between key presses must not end a gesture.
+    let id = rt.state.change_id()
+    let read_only = rt.state.policy().is_read_only()
+    let before = rt.state.selection().map(|move s| s.to_owned())
     let r = change(mut rt.state, rt.registry)
+    if rt.state.change_id() != id || !same_selection(rt.state, before) || rt.state.composition().is_some() || read_only != rt.state.policy().is_read_only() {
+        rt.goal = .None
+        rt.grip = .None
+    }
+    if rt.state.composition().is_none() { rt.provisional = .None }
     sync(mut rt)
     r
+}
+
+priv fn same_selection(state: bloodyrichtext.EditorState, before: Option<bloodyrichtext.Selection>) -> bool {
+    if before is .Some(old) { return state.selection() is .Some(now) && old == now }
+    state.selection().is_none()
 }

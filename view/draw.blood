@@ -12,15 +12,7 @@ priv fn route(e: ui.InputEvent) -> Option<RichMsg> {
 pub fn RichText.draw<M>(rt: RichText, mut v: ui.View<M>, key: str, palette: Palette, slots: Slots, wrap: |RichMsg| -> M) {
     let clip = v.style(ui.Style { clip_children: true })
     v.stack(key, ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
-        for paint in rt.paints {
-            match paint {
-                .Fill { area, tint, radius } => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(area.x, area.y, area.w, area.h), fill: palette.tint(tint), radius }) }
-                .Frame { area, tint, radius, line } => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(area.x, area.y, area.w, area.h), fill: ui.Color.clear(), radius, border_w: line, border_color: palette.tint(tint) }) }
-                .Word { at, font, tint, .. } => draw_text(mut v, rt.paint_text(paint), at, font, slots, palette.tint(tint))
-                .Label { at, font, tint, .. } => draw_text(mut v, rt.paint_text(paint), at, font, slots, palette.tint(tint))
-            }
-        }
-        v.rect("input", ui.Box { w: .Fill, h: .Fill })
+        replay_paints(rt, mut v, palette, slots)
         v.on_input_masked(ui.InputMask.empty().with(.Wheel).with(.Focus).with(.Blur), |move e| {
             if route(e) is .Some(m) { ui.Reply.Send(wrap(m)) } else { ui.Reply.Pass }
         })
@@ -95,4 +87,29 @@ priv fn draw_text<M>(mut v: ui.View<M>, text: str, at: Area, font: Font, slots: 
     // Allow overhang and rounding at the right edge. The group clips the result.
     let rect = ui.Rect.new(at.x, at.y, at.w + font.size, at.h)
     let _ = v.paint_text(text, ui.PaintText { at: rect, font: ui.Font.sized(font.size, face_slot(font, slots)), color })
+}
+
+priv fn replay_paints<M>(rt: RichText, mut v: ui.View<M>, palette: Palette, slots: Slots) {
+    for paint in rt.paints {
+        match paint {
+            .Fill { area, tint, radius } => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(area.x, area.y, area.w, area.h), fill: palette.tint(tint), radius }) }
+            .Frame { area, tint, radius, line } => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(area.x, area.y, area.w, area.h), fill: ui.Color.clear(), radius, border_w: line, border_color: palette.tint(tint) }) }
+            .Word { at, font, tint, .. } => draw_text(mut v, rt.paint_text(paint), at, font, slots, palette.tint(tint))
+            .Label { at, font, tint, .. } => draw_text(mut v, rt.paint_text(paint), at, font, slots, palette.tint(tint))
+        }
+    }
+    v.rect("input", ui.Box { w: .Fill, h: .Fill })
+}
+
+/// The same display with one editable input leaf. Leave traversal and unbound keys to the scene.
+pub fn RichText.draw_input<M>(rt: RichText, mut v: ui.View<M>, key: str, palette: Palette, slots: Slots, wrap: |move ui.InputEvent| -> M) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+        replay_paints(rt, mut v, palette, slots)
+        let mask = ui.InputMask.empty().with(.Focus).with(.Blur).with(.Wheel).with(.Down).with(.Move).with(.Up).with(.Cancel).with(.Text).with(.Composing).with(.Key)
+        v.on_input_masked(mask, |move e| {
+            if claims(rt, e) { ui.Reply.Send(wrap(move e)) } else { ui.Reply.Pass }
+        })
+    }
+    v.describe_label("Rich text")
 }

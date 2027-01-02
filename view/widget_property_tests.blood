@@ -110,10 +110,13 @@ priv fn widget_keys(s: bloodyrichtext.EditorState) -> Vec<WidgetKey> {
     let counter = bloodyrichtext.ListCounter.new()
     for b in s.document().blocks() {
         let overlay: Option<Overlay> = .None
-        if s.composition() is .Some(c) && c.start().block == b.id() && c.end().block == b.id() {
-            if c.start().at is .Offset(a) && c.end().at is .Offset(z) {
-                overlay = .Some(Overlay { from: a, to: z, text: c.text().to_owned() })
-            }
+        if s.composition() is .Some(c) && c.start().block == b.id() {
+            if c.start().at is .Offset(a) {
+                let from = if c.start() == c.end() { b.cluster_ceil(a) ?? a } else { b.cluster_floor(a) ?? a }
+                let to = from
+                if c.end().block == b.id() && c.end().at is .Offset(z) { to = b.cluster_ceil(z) ?? z }
+                overlay = .Some(Overlay { from, to, text: c.text().to_owned() })
+            } else if !c.text().is_empty() { overlay = .Some(Overlay { from: 0, to: 0, text: c.text().to_owned() }) }
         }
         keys.push(WidgetKey { id: b.id().to_owned(), stamp: b.stamp(), ordinal: counter.next(b), overlay })
     }
@@ -141,7 +144,10 @@ priv fn widget_same_state(a: bloodyrichtext.EditorState, b: bloodyrichtext.Edito
     assert a.document() == b.document()
     assert bloodyrichtext.encode(a.document()) == bloodyrichtext.encode(b.document())
     assert a.selection() == b.selection()
-    assert a.revision() == b.revision() && a.policy() == b.policy()
+    assert a.change_id() == b.change_id() && a.policy() == b.policy() && a.last_origin() == b.last_origin()
+    assert a.pending_marks() == b.pending_marks() && a.queued_changes() == b.queued_changes()
+    assert a.undo_depth() == b.undo_depth() && a.redo_depth() == b.redo_depth()
+    assert a.can_undo() == b.can_undo() && a.can_redo() == b.can_redo()
     assert a.composition().is_some() == b.composition().is_some()
     if a.composition() is .Some(c) && b.composition() is .Some(d) {
         assert c.start() == d.start() && c.end() == d.end() && c.text() == d.text()
@@ -318,6 +324,8 @@ priv fn widget_selection(a: RichText) needs { std.r#test.Asserts } {
             assert first.len() > 0 && last.len() > 0
             let from: bloodyrichtext.Position.At = if first.len() > 1 { .Before } else { range.start.at }
             let to: bloodyrichtext.Position.At = if last.len() > 1 { .After } else { range.end.at }
+            if from is .Offset(n) { from = .Offset(doc.blocks()[first[0]].cluster_floor(n) ?? n) }
+            if to is .Offset(n) { to = .Offset(doc.blocks()[last[0]].cluster_ceil(n) ?? n) }
             want = expected_areas(a, first[0], from, last[0], to)
         }
     }
@@ -334,7 +342,13 @@ priv fn widget_caret_at(a: RichText) -> Option<(f64, Caret)> needs { std.r#test.
     }
     let s = a.state().selection()?
     let i = doc.block_index(s.head.block)?
-    .Some((a.block_top(i) ?? 0.0, widget_row(a, i).caret(s.head.at, a.affinity())?))
+    let head = s.head.at
+    if head is .Offset(n) {
+        let b = doc.blocks()[i]
+        let backward = a.state().selection_range() is .Some(r) && r.backward
+        head = .Offset(if backward { b.cluster_floor(n) ?? n } else { b.cluster_ceil(n) ?? n })
+    }
+    .Some((a.block_top(i) ?? 0.0, widget_row(a, i).caret(head, a.affinity())?))
 }
 
 // The window gets a cursor at the true caret while the view has the focus and the session takes input.
@@ -449,5 +463,310 @@ test "widget kept rows agree with fresh layouts and a plain state" (seed: u64, m
             widget_caret(a)
             old = move now
         }
+        input_tape(mut a, b, move plain_state, mut t)
+    }
+}
+
+// Continue the same tape with routed input on one widget. The other is a frozen peer.
+// The model owns a plain core and predicts view decisions solely from public layout reads.
+priv struct Hand {
+    state: bloodyrichtext.EditorState
+    affinity: Affinity = .Downstream
+    goal: Option<f32> = .None
+    held: Option<(f32, f32)> = .None
+    marked_at: Option<u64> = .None
+    focus: bool = true
+    scroll: f64
+    reveal: bool = false
+}
+
+priv fn model_position(s: bloodyrichtext.EditorState) -> Option<bloodyrichtext.Selection> {
+    let pair = s.selection()?.to_owned()
+    let backwards = s.selection_range()?.backward
+    let collapsed = pair.is_collapsed()
+    if pair.head.at is .Offset(h) {
+        let block = s.document().block(pair.head.block)?
+        pair.head.at = .Offset(if backwards { block.cluster_floor(h) ?? h } else { block.cluster_ceil(h) ?? h })
+    }
+    if pair.anchor.at is .Offset(a) {
+        let block = s.document().block(pair.anchor.block)?
+        pair.anchor.at = .Offset(if backwards || collapsed { block.cluster_ceil(a) ?? a } else { block.cluster_floor(a) ?? a })
+    }
+    .Some(move pair)
+}
+
+// Flatten line order on the test side, independent of how production crosses rows.
+priv fn model_visual(mut m: Hand, rt: RichText, key: ui.KeyIn, shift: bool) needs { std.r#test.Asserts } {
+    let .Some(pair) = model_position(m.state) else { return }
+    let up = key == .Up || key == .Home
+    if !shift && m.state.selection_range() is .Some(r) && r.backward != up { pair.head = pair.anchor.clone() }
+    let .Some(row) = m.state.document().block_index(pair.head.block) else { assert false; return }
+    let .Some(at) = widget_row(rt, row).caret(pair.head.at, m.affinity) else { assert false; return }
+    let target = row
+    let hit = Hit { at: pair.head.at, affinity: m.affinity }
+    if key == .Home || key == .End {
+        let .Some((a, z)) = widget_row(rt, row).line_ends(at.line) else { assert false; return }
+        hit = if up { a } else { z }
+        m.goal = .None
+    } else {
+        let goal = m.goal ?? at.x
+        m.goal = .Some(goal)
+        let index = at.line
+        for i in 0..row { index += widget_row(rt, i).line_count() }
+        if !up || index != 0 {
+            if up { index -= 1 } else { index += 1 }
+            for i in 0..rt.block_count() {
+                let l = widget_row(rt, i)
+                if index < l.line_count() {
+                    target = i
+                    hit = l.hit_on_line(index, goal) ?? hit
+                    break
+                }
+                index -= l.line_count()
+            }
+        }
+    }
+    pair.head = bloodyrichtext.Position { block: m.state.document().blocks()[target].id().to_owned(), at: hit.at }
+    if !shift { pair.anchor = pair.head.clone() }
+    assert (try m.state.select(.Some(move pair))).is_ok()
+    m.affinity = hit.affinity
+    m.reveal = true
+}
+
+priv fn model_point(mut m: Hand, rt: RichText, x: f32, y: f32, extend: bool) needs { std.r#test.Asserts } {
+    let doc_y = m.scroll + std.num.clamp(y, 0.0, rt.height()).to_f64()
+    let i = rt.block_at(doc_y) ?? (rt.block_count() - 1)
+    let hit = widget_row(rt, i).hit(x, (doc_y - (rt.block_top(i) ?? 0.0)).to_f32())
+    let p = bloodyrichtext.Position { block: m.state.document().blocks()[i].id().to_owned(), at: hit.at }
+    let pair = bloodyrichtext.Selection.caret(p)
+    if extend && model_position(m.state) is .Some(old) { pair.anchor = old.anchor.clone() }
+    assert (try m.state.select(.Some(move pair))).is_ok()
+    m.affinity = hit.affinity
+    m.goal = .None
+    m.reveal = true
+}
+
+priv fn model_command(mut m: Hand, r: bloodyrichtext.Registry, command: bloodyrichtext.Command) -> InputResult {
+    if (try m.state.run(command, r)) is .Err(e) { return .Refused(e) }
+    m.goal = .None
+    m.affinity = .Downstream
+    m.reveal = true
+    .Handled
+}
+
+priv fn model_mark(mut m: Hand, r: bloodyrichtext.Registry, text: str, caret: Option<u64>) -> InputResult {
+    m.held = .None
+    m.goal = .None
+    m.marked_at = .None
+    if m.state.composition().is_none() && (try m.state.begin_composition()) is .Err(e) { return .Composition(e) }
+    if (try m.state.update_composition(text)) is .Err(e) { return .Composition(e) }
+    if caret is .Some(raw) {
+        let index: u64 = 0
+        while index < raw && index < text.len() { index = std.text.next_grapheme(text, index) }
+        m.marked_at = .Some(index)
+    } else {
+        // Model a transaction with rollback on refusal, including the open typing group.
+        let prior = m.state.clone()
+        m.state.close_history_group()
+        if (try m.state.commit_composition(r)) is .Err(e) {
+            m.state = move prior
+            let _ = m.state.cancel_composition()
+            return .Composition(e)
+        }
+        m.state.close_history_group()
+        m.affinity = .Downstream
+    }
+    m.reveal = true
+    .Handled
+}
+
+priv fn model_key(mut m: Hand, rt: RichText, key: ui.KeyIn, mods: ui.Mods) -> InputResult needs { std.r#test.Asserts } {
+    if key == .Tab || key == .Escape { return .Pass }
+    if m.state.composition().is_some() { return .Handled }
+    m.held = .None
+    let r = rt.registry()
+    match key {
+        .Down | .Up | .Home | .End => model_visual(mut m, rt, key, mods.shift)
+        .Left | .Right => {
+            m.goal = .None
+            if model_position(m.state) is .Some(pair) {
+                assert (try m.state.select(.Some(move pair))).is_ok()
+                let motion = bloodyrichtext.Motion { unit: if mods.opt { .Word } else { .Cluster }, way: if key == .Left { .Backward } else { .Forward }, extend: mods.shift }
+                let _ = m.state.move_selection(motion)
+                m.affinity = .Downstream
+                m.reveal = true
+            }
+        }
+        .Backspace => return model_command(mut m, r, bloodyrichtext.Command.delete_backward())
+        .Delete => return model_command(mut m, r, bloodyrichtext.Command.delete_forward())
+        .Space => return model_command(mut m, r, bloodyrichtext.Command.insert_text(" "))
+        .Enter => return model_command(mut m, r, if mods.shift { bloodyrichtext.Command.insert_break() } else { bloodyrichtext.Command.split_block() })
+        .Char { ch: 98 } => return model_command(mut m, r, bloodyrichtext.Command.toggle_mark(.Bold))
+        .Char { ch: 122 } => {
+            let change = if mods.shift { try m.state.redo(r) } else { try m.state.undo(r) }
+            if change is .Err(e) { return .History(e) }
+            m.goal = .None
+            m.affinity = .Downstream
+            m.reveal = true
+        }
+        _ => return .Pass
+    }
+    .Handled
+}
+
+priv fn model_event(mut m: Hand, rt: RichText, e: ui.InputEvent, composed: bool) -> InputResult needs { std.r#test.Asserts } {
+    m.reveal = false
+    match e.kind {
+        .Focus => m.focus = true
+        .Blur | .Cancel | .Composing { text: "", .. } => {
+            if e.kind is .Blur { m.focus = false }
+            m.goal = .None
+            m.held = .None
+            m.marked_at = .None
+            let _ = m.state.cancel_composition()
+        }
+        .Composing { text, caret } => return model_mark(mut m, rt.registry(), text, .Some(caret))
+        .Text { text } => {
+            m.held = .None
+            if composed { return model_mark(mut m, rt.registry(), text, .None) }
+            return model_command(mut m, rt.registry(), bloodyrichtext.Command.insert_text(text))
+        }
+        .Key { key, .. } => return model_key(mut m, rt, key, e.mods)
+        .Down { .. } => {
+            m.goal = .None
+            if m.state.composition().is_none() {
+                model_point(mut m, rt, e.x, e.y, e.mods.shift)
+                m.held = .Some((e.x, e.y))
+            }
+        }
+        .Move | .Up { .. } => {
+            let .Some((x, y)) = m.held else { return .Pass }
+            if x != e.x || y != e.y { model_point(mut m, rt, e.x, e.y, true) }
+            m.held = if e.kind is .Move { .Some((e.x, e.y)) } else { .None }
+        }
+        .Wheel { dy, .. } => {
+            m.scroll = std.num.clamp(m.scroll + dy.to_f64(), 0.0, std.num.max(0.0, rt.content_height() - rt.height().to_f64()))
+            if m.held is .Some((x, y)) { model_point(mut m, rt, x, y, true); m.reveal = false }
+        }
+        _ => return .Pass
+    }
+    .Handled
+}
+
+priv fn input_result_matches(got: InputResult, want: InputResult) -> bool {
+    match want {
+        .Handled => got is .Handled
+        .Pass => got is .Pass
+        .Refused(e) => got is .Refused(actual) && actual == e
+        .History(e) => got is .History(actual) && actual == e
+        .Composition(e) => got is .Composition(actual) && actual == e
+        .Action(i) => got is .Action(actual) && actual == i
+        .Link(h) => got is .Link(actual) && actual == h
+    }
+}
+
+priv fn model_caret(m: Hand, rt: RichText) -> Option<(f64, Caret)> needs { std.r#test.Asserts } {
+    let doc = m.state.document()
+    if m.state.composition() is .Some(c) {
+        let i = doc.block_index(c.start().block)?
+        return .Some((rt.block_top(i)?, widget_row(rt, i).provisional_caret(m.marked_at?)?))
+    }
+    let head = model_position(m.state)?.head
+    let i = doc.block_index(head.block)?
+    .Some((rt.block_top(i)?, widget_row(rt, i).caret(head.at, m.affinity)?))
+}
+
+priv fn check_hand(mut m: Hand, rt: RichText) needs { std.r#test.Asserts } {
+    widget_same_state(rt.state(), m.state)
+    assert rt.affinity() == m.affinity && rt.is_focused() == m.focus
+    let h = rt.height().to_f64()
+    let limit = std.num.max(0.0, rt.content_height() - h)
+    m.scroll = std.num.min(limit, m.scroll)
+    if model_caret(m, rt) is .Some((top, c)) {
+        let y = top + c.y.to_f64()
+        if m.reveal {
+            let minimum = std.num.min(y, y + c.height.to_f64() - h)
+            m.scroll = std.num.min(limit, std.num.clamp(m.scroll, minimum, y))
+        }
+        assert rt.caret_area() == .Some(box_at(c.x, (top - m.scroll + c.y.to_f64()).to_f32(), 1.5 * rt.sheet().scale, c.height))
+    } else { assert rt.caret_area().is_none() }
+    assert m.scroll == rt.scroll()
+    let actual = rt.state().to_owned()
+    let twin = m.state.clone()
+    while twin.queued_changes() > 0 { assert actual.take_change() == twin.take_change() }
+    assert actual.take_change().is_none()
+    assert (try actual.undo(rt.registry())).err() == (try twin.undo(rt.registry())).err()
+    widget_same_state(actual, twin)
+}
+
+priv fn drawn_input(mut t: std.Tape, op: u64) -> ui.InputEvent {
+    let mods = ui.Mods { shift: t.pick(2) == 0 }
+    let x = t.pick(180).to_f32() - 10.0
+    let y = t.pick(100).to_f32() - 20.0
+    match op {
+        0 | 1 | 2 => input_event(.Down { button: .Left, clicks: 1 }, mods, x, y)
+        3 | 4 => input_event(.Move, mods, x, y)
+        5 => input_event(.Up { button: .Left }, mods, x, y)
+        6 => input_event(.Cancel)
+        7 => input_event(.Blur)
+        8 => input_event(.Focus)
+        9 => input_event(.Wheel { dx: 0.0, dy: y, precise: false })
+        10 | 11 => input_event(.Composing { text: drawn_text(mut t), caret: t.pick(9) })
+        12 => input_event(.Composing { text: "", caret: 0 })
+        13 | 14 | 15 | 16 => input_event(.Text { text: drawn_text(mut t) })
+        _ => {
+            let keys = [ui.KeyIn.Left, .Right, .Up, .Down, .Home, .End, .Space, .Enter, .Backspace, .Delete, .Char { ch: 98 }, .Char { ch: 122 }, .Tab, .Escape]
+            let key = keys[(op - 17) % keys.len()]
+            mods.cmd = key is .Char { .. }
+            if key == .Left || key == .Right { mods.opt = t.pick(2) == 0 }
+            if key is .Char { ch: 98 } { mods.shift = false }
+            input_event(.Key { key, repeat: false }, mods)
+        }
+    }
+}
+
+priv fn model_tick(mut m: Hand, rt: RichText) -> bool needs { std.r#test.Asserts } {
+    m.reveal = false
+    let .Some((x, y)) = m.held else { return false }
+    if y >= 0.0 && y < rt.height() { return false }
+    let before = m.scroll
+    let step = std.num.min(24.0, rt.height().to_f64())
+    let limit = std.num.max(0.0, rt.content_height() - rt.height().to_f64())
+    m.scroll = std.num.clamp(before + (if y < 0.0 { -step } else { step }), 0.0, limit)
+    if before == m.scroll { return false }
+    model_point(mut m, rt, x, y, true)
+    m.reveal = false
+    true
+}
+
+priv fn input_tape(mut rt: RichText, peer: RichText, move state: bloodyrichtext.EditorState, mut t: std.Tape) needs { Shaper, std.r#test.Asserts } {
+    let untouched = state.clone()
+    let old_scroll = peer.scroll()
+    let focus = peer.is_focused()
+    rt.cancel_input()
+    let _ = state.cancel_composition()
+    rt.update(.Resize { width: 120.0, height: 60.0 })
+    rt.update(.Focused { on: true })
+    rt.set_affinity(.Downstream)
+    if state.document().blocks().is_empty() { return }
+    let m = Hand { state, scroll: rt.scroll() }
+    let start = t.pick(4)
+    for i in 0..8 + t.pick(9) {
+        let op = if i < 4 && start == 0 { [0u64, 3, 31, 5][i] }
+            else if i < 4 && start == 1 { [0u64, 20, 20, 19][i] }
+            else if i < 3 && start == 2 { [0u64, 10, 13][i] }
+            else { t.pick(32) }
+        if op == 31 {
+            let tick = model_tick(mut m, rt)
+            assert rt.drag_tick() == tick
+        } else {
+            let event = drawn_input(mut t, op)
+            let want = model_event(mut m, rt, event, op == 13)
+            let got = rt.input(move event, op == 13)
+            assert input_result_matches(got, want)
+        }
+        check_hand(mut m, rt)
+        widget_same_state(peer.state(), untouched)
+        assert peer.scroll() == old_scroll && peer.is_focused() == focus
     }
 }

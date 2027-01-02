@@ -139,14 +139,29 @@ pub fn BlockLayout.hit_on_line(layout: BlockLayout, line: u64, x: f32) -> Option
     .Some(nearest(layout, line, x))
 }
 
-pub fn BlockLayout.hit(layout: BlockLayout, x: f32, y: f32) -> Hit {
+priv fn line_at(layout: BlockLayout, y: f32) -> u64 {
     let lo: u64 = 0
     let hi = layout.lines.len()
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2
         if layout.lines[mid].box.y <= y { lo = mid } else { hi = mid }
     }
-    nearest(layout, lo, x)
+    lo
+}
+
+pub fn BlockLayout.hit(layout: BlockLayout, x: f32, y: f32) -> Hit {
+    nearest(layout, line_at(layout, y), x)
+}
+
+// Spans exclude provisional ink and are stored in physical order even on RTL lines.
+priv fn covered_cluster(l: BlockLayout, x: f32, y: f32) -> Option<(u64, u64)> {
+    let line = l.lines[line_at(l, y)]
+    if y < line.box.y || y >= line.box.y + line.box.height { return .None }
+    for i in line.span..line.span + line.spans {
+        let span = l.spans[i]
+        if span.left <= x && x < span.right { return .Some((span.from, span.to)) }
+    }
+    .None
 }
 
 pub fn BlockLayout.selection_areas(layout: BlockLayout, from: bloodyrichtext.Position.At, to: bloodyrichtext.Position.At, mut out: Vec<Area>) {

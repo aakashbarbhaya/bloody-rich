@@ -1,0 +1,518 @@
+namespace bloodyrichtext_view
+
+priv fn input_event(move kind: ui.InputKind, mods: ui.Mods = ui.Mods {}, x: f32 = 0.0, y: f32 = 0.0) -> ui.InputEvent {
+    ui.InputEvent { kind, x, y, rect: ui.Rect.new(0.0, 0.0, 300.0, 80.0), mods, time_ns: 0 }
+}
+
+priv fn press_key(mut rt: RichText, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}, repeat: bool = false) -> InputResult needs { Shaper } {
+    rt.input(input_event(.Key { key, repeat }, mods))
+}
+
+priv fn enter_text(mut rt: RichText, text: str, composed: bool = false) -> InputResult needs { Shaper } {
+    rt.input(input_event(.Text { text: text.clone() }), composed)
+}
+
+priv fn marked(mut rt: RichText, text: str, caret: u64) -> InputResult needs { Shaper } {
+    rt.input(input_event(.Composing { text: text.clone(), caret }))
+}
+
+priv fn editor_draw(app: TestApp, mut v: ui.View<ui.InputEvent>) {
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        app.rt.draw_input(mut v, "editor", app.palette, app.slots, |move e| e)
+    }
+}
+
+priv fn editor_send(mut w: ui.Scene<ui.InputEvent>, mut app: TestApp, input: ui.Input) {
+    provide { Shaper.Fixed } {
+        w.input_with(mut app, input, editor_draw) { mut s, move msg, move cmds =>
+            s.seen += 1
+            let _ = s.rt.input(move msg)
+            cmds
+        }
+    }
+}
+
+test "editable scene captures the pointer and passes traversal and unclaimed keys" {
+    provide { Shaper.Fixed } {
+        let app = test_app(opened(repeats("paragraph", 20)?, 300.0, 80.0))
+        let w = ui.Scene.open<ui.InputEvent>(64, 300.0, 80.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, editor_draw)
+        editor_send(mut w, mut app, .Down { x: 9.0, y: 5.0 })
+        assert app.seen == 2 && app.rt.is_focused()
+        editor_send(mut w, mut app, .Move { x: 18.0, y: 100.0 })
+        assert app.seen == 3 && app.rt.drag_tick()
+        editor_send(mut w, mut app, .Up { x: 18.0, y: 100.0 })
+        assert app.seen == 4 && !app.rt.drag_tick()
+        editor_send(mut w, mut app, .Key { key: .Left, mods: ui.Mods {} })
+        assert app.seen == 5 && app.rt.state().selection() is .Some(s) && s.head.at == .Offset(1)
+        editor_send(mut w, mut app, .Key { key: .Escape, mods: ui.Mods {} })
+        editor_send(mut w, mut app, .Key { key: .F { n: 3 }, mods: ui.Mods {} })
+        editor_send(mut w, mut app, .Key { key: .Tab, mods: ui.Mods {} })
+        assert app.seen == 5
+    }
+}
+
+priv fn expect_ends(rt: RichText, i: u64, x: u64, j: u64, y: u64) needs { std.r#test.Asserts } {
+    let blocks = rt.state().document().blocks()
+    assert rt.state().selection() is .Some(s) && s.anchor == bloodyrichtext.Position.text(blocks[i].id(), x) && s.head == bloodyrichtext.Position.text(blocks[j].id(), y)
+}
+
+test "input bindings reserve text and menus and replace atomically per view" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("a")?, 80.0, 60.0)
+        let peer = opened(plain("b")?, 80.0, 60.0)
+        let cmd = ui.Mods { cmd: true }
+        let shift = ui.Mods { cmd: true, shift: true }
+        let custom = Binding { key: .Char { ch: 66 }, mods: cmd, intent: .Custom(77) }
+        assert rt.set_bindings([custom])
+        assert !rt.set_bindings([custom, Binding { key: .Char { ch: 98 }, ..custom }])
+        for ch in [97u32, 99, 120, 118, 122] { assert !rt.set_bindings([Binding { key: .Char { ch }, ..custom }]) }
+        assert !rt.set_bindings([Binding { key: .Char { ch: 90 }, mods: shift, ..custom }])
+        for key in [ui.KeyIn.Tab, .Escape, .Char { ch: 97 }, .Space] {
+            assert !rt.set_bindings([Binding { key, mods: ui.Mods {}, ..custom }])
+        }
+        assert press_key(mut rt, .Char { ch: 98 }, cmd) is .Action(.Custom(77))
+        assert press_key(mut rt, .Char { ch: 98 }, cmd, true) is .Handled
+        assert press_key(mut peer, .Char { ch: 98 }, cmd) is .Refused(.NoSelection)
+        assert rt.set_bindings([])
+        assert press_key(mut rt, .Char { ch: 98 }, cmd) is .Refused(.NoSelection)
+        for (ch, intent) in [(99u32, Intent.Copy), (120, .Cut), (118, .Paste)] {
+            assert press_key(mut rt, .Char { ch }, cmd) is .Action(i) && i == intent
+            assert press_key(mut rt, .Char { ch }, cmd, true) is .Handled
+        }
+        for mods in [shift, ui.Mods { opt: true, ..shift }] { assert press_key(mut rt, .Char { ch: 118 }, mods) is .Action(.PastePlain) }
+        assert press_key(mut rt, .Char { ch: 118 }, ui.Mods { cmd: true, opt: true }) is .Pass
+        assert press_key(mut rt, .Char { ch: 118 }, ui.Mods { ctrl: true, ..shift }) is .Pass
+        assert press_key(mut rt, .Char { ch: 97 }, cmd) is .Handled
+        expect_ends(rt, 0, 0, 0, 1)
+        for key in [ui.KeyIn.Tab, .Escape, .Char { ch: 113 }, .F { n: 5 }] {
+            for mods in [ui.Mods {}, ui.Mods { shift: true }, cmd] { assert press_key(mut rt, key, mods) is .Pass }
+        }
+    }
+}
+
+test "input marks history editing boundaries and read only errors" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("")?, 80.0, 40.0)
+        let cmd = ui.Mods { cmd: true }
+        select_bytes(mut rt, 0, 0, 0, 0)
+        for key in [ui.KeyIn.Backspace, .Delete] { assert press_key(mut rt, key) is .Refused(.NothingToChange) }
+        for (ch, mark) in [(98u32, bloodyrichtext.Mark.Bold), (105, .Italic), (117, .Underline)] {
+            assert press_key(mut rt, .Char { ch }, cmd) is .Handled
+            assert press_key(mut rt, .Char { ch }, cmd, true) is .Handled
+            assert rt.state().pending_marks() is .Some(m) && m.contains(mark)
+        }
+        assert enter_text(mut rt, "a") is .Handled
+        assert press_key(mut rt, .Space, ui.Mods {}, true) is .Handled
+        assert press_key(mut rt, .Enter, ui.Mods { shift: true }) is .Handled
+        expect_ends(rt, 0, 5, 0, 5)
+        assert press_key(mut rt, .Enter) is .Handled
+        expect_ends(rt, 1, 0, 1, 0)
+        assert press_key(mut rt, .Char { ch: 122 }, cmd) is .Handled
+        assert rt.block_count() == 1 && rt.state().redo_depth() == 1
+        assert press_key(mut rt, .Char { ch: 122 }, ui.Mods { shift: true, ..cmd }) is .Handled
+        assert rt.block_count() == 2
+        rt.edit(|mut s, _| set_read_only(mut s, true))
+        assert press_key(mut rt, .Char { ch: 122 }, cmd) is .History(.ReadOnly)
+        assert marked(mut rt, "x", 0) is .Composition(.ReadOnly)
+        assert enter_text(mut rt, "x") is .Refused(.ReadOnly)
+        assert press_key(mut rt, .Backspace) is .Refused(.ReadOnly)
+        assert press_key(mut rt, .Left) is .Handled
+        expect_ends(rt, 0, 5, 0, 5)
+    }
+}
+
+test "input vertical goal survives short rows wheel and queue drains but resets on a different move" {
+    let doc = widget_doc(r#"{"id":"p","kind":"paragraph","content":[{"text":"abcdefgh"}]},{"id":"q","kind":"paragraph","content":[{"text":"x"}]},{"id":"r","kind":"paragraph","content":[{"text":"123456789"}]}"#)?
+    provide { Shaper.Fixed } {
+        let rt = opened(move doc, 120.0, 20.0)
+        select_bytes(mut rt, 0, 7, 0, 7)
+        let shift = ui.Mods { shift: true }
+        assert press_key(mut rt, .Down, shift) is .Handled
+        expect_ends(rt, 0, 7, 1, 1)
+        assert rt.scroll() == 28.0
+        let _ = rt.edit(|mut s, _| s.take_change())
+        rt.update(.Scroll { dy: -20.0 })
+        assert rt.scroll() == 8.0
+        assert press_key(mut rt, .Down, shift, true) is .Handled
+        expect_ends(rt, 0, 7, 2, 7)
+        assert rt.scroll() == 56.0
+        assert press_key(mut rt, .Up, shift) is .Handled
+        assert press_key(mut rt, .Up, shift) is .Handled
+        expect_ends(rt, 0, 7, 0, 7)
+        assert press_key(mut rt, .Down) is .Handled
+        assert press_key(mut rt, .Left) is .Handled
+        assert press_key(mut rt, .Down) is .Handled
+        expect_ends(rt, 2, 0, 2, 0)
+        assert press_key(mut rt, .Up, ui.Mods { cmd: true }) is .Handled
+        assert rt.scroll() == 0.0
+        assert press_key(mut rt, .Down, ui.Mods { cmd: true, shift: true }) is .Handled
+        expect_ends(rt, 0, 0, 2, 9)
+    }
+}
+
+test "input wraps stop on their own line and cluster projection keeps shift direction" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("a\u{301}bc def")?, 24.0, 20.0)
+        select_bytes(mut rt, 0, 1, 0, 1)
+        assert press_key(mut rt, .Right, ui.Mods { shift: true }) is .Handled
+        expect_ends(rt, 0, 3, 0, 4)
+        select_bytes(mut rt, 0, 5, 0, 1)
+        assert press_key(mut rt, .Left) is .Handled
+        expect_ends(rt, 0, 0, 0, 0)
+        assert press_key(mut rt, .End) is .Handled
+        assert rt.affinity() == .Upstream && rt.scroll() == 0.0
+        assert press_key(mut rt, .Right) is .Handled
+        assert press_key(mut rt, .Left, ui.Mods { cmd: true }) is .Handled
+        assert rt.affinity() == .Downstream && rt.scroll() == 20.0
+        assert press_key(mut rt, .Right, ui.Mods { opt: true }) is .Handled
+        expect_ends(rt, 0, 9, 0, 9)
+        assert press_key(mut rt, .Left, ui.Mods { opt: true, shift: true }) is .Handled
+        expect_ends(rt, 0, 9, 0, 6)
+        rt.update(.Resize { width: 0.0, height: 0.0 })
+        assert press_key(mut rt, .Down) is .Handled
+        expect_ends(rt, 0, 9, 0, 6)
+        assert press_key(mut rt, .Home) is .Handled
+        assert enter_text(mut rt, "word") is .Handled
+        assert rt.caret_area().is_none() && rt.scroll() == 0.0
+    }
+}
+
+priv fn reject_candidate(s: bloodyrichtext.EditorState, command: bloodyrichtext.Command) -> bloodyrichtext.CommandHook.Verdict {
+    if command.id() == .InsertText && s.composition() is .Some(c) && (c.text() == "bad" || c.text() == "!") { return .Veto }
+    .Allow
+}
+
+test "marked input separates typing on both sides and keeps cancellation and veto out of history" {
+    let reg = bloodyrichtext.Registry.new()
+    let id = bloodyrichtext.ExtensionName.from_str("example.reject")?
+    reg.register_hook(bloodyrichtext.CommandHook { name: id.clone(), command: .InsertText, check: reject_candidate })?
+    provide { Shaper.Fixed } {
+        let rt = RichText.open(bloodyrichtext.EditorState.blank(), move reg, Sheet {})
+        rt.update(.Resize { width: 160.0, height: 20.0 })
+        assert enter_text(mut rt, "a") is .Handled
+        assert marked(mut rt, "tentative", 2) is .Handled
+        for ch in [120u32, 118, 122, 97] { assert press_key(mut rt, .Char { ch }, ui.Mods { cmd: true }) is .Handled }
+        assert press_key(mut rt, .Backspace) is .Handled
+        assert press_key(mut rt, .Escape) is .Pass
+        assert enter_text(mut rt, "ordinary") is .Refused(.Composing)
+        assert rt.state().document().to_plain_text() == "a" && rt.state().queued_changes() == 1
+        assert enter_text(mut rt, "bad", true) is .Composition(.Refused(.Vetoed(name))) && name == id
+        assert enter_text(mut rt, "!", true) is .Composition(.Refused(.Vetoed(name))) && name == id
+        assert rt.state().composition().is_none() && rt.state().revision() == 1
+        assert marked(mut rt, "y", 0) is .Handled
+        for _ in 0..2 { assert marked(mut rt, "", 0) is .Handled }
+        assert enter_text(mut rt, "b") is .Handled && rt.state().undo_depth() == 1
+        assert enter_text(mut rt, "é", true) is .Handled
+        assert rt.state().last_origin() == .Some(.Composition) && rt.state().undo_depth() == 2
+        assert enter_text(mut rt, "c") is .Handled && rt.state().undo_depth() == 3
+        for text in ["abé", "ab", ""] {
+            assert press_key(mut rt, .Char { ch: 122 }, ui.Mods { cmd: true }) is .Handled
+            assert rt.state().document().to_plain_text() == text
+        }
+        assert enter_text(mut rt, "候補", true) is .Handled && rt.state().redo_depth() == 0
+        assert rt.state().undo_depth() == 1 && rt.state().queued_changes() == 8
+    }
+}
+
+test "marked cursor clamps by cluster with unchanged text and follows a mapped place apart from selection" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("😀ab")?, 160.0, 20.0)
+        rt.update(.Focused { on: true })
+        select_bytes(mut rt, 0, 5, 0, 4)
+        for (offset, x) in [(0u64, 16.0f32), (1, 24.0), (2, 40.0), (5, 40.0), (999, 48.0)] {
+            assert marked(mut rt, "X😀Z", offset) is .Handled
+            assert rt.caret_area() == .Some(box_at(x, 0.0, 1.5, 20.0))
+            expect_offsets(rt, 2, 3)
+            assert rt.layouts_made() == 2 && rt.state().queued_changes() == 0
+        }
+        select_bytes(mut rt, 0, 6, 0, 6)
+        assert rt.edit(|mut s, r| {
+            let tx = bloodyrichtext.Transaction.new()
+            tx.push(bloodyrichtext.Step.insert_text(s.document().blocks()[0].id(), 0, "y"))
+            (try s.apply_host(tx, r)).is_ok()
+        })
+        expect_offsets(rt, 3, 4)
+        assert enter_text(mut rt, "ok", true) is .Handled
+        assert rt.state().document().to_plain_text() == "y😀okb"
+        assert rt.state().queued_changes() == 2 && rt.state().undo_depth() == 1
+        assert marked(mut rt, "temp", 2) is .Handled
+        assert rt.input(input_event(.Blur)) is .Handled
+        assert !rt.is_focused() && rt.state().composition().is_none()
+        assert rt.state().document().to_plain_text() == "y😀okb"
+    }
+}
+
+test "marked text previews atomic and reverse paragraph replacements without altering committed bytes" {
+    provide { Shaper.Fixed } {
+        for body in [r#"{"id":"d","kind":"divider"}"#, r#"{"id":"d","kind":"x.box","label":"locked"}"#] {
+            let rt = opened(widget_doc(body)?, 120.0, 80.0)
+            assert rt.edit(|mut s, _| s.select_all())
+            let original = bloodyrichtext.encode(rt.state().document())
+            assert marked(mut rt, "ab", 1) is .Handled
+            assert widget_row(rt, 0).is_atomic()
+            assert rt.caret_area() == .Some(box_at(8.0, 0.0, 1.5, 20.0))
+            assert bloodyrichtext.encode(rt.state().document()) == original
+            rt.cancel_input()
+            assert bloodyrichtext.encode(rt.state().document()) == original && rt.state().undo_depth() == 0
+            assert enter_text(mut rt, "abcd", true) is .Handled
+            assert rt.state().document().to_plain_text() == "abcd"
+        }
+        let rt = opened(repeats("paragraph", 3)?, 80.0, 20.0)
+        select_bytes(mut rt, 2, 1, 0, 2)
+        assert marked(mut rt, "ab", 0) is .Handled
+        assert rt.caret_area() == .Some(box_at(16.0, 0.0, 1.5, 20.0))
+        assert enter_text(mut rt, "!", true) is .Handled
+        assert rt.state().document().to_plain_text() == "ab!bc"
+    }
+}
+
+priv fn pointer_down(mut rt: RichText, x: f32, y: f32, clicks: u32, mods: ui.Mods = ui.Mods {}) -> InputResult needs { Shaper } {
+    rt.input(input_event(.Down { button: .Left, clicks }, mods, x, y))
+}
+
+priv fn pointer_up(mut rt: RichText, x: f32, y: f32, mods: ui.Mods = ui.Mods {}) -> InputResult needs { Shaper } {
+    rt.input(input_event(.Up { button: .Left }, mods, x, y))
+}
+
+test "input clicks choose the covered word punctuation or block and shift has priority" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("one two!")?, 120.0, 40.0)
+        for (x, a, b) in [(1.0f32, 0u64, 3u64), (23.0, 0, 3), (25.0, 3, 4), (33.0, 4, 7), (55.0, 4, 7), (57.0, 7, 8)] {
+            assert pointer_down(mut rt, x, 5.0, 2) is .Handled
+            assert pointer_up(mut rt, x, 5.0) is .Handled
+            expect_ends(rt, 0, a, 0, b)
+        }
+        for count in [3u32, 4] {
+            assert pointer_down(mut rt, 17.0, 4.0, count) is .Handled
+            expect_ends(rt, 0, 0, 0, 8)
+        }
+        assert pointer_down(mut rt, 25.0, 4.0, 4, ui.Mods { shift: true }) is .Handled
+        expect_ends(rt, 0, 0, 0, 3)
+        assert rt.edit(|mut s, _| (try s.select(.None)).is_ok())
+        assert pointer_down(mut rt, 25.0, 4.0, 1, ui.Mods { shift: true }) is .Handled
+        expect_ends(rt, 0, 3, 0, 3)
+    }
+}
+
+test "input link activation uses a positive covered span and a completed deliberate gesture" {
+    let runs = r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"/a"}}]},{"text":"b","marks":[{"kind":"link","attrs":{"href":"/b"}}]},{"text":"c"},{"text":"d","marks":[{"kind":"link","attrs":{"href":" /d "}}]}"#
+    provide { Shaper.Fixed } {
+        let rt = opened(fixture("paragraph", "", runs)?, 120.0, 80.0)
+        let cmd = ui.Mods { cmd: true }
+        rt.edit(|mut s, _| set_read_only(mut s, true))
+        for (x, dest) in [(1.0f32, "/a"), (7.0, "/a"), (8.0, "/b"), (15.0, "/b")] {
+            assert pointer_down(mut rt, x, 2.0, 1, cmd) is .Handled
+            assert pointer_up(mut rt, x, 2.0, cmd) is .Link(h) && h.as_str() == dest
+            assert pointer_up(mut rt, x, 2.0, cmd) is .Pass
+        }
+        for (x, y) in [(16.0f32, 1.0f32), (27.0, 5.0), (1.0, 20.0), (119.0, 3.0), (-1.0, 0.0)] {
+            assert pointer_down(mut rt, x, y, 1, cmd) is .Handled
+            assert !(pointer_up(mut rt, x, y, cmd) is .Link(_))
+        }
+        select_bytes(mut rt, 0, 1, 0, 1)
+        assert press_key(mut rt, .Enter, cmd) is .Link(h) && h.as_str() == "/a"
+        assert pointer_down(mut rt, 2.0, 3.0, 1, cmd) is .Handled
+        assert rt.input(input_event(.Move, cmd, 10.0, 3.0)) is .Handled
+        assert !(pointer_up(mut rt, 2.0, 3.0, cmd) is .Link(_))
+        assert pointer_down(mut rt, 2.0, 3.0, 1, cmd) is .Handled
+        let _ = rt.show(bloodyrichtext.EditorState.new(fixture("paragraph", "", runs)?))
+        assert pointer_up(mut rt, 2.0, 3.0, cmd) is .Pass
+    }
+}
+
+test "input refuses oversize candidate exactly once without deleting selection" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("abc")?, 100.0, 40.0)
+        assert rt.edit(|mut s, _| s.select_all())
+        assert marked(mut rt, "tiny", 1) is .Handled
+        let huge = "x".repeat(16_777_216)
+        assert rt.input(input_event(.Text { text: move huge }), true) is .Composition(.Refused(.Refused(.Step(1, .DocumentTooLarge))))
+        assert rt.state().composition().is_none() && rt.state().queued_changes() == 0 && rt.state().undo_depth() == 0
+        assert rt.state().document().to_plain_text() == "abc"
+        expect_ends(rt, 0, 0, 0, 3)
+    }
+}
+
+test "input selects atomic rows chips and mixed style words without crossing provisional ink" {
+    let doc = widget_doc(r#"{"id":"a","kind":"paragraph","content":[{"text":"can"},{"text":"'t","marks":["italic"]},{"kind":"x.tag","label":"chip"}]},{"id":"b","kind":"divider"},{"id":"c","kind":"paragraph"}"#)?
+    provide { Shaper.Fixed } {
+        let rt = opened(move doc, 200.0, 120.0)
+        assert pointer_down(mut rt, 34.0, 2.0, 2) is .Handled
+        expect_ends(rt, 0, 0, 0, 5)
+        assert pointer_down(mut rt, 42.0, 2.0, 2) is .Handled
+        assert rt.state().selected_object() is .Some(.Node(_, 5))
+        assert press_key(mut rt, .Right) is .Handled
+        assert press_key(mut rt, .Right) is .Handled
+        assert press_key(mut rt, .Right, ui.Mods { shift: true }) is .Handled
+        assert rt.state().selected_object() is .Some(.Block(id)) && id == rt.state().document().blocks()[1].id()
+        assert pointer_down(mut rt, 0.0, 30.0, 3) is .Handled
+        assert rt.state().selected_object() is .Some(.Block(_))
+        assert marked(mut rt, "preview", 1) is .Handled
+        assert pointer_down(mut rt, 40.0, 30.0, 1) is .Handled
+        assert rt.input(input_event(.Move, ui.Mods {}, 20.0, 160.0)) is .Pass
+        assert rt.state().selected_object() is .Some(.Block(_)) && !rt.drag_tick()
+    }
+}
+
+test "input pointer drag ends on release loss and outside edits" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 10)?, 100.0, 40.0)
+        rt.update(.Focused { on: true })
+        for stop in 0..5 {
+            rt.update(.Scroll { dy: -500.0 })
+            assert pointer_down(mut rt, 8.0, 2.0, 1) is .Handled
+            assert rt.input(input_event(.Move, ui.Mods {}, 24.0, 70.0)) is .Handled
+            assert rt.input(input_event(.Up { button: .Right })) is .Pass
+            assert rt.drag_tick()
+            assert rt.drag_tick()
+            if stop == 0 {
+                for _ in 0..20 { let _ = rt.drag_tick() }
+                assert !rt.drag_tick() && rt.scroll() == 240.0
+                expect_ends(rt, 0, 1, 9, 3)
+                assert pointer_up(mut rt, 24.0, 70.0) is .Handled
+            } else if stop == 1 { assert rt.input(input_event(.Cancel)) is .Handled }
+            else if stop == 2 { assert rt.input(input_event(.Blur)) is .Handled }
+            else if stop == 3 { select_bytes(mut rt, 0, 2, 0, 2) }
+            else { assert type_key(mut rt) }
+            assert !rt.drag_tick() && pointer_up(mut rt, 24.0, 70.0) is .Pass
+        }
+    }
+}
+
+priv enum Routed { Editor(ui.InputEvent), Fallback, Other }
+
+priv fn route_draw(app: TestApp, mut v: ui.View<Routed>) {
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        app.rt.draw_input(mut v, "rich", app.palette, app.slots, |move e| .Editor(move e))
+        v.rect("other", ui.Box { w: .Fill, h: .Fixed(20.0) })
+        v.on_input_masked(ui.InputMask.empty().with(.Focus), |move _| .Take)
+        v.on_key(.Backspace, ui.Mods {}, .Other)
+        v.key(.F { n: 4 }, ui.Mods {}, .Fallback)
+        v.key(.Backspace, ui.Mods {}, .Fallback)
+    }
+}
+
+priv fn routed_send(mut w: ui.Scene<Routed>, mut app: TestApp, e: ui.Input) {
+    provide { Shaper.Fixed } {
+        w.input_with(mut app, e, route_draw) { mut s, move msg, move cmds =>
+            match move msg {
+                .Fallback => s.seen += 10
+                .Other => s.seen += 100
+                .Editor(event) => {
+                    s.seen += 1
+                    let _ = s.rt.input(move event)
+                }
+            }
+            cmds
+        }
+    }
+}
+
+test "editable scene claims refusals but allows window fallback and a different focused owner" {
+    provide { Shaper.Fixed } {
+        let app = test_app(opened(plain("")?, 300.0, 60.0))
+        select_bytes(mut app.rt, 0, 0, 0, 0)
+        let w = ui.Scene.open<Routed>(64, 300.0, 80.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, route_draw)
+        let id = ui.key("root").child("rich")
+        routed_send(mut w, mut app, .Focus { id: id.child("input") })
+        assert app.seen == 1 && app.rt.is_focused() && !app.rt.follow_focus(w, id)
+        routed_send(mut w, mut app, .Key { key: .Backspace, mods: ui.Mods {} })
+        assert app.seen == 2 && app.rt.state().revision() == 0
+        routed_send(mut w, mut app, .Key { key: .F { n: 4 }, mods: ui.Mods {} })
+        assert app.seen == 12
+        routed_send(mut w, mut app, .Preedit { text: "abc", cursor_start: 0, cursor_end: 1 })
+        assert app.rt.state().composition().is_some() && app.seen == 13
+        routed_send(mut w, mut app, .Focus { id: ui.key("root").child("other") })
+        assert !app.rt.is_focused() && !app.rt.follow_focus(w, id) && app.rt.state().composition().is_none()
+        routed_send(mut w, mut app, .Key { key: .Backspace, mods: ui.Mods {} })
+        assert app.seen == 114
+    }
+}
+
+test "input RTL link halves wraps and split cluster take the first run" {
+    let runs = r#"{"text":"א","marks":[{"kind":"link","attrs":{"href":"/a"}}]},{"text":"ב","marks":[{"kind":"link","attrs":{"href":"/b"}}]}"#
+    provide { Shaper.Fixed } {
+        let cmd = ui.Mods { cmd: true }
+        let rt = opened(fixture("paragraph", r#","attrs":{"dir":"rtl"}"#, runs)?, 40.0, 80.0)
+        for (x, dest) in [(25.0f32, "/b"), (31.0, "/b"), (33.0, "/a"), (39.0, "/a")] {
+            assert pointer_down(mut rt, x, 4.0, 1, cmd) is .Handled
+            assert pointer_up(mut rt, x, 4.0, cmd) is .Link(h) && h.as_str() == dest
+        }
+        rt.update(.Resize { width: 8.0, height: 80.0 })
+        assert pointer_down(mut rt, 5.0, 22.0, 1, cmd) is .Handled
+        assert pointer_up(mut rt, 5.0, 22.0, cmd) is .Link(h) && h.as_str() == "/b"
+        let split = r#"{"text":"a","marks":[{"kind":"link","attrs":{"href":"/a"}}]},{"text":"\u0301","marks":[{"kind":"link","attrs":{"href":"/b"}}]}"#
+        let other = opened(fixture("paragraph", "", split)?, 40.0, 80.0)
+        assert pointer_down(mut other, 7.0, 5.0, 1, cmd) is .Handled
+        assert pointer_up(mut other, 7.0, 5.0, cmd) is .Link(h) && h.as_str() == "/a"
+    }
+}
+
+test "input bounded history empty commit and disabled mark" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("")?, 40.0, 15.0)
+        select_bytes(mut rt, 0, 0, 0, 0)
+        rt.edit(|mut s, _| {
+            s.set_history_limits(bloodyrichtext.HistoryLimits { depth: 2 })
+            let policy = bloodyrichtext.Policy.new()
+            policy.disable(.Mark(.Bold))
+            s.set_policy(move policy)
+        })
+        assert press_key(mut rt, .Char { ch: 98 }, ui.Mods { cmd: true }) is .Refused(.Disabled(.Mark(.Bold)))
+        assert enter_text(mut rt, "a") is .Handled
+        assert enter_text(mut rt, "", true) is .Handled
+        assert enter_text(mut rt, "b") is .Handled
+        assert rt.state().undo_depth() == 1 && rt.state().queued_changes() == 2
+        assert enter_text(mut rt, "é", true) is .Handled
+        assert enter_text(mut rt, "z") is .Handled
+        assert rt.state().undo_depth() == 2
+        for _ in 0..2 { assert press_key(mut rt, .Char { ch: 122 }, ui.Mods { cmd: true }) is .Handled }
+        assert rt.state().document().to_plain_text() == "ab" && rt.state().undo_depth() == 0
+    }
+}
+
+test "stationary drag advances through lines taller than the viewport" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 3)?, 100.0, 5.0)
+        assert pointer_down(mut rt, 0.0, 2.0, 1) is .Handled
+        assert rt.input(input_event(.Move, ui.Mods {}, 16.0, 8.0)) is .Handled
+        for _ in 0..30 {
+            let before = rt.scroll()
+            if !rt.drag_tick() { break }
+            assert rt.scroll() > before
+        }
+        assert rt.scroll() == rt.content_height() - 5.0
+        expect_ends(rt, 0, 0, 2, 2)
+        assert rt.input(input_event(.Move, ui.Mods {}, 8.0, -1.0)) is .Handled
+        for _ in 0..30 {
+            let before = rt.scroll()
+            if !rt.drag_tick() { break }
+            assert rt.scroll() < before
+        }
+        assert rt.scroll() == 0.0
+        expect_ends(rt, 0, 0, 0, 1)
+    }
+}
+
+test "empty document admits no selection and zero area cannot arm a drag" {
+    provide { Shaper.Fixed } {
+        let rt = opened(bloodyrichtext.Document.new(), 80.0, 60.0)
+        assert press_key(mut rt, .Char { ch: 97 }, ui.Mods { cmd: true }) is .Handled
+        assert rt.state().selection().is_none()
+        assert press_key(mut rt, .Delete) is .Refused(.NoSelection)
+        assert enter_text(mut rt, "a") is .Refused(.NoSelection)
+        assert enter_text(mut rt, "é", true) is .Composition(.NoSelection)
+        assert rt.state().composition().is_none() && rt.state().queued_changes() == 0
+        let _ = rt.show(bloodyrichtext.EditorState.blank())
+        for (width, height) in [(80.0f32, 0.0f32), (0.0, 60.0)] {
+            rt.update(.Resize { width, height })
+            assert pointer_down(mut rt, 2.0, 0.0, 1) is .Handled
+            assert rt.input(input_event(.Move, ui.Mods {}, 1.0, 100.0)) is .Pass
+            assert !rt.drag_tick()
+        }
+    }
+}

@@ -13,25 +13,31 @@ priv struct SelectedRows {
 @derive(Copy)
 priv struct ViewSelection {
     rows: Option<SelectedRows> = .None
+    head: Option<(u64, bloodyrichtext.Position.At)> = .None
     start: u32 = 0
     end: u32 = 0
 }
 
 priv fn view_selection(rt: RichText) -> ViewSelection {
     if rt.rows.is_empty() { return ViewSelection {} }
-    let .Some(s) = rt.state.selection() else { return ViewSelection {} }
     let doc = rt.state.document()
-    if s.is_collapsed() {
-        let .Some(at) = rt.caret else { return ViewSelection {} }
-        let offset = host_end(doc, at.row, s.head)
-        return ViewSelection { start: offset, end: offset }
+    let selection = ViewSelection {}
+    if projected(rt.state) is .Some(r) {
+        if r.start != r.end { selection.rows = selected_rows(doc, r) }
+        let head = if r.backward { r.start } else { r.end }
+        if doc.block_index(head.block) is .Some(i) {
+            selection.head = .Some((i, head.at))
+            if rt.state.composition().is_none() && !rt.rows[i].layout.is_atomic() {
+                selection.start = host_end(doc, i, r.start)
+                selection.end = if r.start == r.end { selection.start } else { host_end(doc, i, r.end) }
+            }
+        }
     }
-    let .Some(range) = rt.state.selection_range() else { return ViewSelection {} }
-    let rows = selected_rows(doc, range)
-    if rt.caret is .Some(at) && !rt.rows[at.row].layout.is_atomic() {
-        return ViewSelection { rows, start: host_end(doc, at.row, range.start), end: host_end(doc, at.row, range.end) }
+    if rt.state.composition() is .Some(c) && doc.block_index(c.start().block) is .Some(i) && !rt.rows[i].layout.is_atomic() {
+        selection.start = host_end(doc, i, c.start())
+        selection.end = host_end(doc, i, c.end())
     }
-    ViewSelection { rows }
+    selection
 }
 
 priv fn selected_rows(doc: bloodyrichtext.Document, range: bloodyrichtext.SelectionRange) -> Option<SelectedRows> {

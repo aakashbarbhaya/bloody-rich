@@ -337,6 +337,7 @@ test "editing reads leave their arguments and canonical bytes unchanged" {
     assert EditorState.extension_mark_coverage(state, lang.as_name(), registry) == .Inactive
     let href = Href.from_str(" /p ")?
     assert Document.link_at(doc, pos)?.is_none() && EditorState.selected_link(state).is_none()
+    assert Document.link_starting_at(doc, pos)?.is_none()
     assert Command.set_link(href).id() == .SetLink
     assert Command.insert_link(href, "p").id() == .InsertLink
     assert Command.remove_link().id() == .RemoveLink

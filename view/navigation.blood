@@ -1,0 +1,99 @@
+namespace bloodyrichtext_view
+
+// Project only for display and user motion. Commands already widen their own ranges.
+priv fn projected(s: bloodyrichtext.EditorState) -> Option<bloodyrichtext.SelectionRange> {
+    let r = s.selection_range()?
+    let collapsed = r.start == r.end
+    if r.end.at is .Offset(n) {
+        let b = s.document().block(r.end.block)?
+        r.end.at = .Offset(b.cluster_ceil(n) ?? n)
+    }
+    if collapsed { r.start.at = r.end.at }
+    else if r.start.at is .Offset(n) {
+        let b = s.document().block(r.start.block)?
+        r.start.at = .Offset(b.cluster_floor(n) ?? n)
+    }
+    .Some(move r)
+}
+
+priv fn directed(r: bloodyrichtext.SelectionRange) -> bloodyrichtext.Selection {
+    if r.backward { return bloodyrichtext.Selection { anchor: r.end.clone(), head: r.start.clone() } }
+    bloodyrichtext.Selection { anchor: r.start.clone(), head: r.end.clone() }
+}
+
+priv fn place_selection(mut rt: RichText, selection: bloodyrichtext.Selection, affinity: Affinity, reveal: bool = true) needs { Shaper } {
+    rt.affinity = affinity
+    let _ = rt.edit(|mut s, _| try s.select(.Some(selection.clone())))
+    if reveal { rt.reveal_caret() }
+}
+
+/// Bring even a range's head into view. Align the top of an oversized line.
+pub fn RichText.reveal_caret(mut rt: RichText) {
+    let .Some(p) = rt.caret else { return }
+    let y = rt.rows[p.row].top + p.caret.y.to_f64()
+    let h = rt.height.to_f64()
+    let before = rt.scroll
+    if y < before || p.caret.height.to_f64() > h { rt.scroll = y }
+    else if y + p.caret.height.to_f64() > before + h { rt.scroll = y + p.caret.height.to_f64() - h }
+    clamp_scroll(mut rt)
+    if rt.scroll != before { repaint(mut rt) }
+}
+
+priv fn visual_target(rt: RichText, p: bloodyrichtext.Position, intent: Intent) -> Option<(bloodyrichtext.Position, Affinity, Option<f32>)> {
+    let row = rt.state.document().block_index(p.block)?
+    let here = rt.layout(row)?.caret(p.at, rt.affinity)?
+    let line = here.line
+    if intent == .LineStart || intent == .LineEnd {
+        let (a, z) = rt.layout(row)?.line_ends(line)?
+        let hit = if intent == .LineStart { a } else { z }
+        return .Some((bloodyrichtext.Position { block: p.block.clone(), at: hit.at }, hit.affinity, .None))
+    }
+    let x = rt.goal ?? here.x
+    if intent == .Up {
+        if line > 0 { line -= 1 }
+        else if row > 0 {
+            row -= 1
+            line = rt.layout(row)?.line_count() - 1
+        } else { return .Some((p.clone(), rt.affinity, .Some(x))) }
+    } else if line + 1 < rt.layout(row)?.line_count() { line += 1 }
+    else if row + 1 < rt.block_count() { row += 1; line = 0 }
+    else { return .Some((p.clone(), rt.affinity, .Some(x))) }
+    let hit = rt.layout(row)?.hit_on_line(line, x)?
+    .Some((bloodyrichtext.Position { block: rt.rows[row].id.clone(), at: hit.at }, hit.affinity, .Some(x)))
+}
+
+priv fn navigate(mut rt: RichText, intent: Intent, shift: bool) needs { Shaper } {
+    if intent != .Up && intent != .Down { rt.goal = .None }
+    if intent == .SelectAll {
+        rt.affinity = .Downstream
+        let _ = rt.edit(|mut s, _| s.select_all())
+        rt.reveal_caret()
+        return
+    }
+    let .Some(r) = projected(rt.state) else { return }
+    let s = directed(r)
+    let forward = intent == .Forward || intent == .WordForward || intent == .LineEnd || intent == .Down || intent == .End
+    let p = if shift { s.head.clone() } else if forward { r.end.clone() } else { r.start.clone() }
+    let affinity = Affinity.Downstream
+    let goal: Option<f32> = .None
+    if intent == .Up || intent == .Down || intent == .LineStart || intent == .LineEnd {
+        let .Some((next, a, g)) = visual_target(rt, p, intent) else { return }
+        p = move next
+        affinity = a
+        goal = g
+    } else {
+        let unit: bloodyrichtext.Motion.Unit = match intent {
+            .Start | .End => .Document
+            .WordBack | .WordForward => .Word
+            _ => .Cluster
+        }
+        if shift || s.is_collapsed() || unit != .Cluster {
+            let way: bloodyrichtext.Motion.Way = if forward { .Forward } else { .Backward }
+            p = rt.state.document().move_position(p, unit, way) ?? p.clone()
+        }
+    }
+    s.head = move p
+    if !shift { s.anchor = s.head.clone() }
+    place_selection(mut rt, s, affinity)
+    rt.goal = goal
+}

@@ -3,6 +3,10 @@ namespace bloodyrichtext_view
 pub fn RichText.update(mut rt: RichText, move msg: RichMsg) needs { Shaper } {
     match move msg {
         .Resize { width, height } => {
+            if rt.height != points(height) || rt.width != points(width) {
+                rt.goal = .None
+                rt.grip = .None
+            }
             rt.height = points(height)
             if rt.width != points(width) {
                 rt.width = points(width)
@@ -25,6 +29,7 @@ pub fn RichText.update(mut rt: RichText, move msg: RichMsg) needs { Shaper } {
 
 priv fn set_focus(mut rt: RichText, on: bool) -> bool {
     if rt.focused == on { return false }
+    if !on { rt.grip = .None; rt.goal = .None }
     rt.focused = on
     repaint(mut rt)
     true
@@ -49,30 +54,47 @@ priv fn detach_tail(mut rows: Vec<Row>, blocks: [bloodyrichtext.Block]) -> Vec<R
     tail
 }
 
-priv fn composition_for(state: bloodyrichtext.EditorState, block: bloodyrichtext.Block) -> Option<view bloodyrichtext.Composition> from { state } {
+// Only the row of the mapped start displays the preedit. A cross-block replacement
+// previews an insertion there, leaving subsequent committed rows intact until acceptance.
+priv struct Preview { from: u64, to: u64, text: view str, atomic: bool }
+
+priv fn composition_for(state: bloodyrichtext.EditorState, block: bloodyrichtext.Block) -> Option<Preview> from { state } {
     let c = state.composition()?
-    if c.start().block != block.id() || c.end().block != block.id() { return .None }
-    if c.start().at is .Offset(_) && c.end().at is .Offset(_) { return .Some(c) }
-    .None
+    if c.start().block != block.id() { return .None }
+    let .Offset(a) = c.start().at else {
+        if c.text().is_empty() { return .None }
+        return .Some(Preview { from: 0, to: 0, text: c.text(), atomic: true })
+    }
+    let from = if c.start() == c.end() { block.cluster_ceil(a) ?? a } else { block.cluster_floor(a) ?? a }
+    let to = from
+    if c.end().block == block.id() && c.end().at is .Offset(b) { to = block.cluster_ceil(b) ?? b }
+    .Some(Preview { from, to, text: c.text(), atomic: false })
 }
 
-// Reads the layout's own overlay, so that no Overlay is built per row per walk just to ask made_for.
-priv fn reusable(row: Row, stamp: u64, width: f32, sheet: Sheet, composition: Option<view bloodyrichtext.Composition>, ordinal: Option<u64>) -> bool {
+priv fn reusable(row: Row, stamp: u64, width: f32, sheet: Sheet, composition: Option<Preview>, ordinal: Option<u64>) -> bool {
     if row.stamp != stamp { return false }
     let l = row.layout
     if composition is .Some(c) {
         let .Some(o) = l.overlay else { return false }
-        if c.start().at != .Offset(o.from) || c.end().at != .Offset(o.to) || c.text() != o.text { return false }
+        if c.from != o.from || c.to != o.to || c.text != o.text { return false }
         return l.made_for(width, sheet, l.overlay, ordinal)
     }
     l.made_for(width, sheet, .None, ordinal)
 }
 
-priv fn new_overlay(composition: Option<view bloodyrichtext.Composition>) -> Option<Overlay> {
-    let c = composition?
-    let .Offset(from) = c.start().at else { return .None }
-    let .Offset(to) = c.end().at else { return .None }
-    .Some(Overlay { from, to, text: c.text().to_owned() })
+priv fn preview_layout(block: bloodyrichtext.Block, width: f32, sheet: Sheet, composition: Option<Preview>, ordinal: Option<u64>, registry: bloodyrichtext.Registry, mut measures: Measures) -> BlockLayout needs { Shaper } {
+    let overlay: Option<Overlay> = .None
+    if composition is .Some(c) {
+        overlay = .Some(Overlay { from: c.from, to: c.to, text: c.text.to_owned() })
+        if c.atomic {
+            // Preview in place of the box. Retain only Before/After for committed hits.
+            let blank = bloodyrichtext.EditorState.blank()
+            let layout = layout_block(blank.document().blocks()[0], width, sheet, overlay, ordinal, registry, mut measures)
+            layout.atomic = true
+            return layout
+        }
+    }
+    layout_block(block, width, sheet, overlay, ordinal, registry, mut measures)
 }
 
 priv fn sync(mut rt: RichText) needs { Shaper } {
@@ -94,8 +116,7 @@ priv fn sync(mut rt: RichText) needs { Shaper } {
                 rt.rows.push(move row)
             }
             if i >= rt.rows.len() || !reusable(rt.rows[i], block.stamp(), rt.width, rt.sheet, composition, ordinal) {
-                let overlay = new_overlay(composition)
-                let layout = layout_block(block, rt.width, rt.sheet, overlay, ordinal, rt.registry, mut rt.measures)
+                let layout = preview_layout(block, rt.width, rt.sheet, composition, ordinal, rt.registry, mut rt.measures)
                 rt.made += 1
                 let next = Row { id: block.id().to_owned(), stamp: block.stamp(), bytes: block.text_len(), layout, top: rt.total }
                 if i < rt.rows.len() { rt.rows[i] = move next } else { rt.rows.push(move next) }
@@ -104,10 +125,8 @@ priv fn sync(mut rt: RichText) needs { Shaper } {
             rt.total += rt.rows[i].layout.height().to_f64()
         }
     }
-    // A composition can put the caret in a different row from the head. Resolve it
-    // against the new layouts before counting UTF-16 units, even without focus.
-    rt.caret = caret_place(rt)
     rt.selection = view_selection(rt)
+    rt.caret = caret_place(rt)
     clamp_scroll(mut rt)
     repaint(mut rt)
 }

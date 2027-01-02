@@ -29,11 +29,15 @@ test "link extents prefer the left at a caret and the inside of a range" {
         let pos = Position.text(p, i)
         if i == 8 || i == 9 {
             assert (try state.document().link_at(pos)).err() == .Some(.NotScalarBoundary)
+            assert (try state.document().link_starting_at(pos)).err() == .Some(.NotScalarBoundary)
             continue
         }
         let want: Option<LinkSpan> = if i < 2 || i > 12 { .None } else if i <= 5 { .Some(u.clone()) }
             else if i <= 7 { .Some(v.clone()) } else if i <= 11 { .Some(g.clone()) } else { .Some(h.clone()) }
         state.select(.Some(Selection.caret(pos)))?
+        let right: Option<LinkSpan> = if i < 2 || i == 7 || i >= 12 { .None } else if i < 5 { .Some(u.clone()) }
+            else if i < 7 { .Some(v.clone()) } else if i == 10 { .Some(g.clone()) } else { .Some(h.clone()) }
+        assert state.document().link_starting_at(pos)? == right
         assert state.document().link_at(pos)? == want && state.selected_link() == want
     }
     assert (try state.document().link_at(Position.text(p, 15))).err() == .Some(.OffsetOutOfRange)

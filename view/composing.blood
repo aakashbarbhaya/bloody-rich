@@ -1,0 +1,45 @@
+namespace bloodyrichtext_view
+
+pub fn RichText.cancel_input(mut rt: RichText) needs { Shaper } {
+    rt.grip = .None
+    rt.goal = .None
+    rt.provisional = .None
+    if rt.state.composition().is_some() { let _ = rt.edit(|mut s, _| s.cancel_composition()) }
+}
+
+priv fn mark_text(mut s: bloodyrichtext.EditorState, r: bloodyrichtext.Registry, text: str, finish: bool) fails { bloodyrichtext.CompositionError } {
+    if s.composition().is_none() { s.begin_composition()? }
+    s.update_composition(text)?
+    if !finish { return }
+    // Only a collapsed insertion can join typing. There is no core prepare-at-composition
+    // or reversible group close. Trial on a private copy so a veto cannot split prior typing.
+    if s.undo_depth() > 0 && s.composition() is .Some(c) && c.start() == c.end() &&
+        c.start().at is .Offset(_) && !text.is_empty() && std.text.next_grapheme(text, 0) == text.len() {
+        let trial = s.clone()
+        let _ = trial.commit_composition(r)?
+        s.close_history_group()
+    }
+    if s.commit_composition(r)?.is_some() { s.close_history_group() }
+}
+
+priv fn preedit(mut rt: RichText, text: str, caret: Option<u64>) -> InputResult needs { Shaper } {
+    rt.provisional = caret
+    rt.grip = .None
+    rt.goal = .None
+    let result = rt.edit(|mut s, r| {
+        let outcome = try mark_text(mut s, r, text, caret.is_none())
+        if outcome.is_err() { let _ = s.cancel_composition() }
+        outcome
+    })
+    if result is .Err(e) { return .Composition(e) }
+    if caret.is_none() { rt.set_affinity(.Downstream) }
+    rt.reveal_caret()
+    .Handled
+}
+
+// A byte inside a provisional grapheme follows that grapheme. Use the already segmented stops.
+priv fn marked_caret(l: BlockLayout, at: u64) -> Option<Caret> {
+    if l.preedit.is_empty() { return .None }
+    let i = l.preedit.view_of().partition_point(|s| s.at < at)
+    l.provisional_caret(l.preedit[std.num.min(i, l.preedit.len() - 1)].at)
+}

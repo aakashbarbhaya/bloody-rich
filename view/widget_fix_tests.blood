@@ -372,10 +372,10 @@ priv fn compose_in(mut rt: RichText, i: u64, x: u64, text: str) needs { Shaper, 
 test "input cursor counts in the caret's block when the selection leaves the composition" {
     let body = r#"{"id":"a","kind":"paragraph","content":[{"text":"hello"}]},{"id":"b","kind":"paragraph","content":[{"text":"w😀rld"}]},{"id":"c","kind":"paragraph","content":[{"text":"again"}]}"#
     provide { Shaper.Fixed } {
-        // The composition's row, the selection after it, and the two ends in that row.
-        for (row, e, start, end) in [
-            (0u64, Ends { i: 1, x: 0, j: 1, y: 5 }, 5u32, 5u32), (1, Ends { i: 0, x: 0, j: 0, y: 4 }, 0, 0), (1, Ends { i: 2, x: 1, j: 2, y: 4 }, 6, 6),
-            (1, Ends { i: 0, x: 1, j: 2, y: 1 }, 0, 6), (1, Ends { i: 1, x: 5, j: 2, y: 1 }, 3, 6), (1, Ends { i: 0, x: 1, j: 1, y: 5 }, 0, 3)
+        // Even a selection that crosses the preedit leaves its mapped anchor alone.
+        for (row, e) in [
+            (0u64, Ends { i: 1, x: 0, j: 1, y: 5 }), (1, Ends { i: 0, x: 0, j: 0, y: 4 }), (1, Ends { i: 2, x: 1, j: 2, y: 4 }),
+            (1, Ends { i: 0, x: 1, j: 2, y: 1 }), (1, Ends { i: 1, x: 5, j: 2, y: 1 }), (1, Ends { i: 0, x: 1, j: 1, y: 5 })
         ] {
             for back in [false, true] {
                 let rt = opened(widget_doc(body)?, 200.0, 100.0)
@@ -384,7 +384,7 @@ test "input cursor counts in the caret's block when the selection leaves the com
                 if back { select_bytes(mut rt, e.j, e.y, e.i, e.x) } else { select_bytes(mut rt, e.i, e.x, e.j, e.y) }
                 let c = rt.input_cursor(ui.Rect.new(3.0, 4.0, 200.0, 100.0))
                 assert c.active == 1u32 && c.x == 27.0 && c.y == 4.0 + 28.0 * row.to_f32()
-                assert c.sel_start == start && c.sel_end == end
+                assert c.sel_start == 1u32 && c.sel_end == 1u32
             }
         }
     }

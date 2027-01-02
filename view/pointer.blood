@@ -1,0 +1,111 @@
+namespace bloodyrichtext_view
+
+priv struct Grip {
+    x: f32
+    y: f32
+    link: Option<bloodyrichtext.LinkSpan> = .None
+}
+
+priv fn point_in(rt: RichText, y: f32) -> Option<(u64, f32)> {
+    if rt.rows.is_empty() || rt.height == 0.0 { return .None }
+    let v = rt.scroll + std.num.clamp(y, 0.0, rt.height).to_f64()
+    let row = rt.block_at(v) ?? (rt.rows.len() - 1)
+    .Some((row, (v - rt.rows[row].top).to_f32()))
+}
+
+priv fn link_under(rt: RichText, x: f32, y: f32) -> Option<bloodyrichtext.LinkSpan> {
+    if !(x >= 0.0 && x < rt.width && y >= 0.0 && y < rt.height) { return .None }
+    let (row, local) = point_in(rt, y)?
+    let (start, _) = covered_cluster(rt.rows[row].layout, x, local)?
+    let pos = bloodyrichtext.Position.text(rt.rows[row].id, start)
+    rt.state.document().link_starting_at(pos) ?? .None
+}
+
+priv fn word_under(block: bloodyrichtext.Block, from: u64, to: u64) -> bloodyrichtext.Selection {
+    let a = from
+    let b = to
+    // The word reads fall back to the block edges past the last word. Verify
+    // the forward edge too, so terminal punctuation does not absorb that word.
+    if (block.next_word_end(from) ?? .None) is .Some(end) && (block.prev_word_start(end) ?? .None) is .Some(start) &&
+        start <= from && end >= to && (block.next_word_end(start) ?? .None) == .Some(end) {
+        a = start
+        b = end
+    }
+    bloodyrichtext.Selection { anchor: bloodyrichtext.Position.text(block.id(), a), head: bloodyrichtext.Position.text(block.id(), b) }
+}
+
+priv fn point_select(mut rt: RichText, x: f32, y: f32, extend: bool, clicks: u32, reveal: bool = true) needs { Shaper } {
+    let .Some((row, local)) = point_in(rt, y) else { return }
+    let l = rt.rows[row].layout
+    let block = rt.state.document().blocks()[row]
+    let hit = l.hit(x, local)
+    let head = bloodyrichtext.Position { block: block.id().to_owned(), at: hit.at }
+    let s = bloodyrichtext.Selection.caret(head)
+    let affinity = hit.affinity
+    if extend {
+        if projected(rt.state) is .Some(r) { s.anchor = directed(r).anchor }
+    } else if clicks >= 2 && l.is_atomic() {
+        s = bloodyrichtext.Selection.block(block.id())
+    } else if clicks >= 3 {
+        s.anchor.at = .Offset(0)
+        s.head.at = .Offset(block.text_len())
+        affinity = .Upstream
+    } else if clicks == 2 && covered_cluster(l, x, local) is .Some((a, b)) {
+        s = word_under(block, a, b)
+        affinity = .Upstream
+    }
+    rt.goal = .None
+    place_selection(mut rt, s, affinity, reveal)
+}
+
+priv fn press(mut rt: RichText, x: f32, y: f32, mods: ui.Mods, clicks: u32) -> InputResult needs { Shaper } {
+    rt.grip = .None
+    rt.goal = .None
+    if rt.state.composition().is_some() || !std.f32.is_finite(x) || !std.f32.is_finite(y) || point_in(rt, y).is_none() { return .Handled }
+    if mods.cmd && !mods.shift && link_under(rt, x, y) is .Some(link) && link.destination.is_some() {
+        rt.grip = .Some(Grip { x, y, link: .Some(move link) })
+    } else {
+        point_select(mut rt, x, y, mods.shift, clicks)
+        rt.grip = .Some(Grip { x, y })
+    }
+    .Handled
+}
+
+priv fn drag_to(mut rt: RichText, x: f32, y: f32, up: bool, cmd: bool) -> InputResult needs { Shaper } {
+    let .Some(g) = std.mem.take(mut rt.grip) else { return .Pass }
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return .Handled }
+    if g.link.is_some() {
+        if x != g.x || y != g.y || !cmd { return .Handled }
+        if up {
+            if link_under(rt, x, y) == g.link { return activate(g.link) }
+            return .Handled
+        }
+    } else if x != g.x || y != g.y {
+        point_select(mut rt, x, y, true, 1)
+        g.x = x
+        g.y = y
+    }
+    if !up { rt.grip = .Some(move g) }
+    .Handled
+}
+
+priv fn wheel_grip(mut rt: RichText) needs { Shaper } {
+    let .Some(g) = std.mem.take(mut rt.grip) else { return }
+    if g.link.is_some() { return }
+    // The wheel or tick just set the viewport. Revealing the line again would
+    // snap a short viewport back to its top on every tick and strand the drag.
+    point_select(mut rt, g.x, g.y, true, 1, false)
+    rt.grip = .Some(move g)
+}
+
+/// Advance at most one viewport or 24 points per tick while held beyond a vertical edge.
+pub fn RichText.drag_tick(mut rt: RichText) -> bool needs { Shaper } {
+    let .Some(g) = rt.grip else { return false }
+    if g.link.is_some() || rt.height == 0.0 || (g.y >= 0.0 && g.y < rt.height) { return false }
+    let before = rt.scroll
+    let step = std.num.min(24.0f32, rt.height)
+    rt.update(.Scroll { dy: if g.y < 0.0 { -step } else { step } })
+    if rt.scroll == before { return false }
+    wheel_grip(mut rt)
+    rt.scroll != before
+}

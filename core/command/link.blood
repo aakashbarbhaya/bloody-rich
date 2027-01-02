@@ -48,8 +48,17 @@ priv fn link_extent(doc: Document, pos: Position, range_start: bool) -> Option<(
 /// At a shared edge prefer the link ending there, then the link starting there.
 /// This reads the exact position, even inside a cluster, unlike a command at a caret.
 pub fn Document.link_at(doc: Document, position: Position) -> Option<LinkSpan> fails { PositionError } {
+    checked_link(doc, position, false)?
+}
+
+/// Read the run covering this byte, including interiors. Never fall back to the run ending here.
+pub fn Document.link_starting_at(doc: Document, position: Position) -> Option<LinkSpan> fails { PositionError } {
+    checked_link(doc, position, true)?
+}
+
+priv fn checked_link(doc: Document, position: Position, right: bool) -> Option<LinkSpan> fails { PositionError } {
     doc.check_position(position)?
-    let .Some((start, end, mark)) = link_extent(doc, position, false) else { return .None }
+    let .Some((start, end, mark)) = link_extent(doc, position, right) else { return .None }
     .Some(LinkSpan { block: position.block.clone(), start, end, destination: destination(mark) })
 }
 
