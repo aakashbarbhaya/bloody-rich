@@ -263,3 +263,95 @@ Not run, by ADR-031: `desktop-x64`, `native-x64`, `bun`, `firefox`, `ios-sim`, `
 **What worked.** Probing every public name in a scratch workspace with a second package before a brief went out; simulating the Pages build before the first commit that changed the workspace (it showed that the offline build needs a fetch step); offscreen pictures looked at before a review (the first one showed a selection hidden under a chip in a second); the lead's own planted changes within ten minutes of an item being staged, whose survivors went to the sweeps as cases to close; rolling reviews of every item and of every fix-up that changed code; continuing one remediator's thread through the gate's three remediations (14, 8 and 11 minutes); fresh Astra threads as reviewers after the Antigravity subscription ended during the last fix-up before the gate: the final review was the strictest of the chunk and found its faults by reading the toolkit's Objective-C, by measuring with the live shaper and by reading the frame that went to the window.
 
 **What did not.** The briefs held five false sentences, and two builders stopped five times in their first forty minutes on them. The widget's rule for the application's loop was the lead's, in prose, and was wrong three times: it took five fix rounds before the gate and three of the gate's four review rounds, each time for one more sequence (the order of writes, a stale copy of the focus, the frame already encoded). The laptop slept 44 minutes under a closed lid and then ran on battery. The sweeps were sized after they started and were the last thing to finish before the freeze; 218 variations of the layout were not run and are listed for the next sweep. The second campaign ran beside a seed sweep, seven proofs, a review and another project's test runners and timed out one case, and the Node proof target hung twice in Node's own shutdown. The Pages workflow's new fetch step failed on its first push: the container installs no `git`, and the simulation on the Mac could not show that, since Blood falls back to `/usr/bin/git` there; one line repaired it, and the lead's note that the fetch "needs no `git`" had stood in `docs/learnings.md` all chunk. A reviewer model left its provider's list at 12:16, with two reviews waiting, forty minutes before the gate.
+
+## EXT-00 and the twelfth architectural review
+
+The owner kept headings, lists, links, quotes and code in the base. The [package design](../add-ons.md) places HTML, sanitization and rich paste from other editors together, and makes draft recovery and automatic saving optional. No code moved out of the core in V2. Two release targets and five sets of exported operations established the size differences. A separate converter transferred a styled fragment between two WebAssembly instances, but duplicating their runtime cost more than one selected build.
+
+The review ran two items early, before input. Its fourteen observations changed the design of command hooks, selection geometry, focus transfers, window events, pasteboard ordering and optional packages. The split fitting rule guarantees progress and fit without assuming a longer sample always measures wider.
+
+## P4-03a-cut — Measuring split words
+
+The first version measured words before line breaking. When a style boundary left room for only part of the next word, the standalone glyphs could occupy a different width. V2 measures both sides, retries shorter prefixes if needed and builds geometry from the accepted measurements. A nonempty line can reject all prefixes. An empty one must consume at least one cluster.
+
+The original correction is `e175075`. Review found that a warm lookup copied long keys. Passing the borrowed slice directly in `85ba66c` reduced 3,789 allocations on the repeated-cut fixture to fewer than 100. Live tests ask the Mac host for each fragment's offsets and check the font and caret positions. A follow-up in `ee5727b` checks the cumulative width across the style seam. The second font check caught a substituted regular face and a fixed-width fallback on Arabic.
+
+## P4-03c — Editable input
+
+The widget gained an editable leaf in `ccb105a`. Selection still belongs to the core. The widget holds affinity at a wrap, a horizontal target for vertical motion and the captured pointer. The scene owns focus. A held drag advances on timer ticks. Command-click tests the covered cluster and Command-Return asks the core for the selected link. Bindings can yield application actions without granting edit permissions.
+
+The review showed that trying a composition on a clone before closing a typing group let a hook see two different states. The core now applies a successful isolated commit in one pass. The same correction, `4c07436`, projects the input range to whole clusters, keeps an incoming candidate caret, reveals after active cancellation and distinguishes a word from a run of punctuation. A second review required the public edit path and an undo assertion independent of the property model. The final targeted review of that correction found no further issue.
+
+The testing pass found that moving sideways beyond the edge of a short viewport undid each scroll tick. The change in `9ba252b` keeps the selection current while leaving scrolling outside the edge to the timer and wheel. The same pass found that the scene could deliver ordinary input after a blur snapshot. The change in `7a2d337` discards stale input until focus returns, even for a toolkit field. Close requests, blur, focus, resizing and frame ticks still reach the host.
+
+## P4-03d — Mac clipboard
+
+The separate package in `77a71b6` writes one item containing the fragment, HTML and UTF-8 text. Cut validates deletion, publishes, then changes history. The private board tests in `4955e37` exercise the live adapter, including the generation changing mid-read. Tests in `ee5727b` cover absent and malformed representations separately. In the timed example a separate process verified the three types and the exact synthetic plain text, then supplied different HTML and plain values. Rich, HTML and plain paste all matched. The test restored the original clipboard. The Edit menu check and a plain-paste menu item move to P4-06.
+
+## P4-04 on macOS — Dead keys and remaining verification
+
+The [Mac example](../../proof/view/window.blood) became editable in `4c01a18`. It preserves the distinction between a committed candidate and ordinary input. Composition stays provisional until acceptance. A timer discards the demonstration session. Its in-memory snapshots cannot recover a process after restart.
+
+A real window received the US dead-key sequence, undo and redo, and the replacement of a selected letter. The host verified the exact synthetic result each time. Tab visited a second editor and a toolkit field before returning to the first. Process-directed mouse events did not reach the window. Scene tests cover the pointer paths. The owner deferred live Chinese or Japanese input verification. The location of the candidate panel remains open.
+
+The host correction in `46ae142` tracks the field owning a mark and the cursor writes that succeed. A blocked frame can already have activated a field. A second review found that a suspended poll can visit different sizes and end at the original rectangle. The loop now restores inactivity on return even then. A focused editor keeps its marked text. Headless tests cover two, three and eight resizes with and without a free frame slot. This does not establish what AppKit sees during the poll.
+
+## V2 verification
+
+The reviews used one small change at a time to check whether tests could distinguish the result. The counts below describe specific changes, not a percentage of all possible behavior.
+
+| Subject | Cases | Result |
+| --- | ---: | --- |
+| Remaining V1 layout cases | 218 | 202 detected directly, six by added checks, ten changed unused values or initial vector capacities |
+| Split words and the clipboard | 104 | 94 detected directly, eight by added checks, two equivalent |
+| Input and related core reads | 290 | 288 detected and two equivalent. One original change did not compile and was replaced with a typed version |
+| Mac window | 190 | 188 detected and two equivalent. One untyped missing snapshot was replaced with a typed missing value |
+
+The four groups were run to completion. The private Mac payload check queued two stale commits and a fresh one across a focus change. Only the fresh text reached the editor. Skipping a read, duplicating it, draining only one kind, switching the event records and reading the preedit as a commit were all detected. This used an unattached Mac view in a scratch copy. The installed toolkit was unchanged.
+
+**Selection and navigation (P2-03).** The Mac input tests cover crossing wraps, preserving a horizontal target, extending in both directions, moving by word and selecting atomic blocks. The Chrome playground checks a move down and back to byte eight of a wrapped paragraph, both line edges, selection across blocks, words, and both sides of a divider and an unknown block. Both hosts use the core selection. This closes the remaining visual-line check.
+
+**Checks on macOS and WebAssembly.** Both debug and release ran 1,096 tests with no failures, skips or refusals. Two assertions in the Mac event tests were strengthened after this export. All nine tests in that file passed again in both modes. The compiler and linter passed on the final export. Each of the two changed properties passed 400,000 native release seeds in four disjoint ranges. The layout run used the layout at `46ae142`. The widget run included the moving-drag fix. Both properties and their production inputs match `9c3527a`.
+
+The desktop, Node, Chrome, header, read inventory, native and native AddressSanitizer proofs passed. The merged playground changes touched the proof bridge, native caller and fixture. The first Node invocation stalled during shutdown. A clean retry passed. A private pasteboard exercised the real binding, with separate native address and undefined-behavior checks. After dependency fetch, the offline playground build passed 2,676 Node and 4,156 Chrome checks. The editor was inspected in light and dark themes and at 360 pixels. The Mac sample pictures remained identical through the host and gesture corrections.
+
+The work followed ADR-031. It did not run desktop-x64, native-x64, Bun, Firefox, ios-sim, Android, linux-arm64 or linux-x64.
+
+**Failure and suspension safety (P3-04).** In a live Mac run, a second example window took focus after one edit. The first recorded one blur and one recovery snapshot, then regained focus with the change still unsaved. A separate run cancelled the first close warning with Escape, accepted another edit and discarded only after two more close requests. Together with the existing core and web lifecycle checks this closes P3-04. The example still has no disk storage.
+
+**Links (P2-07).** A scratch copy changed the first paragraph of the sample to a link on the loopback interface. The host and widget were unchanged. Right followed by Command-Return reached the exact path through the Mac default opener. The editor counted two keys, one activation and one open, with no edit. The listener needed manual termination after receipt because a second connection held it open. The web playground uses a checked destination with opener isolation. The core tests cover label-independent edits, unsafe schemes and trailing-edge typing.
+
+**Five minutes per property.** On the sources of `9c3527a`, all 24 properties passed in four parallel jobs. The table counts runs in the fuzzer, separate from the native seed ranges.
+
+| Property | Cases |
+| --- | ---: |
+| bridge operations match the core after each step | 2,118 |
+| a migration chain yields what its steps describe or changes nothing | 3,877 |
+| member order and whitespace preserve trees and locate forbidden values | 1,035 |
+| escape spellings preserve every key and string in a tree | 1,748 |
+| unrecognized content survives edits and refusals byte for byte | 314 |
+| replacement agrees with decode on generated, mutated and arbitrary bytes | 2,368 |
+| arbitrary bytes and mutated documents decode safely | 4,910 |
+| schema errors are reported exactly and only for well-formed JSON | 13,839 |
+| small load limits count input bytes and canonical encoding never grows | 2,118 |
+| random composition keeps bytes in step with outside edits and one command per commit | 64 |
+| random commands match a scalar model for availability selection marks and undo | 803 |
+| random history replays each retained snapshot across branches grouping and limits | 191 |
+| random navigation agrees with model stops and preserves every document and anchor | 317 |
+| random transactions agree with sequential edits check inverse redo and all mapped positions | 476 |
+| HTML random core fragments round trip and arbitrary tag soup stays in the subset | 7,056 |
+| small limits accept exactly the edits whose canonical bytes fit | 749 |
+| edit sequences match IDs, text, marks and canonical JSON after each step | 485 |
+| constructed extension values round trip with fixed canonical bytes | 1,823 |
+| registry random registrations and validation agree with a JSON oracle | 512 |
+| random saves never report a confirmed document that differs from what the host stored | 1,332 |
+| random sessions of edits, history, clipboard and HTML stay valid within every bound | 236 |
+| cluster and host reads agree with a forward walk and scalar counts | 5,531 |
+| block layout obeys cluster places geometry and warm measurements | 15,067 |
+| widget kept rows agree with fresh layouts and a plain state | 409 |
+
+### Final review of V2
+
+The independent reviewer approved the frozen changes from `b7aff17` through `9c3527a` in one round. All thirteen dimensions scored 9/10. No findings or suggestions remained. Eight separate changes compiled and all eight failed tests. They covered stale text on suspension, release outside the view, vertical movement, plain paste, an unpresented close warning, width before a split, a dropped field commit and lost bold text.
+
+The review confirmed P2-03, P2-07 and P3-04. A live replacement run checked the selection transitions and final bytes. Its undo probe expected the intermediate text from the other sequence, so exact restoration of the replaced bytes rests on isolated tests. The timed example keeps recovery in memory. P4-03 and P4-04 remain open across platforms.

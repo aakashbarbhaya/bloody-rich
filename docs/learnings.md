@@ -676,3 +676,163 @@ The chunk built the block stamp in the core, the view's layout and its widget. T
 - **Three rounds on one rule.** The rule for several views took the final review three rounds (order of writes, a stale copy, the frame already encoded), each found by a fresh reviewer with one more sequence. By the protocol the lead then ruled: every finding fixed and none argued down, the class written into the brief each time, and the deciding round given to the reviewer who found the last finding, in its own thread with its own harness. A rule an application must follow with a toolkit is a space with no end: put the helper that follows the rule into the library as early as possible (`P4-03c`), so that the rule has one implementation to test.
 - **A Node process can hang while exiting after an uncaught error, and the proof's Node target waits on it.** `proof/run.sh node` plays one deliberately wrong script and expects the host to fail. Twice in this chunk, beside a fuzz campaign, `node proof/cli.mjs` sat at 0% CPU for ten and for twenty-four minutes after "Wasm bytes after interchange bounds": `sample <pid> 2` showed the main thread in `node::NodePlatform::Shutdown` joining a V8 worker that was waiting for the main thread to collect garbage (Node 26.13.0). Nothing of ours was wrong: killed by its PID the target reports FAIL (exit 143 where it expects the host's own failure), and run again alone it passed in 42 seconds. When that target is silent for more than two minutes, sample the process before calling it load or a defect, stop it by PID and run the target again.
 - **A deploy simulated on the Mac is not the deploy's machine.** The simulation showed that the offline build needs `blood pkg fetch`, and the step was added. On the first push the step failed in the workflow's Ubuntu container: `pkg: git executable not found`. The container installs five packages and `git` is not one; the Mac always has `/usr/bin/git` and Blood falls back to it, so no run on the Mac could fail that way. The live page stayed on its old build, and one line (`git` among the container's packages, `18ba4f4`) repaired it five minutes later. For a new step in a workflow, write down every program the step starts and read the list against what the container installs; `BLOOD_GIT=/nonexistent/git blood pkg fetch` would have shown this failure in a second. The first line the lead wrote about the step ("needs the network and no `git`") was a guess from a passing run, and it stood in this file through the whole chunk.
+
+### From measuring cut words in the view
+
+- **Test the line after a cut with another run waiting to fit.** In the contextual test, the last two letters of `abXY` advance 15 points in the word and 8 alone. At 17 points the italic `q` fits beside them only if the wrapper measured the suffix before choosing the next break. Checking the first line alone missed this. Run `blood test view/cut_tests.blood -k 'narrower suffix'`. Four calls measure the two original words and the two fragments. The warm layout and the wider layout add none.
+- **Keep the x before the sample when trying a shorter fragment.** The preceding run can take up part of the line. Adding the new advances to the saved x preserves the order of floating-point additions and avoids another walk over the prefix. Run `blood test view/cut_tests.blood -k 'fit tolerance'` for the same proposed cut at 23, 22.995 and 22.98 points.
+- **A private companion layer is local to its file.** Providing `Shaper.Contextual` from another test file gave `privacy_violation`. A private layer named `ContextualShaper` works across the package. Run `blood test --release view/property_tests.blood --seeds 0:1000` for both layers on each document.
+
+### From the twelfth architectural review
+
+- **The custom node forgets how text was committed.** Give a focused node two ui.Input.Commit events with the same text, one composed and one ordinary. Both arrive as the same InputKind.Text (step.blood:2987–2993 in ui). The distinction is still in the raw EV_COMMIT. A one-slot poll can omit the preceding empty preedit (mac/shell_mac.m:550–575). Read the payload once. Commits are a queue and preedit is a snapshot (field/host.blood:77–80).
+- **A one-event buffer does not give AppKit one key at a time.** The Mac shell pumps pending events before draining the inbox (mac/shell_mac.m:3348–3349,3714–3725). Try a click into the other editor and a key without a frame between them. An active cursor replacing an active cursor leaves the old marked text in place (4869–4890).
+- **Leaving the window is different from leaving the leaf.** EV_BLUR becomes Input.Cancel (window/core.blood:646–647). Without a pointer grip the focused leaf can hear nothing. Window close and application quit arrive as EV_QUIT and the high-level poll returns false at the first one. Read the raw batch when the application may decline a close.
+- **One composition commit can join two typed letters.** Type a, commit é and type b in a blank state. undo_depth() is 1 (core/command/compose.blood:17–19 and core/command/command.blood:239–247). Count undo entries on both sides of a candidate before promising an undo step of its own.
+
+### From input design and the package probes
+
+- **Removing an export can leave the reader in the binary.** The clipboard calls the HTML writer and reader through copy and paste. The size probe removed both calls as well as the standalone entry points. Run the release bridge build on both targets and check the exported names with `WebAssembly.Module.exports`. The separate converter returned 220 bytes for one bold word. Copy those bytes before passing them to another module, whose memory and handles are independent.
+- **An input event owns text.** A wrapper taking `|ui.InputEvent| -> M` gave `moved_read_param` and `view_escapes` when a second package returned the event. Use `|move ui.InputEvent| -> M`, call it with `move e` and check the caller as well as the widget with `blood check`.
+- **Read the installed input sources through the input-source API.** A layout listed by `defaults read com.apple.HIToolbox AppleEnabledInputSources` did not appear among enabled, selectable sources from `TISCreateInputSourceList(NULL, false)`. The probe queried `kTISPropertyInputSourceIsSelectCapable` without changing settings.
+
+### From the macOS pasteboard companion
+
+- A private pasteboard can test the native functions without saving or reading the general one. In `pasteboard/native_test.m`, define the board before including the implementation, create it with `pasteboardWithUniqueName` and call `releaseGlobally` in `@finally`. Compile with the command in that file and run `/tmp/br-board-test`. A cleared board has no first item. An item offering zero bytes of text has a type and an empty `NSData`. Keep those outcomes separate.
+- In Blood 0.0.26 a layer borrowing a test's local `Atomic` gives `layer_captures_borrow`. Pass the counter into a helper by view and provide the layer there. Run `blood test pasteboard/ -k 'publish once'` to count the calls and compare the three outgoing strings and two reports.
+- A pasteboard length probe already asks AppKit for the data. Bounding the Blood vector cannot bound that first native allocation. For an oversized flavour the core checks length before content, so a zero-filled vector one byte over its own cap gives the same fallback and refusal without fetching those bytes again.
+
+## P4-03a-cut remediation
+
+- On Blood 0.0.26 a local binding of `buffer[start..end]` before `get_view` allocated even on a cache hit. Pass the slice directly and clone it on a miss. In `blood test view/scale_tests.blood`, a warmed 24-byte interior slice now takes zero allocations with reusable output. The 4,096-line case fell from 3,789 allocations to fewer than 100.
+- In `blood test view/cut_tests.blood -k 'live headless'`, forcing fixed advances only for text containing س passed when both sides used the same shaper. Ask `ui.WindowHost.field_offsets` directly for each drawn fragment, require the full count and compare adjacent distances. Put the cut inside the bold run following a plain letter. Forcing the fragment measurement to regular then fails even when the drawn piece still says bold.
+
+### From the editable view’s input
+
+- **Decide whether a shortcut belongs to the view before sending a message.** In Blood 0.0.26, ui/step.blood:2955–2976 checks the focused owner's binding before probing the input leaf. A reply of Pass leaves the window shortcut available. A refused Backspace must still consume the key. Run `blood test view/input_tests.blood -k 'editable scene claims'` for a window binding, the rich leaf and a second owner.
+- **Keep the capture mask stable through a whole input batch.** In ui/step.blood:3180–3203 and 3225–3243 the scene checks the last declared membership for Move and Up even while it holds the grip. A Down, an outside Move and an outside Up can arrive before the next draw. Ignore unheld moves in the callback. The wheel takes the pointed route (3339–3350), and the application supplies ticks for a stationary drag. Run `blood test view/input_tests.blood -k 'editable scene captures'`. Revealing a line taller than the viewport again after every tick leaves the drag stuck at its top. A five-point viewport stayed at 0 instead of reaching 79 in `blood test view/input_tests.blood -k 'stationary drag'` before the fix.
+- **A word movement can stop at a block edge without finding a word.** In “one two!” the end from byte 7 is 8 and the start from 8 is 4. The end from 4 is 7, so the click on “!” selects just 7–8. Run `blood test view/input_tests.blood -k 'input clicks'`. A link needs the committed span under the point and the run on its right at the span start. The nearest caret can belong to the adjacent link.
+- **A custom node hears no commit provenance.** In ui/step.blood:2977–2995 the preedit supplies a byte caret, but both kinds of commit become Text. Carry the composed flag from the host and suppress only a paired clear. Keep the cursor at the provisional stop even if only that stop changed. Its replacement range comes from the mapped composition, even after the selection was cleared. Run `blood test view/input_tests.blood -k 'marked cursor'`.
+- **Closing a history group is itself observable on refusal.** Type a, have a hook refuse a one-cluster candidate, type b and undo. Both letters must go together. A successful candidate instead needs its own group on both sides. Run `blood test view/input_tests.blood -k 'marked input separates'`.
+
+### From the C21 macOS view host
+
+- **There are two public halves to a route.** In the pinned UI package, `window/core.blood` declares `ui.engine.route_event_tick_with` and `ui.engine.route_event_dispatch_with`. Between them check `Scene.needs_routes_step` and `ev_needs_routes`, preserve the deferred field selection for a composed commit, freeze pointer routes and step with deferred encoding. Run `blood test proof/view/ -k 'midbatch key'`. A message mounts a field, the next key types into it, and a click still hits the original editor under the field's new layout.
+- **One poll can change focus twice.** Run `blood test proof/view/ -k 'posted focus transfers'`. The first and last editor are the same. An inactive write ends the old native context between them. A marked commit in that pump has no reliable owner token, so drain its bytes once and reject it. Count ordinary text separately.
+- **A warning has a scope and a lifetime.** With `blood test proof/view/ -k 'posted quit'`, an edit after a quit request is in the same counted batch. Decide after processing it. Compare both editors' current change IDs, the mounted generations and the scope of the submitted warning before accepting a second request.
+- **A checked loop can still fail native lowering.** In Blood 0.0.26 two inline route callbacks inside the counted loop passed `blood check proof/view/` but gave `UseUninit` at the first call on the editor after the loop. Moving one event's routing into a function with its own live shaper provision fixed it. Run `blood test proof/view/ -k 'poll repairs'`.
+
+### Private macOS pasteboard regression tests
+
+- A layer above the adapter and a native test below it both passed with the HTML and fragment arguments exchanged. Run `pasteboard/live-test.py` to exercise `transfer` through `Clipboard.Live`. Read back each named AppKit type independently. The runner removes the system board expression from a temporary source before compiling and refuses an unfamiliar board definition.
+- A stale generation on entry must prevent even asking for items. A change while fetching items or bytes must win over missing data, platform failure and a successful copy. Count requests in the first case and advance the generation inside each getter in the second. The two checks in `pasteboard/native_test.m` caught different deletions.
+- Test the caller's plain filter with a layer that returns both a valid envelope and valid HTML despite the plain request. Break each filter separately. Test the platform layer's side by making each rich read fail and counting the two calls for nonempty text.
+- At the exact byte limit compare the bytes. One byte above it check that no copy was requested. Also advertise a much larger length to distinguish the bounded stand-in from a buffer sized to the reported length.
+
+### From live input and integration in V2
+
+- A real window can receive more than the keys sent to its process. In the first seven-second run the test posted six presses and the host observed 27 text events and a focus transfer. Throw away a mixed run. Check the raw event counts, final owner, exact synthetic value and undo and redo separately. Never print the received text. Run the window when the keyboard is idle.
+- A console binary that opens a window may not have an executable URL in NSRunningApplication. Compare the device and inode of the exact file with the result of proc_pidpath before posting to its PID. This also handles the Mac's two spellings of the temporary directory.
+- The first clipboard tests used different bytes but the same length for HTML and plain text. Substituting the HTML length on the text write passed. Vary the lengths too. A malformed fragment and a missing fragment are separate cases. Some applications supply HTML and text without the editor type.
+- Removing Copy from a service result made its proof host fail with use_after_move. Build the application against the exact merged dependencies. A targeted service test cannot see what its consumers do after storing the result.
+- A veto can tell whether a typing group was closed even if it only reads the editor. A hook can clone that state, cancel the composition on the copy and compare undo depth after running the requested command without hooks. Trying the command on a clone before closing the real group is therefore insufficient.
+
+### From the editable view input review
+
+- A pure hook can observe an open typing group. On a copy, cancel the composition and run the requested command with an empty registry. The change in undo depth tells the hook whether the command joined the preceding letter. Run `blood test view/input_tests.blood -k 'composition hooks see'` for opposite verdicts on the same candidate. Choose the history group when recording the accepted transaction.
+- A host insertion can leave both ends of a marked range inside clusters. Insert a base before a leading combining mark and a combining mark after the last selected letter. Compare the raw bytes, UTF-16 range, displayed suffix and accepted text with `blood test view/widget_property_tests.blood -k 'mapped reverse'`. A cross-block preview keeps that suffix even though the native replacement range reaches the row end.
+- Give a long preview enough rows below it that clamping cannot reveal the old caret. In a one-line viewport the preview scrolled 180 points. A focused clear or veto must bring the head back, while blur leaves the scroll alone. Run `blood test view/input_tests.blood -k 'ending a focused'`.
+- Both word motions land on a block edge in punctuation alone. Their round trip can succeed without finding a word. Run `blood test view/input_tests.blood -k 'double click selects'` and check the text after typing over the clicked cluster.
+
+### From the second editable input review
+
+- Two histories can agree on the wrong undo. Save the encoded document just after the marked replacement, type one letter, require two entries and compare the first undo with the saved bytes. Run `blood test view/widget_property_tests.blood -k 'input predictor'`. Recording selected replacements as typing broke both checks independently.
+- A caret delivered with a changed candidate belongs to the new text. Mark it as incoming through the edit callback, then keep it for later mapping. Run `blood test view/input_tests.blood -k 'focused marked'` for a caret inside the second candidate before acceptance and refusal. Check `mut rt.state` in the view sources too. A correct final document cannot prove the edit callback ran.
+
+### From C21 host remediation
+
+- The Mac toolkit flushes its field cursor before acquiring a GPU lease and when entering a poll. In `blood test proof/view/context_tests.blood -k 'blocked field'`, eight held leases keep the submitted count fixed while the native field cursor becomes active. Record the old field ID and the inactive cursor only on a successful setter call, then compare its order with the next installation. A closed window refuses the setter.
+- A declarative field has a scene mark as well as a model. Window blur leaves keyboard focus intact. Clear only the departing ID’s scene mark and check the rendered preedit node, the committed value and the next ordinary field operation. The two-field test installs the incoming mark before reconciliation to expose an unconditional clear.
+- A full 256-event Mac poll can be 255 ring entries and one latched quit. Put the paired clear and commit in the last two ring slots. Reject the ambiguous candidate after a transfer, then check that a fresh preedit reaches the next pump. A headless posted event supplies metadata only.
+- A requested warning and a submitted warning can disagree in either direction. Block presentation for the first confirmation, then cancel a displayed warning and request the same scope again in one poll. In `blood test proof/view/scope_tests.blood` removing either comparison closes too early.
+
+### From the V2 wrap and paste checks
+
+- A wrap test that backs up from two clusters to one also passes when every rejected prefix jumps straight to one. Use ContextualShaper with abcd at width 20. The three-cluster prefix grows by one point in isolation. The next shorter prefix fits.
+- Advance a private board generation after each length and each copy with a following read. A single clear after the fragment missed a fresh version lookup before text and another between sizing and copying. Test the Fixed layer directly too. The caller’s plain filter can hide a layer that returns rich types.
+- A board stand-in with no pasteboard selectors raises on the first message. In the native fixture this exercises the three exception translations independently of nil boards and failure return values.
+
+### From the suspended Mac resize round trip
+
+- A poll can write a field cursor several times and end at the original rectangle. Compare the encode count before and after the poll while suspended. A blocked GPU lease still allows an IME write. For a focused rich editor the toolkit’s cached inactive rectangle says nothing about the editor’s active cursor. Run `blood test --release proof/view/resize_tests.blood` for both owners with and without eight held leases.
+- Give each posted resize a distinct modifier. In the pinned Mac shell, `inbox_push_core_locked` coalesces matching resize modifiers anywhere in the ring. Alternating 0, 1, 0 produced two encodes instead of three. Assert the encode count as well as the final geometry.
+
+### From the independent editable input sweep
+
+- A correct scroll offset can leave the previous paint list on screen. Start with the head below a one-line viewport, call reveal_caret and compare painted_caret with the expected visible box. Removing repaint left the scroll check green.
+- One line per block hides a mix-up between viewport and row coordinates. Click near the top of a wrapped second block and check the local offset. Move down to its next line and back to exercise the transition from line one to zero.
+- A vertical goal can leak into a new editor with identical state. Move from a long row to a short one, show a copy there, then move down. The next landing must follow the short row’s actual x. Repeat with an external selection instead of show.
+
+### From the Mac event sweep
+
+- A counted poll reuses its event buffer. Post a clear and marked commit together, start a fresh composition, then post only a clear. The slot after that clear still holds the previous commit. The new clear must reach the leaf and cancel the mark. A full ring ending in Quit alone misses that off-by-one error.
+- Check the clipboard result in both directions. Copy successfully, deny a cut, then allow the same cut. The refusal clears the old outcome, the retry clears the error, and only the successful cut changes the document.
+- To test ambiguous commits with headless metadata, transfer to a toolkit field. A rich editor's missing-byte fallback can increment the same rejection count and conceal a missing ambiguity guard.
+
+### From independent V2 testing
+
+- Verify window suspension with ordinary text and a shortcut after blur. Read the recovery revision and committed text separately. A retired input cursor and an absent owner can coexist with a scene that still dispatches to the last focused field. Include a focus-then-text control.
+- Clone a held drag in a viewport shorter than one line. Keep one pointer still and change only the other pointer’s x outside the bottom edge before every tick. Give both enough ticks to traverse the document. The moving path can repeatedly reveal the old line even when stationary ticks reach the end.
+
+### From moving drags at a viewport edge
+
+- Interleave each tick with a change of x and check the scroll before the next tick. In `blood test view/moving_drag_tests.blood`, a five-point viewport reached 79 points when held still but only 5 while moving. At the upper edge a reveal can jump too far instead. Check each step in both directions, including a release at a new point. On a normal wrap the hit and its affinity change immediately even though scrolling waits for the tick.
+
+### From the C21 suspension boundary
+
+- A retired cursor and an absent input owner can coexist with a focused scene leaf. In `blood test proof/view/suspension_tests.blood`, post text, blur and more text in one poll. Check both the recovery revision and the live document. Then click a different leaf while suspended and type immediately after focus returns to check which leaf retained focus.
+- A headless resize can be consumed inside `poll_window`. Set `scene.auto_confirm = false` after blur and check the raw resize count and the new viewport dimensions to exercise the host's own route. A posted commit supplies metadata only. Count calls at `event_input` in scratch to distinguish dropping a FIFO read from draining it twice.
+
+### From the Mac suspension and drag checks
+
+- A scene can still have keyboard focus after the window loses focus. Queue an edit, a blur and another edit in one poll. Compare the saved revision with the document after the batch. A deactivated cursor alone does not stop the scene accepting text or paste.
+- `Window.post_event` posts metadata. It cannot supply the bytes that `Window.ime_commit` consumes. Follow the pinned toolkit's `field/ime_roundtrip_tests.blood` in a scratch copy with an unattached Mac view. Queue distinct marked and ordinary commits during suspension, then a fresh commit after focus. The resumed document must contain only the last value. A rejection count still passed with the read removed.
+- Release a drag partway through a line while there is room to scroll in both directions. At scroll zero an unwanted jump back to the top looks right. Compare the scroll, both selection ends and the next tick.
+
+### From the C21 frame and recovery checks
+
+- A toolkit cancellation can replay the same active field rectangle while suspended. Set and cancel a scene mark before encoding, check that only cancellation is pending, then count the inactive write. Clearing focus next must not add another release. Run `blood test --release proof/view/frame_variation_tests.blood`.
+- A replacement under a stable key can clear composition in the model and still submit its old ink. Compose over an empty document in each editor and inspect the submitted text paints on the first replacement frame. For close and quit, read the actual label as well as the recorded prompt.
+- Drop one change before observing the next at a nonzero time. Check both sides of the quiet deadline. With a save in flight, a later edit still belongs in the recovery copy even though the next write cannot start.
+
+### From the C21 host event variations
+
+- To test a cut that should reveal the caret, select across the first two paragraphs, scroll the selection out of sight and leave a long suffix. Cutting the entire document lets scroll clamping put the caret back on screen even if the host skips the reveal.
+- To get a deferred field selection and a pending route change together, start a field preedit, then use `scene.edit_field_with` to select text and hide a sibling in the callback. In `blood test --release proof/view/event_variation_tests.blood` a marked commit leaves the rebuild for the next turn.
+- The editable leaf does not claim Escape. Post a close request followed by Escape in the same poll before any warning appears, then release the key after presentation. Neither event may dismiss the warning. Confirming storage before the next quit exercises the clean exit with an old warning still on screen.
+
+### From the C21 editable input variations
+
+- A collapsed caret can hide a failed Down at the last line. Start with a backward range ending on that line. Down must collapse it to the later end even though there is no next line.
+- With fixed metrics, a gapless paragraph at spacing 1.15 wraps three letters at width eight into three 18.4 point lines. The layout rounds their sum down in f32. Reveal the last caret and compare scroll with the document height minus the viewport height in f64.
+- The pinned toolkit sorts both selection endpoints in `ui.ImeCursor.at`. Swapping the two arguments gives the same public cursor even for unequal offsets.
+
+### From the C21 pointer variations
+
+- Put the right and bottom viewport edges inside a single linked cluster. If the ink ends exactly at the edge, the span check alone can reject an outside click even when the viewport check is wrong.
+- A wheel cancels a held link. Use a host scroll between press and release to put a different link under the same point, then click again to verify the new destination. For an unchecked destination, inspect the caret and drag selection too. The absence of a link event alone misses a swallowed press.
+
+### From the C21 view state variations
+
+- A Command-click can hold a link without placing a caret. Change the text after the link while it is held, then press again and drain that change. The first release must pass and the second must activate the link. Both edits keep the selection absent.
+- Cancelling an accepted preedit can hide a missing caret reset because the view still knows the previous candidate. Send a preedit before there is a selection, check the refusal, then start the same text through the state. In `blood test --release view/state_variation_tests.blood` the new caret belongs at the end.
+
+### From finishing the layout cases in V2
+
+- A hard break has no bytes in the drawing buffer. Letting an empty cluster finish gives BN. The toolkit then ignores it while deciding whether a currency sign belongs to a number. In a right-to-left paragraph try Hebrew and 1, a hard break, then a dollar sign and Hebrew. Keeping the break as U+2028 for resolution gives one right-to-left piece on the second line. Dropping it gives two pieces.
+
+### From the V2 release checks
+
+- In a window test, edit twice before a step, display a close warning, blur twice, then deliver stale Escape and text. Focus again, edit immediately and request another close. Check the saved revision, the live bytes and the revision in the second warning separately. A correct final paragraph alone cannot show that recovery saved the right one.
+- Give each live undo sequence its own expected intermediate bytes. The check for `aé` after undoing the last letter of `aéb` cannot tell whether undoing a replacement restored `axb`. Record the selection separately. Use the exact document assertions in `blood test view/input_tests.blood` alongside the live event counts.
+- Measure the playground in the copy that ran the checks. Run `wc -c dist/playground/bloodyrichtext.wasm` there and compare with the build log. The shared checkout still had a module from a different build while the checked copy held the final one.

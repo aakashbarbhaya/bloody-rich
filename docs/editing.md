@@ -166,6 +166,7 @@ A word consists of consecutive clusters whose first scalar is alphanumeric or `_
 
 - `block.next_word_end(n)` skips white space, hard breaks and other separators, then passes one word. It stops at the block end if only separators remain and returns `None` if already there.
 - `block.prev_word_start(n)` does the same backward, returning `None` at 0.
+- `block.word_at(n)` returns the byte range of the word containing the scalar to the right of this offset. An internal apostrophe belongs to the word. An inline chip counts as one word. A separator, a break and the block end give `None`. A double click on punctuation can therefore select just the clicked cluster.
 - From inside a cluster, begin the search at its end going forward or its start going backward.
 
 For example, moving forward through `foo, bar` visits offsets 3 and 8. Moving backward visits 5 and 0. In `it's 5 o’clock` there are three words. The closing quote in `'quoted'` is left for the next move. The letters of `日本語のテキスト` form one word. Hosts with a language-specific tokenizer can use its result with `state.select`.
@@ -390,6 +391,7 @@ An input method can show several candidates before the user accepts one. The [co
 - `state.update_composition(text)` copies the entire candidate, including empty text and raw line terminators. Only commit checks the document size limit. Updating or committing without a composition gives `NotComposing`.
 - `state.cancel_composition()` discards the candidate and returns true, or false when there was none. It preserves the current selection.
 - [`state.commit_composition(registry)`](../core/command/compose.blood) ends the composition and returns `Some(applied)` for one transaction. Nonempty text acts exactly like `insert_text(text)` at the saved place, including replacement across blocks, conversion of line terminators to LF in code or hard breaks elsewhere and creation of a paragraph at an atomic caret. Empty text acts like `delete_selection()`. At a caret or a gap covering nothing, empty text ends the composition with `None` and leaves the selection alone.
+- `state.commit_composition_isolated(registry)` uses the same replacement and validation, but a successful edit gets its own undo entry. The Mac view uses this method for accepted input. A veto or empty edit preserves the preceding typing group.
 
 Commit runs the hooks for `InsertText` or `DeleteSelection` with the corresponding command and the original state, including the live selection and composition. A veto or transaction error gives `CompositionError.Refused(cause)` with the command error. The entire state stays intact. The host can update and try again or cancel. A successful transaction leaves the usual command caret. Its inverse restores the document and the selection held just before commit.
 

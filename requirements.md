@@ -21,11 +21,11 @@ Phases 1–4: MVP (`P0`) · Phase 5: Rich authoring (`P1`) · Phase 6: Publishin
 
 - [x] **UTF-8 and grapheme safety** — Map cleanly between Blood UTF-8 byte offsets and host text offsets; move and delete by grapheme clusters (emoji, accents, complex scripts) without splitting characters.
 - [x] **Transactions, commands, and state queries** — Apply every edit as an atomic transaction that maps selections; expose unified commands and availability/active/mixed queries that reject invalid edits cleanly.
-- [ ] **Selection and navigation** — Support forward/backward selection across blocks, word/line movement, and atomic object selection with carets before or after non-text blocks.
+- [x] **Selection and navigation** — Support forward/backward selection across blocks, word/line movement, and atomic object selection with carets before or after non-text blocks.
 - [x] **Basic text editing** — Support insert, replace, delete, paragraph split/join, hard line breaks, and select all; deleting everything leaves a valid caret, and empty docs never serialize placeholder text.
 - [x] **Provisional composition state** — Model IME composition as provisional edits separate from committed text, undo history, and save events until committed or canceled.
 - [x] **Core inline marks** — Toggle and combine bold, italic, underline, strikethrough, and inline code; clear formatting on selection only, and keep marks when replacing a uniformly formatted word.
-- [ ] **Links** — Create, edit, open, and remove links independently of label text while enforcing safe URL schemes; trailing-edge typing continues emphasis but exits links and inline code by default.
+- [x] **Links** — Create, edit, open, and remove links independently of label text while enforcing safe URL schemes; trailing-edge typing continues emphasis but exits links and inline code by default.
 - [x] **Core blocks** — Convert between paragraphs, headings (H1–H6), blockquotes, code blocks (preserving whitespace), and dividers; Enter at the end of a heading starts a paragraph.
 - [x] **Lists and tasks** — Support nested bullet, numbered, and task lists with split, indent/outdent, Backspace join, task toggle, and a keyboard-only exit from empty items.
 - [x] **Undo and redo** — Group consecutive typing and treat each atomic transaction as one step; restore selection on undo/redo and reset history when loading a new document.
@@ -37,7 +37,7 @@ Phases 1–4: MVP (`P0`) · Phase 5: Rich authoring (`P1`) · Phase 6: Publishin
 - [x] **Lossless persistence contract** — Expose a versioned document snapshot for lossless storage and reload; the host application owns database persistence, authorization, and synchronization.
 - [x] **Committed change events** — Emit one event per committed transaction with document ID, origin, base revision, and change ID; selection-only changes and programmatic loads never trigger save loops.
 - [x] **Save lifecycle states** — Track host save states (`edited`, `pending`, `local draft`, `confirmed`, `failed`, `conflicted`) for explicit or debounced saves; stale confirmations never clear newer edits.
-- [ ] **Failure and suspension safety** — Retain unsaved edits on error, timeout, backgrounding, or close; expose retry, save-as-copy, close-warning hooks, and a synchronous snapshot hook for best-effort host saves.
+- [x] **Failure and suspension safety** — Retain unsaved edits on error, timeout, backgrounding, or close; expose retry, save-as-copy, close-warning hooks, and a synchronous snapshot hook for best-effort host saves.
 - [x] **Local draft recovery** — Persist and restore unsaved drafts across restarts through host storage hooks, scoped by account, document, and base revision with restore, save-as-copy, or discard actions.
 - [x] **Conflict detection** — Require atomic base-revision checks, reject stale saves, and make retries idempotent; preserve both versions for host reload, save-as-copy, or explicit resolution.
 - [x] **Read-only enforcement** — Block all editor, shortcut, API, and async host mutations in read-only or revoked sessions while letting the host independently authorize every durable write.
