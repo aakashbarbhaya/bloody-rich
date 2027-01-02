@@ -14,7 +14,8 @@ pub fn EditorState.blank() -> EditorState {
     let selection = Selection.caret(Position.text(id, 0))
     let document = blank_document(id)
     advance_ids(mut ids, document)
-    EditorState { document, ids, selection: .Some(selection) }
+    let clock = stamp_document(mut document, 0)
+    EditorState { document, ids, clock, selection: .Some(selection) }
 }
 
 /// Load another document atomically. On success return its source version.
@@ -36,6 +37,7 @@ pub fn EditorState.replace_document(mut state: EditorState, move document: Docum
     state.revision = 0
     state.last_origin = .None
     state.ids = initial_ids(document, state.ids.prefix.clone())
+    state.clock = stamp_document(mut document, state.clock)
     std.mem.replace(mut state.document, move document)
 }
 
@@ -94,6 +96,7 @@ pub fn EditorState.update_document(mut state: EditorState, move document: Docume
         state.composition = .None
     }
     state.ids = initial_ids(document, state.ids.prefix.clone())
+    state.clock = stamp_document(mut document, state.clock)
     let old = std.mem.replace(mut state.document, move document)
     finish_host_update(mut state)
     note_change(mut state, .Host)

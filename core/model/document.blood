@@ -44,7 +44,23 @@ pub struct Block {
     priv dir: Option<Direction> = .None
     priv content: Vec<Inline>
     priv encoded_len: u64
+    priv stamp: Stamp = Stamp {}
 }
+
+// Session metadata never participates in derived value equality.
+@derive(Copy)
+priv struct Stamp { value: u64 = 0 }
+
+priv impl std.Eq for Stamp {
+    fn eq(a: Stamp, b: Stamp) -> bool { true }
+}
+
+/// A number an editing session writes on a top-level block whenever it changes the block or anything
+/// under it, and on every block when it takes a document in. Within one `EditorState`, two reads of a
+/// block with the same ID that return the same stamp return equal blocks. Compare for equality only.
+/// No part of the block's value: equality and the stored bytes ignore it, and outside an
+/// `EditorState` it means nothing.
+pub fn Block.stamp(block: Block) -> u64 { block.stamp.value }
 
 /// Opaque so callers can compare kinds without exhaustively matching future kinds.
 @derive(Eq)

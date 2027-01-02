@@ -55,9 +55,15 @@ pub fn Document.apply(mut doc: Document, transaction: Transaction, registry: Reg
     apply_transaction(mut doc, transaction, registry, MAX_DOCUMENT_BYTES)?
 }
 
+/// Bare documents have no session clock. Write zero on their working blocks.
 priv fn apply_transaction(mut doc: Document, transaction: Transaction, registry: Registry, limit: u64) -> Applied fails { TransactionError } {
+    apply_stamped(mut doc, transaction, registry, limit, 0)?
+}
+
+priv fn apply_stamped(mut doc: Document, transaction: Transaction, registry: Registry,
+    limit: u64, stamp: u64) -> Applied fails { TransactionError } {
     let (draft, applied) = make_draft(doc, transaction, registry, limit)?
-    commit_draft(mut doc, move draft)
+    commit_draft(mut doc, move draft, stamp)
     applied
 }
 

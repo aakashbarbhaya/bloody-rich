@@ -185,7 +185,7 @@ Canonical output is never longer than accepted input. The schema requires the sa
 
 ## Excluded state
 
-The document never stores focus, selection, scroll position, toolbar or feature configuration, composition state or undo history. The host owns document IDs, revisions, timestamps and authorship. None of them appear in the format.
+The document never stores focus, selection, scroll position, toolbar or feature configuration, composition state or undo history. The writer omits [block stamps](editing.md#which-blocks-changed), which belong to the editing session. The host owns document IDs, revisions, timestamps and authorship. None of them appear in the format.
 
 ## Error precedence
 

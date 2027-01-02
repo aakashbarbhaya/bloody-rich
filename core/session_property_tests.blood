@@ -66,7 +66,30 @@ priv struct SessionSeen {
     next: BlockId
 }
 
-priv struct SessionRead { doc: Document, bytes: str, seen: SessionSeen }
+priv struct SessionRead { doc: Document, bytes: str, seen: SessionSeen, stamps: SessionStamps }
+
+// Each saved block owns its ID, stamp and value. Only the real-limit test
+// forgets older stamps of the same ID, since one block can hold 16 MiB.
+priv struct SessionStamps { blocks: Vec<Block> = [], latest: bool = false }
+
+priv fn session_observe_block(mut stamps: SessionStamps, block: Block) needs { std.r#test.Asserts } {
+    for i in 0..stamps.blocks.len() {
+        if stamps.blocks[i].id() != block.id() { continue }
+        if stamps.blocks[i].stamp() == block.stamp() {
+            assert stamps.blocks[i] == block
+            return
+        }
+        if stamps.latest {
+            stamps.blocks[i] = block.clone()
+            return
+        }
+    }
+    stamps.blocks.push(block.clone())
+}
+
+priv fn session_observe(mut stamps: SessionStamps, state: EditorState) needs { std.r#test.Asserts } {
+    for block in state.document().blocks() { session_observe_block(mut stamps, block) }
+}
 
 priv const SESSION_ROOMY: HistoryLimits = HistoryLimits {}
 
@@ -87,9 +110,11 @@ priv fn session_seen(state: EditorState) -> SessionSeen needs { std.r#test.Asser
     }
 }
 
-priv fn session_start_read(state: EditorState) -> SessionRead needs { std.r#test.Asserts } {
+priv fn session_start_read(state: EditorState, latest: bool) -> SessionRead needs { std.r#test.Asserts } {
     assert_depths(state, 0, 0)
-    SessionRead { doc: state.document().to_owned(), bytes: encode(state.document()), seen: session_seen(state) }
+    let stamps = SessionStamps { latest }
+    session_observe(mut stamps, state)
+    SessionRead { doc: state.document().to_owned(), bytes: encode(state.document()), seen: session_seen(state), stamps }
 }
 
 // What happens to the marks chosen for typing.
@@ -213,6 +238,8 @@ priv fn session_change(mut want: SessionSeen, now: SessionSeen, doc: Document, o
 
 priv fn session_check(move before: SessionRead, state: EditorState, effect: SessionEffect) -> SessionRead
     needs { std.r#test.Asserts } {
+    // Equal documents can still show new stamps, even across a replacement.
+    session_observe(mut before.stamps, state)
     let (undo, redo) = session_depths(before.seen, state, effect)
     let now = session_seen(state)
     let want = move before.seen
@@ -273,13 +300,13 @@ priv fn session_check(move before: SessionRead, state: EditorState, effect: Sess
         let open = now.composing.is_none() && !now.policy.is_read_only()
         assert undo + redo <= now.limits.depth
         assert state.can_undo() == (undo > 0 && open) && state.can_redo() == (redo > 0 && open)
-        return SessionRead { doc: move before.doc, bytes: move before.bytes, seen: move now }
+        return SessionRead { doc: move before.doc, bytes: move before.bytes, seen: move now, stamps: move before.stamps }
     }
     assert effect is .Change(_, _) | .Epoch
     assert_depths(state, undo, redo)
     let bytes = encode(state.document())
     assert bytes.len() <= MAX_DOCUMENT_BYTES
-    SessionRead { doc: state.document().to_owned(), bytes, seen: move now }
+    SessionRead { doc: state.document().to_owned(), bytes, seen: move now, stamps: move before.stamps }
 }
 
 // Every position the state holds exists in the document.
@@ -1500,7 +1527,7 @@ priv fn session_limits() needs { std.r#test.Asserts }
         SessionRow { growth: .Host(Step.insert_paragraph(BlockId.from_str("new")?, .None)), at: span(p, 0, 0) }]
 
     let state = EditorState.new(session_pad(base, 0)?)
-    let last = session_start_read(state)
+    let last = session_start_read(state, true)
     for row in rows {
         let twin = small.clone()
         if row.peak is .Some(step) { let _ = twin.apply(single_step(step.clone()), registry)? }
@@ -1591,7 +1618,7 @@ priv fn session_limits() needs { std.r#test.Asserts }
             assert conformed.err() == .Some(.TooLarge)
             let blank = EditorState.blank()
             blank.set_policy(policy.clone())
-            last = session_start_read(blank)
+            last = session_start_read(blank, true)
             assert (try blank.run(Command.insert_fragment(source), registry)).err() == .Some(.Refused(.Step(0, .DocumentTooLarge)))
             last = session_check(move last, blank, .Refused)
         }
@@ -1606,14 +1633,14 @@ priv fn session_limits() needs { std.r#test.Asserts }
     assert 3 * size > MAX_DOCUMENT_BYTES && 3 * size <= MAX_DOCUMENT_BYTES + 64
     let marked = EditorState.new(checked_decode(with_runs("{\"text\":\"x\",\"marks\":[$mark]}"))?)
     marked.select(.Some(span(BlockId.from_str("b1")?, 1, 1)))?
-    last = session_start_read(marked)
+    last = session_start_read(marked, true)
     assert (try marked.run(Command.insert_text("a\nb\nc\nd"), registry)).err() == .Some(.Refused(.Step(4, .DocumentTooLarge)))
     last = session_check(move last, marked, .Refused)
 
     // The same for a command that gives each of four blocks a copy of a mark.
     let four = EditorState.new(Fragment.from_plain_text("x\nx\nx\nx")?.into_document())
     let _ = four.select_all()
-    last = session_start_read(four)
+    last = session_start_read(four, true)
     let value = Value.string("v".repeat(MAX_DOCUMENT_BYTES / 3 - 4))
     let set = Command.set_mark(named, [(ExtensionName.from_str("y.v")?, move value)])
     assert (try four.run(set, registry)).err() == .Some(.Refused(.Step(2, .DocumentTooLarge)))
@@ -1671,11 +1698,11 @@ priv fn session_growing(mut t: std.Tape, mut state: EditorState, world: SessionW
 
 // Natively, random growth within a few hundred bytes of the limit. The padding
 // is a label in a separate inert block, so edits and their inverses stay small.
-priv fn session_edge(mut t: std.Tape, mut state: EditorState, mut world: SessionWorld) needs { std.r#test.Asserts }
+priv fn session_edge(mut t: std.Tape, mut state: EditorState, mut world: SessionWorld) -> SessionRead needs { std.r#test.Asserts }
     fails { DecodeError, PositionError, OffsetError, InvalidBlockId, InvalidName, InvalidExtensionName, InvalidHref,
         FragmentError, CompositionError } {
     let base = encode(checked_decode(with_blocks("${session_blocks(if t.bool() { 3 } else { 0 })},$SESSION_PAD"))?)
-    let last = session_start_read(state)
+    let last = session_start_read(state, true)
     let effect = session_replace(mut state, session_pad(base, t.pick(401))?)?
     last = session_check(move last, state, effect)
     let trail = SessionTrail { start: last.bytes.clone() }
@@ -1726,7 +1753,7 @@ priv fn session_edge(mut t: std.Tape, mut state: EditorState, mut world: Session
         }
     }
     state.clear_history()
-    let _ = session_check(move last, state, .Clear)
+    session_check(move last, state, .Clear)
 }
 
 // Each turn checks a document of 16 MiB twice, and the closing check plays each
@@ -1741,13 +1768,12 @@ priv fn session_case(mut t: std.Tape, ballast: bool) needs { std.r#test.Asserts 
     let world = SessionWorld { registry: editing_registry()? }
     world.registry.register_mark(MarkSpec { name: ExtensionName.from_str("0.m")? })?
     let state = session_start(mut t)?
-    if ballast { session_edge(mut t, mut state, mut world)? }
+    let last = if ballast { session_edge(mut t, mut state, mut world)? } else { session_start_read(state, false) }
     if t.pick(4) == 0 {
         let command = session_command(mut t, state)?.command
         world.watched = .Some(command.id())
         world.registry.register_hook(CommandHook { name: ExtensionName.from_str("app.guard")?, command: command.id(), check: session_veto })?
     }
-    let last = session_start_read(state)
     if t.pick(4) == 0 {
         state.set_history_limits(HistoryLimits { depth: t.pick(7), bytes: t.pick(301) })
         last = session_check(move last, state, .Limits)
@@ -1849,7 +1875,7 @@ test "a command is refused by where its range leaves the caret" {
             let (anchor, head) = if back { (end.clone(), start.clone()) } else { (start.clone(), end.clone()) }
             state.select(.Some(Selection { anchor, head }))?
             assert (try request.command.prepare(state, world.registry)).err() == want
-            let last = session_start_read(state)
+            let last = session_start_read(state, false)
             let effect = session_run(mut state, request, world, last.bytes.len())?
             let _ = session_check(move last, state, effect)
         }

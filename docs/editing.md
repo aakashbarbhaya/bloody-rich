@@ -32,9 +32,17 @@ Use a host update for a change to the **same document**, such as a remote edit o
 | Block IDs | Advance past occupied IDs. | Search from zero with the current prefix. |
 | Revision and origin | Advance once with `Host` for any steps, even if the bytes stay equal. | Advance once with `Host` for a different document. |
 
-Both forms keep the epoch, document ID and waiting events. Each change adds one [event](#change-events). The no-change cases preserve **every** field, including the open group. A host can hand the editor's own value back after every keystroke. The whole-value check compares canonical length and block count first, then compares the documents structurally. A new value can shorten a block or put a saved offset inside a UTF-8 scalar. Either makes that position invalid.
+Both forms keep the epoch, document ID and waiting events. Each change adds one [event](#change-events). The no-change cases preserve every public read and the open group. A host can hand the editor's own value back after every keystroke. The whole-value check compares canonical length and block count first, then compares the documents structurally. A new value can shorten a block or put a saved offset inside a UTF-8 scalar. Either makes that position invalid.
 
 For a host transaction a caret maps with `Before`, so an insertion exactly there stays after the caret. A range's first end maps with `After` and its last with `Before`. Insertions at either edge stay outside, even for a backward selection. If the ends cross, both become the mapped first end. A composition follows its own place even if the selection has moved.
+
+### Which blocks changed
+
+Within one `EditorState`, two reads of a top-level block with the same ID and the same [`Block.stamp()`](../core/model/document.blood) give equal blocks, including their children. Compare stamps for equality only, within that state.
+
+A committed transaction gives a fresh stamp to each block in its working copy, even when its value ends up equal. This includes undo, redo and host edits. Other blocks keep their stamps. Selection changes, provisional input, refusals and empty transactions leave all stamps alone.
+
+Creation, replacement, a successful load and a changed whole-document update stamp every top-level block. An equal `update_document` leaves all stamps alone. A list edit can renumber later items whose stamps stayed the same, so check the [ordinal](#numbering-with-listcounter) separately.
 
 ### Change events
 

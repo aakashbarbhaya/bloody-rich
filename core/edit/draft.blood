@@ -239,7 +239,8 @@ priv fn check_draft_position(draft: WorkingCopy, doc: Document, position: Positi
 }
 
 // No fallible edit remains.
-priv fn commit_draft(mut doc: Document, move draft: WorkingCopy) {
+priv fn commit_draft(mut doc: Document, move draft: WorkingCopy, stamp: u64) {
+    for block in mut draft.blocks { block.stamp = Stamp { value: stamp } }
     // An original removed after its edit is dropped below by index, whatever it holds.
     for (slot, index) in draft.originals { std.mem.swap(mut doc.blocks[index], mut draft.blocks[slot]) }
     if std.mem.take(mut draft.root) is .Some(root) {

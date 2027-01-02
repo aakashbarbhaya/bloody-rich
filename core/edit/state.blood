@@ -21,6 +21,7 @@ pub struct EditorState {
     priv document_id: Option<DocumentId> = .None
     priv changes: std.VecDeque<ChangeEvent> = std.VecDeque.new()
     priv epoch: u64 = 0
+    priv clock: u64
     priv revision: u64 = 0
     priv last_origin: Option<Origin> = .None
     priv pending: Option<Marks> = .None
@@ -36,7 +37,15 @@ priv const DEFAULT_ID_PREFIX: str = "b"
 /// Take ownership of a document with no selection.
 pub fn EditorState.new(move document: Document) -> EditorState {
     let ids = initial_ids(document, DEFAULT_ID_PREFIX.clone())
-    EditorState { document, ids }
+    let clock = stamp_document(mut document, 0)
+    EditorState { document, ids, clock }
+}
+
+// Incoming blocks can carry stamps from any session, even this one.
+priv fn stamp_document(mut document: Document, clock: u64) -> u64 {
+    let next = clock.wrapping_add(1)
+    for block in mut document.blocks { block.stamp = Stamp { value: next } }
+    next
 }
 
 /// Borrow the current document.
@@ -104,7 +113,8 @@ priv fn apply_to_state(mut state: EditorState, transaction: Transaction, registr
     // Order the ends while their original blocks still exist.
     let host = origin == .Host
     let range: Option<SelectionRange> = if host && !transaction.is_empty() { state.selection_range() } else { .None }
-    let applied = state.document.apply(transaction, registry)?
+    state.clock = state.clock.wrapping_add(1)
+    let applied = apply_stamped(mut state.document, transaction, registry, MAX_DOCUMENT_BYTES, state.clock)?
     if host && transaction.is_empty() { return applied }
     // Close the previous group before recording the key that chose a new set.
     if move pending is .Set(next_marks) && state.pending != next_marks {

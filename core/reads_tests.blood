@@ -35,6 +35,7 @@ priv fn assert_block_reads(doc: Document, blocks: [Block], mut path: Vec<u64>, m
         let block = blocks[i]
         let id = Block.id(block)
         assert BlockId.as_str(id) == block.id.value
+        assert Block.stamp(block) == block.stamp.value
         assert Document.contains_id(doc, id)
         assert Document.block(doc, id) is .Some(found) && found == block
         assert Document.block_path(doc, id) == .Some(path.clone())
