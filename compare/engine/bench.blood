@@ -68,6 +68,10 @@ priv fn percentiles(times: Vec<u64>) -> u64 {
     sample.sort()
     let median = sample[10]
     let p95 = sample[19]
+    if p95 >= 1_000_000_000 {
+        assert median > 0 && p95 < 1_000_000_000_000
+        return (1_000_000_000 + (median + 999) / 1000) * 1_000_000_000 + (p95 + 999) / 1000
+    }
     assert median > 0 && p95 < 1_000_000_000
     median * 1_000_000_000 + p95
 }
@@ -593,7 +597,7 @@ priv const BENCH_FEATURES: [Feature; 13] = [
 @derive(Copy)
 priv enum SessionAction { Key, Forward, Restricted, Refused, ReadOnly, Host, History, Load }
 
-priv fn session_action(mut b: std.perf.Bencher, words: u64, count: u64, action: SessionAction) -> u64 {
+priv fn timed_session_action(mut b: std.perf.Bencher, words: u64, count: u64, action: SessionAction) -> u64 {
     let input = story(words, count)
     let id = input.doc.blocks()[input.middle].id()
     let registry = Registry.new()
@@ -705,21 +709,21 @@ pub fn bench_blank(mut b: std.perf.Bencher) -> u64 {
     percentiles(times)
 }
 
-pub fn bench_note_key(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 150, 3, .Key) }
-pub fn bench_note_forward(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 150, 3, .Forward) }
-pub fn bench_note_restricted(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 150, 3, .Restricted) }
-pub fn bench_note_refused(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 150, 3, .Refused) }
-pub fn bench_article_key(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 2000, 30, .Key) }
-pub fn bench_article_forward(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 2000, 30, .Forward) }
-pub fn bench_article_restricted(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 2000, 30, .Restricted) }
-pub fn bench_article_refused(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 2000, 30, .Refused) }
-pub fn bench_report_key(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 25000, 400, .Key) }
-pub fn bench_report_forward(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 25000, 400, .Forward) }
-pub fn bench_report_restricted(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 25000, 400, .Restricted) }
-pub fn bench_report_refused(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 25000, 400, .Refused) }
-pub fn bench_report_host(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 25000, 400, .Host) }
-pub fn bench_report_history(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 25000, 400, .History) }
-pub fn bench_report_load(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 25000, 400, .Load) }
+pub fn bench_note_key(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 150, 3, .Key) }
+pub fn bench_note_forward(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 150, 3, .Forward) }
+pub fn bench_note_restricted(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 150, 3, .Restricted) }
+pub fn bench_note_refused(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 150, 3, .Refused) }
+pub fn bench_article_key(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 2000, 30, .Key) }
+pub fn bench_article_forward(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 2000, 30, .Forward) }
+pub fn bench_article_restricted(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 2000, 30, .Restricted) }
+pub fn bench_article_refused(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 2000, 30, .Refused) }
+pub fn bench_report_key(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 25000, 400, .Key) }
+pub fn bench_report_forward(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 25000, 400, .Forward) }
+pub fn bench_report_restricted(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 25000, 400, .Restricted) }
+pub fn bench_report_refused(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 25000, 400, .Refused) }
+pub fn bench_report_host(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 25000, 400, .Host) }
+pub fn bench_report_history(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 25000, 400, .History) }
+pub fn bench_report_load(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 25000, 400, .Load) }
 pub fn bench_report_equal(mut b: std.perf.Bencher) -> u64 { host_value(mut b, false, false) }
 pub fn bench_report_changed(mut b: std.perf.Bencher) -> u64 { host_value(mut b, false, true) }
 pub fn bench_many_equal(mut b: std.perf.Bencher) -> u64 { host_value(mut b, true, false) }
@@ -1318,9 +1322,9 @@ pub fn bench_note_recovery_rebase(mut b: std.perf.Bencher) -> u64 { recovery_act
 pub fn bench_article_recovery_rebase(mut b: std.perf.Bencher) -> u64 { recovery_action(mut b, 2000, 30, .Rebase) }
 pub fn bench_report_recovery_rebase(mut b: std.perf.Bencher) -> u64 { recovery_action(mut b, 25000, 400, .Rebase) }
 
-pub fn bench_note_recovery_readonly(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 150, 3, .ReadOnly) }
-pub fn bench_article_recovery_readonly(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 2000, 30, .ReadOnly) }
-pub fn bench_report_recovery_readonly(mut b: std.perf.Bencher) -> u64 { session_action(mut b, 25000, 400, .ReadOnly) }
+pub fn bench_note_recovery_readonly(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 150, 3, .ReadOnly) }
+pub fn bench_article_recovery_readonly(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 2000, 30, .ReadOnly) }
+pub fn bench_report_recovery_readonly(mut b: std.perf.Bencher) -> u64 { timed_session_action(mut b, 25000, 400, .ReadOnly) }
 
 @derive(Copy)
 priv enum InterchangeAction { Import, Export, Encode, Decode, Plain, Conform, Copy, Word }

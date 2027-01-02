@@ -11,6 +11,8 @@ for (const { name, stats, checksum } of result.benchmarks) {
   const key = raw.replace(/_batch$/, '');
   const [median, p95] = /^(word_|cluster_|decode_|encode_)/.test(key)
     ? [stats.median_ns_per_iter, stats.p95_ns_per_iter]
+    : checksum >= 1000000000000000000n
+    ? [Number(checksum / 1000000000n - 1000000000n) * 1000, Number(checksum % 1000000000n) * 1000]
     : [Number(checksum / 1000000000n), Number(checksum % 1000000000n)];
   assert.ok(checksum > 0n && median > 0 && p95 >= median, name);
   const divisor = raw.endsWith('_batch') ? 128 : 1;
