@@ -51,73 +51,93 @@ priv fn assert_idle_stamps(mut state: EditorState, registry: Registry) needs { s
     assert state.redo(registry)?.is_none() && stamps_of(state) == before
 }
 
+// A stamp is never given twice, so a changed one is new to every block seen.
 priv fn check_stamp_edit(state: EditorState, expected: Document, previous: [u64], all: bool, mut seen: SessionStamps)
     needs { std.r#test.Asserts } {
     assert state.document() == expected
     let now = stamps_of(state)
-    for i in 0..now.len() { assert (now[i] != previous[i]) == (all || i == 1) }
+    for i in 0..now.len() {
+        assert (now[i] != previous[i]) == (all || i == 1)
+        if now[i] != previous[i] {
+            for block in seen.blocks { assert block.stamp() != now[i] }
+        }
+    }
     session_observe(mut seen, state)
 }
 
+// Two commits in a row through every door. One commit cannot tell a fresh stamp
+// from a constant that differs from the stamp before.
 test "block stamps follow every edit and playback even when the mapping is empty" {
     let p = BlockId.from_str("p")?
     let registry = Registry.new()
-    let rows: Vec<(StampPath, str)> = [
-        (.Type, stamp_paragraph("axb")),
-        (.Mark, r#"{"id":"p","kind":"paragraph","content":[{"text":"ab","marks":["bold"]}]}"#),
-        (.Heading, key_block("p", r#""heading","attrs":{"level":2}"#, "ab")),
-        (.Indent, key_block("p", LIST_OPEN, "ab")),
-        (.Task, key_block("p", r#""task","attrs":{"checked":true}"#, "ab")),
-        (.Direction, key_block("p", r#""paragraph","attrs":{"dir":"rtl"}"#, "ab")),
-        (.Language, key_block("p", r#""paragraph","attrs":{"lang":"de"}"#, "ab")),
-        (.Apply, stamp_paragraph("axb")), (.Host, stamp_paragraph("axb")),
-        (.Cut, stamp_paragraph("")), (.Paste, stamp_paragraph("axb")), (.Compose, stamp_paragraph("axb")),
-        (.Update, stamp_paragraph("axb")), (.Replace, stamp_paragraph("axb")), (.Load, stamp_paragraph("axb"))]
-    for (path, result) in rows {
-        let input = if path is .Indent | .Task { key_block("p", r#""task""#, "ab") } else { stamp_paragraph("ab") }
-        let state = EditorState.new(checked_decode(stamp_input(input))?)
-        let before = state.document().to_owned()
-        let expected = checked_decode(stamp_input(result))?
+    let (x, xx) = (stamp_paragraph("axb"), stamp_paragraph("axxb"))
+    let (plain, task) = (stamp_paragraph("ab"), key_block("p", r#""task""#, "ab"))
+    let rows: Vec<(StampPath, str, str)> = [
+        (.Type, x.clone(), xx.clone()),
+        (.Mark, r#"{"id":"p","kind":"paragraph","content":[{"text":"ab","marks":["bold"]}]}"#, plain.clone()),
+        (.Heading, key_block("p", r#""heading","attrs":{"level":2}"#, "ab"), key_block("p", r#""heading","attrs":{"level":3}"#, "ab")),
+        (.Indent, key_block("p", LIST_OPEN, "ab"), task.clone()),
+        (.Task, key_block("p", r#""task","attrs":{"checked":true}"#, "ab"), task.clone()),
+        (.Direction, key_block("p", r#""paragraph","attrs":{"dir":"rtl"}"#, "ab"), key_block("p", r#""paragraph","attrs":{"dir":"ltr"}"#, "ab")),
+        (.Language, key_block("p", r#""paragraph","attrs":{"lang":"de"}"#, "ab"), key_block("p", r#""paragraph","attrs":{"lang":"fr"}"#, "ab")),
+        (.Cut, stamp_paragraph("a"), stamp_paragraph("")),
+        (.Apply, x.clone(), xx.clone()), (.Host, x.clone(), xx.clone()),
+        (.Paste, x.clone(), xx.clone()), (.Compose, x.clone(), xx.clone()),
+        (.Update, x.clone(), xx.clone()), (.Replace, x.clone(), xx.clone()), (.Load, x, xx)]
+    for (path, first, second) in rows {
+        let docs = [checked_decode(stamp_input(if path is .Indent | .Task { task } else { plain }))?, checked_decode(stamp_input(first))?, checked_decode(stamp_input(second))?]
+        let state = EditorState.new(docs[0].clone())
         let seen = SessionStamps {}
         session_observe(mut seen, state)
-        let initial = stamps_of(state)
-        state.select(.Some(if path is .Mark | .Cut { span(p, 0, 2) } else { span(p, 1, 1) }))?
+        state.select(.Some(if path == .Mark { span(p, 0, 2) } else { span(p, 1, 1) }))?
         let tx = single_step(Step.insert_text(p, 1, "x"))
-        match path {
-            .Type => { let _ = state.run(Command.insert_text("x"), registry)? }
-            .Mark => { let _ = state.run(Command.toggle_mark(.Bold), registry)? }
-            .Heading => { let _ = state.run(Command.set_block_type(.Heading(HeadingLevel.new(2)?)), registry)? }
-            .Indent => { let _ = state.run(Command.indent(), registry)? }
-            .Task => { let _ = state.run(Command.toggle_task(), registry)? }
-            .Direction => { let _ = state.apply(single_step(Step.set_block_direction(p, .Some(.Rtl))), registry)? }
-            .Language => { let _ = state.apply(single_step(Step.set_block_language(p, .Some(Language.from_str("de")?))), registry)? }
-            .Apply => { let _ = state.apply(tx, registry)? }
-            .Host => { let _ = state.apply_host(tx, registry)? }
-            .Cut => { let _ = state.cut(registry)? }
-            .Paste => { let _ = state.paste(.None, .None, .Some("x"), registry)? }
-            .Compose => {
-                state.begin_composition()?
-                state.update_composition("x")?
-                assert stamps_of(state) == initial
-                assert state.commit_composition(registry)?.is_some()
-            }
-            .Update => { assert state.update_document(expected.clone())? is .Some(old) && old == before }
-            .Replace => { assert state.replace_document(expected.clone()) == before }
-            .Load => { assert state.load(encode(expected))? == FORMAT_VERSION }
-        }
         let all = path is .Update | .Replace | .Load
-        check_stamp_edit(state, expected, initial, all, mut seen)
+        for turn in 0..2 {
+            let previous = stamps_of(state)
+            let again = turn == 1
+            match path {
+                .Type => { let _ = state.run(Command.insert_text("x"), registry)? }
+                .Mark => { let _ = state.run(Command.toggle_mark(.Bold), registry)? }
+                .Heading => { let _ = state.run(Command.set_block_type(.Heading(HeadingLevel.new(if again { 3 } else { 2 })?)), registry)? }
+                .Indent => { let _ = state.run(if again { Command.outdent() } else { Command.indent() }, registry)? }
+                .Task => { let _ = state.run(Command.toggle_task(), registry)? }
+                .Direction => { let _ = state.apply(single_step(Step.set_block_direction(p, .Some(if again { .Ltr } else { .Rtl }))), registry)? }
+                .Language => {
+                    let lang = Language.from_str(if again { "fr" } else { "de" })?
+                    let _ = state.apply(single_step(Step.set_block_language(p, .Some(lang))), registry)?
+                }
+                .Apply => { let _ = state.apply(tx, registry)? }
+                .Host => { let _ = state.apply_host(tx, registry)? }
+                .Cut => {
+                    state.select(.Some(if again { span(p, 0, 1) } else { span(p, 1, 2) }))?
+                    let _ = state.cut(registry)?
+                }
+                .Paste => { let _ = state.paste(.None, .None, .Some("x"), registry)? }
+                .Compose => {
+                    state.begin_composition()?
+                    state.update_composition("x")?
+                    assert stamps_of(state) == previous
+                    assert state.commit_composition(registry)?.is_some()
+                }
+                .Update => { assert state.update_document(docs[turn + 1].clone())? is .Some(old) && old == docs[turn] }
+                .Replace => { assert state.replace_document(docs[turn + 1].clone()) == docs[turn] }
+                .Load => { assert state.load(encode(docs[turn + 1]))? == FORMAT_VERSION }
+            }
+            check_stamp_edit(state, docs[turn + 1], previous, all, mut seen)
+            // Keep the two keys apart in the history.
+            state.close_history_group()
+        }
         if all || path == .Host {
             assert_idle_stamps(mut state, registry)?
             continue
         }
-        let changed = stamps_of(state)
-        let .Some(mapping) = state.undo(registry)? else { fail NotFound {} }
-        if path is .Mark | .Heading | .Indent | .Task | .Direction | .Language { assert mapping.entries.is_empty() }
-        check_stamp_edit(state, before, changed, false, mut seen)
-        let undone = stamps_of(state)
-        assert state.redo(registry)?.is_some()
-        check_stamp_edit(state, expected, undone, false, mut seen)
+        for (redo, at) in [(false, 1u64), (false, 0), (true, 1), (true, 2)] {
+            let previous = stamps_of(state)
+            let played = if redo { state.redo(registry)? } else { state.undo(registry)? }
+            let .Some(mapping) = played else { fail NotFound {} }
+            if path is .Mark | .Heading | .Indent | .Task | .Direction | .Language { assert mapping.entries.is_empty() }
+            check_stamp_edit(state, docs[at], previous, false, mut seen)
+        }
     }
 }
 
@@ -147,24 +167,39 @@ test "block stamps on split and join follow the surviving and inserted blocks al
     assert state.undo(registry)?.is_some()
     assert state.document() == checked_decode(stamp_input("$left,$right"))?
     let restored = stamps_of(state)
+    assert restored[0] == initial[0] && restored[3] == initial[2]
     assert restored[1] != joined[1] && restored[2] != split[2] && restored[2] == restored[1]
     session_observe(mut seen, state)
+    // Back to the start, then both edits again.
+    for (redo, parts) in [(false, 1u64), (true, 2), (true, 1)] {
+        assert (if redo { state.redo(registry)? } else { state.undo(registry)? }).is_some()
+        let now = stamps_of(state)
+        assert now.len() == parts + 2 && now[0] == initial[0] && now[parts + 1] == initial[2]
+        for i in 1..=parts {
+            for block in seen.blocks { assert block.stamp() != now[i] }
+        }
+        session_observe(mut seen, state)
+    }
 }
 
 test "block stamps cover a subtree through removal, restoration and a change to a child" {
     let registry = Registry.new()
-    let state = EditorState.new(checked_decode(with_blocks(DEEP_CARD))?)
+    let (above, below) = (key_block("f", r#""paragraph""#, "above"), key_block("l", r#""paragraph""#, "below"))
+    let input = with_blocks("$above,$DEEP_CARD,$below")
+    let state = EditorState.new(checked_decode(input)?)
     let card = BlockId.from_str("c")?
     let before = state.document().to_owned()
     let first = stamps_of(state)
     let _ = state.apply(single_step(Step.remove_block(card)), registry)?
-    assert state.document() == Document.new()
+    assert state.document() == checked_decode(with_blocks("$above,$below"))? && stamps_of(state) == [first[0], first[2]]
     assert state.undo(registry)?.is_some()
-    assert state.document() == before && stamps_of(state) != first
     let restored = stamps_of(state)
-    let next = checked_decode(with_blocks(DEEP_CARD.replace("keep", "changed")))?
+    assert state.document() == before && restored[0] == first[0] && restored[1] != first[1] && restored[2] == first[2]
+    let next = checked_decode(input.replace("keep", "changed"))?
     assert state.update_document(next.clone())? is .Some(old) && old == before
-    assert state.document() == next && stamps_of(state) != restored && stamps_of(state) != first
+    let updated = stamps_of(state)
+    assert state.document() == next
+    for stamp in updated { assert !first.contains(stamp) && !restored.contains(stamp) }
 }
 
 test "block stamps stay put on selection alone, refusals, an empty host edit and an equal update" {
@@ -184,8 +219,13 @@ test "block stamps stay put on selection alone, refusals, an empty host edit and
     tx.push(Step.insert_text(p, 99, "y"))
     assert (try state.apply(tx, registry)).err() == .Some(.Step(1, .OffsetOutOfRange))
     assert stamps_of(state) == initial
+    assert (try state.apply_host(tx, registry)).err() == .Some(.Step(1, .OffsetOutOfRange))
+    assert stamps_of(state) == initial
     let _ = state.apply_host(Transaction.new(), registry)?
     assert stamps_of(state) == initial
+    state.begin_composition()?
+    state.update_composition("x")?
+    assert state.cancel_composition() && stamps_of(state) == initial
     assert state.update_document(checked_decode(encode(before))?)?.is_none()
     assert stamps_of(state) == initial
     assert (try state.load("bad")).is_err()
@@ -255,6 +295,8 @@ test "block stamps on a clone entering a new state never collide with its later 
         let previous = SessionStamps {}
         stamp_keys(mut source, k, mut previous)?
         let receiver = EditorState.new(source.document().to_owned())
+        // Zero is what a bare document writes. A state gives its own numbers.
+        for stamp in stamps_of(receiver) { assert stamp == receiver.clock }
         let seen = SessionStamps {}
         session_observe(mut seen, receiver)
         stamp_keys(mut receiver, 16, mut seen)?

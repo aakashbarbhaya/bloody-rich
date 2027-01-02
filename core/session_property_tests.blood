@@ -66,7 +66,15 @@ priv struct SessionSeen {
     next: BlockId
 }
 
-priv struct SessionRead { doc: Document, bytes: str, seen: SessionSeen, stamps: SessionStamps }
+priv struct SessionRead {
+    doc: Document
+    bytes: str
+    seen: SessionSeen
+    // The stamp of each top-level block in document order. Equality of two
+    // documents says nothing about it.
+    given: Vec<(BlockId, u64)>
+    stamps: SessionStamps
+}
 
 // Each saved block owns its ID, stamp and value. Only the real-limit test
 // forgets older stamps of the same ID, since one block can hold 16 MiB.
@@ -89,6 +97,57 @@ priv fn session_observe_block(mut stamps: SessionStamps, block: Block) needs { s
 
 priv fn session_observe(mut stamps: SessionStamps, state: EditorState) needs { std.r#test.Asserts } {
     for block in state.document().blocks() { session_observe_block(mut stamps, block) }
+}
+
+priv fn session_given(state: EditorState) -> Vec<(BlockId, u64)> {
+    [(block.id().to_owned(), block.stamp()) for block in state.document().blocks()]
+}
+
+// I9. Without a commit every block keeps its stamp. A whole new document gives
+// each block a fresh one. A transaction does either, block by block, and
+// session_touched says which. A fresh stamp is one no block has shown before.
+priv fn session_restamped(before: SessionRead, now: Vec<(BlockId, u64)>, effect: SessionEffect) needs { std.r#test.Asserts } {
+    if !(effect is .Change(_, _) | .Epoch) {
+        assert now == before.given
+        return
+    }
+    for entry in now {
+        if before.given.contains(entry) {
+            assert effect != .Epoch
+            continue
+        }
+        for block in before.stamps.blocks { assert block.stamp() != entry.1 }
+    }
+}
+
+// A committed transaction stamps the blocks its steps name and no other. Its
+// own steps and their inverse name the same ones: a block the edit made is the
+// source of a join or the target of a removal in the inverse. A named block
+// that is still there afterwards was worked on, whatever the step did to it.
+priv fn session_touched(before: Vec<(BlockId, u64)>, state: EditorState, steps: [Step]) needs { std.r#test.Asserts } {
+    let named: Vec<BlockId> = []
+    for step in steps {
+        match step.data {
+            .Edit(id, _) => named.push(id.clone())
+            .CoreBlock(id, _, _) => named.push(id.clone())
+            .Leaf(id, _, _, _, _) => named.push(id.clone())
+            .RestoreBlock(block, _) => named.push(block.id().to_owned())
+            .Remove(id) => named.push(id.clone())
+            .Join(id, source) => {
+                named.push(id.clone())
+                named.push(source.clone())
+            }
+            .Split(id, _, right) => {
+                named.push(id.clone())
+                named.push(match right {
+                    .Fresh(other) => other.clone()
+                    .Restore(block) => block.id().to_owned()
+                })
+            }
+            .Language(_) | .Extension(_, _) => {}
+        }
+    }
+    for entry in session_given(state) { assert before.contains(entry) != named.contains(entry.0) }
 }
 
 priv const SESSION_ROOMY: HistoryLimits = HistoryLimits {}
@@ -114,7 +173,8 @@ priv fn session_start_read(state: EditorState, latest: bool) -> SessionRead need
     assert_depths(state, 0, 0)
     let stamps = SessionStamps { latest }
     session_observe(mut stamps, state)
-    SessionRead { doc: state.document().to_owned(), bytes: encode(state.document()), seen: session_seen(state), stamps }
+    SessionRead { doc: state.document().to_owned(), bytes: encode(state.document()), seen: session_seen(state),
+        given: session_given(state), stamps }
 }
 
 // What happens to the marks chosen for typing.
@@ -239,6 +299,8 @@ priv fn session_change(mut want: SessionSeen, now: SessionSeen, doc: Document, o
 priv fn session_check(move before: SessionRead, state: EditorState, effect: SessionEffect) -> SessionRead
     needs { std.r#test.Asserts } {
     // Equal documents can still show new stamps, even across a replacement.
+    let given = session_given(state)
+    session_restamped(before, given, effect)
     session_observe(mut before.stamps, state)
     let (undo, redo) = session_depths(before.seen, state, effect)
     let now = session_seen(state)
@@ -300,13 +362,13 @@ priv fn session_check(move before: SessionRead, state: EditorState, effect: Sess
         let open = now.composing.is_none() && !now.policy.is_read_only()
         assert undo + redo <= now.limits.depth
         assert state.can_undo() == (undo > 0 && open) && state.can_redo() == (redo > 0 && open)
-        return SessionRead { doc: move before.doc, bytes: move before.bytes, seen: move now, stamps: move before.stamps }
+        return SessionRead { doc: move before.doc, bytes: move before.bytes, seen: move now, given, stamps: move before.stamps }
     }
     assert effect is .Change(_, _) | .Epoch
     assert_depths(state, undo, redo)
     let bytes = encode(state.document())
     assert bytes.len() <= MAX_DOCUMENT_BYTES
-    SessionRead { doc: state.document().to_owned(), bytes, seen: move now, stamps: move before.stamps }
+    SessionRead { doc: state.document().to_owned(), bytes, seen: move now, given, stamps: move before.stamps }
 }
 
 // Every position the state holds exists in the document.
@@ -673,6 +735,7 @@ priv fn session_paste(mut state: EditorState, offer: SessionOffer, world: Sessio
             let request = SessionRequest { command: Command.insert_fragment(part), fragment: .Some(part.clone()) }
             session_refusal(state, s, request, world)?
         } else if large { .Some(.Refused(.Step(0, .DocumentTooLarge))) } else { .Some(.NothingToChange) }
+    let given = session_given(state)
     let result = try state.paste(session_bytes(offer.fragment), session_bytes(offer.html), session_bytes(offer.text), world.registry)
     match result {
         .Err(e) => {
@@ -683,6 +746,7 @@ priv fn session_paste(mut state: EditorState, offer: SessionOffer, world: Sessio
         }
         .Ok(done) => {
             assert want.is_none() && choice is .Some((flavour, _, _)) && flavour == done.flavour
+            session_touched(given, state, done.applied.inverse.steps)
             // I8. Compare with the input, before any conversion at the target.
             if done.report.is_empty() && choice is .Some((_, _, plain)) { assert state.document().to_plain_text().contains(plain) }
             .Change(.Command, .Clear)
@@ -865,9 +929,11 @@ priv fn session_run(mut state: EditorState, request: SessionRequest, world: Sess
         want = .Some(.Disabled(feature.clone()))
     }
     if want.is_none() && state.selection() is .Some(s) { want = session_refusal(state, s, request, world)? }
+    let given = session_given(state)
     match try state.run(request.command, world.registry) {
         .Ok(done) => {
             assert want.is_none()
+            session_touched(given, state, done.inverse.steps)
             if done.inverse.is_empty() {
                 if id == .ToggleMark || id == .ClearFormatting { return .Mark }
                 assert id == .DeleteBackward || id == .DeleteForward
@@ -890,6 +956,11 @@ priv fn session_run(mut state: EditorState, request: SessionRequest, world: Sess
 priv fn session_play(mut state: EditorState, registry: Registry, redo: bool) -> SessionEffect
     needs { std.r#test.Asserts } {
     let available = if redo { state.can_redo() } else { state.can_undo() }
+    let given = session_given(state)
+    // The mapping is empty for marks and attributes, so read the entry itself.
+    let steps: Vec<Step> = []
+    let top = if redo { state.history.redo.entries.back() } else { state.history.undo.entries.back() }
+    if top is .Some(entry) { steps = entry.steps.clone() }
     let result = if redo { try state.redo(registry) } else { try state.undo(registry) }
     if state.policy().is_read_only() {
         assert result.err() == .Some(.ReadOnly)
@@ -902,6 +973,7 @@ priv fn session_play(mut state: EditorState, registry: Registry, redo: bool) -> 
     // HistoryError.Refused (including size) is always a defect.
     let .Ok(mapping) = result else { assert false; return .Refused }
     assert mapping.is_some() == available
+    if available { session_touched(given, state, steps) }
     if available { .Change(if redo { .Redo } else { .Undo }, .Clear) } else { .Idle }
 }
 
@@ -965,28 +1037,56 @@ priv fn session_transaction(mut state: EditorState, world: SessionWorld, tx: Tra
     let want: Option<TransactionError> = if state.policy().is_read_only() { .Some(.ReadOnly) }
         else if step is .Some(e) { .Some(.Step(0, e)) }
         else if tx.selection().is_some() { .Some(.Selection(.UnknownBlock)) } else { .None }
+    let given = session_given(state)
     let result = if host { try state.apply_host(tx, world.registry) } else { try state.apply(tx, world.registry) }
     if world.tight && want.is_none() && result is .Err(.Step(0, .DocumentTooLarge)) {
         assert size + 4096 > MAX_DOCUMENT_BYTES
         return .Refused
     }
     assert result.err() == want
+    if want.is_none() { session_touched(given, state, tx.steps) }
     if want.is_some() { .Refused } else if tx.is_empty() { .Read }
         else { .Change(if host { .Host } else { .Transaction }, .Clear) }
+}
+
+// What another device made of the document. An edit of the model leaves the
+// block the stamp it has here, and a transaction on a bare document writes its own.
+// Some draws change nothing: a mark over no text, or the type the block has.
+priv fn session_outside(mut t: std.Tape, mut doc: Document, fresh: BlockId, world: SessionWorld)
+    needs { std.r#test.Asserts } {
+    let action = t.pick(8)
+    if action < 2 { return }
+    let texts: Vec<u64> = []
+    for i in 0..doc.block_count() {
+        if session_text_block(doc.blocks()[i]) { texts.push(i) }
+    }
+    if action == 2 || action == 7 || texts.is_empty() {
+        let tx = if action == 7 && !texts.is_empty() {
+            let to = [BlockType.Paragraph, .Quote, .Code, .Bullet, .Task][t.pick(5)]
+            single_step(Step.set_block_type(doc.blocks()[texts[t.pick(texts.len())]].id(), to))
+        } else { single_step(Step.insert_paragraph(fresh, .None)) }
+        // At the limit the outside value cannot grow either.
+        if (try doc.apply(tx, world.registry)) is .Err(e) { assert world.tight && e == .Step(0, .DocumentTooLarge) }
+        return
+    }
+    let i = texts[t.pick(texts.len())]
+    let text = doc.blocks()[i].to_text()
+    let at = text.floor_char_boundary(t.pick(text.len() + 1))
+    let code = doc.blocks()[i].kind() == CODE
+    let result = match action {
+        3 | 4 => try doc.insert_text(i, at, "o")
+        5 => try doc.add_mark(i, 0, at, .Italic)
+        _ => try doc.delete_text(i, 0, at)
+    }
+    if result is .Err(e) { assert action == 5 && code && e == .NotAllowed || world.tight && e == .DocumentTooLarge }
 }
 
 priv fn session_host(mut t: std.Tape, mut state: EditorState, world: SessionWorld) -> SessionEffect
     needs { std.r#test.Asserts } fails { InvalidBlockId } {
     let doc = state.document().to_owned()
-    let change = t.bool()
-    if change {
-        // At the limit the outside value cannot grow either.
-        let tx = single_step(Step.insert_paragraph(state.next_block_id(), .None))
-        if (try doc.apply(tx, world.registry)) is .Err(e) {
-            assert world.tight && e == .Step(0, .DocumentTooLarge)
-            change = false
-        }
-    }
+    session_outside(mut t, mut doc, state.next_block_id(), world)
+    let change = doc != state.document()
+    let given = session_given(state)
     let stem = session_prefix(state.next_block_id()).0
     let read_only = state.policy().is_read_only()
     let result = try state.update_document(move doc)
@@ -997,6 +1097,7 @@ priv fn session_host(mut t: std.Tape, mut state: EditorState, world: SessionWorl
     let .Ok(old) = result else { assert false; return .Refused }
     assert old.is_some() == change
     if !change { return .Read }
+    for entry in session_given(state) { assert !given.contains(entry) }
     assert state.next_block_id() == session_first_id(state.document(), stem)?
     .Change(.Host, .Clear)
 }
@@ -1117,13 +1218,15 @@ priv fn session_commit(mut state: EditorState, world: SessionWorld, size: u64) -
     // Committing nothing over a range deletes it, and at a caret just ends.
     let command = if text.is_empty() { Command.delete_selection() } else { Command.insert_text(text) }
     let want = session_refusal(state, place, SessionRequest { command, text: text.clone() }, world)?
+    let given = session_given(state)
     match try state.commit_composition(world.registry) {
         .Ok(.None) => {
             assert text.is_empty() && want == .Some(.NothingToChange) && state.composition().is_none()
             .Preedit
         }
-        .Ok(.Some(_)) => {
+        .Ok(.Some(applied)) => {
             assert want.is_none()
+            session_touched(given, state, applied.inverse.steps)
             .Change(.Composition, if text.is_empty() { .Choose } else { .Keep })
         }
         .Err(.Refused(e)) => {
@@ -1550,7 +1653,9 @@ priv fn session_limits() needs { std.r#test.Asserts }
         last = session_check(move last, state, .Select)
         let before = last.bytes.clone()
         session_preview(state, registry, row.growth, .None)
+        let given = session_given(state)
         let applied = session_grow(mut state, registry, row.growth)?
+        session_touched(given, state, applied.inverse.steps)
         let origin: Origin = match row.growth {
             .Run(_) | .Paste(_, _) | .Cut => .Command
             .Commit(_) => .Composition
