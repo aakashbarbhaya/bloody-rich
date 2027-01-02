@@ -516,3 +516,201 @@ test "empty document admits no selection and zero area cannot arm a drag" {
         }
     }
 }
+
+priv fn reject_closed(s: bloodyrichtext.EditorState, command: bloodyrichtext.Command) -> bloodyrichtext.CommandHook.Verdict {
+    if s.composition().is_none() { return .Allow }
+    let probe = s.clone()
+    let _ = probe.cancel_composition()
+    let _ = try probe.run(command, bloodyrichtext.Registry.new())
+    if probe.undo_depth() > s.undo_depth() { return .Veto }
+    .Allow
+}
+
+priv fn reject_open(s: bloodyrichtext.EditorState, command: bloodyrichtext.Command) -> bloodyrichtext.CommandHook.Verdict {
+    if s.composition().is_some() && reject_closed(s, command) == .Allow { return .Veto }
+    .Allow
+}
+
+test "composition hooks see the open typing group on acceptance and veto" {
+    for veto in [false, true] {
+        let reg = bloodyrichtext.Registry.new()
+        let id = bloodyrichtext.ExtensionName.from_str("example.reject")?
+        let hook = bloodyrichtext.CommandHook { name: id.clone(), command: .InsertText, check: reject_closed }
+        if veto { hook.check = reject_open }
+        reg.register_hook(move hook)?
+        provide { Shaper.Fixed } {
+            let rt = RichText.open(bloodyrichtext.EditorState.blank(), move reg, Sheet {})
+            rt.update(.Resize { width: 160.0, height: 20.0 })
+            assert enter_text(mut rt, "a") is .Handled
+            let prior = rt.state().to_owned()
+            let result = enter_text(mut rt, "!", true)
+            if veto {
+                assert result is .Composition(.Refused(.Vetoed(name))) && name == id
+                widget_same_state(rt.state(), prior)
+            } else {
+                assert result is .Handled
+                assert rt.state().queued_changes() == 2 && rt.state().last_origin() == .Some(.Composition)
+            }
+            let queue = rt.state().to_owned()
+            assert queue.take_change() == prior.take_change()
+            assert queue.take_change().is_some() == !veto && queue.take_change().is_none()
+            assert enter_text(mut rt, "b") is .Handled
+            if veto {
+                assert rt.state().document().to_plain_text() == "ab" && rt.state().undo_depth() == 1
+            } else {
+                assert rt.state().document().to_plain_text() == "a!b" && rt.state().undo_depth() == 3
+                for text in ["a!", "a"] {
+                    assert press_key(mut rt, .Char { ch: 122 }, ui.Mods { cmd: true }) is .Handled
+                    assert rt.state().document().to_plain_text() == text
+                }
+            }
+            assert press_key(mut rt, .Char { ch: 122 }, ui.Mods { cmd: true }) is .Handled
+            assert rt.state().document().to_plain_text() == ""
+        }
+    }
+}
+
+test "external preedit replacement drops the delivered caret even at zero width" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("ab")?, 160.0, 20.0)
+        select_bytes(mut rt, 0, 0, 0, 0)
+        assert marked(mut rt, "first", 0) is .Handled
+        rt.update(.Resize { width: 0.0, height: 20.0 })
+        rt.edit(|mut s, _| {
+            let _ = s.cancel_composition()
+            let _ = try s.begin_composition()
+            let _ = try s.update_composition("new")
+        })
+        rt.update(.Resize { width: 160.0, height: 20.0 })
+        assert rt.caret_area() == .Some(box_at(24.0, 0.0, 1.5, 20.0))
+        assert marked(mut rt, "new", 1) is .Handled
+        rt.edit(|mut s, _| {
+            let _ = s.cancel_composition()
+            let at = bloodyrichtext.Position.text(s.document().blocks()[0].id(), 1)
+            let _ = try s.select(.Some(bloodyrichtext.Selection.caret(at)))
+            let _ = try s.begin_composition()
+            let _ = try s.update_composition("new")
+        })
+        assert rt.caret_area() == .Some(box_at(32.0, 0.0, 1.5, 20.0))
+        assert marked(mut rt, "new", 1) is .Handled
+        rt.cancel_input()
+        rt.edit(|mut s, _| {
+            let _ = try s.begin_composition()
+            let _ = try s.update_composition("new")
+        })
+        assert rt.caret_area() == .Some(box_at(32.0, 0.0, 1.5, 20.0))
+    }
+}
+
+test "mapped candidate follows the committed cluster after combining insertion" {
+    provide { Shaper.Fixed } {
+        let rt = opened(plain("ab")?, 160.0, 20.0)
+        rt.update(.Focused { on: true })
+        select_bytes(mut rt, 0, 1, 0, 1)
+        assert marked(mut rt, "Q", 0) is .Handled
+        assert rt.edit(|mut s, r| {
+            let tx = bloodyrichtext.Transaction.new()
+            tx.push(bloodyrichtext.Step.insert_text(s.document().blocks()[0].id(), 1, "\u{301}"))
+            (try s.apply_host(tx, r)).is_ok()
+        })
+        assert rt.state().composition() is .Some(c) && c.start().at == .Offset(1) && c.end() == c.start()
+        assert rt.edit(|mut s, _| s.take_change().is_some())
+        assert rt.caret_area() == .Some(box_at(8.0, 0.0, 1.5, 20.0))
+        expect_offsets(rt, 2, 2)
+        assert enter_text(mut rt, "Q", true) is .Handled
+        assert rt.state().document().to_plain_text() == "a\u{301}Qb"
+    }
+}
+
+test "double click selects one separator cluster or the word around a quote" {
+    provide { Shaper.Fixed } {
+        for (text, x, a, b, after) in [("!!!", 9.0f32, 1u64, 2u64, "!x!"), ("   ", 9.0, 1, 2, " x "),
+            ("😀😀😀", 17.0, 4, 8, "😀x😀"), ("don't", 25.0, 0, 5, "x"), ("it’s", 17.0, 0, 6, "x")] {
+            let rt = opened(plain(text)?, 120.0, 40.0)
+            assert pointer_down(mut rt, x, 5.0, 2) is .Handled
+            expect_ends(rt, 0, a, 0, b)
+            assert enter_text(mut rt, "x") is .Handled
+            assert rt.state().document().to_plain_text() == after
+        }
+    }
+}
+
+test "ending a focused preview reveals the restored head only when it was active" {
+    provide { Shaper.Fixed } {
+        for mode in 0..7 {
+            let reg = bloodyrichtext.Registry.new()
+            let id = bloodyrichtext.ExtensionName.from_str("example.reject")?
+            reg.register_hook(bloodyrichtext.CommandHook { name: id, command: .InsertText, check: reject_candidate })?
+            let rt = RichText.open(bloodyrichtext.EditorState.new(repeats("paragraph", 20)?), move reg, Sheet {})
+            rt.update(.Resize { width: 40.0, height: 20.0 })
+            rt.update(.Focused { on: mode != 4 })
+            select_bytes(mut rt, 0, 0, 0, 0)
+            if mode < 5 { assert marked(mut rt, "x".repeat(50), 50) is .Handled }
+            else { rt.update(.Scroll { dy: 180.0 }) }
+            assert rt.scroll() == 180.0
+            match mode {
+                0 => { assert marked(mut rt, "", 0) is .Handled }
+                1 | 4 | 6 => { assert enter_text(mut rt, "!", true) is .Composition(.Refused(.Vetoed(_))) }
+                2 => { assert rt.input(input_event(.Cancel)) is .Handled }
+                3 => { assert rt.input(input_event(.Blur)) is .Handled }
+                _ => { assert rt.input(input_event(.Cancel)) is .Handled; assert marked(mut rt, "", 0) is .Handled }
+            }
+            assert rt.state().composition().is_none()
+            assert rt.scroll() == (if mode < 3 { 0.0 } else { 180.0 })
+        }
+    }
+}
+
+test "a delivered caret follows mapping but expires when either endpoint alone changes" {
+    provide { Shaper.Fixed } {
+        for (a, z, x) in [(0u64, 2u64, 24.0f32), (1, 3, 32.0)] {
+            let rt = opened(plain("abc")?, 160.0, 20.0)
+            select_bytes(mut rt, 0, 1, 0, 2)
+            assert marked(mut rt, "new", 1) is .Handled
+            select_bytes(mut rt, 0, a, 0, z)
+            assert rt.caret_area() == .Some(box_at(16.0, 0.0, 1.5, 20.0))
+            rt.edit(|mut s, _| {
+                let _ = s.cancel_composition()
+                let _ = try s.begin_composition()
+                let _ = try s.update_composition("new")
+            })
+            assert rt.caret_area() == .Some(box_at(x, 0.0, 1.5, 20.0))
+            assert marked(mut rt, "new", 1) is .Handled
+            assert rt.edit(|mut s, r| {
+                let tx = bloodyrichtext.Transaction.new()
+                tx.push(bloodyrichtext.Step.insert_text(s.document().blocks()[0].id(), 0, "y"))
+                (try s.apply_host(tx, r)).is_ok()
+            })
+            assert rt.caret_area() == .Some(box_at(x - 8.0, 0.0, 1.5, 20.0))
+        }
+    }
+}
+
+test "focused marked updates use the latest interior caret before acceptance or refusal" {
+    provide { Shaper.Fixed } {
+        for veto in [false, true] {
+            let reg = bloodyrichtext.Registry.new()
+            let id = bloodyrichtext.ExtensionName.from_str("example.reject")?
+            reg.register_hook(bloodyrichtext.CommandHook { name: id.clone(), command: .InsertText, check: reject_candidate })?
+            let rt = RichText.open(bloodyrichtext.EditorState.blank(), move reg, Sheet {})
+            rt.update(.Resize { width: 160.0, height: 20.0 })
+            rt.update(.Focused { on: true })
+            assert marked(mut rt, "first", 1) is .Handled
+            assert rt.caret_area() == .Some(box_at(8.0, 0.0, 1.5, 20.0))
+            assert marked(mut rt, "second", 3) is .Handled
+            assert rt.caret_area() == .Some(box_at(24.0, 0.0, 1.5, 20.0))
+            assert rt.state().queued_changes() == 0
+            if veto {
+                assert enter_text(mut rt, "!", true) is .Composition(.Refused(.Vetoed(name))) && name == id
+                assert rt.state().queued_changes() == 0 && rt.state().document().to_plain_text() == ""
+                expect_offsets(rt, 0, 0)
+            } else {
+                assert enter_text(mut rt, "ok", true) is .Handled
+                assert rt.state().queued_changes() == 1 && rt.state().document().to_plain_text() == "ok"
+                expect_offsets(rt, 2, 2)
+            }
+            assert rt.state().composition().is_none()
+            assert rt.caret_area() == .Some(box_at(if veto { 0.0 } else { 16.0 }, 0.0, 1.5, 20.0))
+        }
+    }
+}

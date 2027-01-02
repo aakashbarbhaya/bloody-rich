@@ -22,15 +22,7 @@ priv fn link_under(rt: RichText, x: f32, y: f32) -> Option<bloodyrichtext.LinkSp
 }
 
 priv fn word_under(block: bloodyrichtext.Block, from: u64, to: u64) -> bloodyrichtext.Selection {
-    let a = from
-    let b = to
-    // The word reads fall back to the block edges past the last word. Verify
-    // the forward edge too, so terminal punctuation does not absorb that word.
-    if (block.next_word_end(from) ?? .None) is .Some(end) && (block.prev_word_start(end) ?? .None) is .Some(start) &&
-        start <= from && end >= to && (block.next_word_end(start) ?? .None) == .Some(end) {
-        a = start
-        b = end
-    }
+    let (a, b) = (block.word_at(from) ?? .None) ?? (from, to)
     bloodyrichtext.Selection { anchor: bloodyrichtext.Position.text(block.id(), a), head: bloodyrichtext.Position.text(block.id(), b) }
 }
 

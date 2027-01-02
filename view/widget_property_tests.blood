@@ -144,6 +144,8 @@ priv fn widget_same_state(a: bloodyrichtext.EditorState, b: bloodyrichtext.Edito
     assert a.document() == b.document()
     assert bloodyrichtext.encode(a.document()) == bloodyrichtext.encode(b.document())
     assert a.selection() == b.selection()
+    assert a.next_block_id() == b.next_block_id() && a.document_id() == b.document_id()
+    assert a.history_limits() == b.history_limits()
     assert a.change_id() == b.change_id() && a.policy() == b.policy() && a.last_origin() == b.last_origin()
     assert a.pending_marks() == b.pending_marks() && a.queued_changes() == b.queued_changes()
     assert a.undo_depth() == b.undo_depth() && a.redo_depth() == b.redo_depth()
@@ -558,22 +560,19 @@ priv fn model_mark(mut m: Hand, r: bloodyrichtext.Registry, text: str, caret: Op
     m.held = .None
     m.goal = .None
     m.marked_at = .None
-    if m.state.composition().is_none() && (try m.state.begin_composition()) is .Err(e) { return .Composition(e) }
+    let active = m.state.composition().is_some()
+    if !active && (try m.state.begin_composition()) is .Err(e) { return .Composition(e) }
     if (try m.state.update_composition(text)) is .Err(e) { return .Composition(e) }
     if caret is .Some(raw) {
         let index: u64 = 0
         while index < raw && index < text.len() { index = std.text.next_grapheme(text, index) }
         m.marked_at = .Some(index)
     } else {
-        // Model a transaction with rollback on refusal, including the open typing group.
-        let prior = m.state.clone()
-        m.state.close_history_group()
-        if (try m.state.commit_composition(r)) is .Err(e) {
-            m.state = move prior
+        if (try m.state.commit_composition_isolated(r)) is .Err(e) {
             let _ = m.state.cancel_composition()
+            m.reveal = active && m.focus
             return .Composition(e)
         }
-        m.state.close_history_group()
         m.affinity = .Downstream
     }
     m.reveal = true
@@ -623,7 +622,7 @@ priv fn model_event(mut m: Hand, rt: RichText, e: ui.InputEvent, composed: bool)
             m.goal = .None
             m.held = .None
             m.marked_at = .None
-            let _ = m.state.cancel_composition()
+            m.reveal = m.state.cancel_composition() && m.focus
         }
         .Composing { text, caret } => return model_mark(mut m, rt.registry(), text, .Some(caret))
         .Text { text } => {
@@ -676,7 +675,63 @@ priv fn model_caret(m: Hand, rt: RichText) -> Option<(f64, Caret)> needs { std.r
     .Some((rt.block_top(i)?, widget_row(rt, i).caret(head.at, m.affinity)?))
 }
 
-priv fn check_hand(mut m: Hand, rt: RichText) needs { std.r#test.Asserts } {
+// Count scalars in the flattened prefix independently of the host offset conversion.
+priv fn prefix_units(text: str, bytes: u64) -> u32 {
+    let units: u32 = 0
+    for c in text[..bytes].chars() { units += if c > 0xffff { 2 } else { 1 } }
+    units
+}
+
+// Walk to the adjacent boundary only for a mapped interior scalar.
+priv fn model_edge(b: bloodyrichtext.Block, at: u64, right: bool) -> u64 {
+    if b.is_cluster_boundary(at) ?? false { return at }
+    let edge = if right { b.next_cluster(at) ?? .None } else { b.prev_cluster(at) ?? .None }
+    edge ?? at
+}
+
+priv fn check_marked_view(m: Hand, rt: RichText) needs { Shaper, std.r#test.Asserts } {
+    let .Some(c) = m.state.composition() else { return }
+    let doc = m.state.document()
+    let .Some(i) = doc.block_index(c.start().block) else { assert false; return }
+    let active = m.focus && !m.state.policy().is_read_only()
+    let .Offset(a) = c.start().at else {
+        if active { expect_offsets(rt, 0, 0) }
+        return
+    }
+    let b = doc.blocks()[i]
+    let from = model_edge(b, a, c.start() == c.end())
+    let cross = c.start().block != c.end().block
+    let end = b.text_len()
+    if !cross && c.end().at is .Offset(z) { end = model_edge(b, z, true) }
+    if active {
+        let text = b.to_text()
+        expect_offsets(rt, prefix_units(text, from), prefix_units(text, end))
+    }
+    // A cross-block replacement leaves the committed suffix on screen until commit.
+    let overlay = Overlay { from, to: if cross { from } else { end }, text: c.text().to_owned() }
+    let counter = bloodyrichtext.ListCounter.new()
+    for j in 0..i { let _ = counter.next(doc.blocks()[j]) }
+    let measures = Measures.new()
+    let fresh = layout_block(b, rt.width(), rt.sheet(), .Some(move overlay), counter.next(b), rt.registry(), mut measures)
+    let kept = widget_row(rt, i)
+    compare_layout(kept, fresh, [b.text_len()])
+    if m.marked_at is .Some(at) { assert fresh.provisional_caret(at) == kept.provisional_caret(at) }
+    let top = rt.block_top(i) ?? 0.0
+    let cursor: u64 = 0
+    for j in 0..fresh.line_count() {
+        let .Some(line) = fresh.line(j) else { assert false; return }
+        if !overlaps(rt, top + line.y.to_f64(), line.height) { continue }
+        for w in fresh.words(j) {
+            while cursor < rt.paints().len() && !(rt.paints()[cursor] is .Word { row, .. } && row == i) { cursor += 1 }
+            assert cursor < rt.paints().len()
+            assert rt.paint_text(rt.paints()[cursor]) == fresh.word_text(w)
+            cursor += 1
+        }
+    }
+}
+
+priv fn check_hand(mut m: Hand, rt: RichText) needs { Shaper, std.r#test.Asserts } {
+    check_marked_view(m, rt)
     widget_same_state(rt.state(), m.state)
     assert rt.affinity() == m.affinity && rt.is_focused() == m.focus
     let h = rt.height().to_f64()
@@ -691,6 +746,7 @@ priv fn check_hand(mut m: Hand, rt: RichText) needs { std.r#test.Asserts } {
         assert rt.caret_area() == .Some(box_at(c.x, (top - m.scroll + c.y.to_f64()).to_f32(), 1.5 * rt.sheet().scale, c.height))
     } else { assert rt.caret_area().is_none() }
     assert m.scroll == rt.scroll()
+    widget_input_cursor(rt)
     let actual = rt.state().to_owned()
     let twin = m.state.clone()
     while twin.queued_changes() > 0 { assert actual.take_change() == twin.take_change() }
@@ -768,5 +824,81 @@ priv fn input_tape(mut rt: RichText, peer: RichText, move state: bloodyrichtext.
         check_hand(mut m, rt)
         widget_same_state(peer.state(), untouched)
         assert peer.scroll() == old_scroll && peer.is_focused() == focus
+    }
+}
+
+// Exercise both directions and every endpoint of two short rows, including a
+// supplementary scalar. Follow each preview with a clear, veto, blur or commit.
+test "input predictor covers every small range and candidate ending" {
+    provide { Shaper.Fixed } {
+        for a in 0..6u64 {
+            for z in 0..6u64 {
+                for mode in 0..4u64 {
+                    let reg = bloodyrichtext.Registry.new()
+                    let name = bloodyrichtext.ExtensionName.from_str("example.veto")?
+                    reg.register_hook(bloodyrichtext.CommandHook { name, command: .InsertText, check: reject_candidate })?
+                    let doc = widget_doc(r#"{"id":"a","kind":"paragraph","content":[{"text":"😀a"}]},{"id":"b","kind":"paragraph","content":[{"text":"😀b"}]}"#)?
+                    let rt = RichText.open(bloodyrichtext.EditorState.new(move doc), move reg, Sheet {})
+                    rt.update(.Resize { width: 32.0, height: 20.0 })
+                    rt.update(.Focused { on: true })
+                    let edges = [0u64, 4, 5]
+                    select_bytes(mut rt, a / 3, edges[a % 3], z / 3, edges[z % 3])
+                    let m = Hand { state: rt.state().to_owned(), scroll: 0.0 }
+                    let finish = match mode {
+                        0 => input_event(.Composing { text: "", caret: 0 })
+                        1 => input_event(.Text { text: "!" })
+                        2 => input_event(.Blur)
+                        _ => input_event(.Text { text: "x" })
+                    }
+                    // The twin uses the same commit API, so check history against saved bytes too.
+                    let undo_target = bloodyrichtext.encode(rt.state().document())
+                    for e in [input_event(.Composing { text: "long preview", caret: 12 }), finish, input_event(.Text { text: "y" }),
+                        input_event(.Key { key: .Char { ch: 122 }, repeat: false }, ui.Mods { cmd: true })] {
+                        let composed = e.kind is .Text { text } && text != "y"
+                        let want = model_event(mut m, rt, e, composed)
+                        assert input_result_matches(rt.input(e.clone(), composed), want)
+                        check_hand(mut m, rt)
+                        if mode == 3 && composed {
+                            assert rt.state().undo_depth() == 1
+                            undo_target = bloodyrichtext.encode(rt.state().document())
+                        }
+                        if e.kind is .Text { text: "y" } {
+                            assert rt.state().undo_depth() == (if mode == 3 { 2 } else { 1 })
+                        }
+                        if e.kind is .Key { .. } {
+                            assert bloodyrichtext.encode(rt.state().document()) == undo_target
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn mapped_reverse(cross: bool) needs { Shaper, std.r#test.Asserts } fails { bloodyrichtext.DecodeError } {
+    let rt = opened(widget_doc(r#"{"id":"a","kind":"paragraph","content":[{"text":"́bc"}]},{"id":"b","kind":"paragraph","content":[{"text":"bd"}]}"#)?, 120.0, 60.0)
+    rt.update(.Focused { on: true })
+    if cross { select_bytes(mut rt, 1, 1, 0, 0) } else { select_bytes(mut rt, 0, 3, 0, 0) }
+    assert marked(mut rt, "Q", 0) is .Handled
+    let tx = bloodyrichtext.Transaction.new()
+    let blocks = rt.state().document().blocks()
+    if cross { tx.push(bloodyrichtext.Step.insert_text(blocks[1].id(), 1, "\u{301}")) }
+    else { tx.push(bloodyrichtext.Step.insert_text(blocks[0].id(), 3, "\u{301}")) }
+    tx.push(bloodyrichtext.Step.insert_text(blocks[0].id(), 0, "a"))
+    let m = Hand { state: rt.state().to_owned(), marked_at: .Some(0), scroll: rt.scroll() }
+    assert (try m.state.apply_host(tx, rt.registry())).is_ok()
+    assert rt.edit(|mut s, r| (try s.apply_host(tx, r)).is_ok())
+    assert rt.state().composition() is .Some(c) && c.start().at == .Offset(1) && c.end().at == .Offset(if cross { 1 } else { 4 })
+    check_hand(mut m, rt)
+    expect_offsets(rt, 0, 4)
+    assert visual_words(widget_row(rt, 0)) == (if cross { "Qa\u{301}bc" } else { "Qc" })
+    assert enter_text(mut rt, "Q", true) is .Handled
+    assert rt.state().document().to_plain_text() == (if cross { "Qd" } else { "Qc\nbd" })
+}
+
+test "mapped reverse ranges expand at both interior scalars and clip across blocks" {
+    provide { Shaper.Fixed } {
+        mapped_reverse(false)?
+        mapped_reverse(true)?
     }
 }

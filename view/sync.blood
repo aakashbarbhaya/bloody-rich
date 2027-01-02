@@ -56,6 +56,7 @@ priv fn detach_tail(mut rows: Vec<Row>, blocks: [bloodyrichtext.Block]) -> Vec<R
 
 // Only the row of the mapped start displays the preedit. A cross-block replacement
 // previews an insertion there, leaving subsequent committed rows intact until acceptance.
+@derive(Copy)
 priv struct Preview { from: u64, to: u64, text: view str, atomic: bool }
 
 priv fn composition_for(state: bloodyrichtext.EditorState, block: bloodyrichtext.Block) -> Option<Preview> from { state } {

@@ -388,6 +388,8 @@ test "navigation reads and selection changes preserve opaque content canonical b
     unchanged_document(state, before, bytes)
     assert Block.next_word_end(block, 11)? == .Some(15)
     unchanged_document(state, before, bytes)
+    assert Block.word_at(block, 9)? == .Some((9, 11))
+    unchanged_document(state, before, bytes)
     assert Block.prev_word_start(block, 14)? == .Some(9)
     unchanged_document(state, before, bytes)
     assert Block.line_start(block, 14)? == 14

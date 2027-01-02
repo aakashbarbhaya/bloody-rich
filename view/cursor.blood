@@ -17,7 +17,8 @@ priv fn caret_place(rt: RichText) -> Option<CaretPlace> {
     if rt.rows.is_empty() { return .None }
     let doc = rt.state.document()
     if rt.state.composition() is .Some(c) && doc.block_index(c.start().block) is .Some(row) {
-        if marked_caret(rt.rows[row].layout, rt.provisional ?? c.text().len()) is .Some(caret) { return .Some(CaretPlace { row, caret }) }
+        let at = if rt.provisional is .Some(stop) { stop.at } else { c.text().len() }
+        if marked_caret(rt.rows[row].layout, at) is .Some(caret) { return .Some(CaretPlace { row, caret }) }
     }
     let (row, at) = rt.selection.head?
     .Some(CaretPlace { row, caret: rt.rows[row].layout.caret(at, rt.affinity)? })

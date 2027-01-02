@@ -2,8 +2,9 @@ namespace bloodyrichtext
 
 // Time only the reads. Take the best of several samples per direction
 // to keep scheduler delays from deciding the growth check.
-priv fn word_times(block: Block, size: u64) -> (u64, u64) needs { std.r#test.Asserts } fails { OffsetError } {
+priv fn word_times(block: Block, size: u64) -> (u64, u64, u64) needs { std.r#test.Asserts } fails { OffsetError } {
     let forward = std.u64.MAX
+    let containing = std.u64.MAX
     let backward = std.u64.MAX
     for _ in 0..5 {
         let first = std.perf.now_ns()
@@ -11,11 +12,15 @@ priv fn word_times(block: Block, size: u64) -> (u64, u64) needs { std.r#test.Ass
         let middle = std.perf.now_ns()
         let start = block.prev_word_start(size)?
         let last = std.perf.now_ns()
+        let word = block.word_at(size / 2)?
+        let done = std.perf.now_ns()
+        assert word == .Some((0, size))
+        containing = std.num.min(containing, done - last)
         assert end == .Some(size) && start == .Some(0)
         forward = std.num.min(forward, middle - first)
         backward = std.num.min(backward, last - middle)
     }
-    (forward, backward)
+    (forward, backward, containing)
 }
 
 priv fn check_word_growth(times: [u64]) needs { std.r#test.Asserts } {
@@ -30,6 +35,7 @@ priv fn check_word_growth(times: [u64]) needs { std.r#test.Asserts } {
 test "navigation scale reads one word in one or a thousand runs with linear growth" {
     for count in [1u64, 1000] {
         let forward: Vec<u64> = []
+        let containing: Vec<u64> = []
         let backward: Vec<u64> = []
         for size in [25_000u64, 50_000, 100_000] {
             let text = "a".repeat(size / count)
@@ -37,12 +43,14 @@ test "navigation scale reads one word in one or a thousand runs with linear grow
             let doc = checked_decode(with_runs(std.text.join(runs, ",")))?
             let block = doc.blocks()[0]
             assert block.content().len() == count
-            let (next, prev) = word_times(block, size)?
+            let (next, prev, at) = word_times(block, size)?
             forward.push(next)
             backward.push(prev)
+            containing.push(at)
         }
         check_word_growth(forward)
         check_word_growth(backward)
+        check_word_growth(containing)
     }
 }
 

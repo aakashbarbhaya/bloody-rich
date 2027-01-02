@@ -149,3 +149,28 @@ test "widget scale reading the input cursor of a styled paragraph" {
         assert large < 8 * small
     }
 }
+
+// A drain during preedit compares the candidate once, even when its caret is
+// near the start. Keep the layout warm and grow only the hidden candidate.
+priv fn candidate_time(n: u64) -> u64 needs { Shaper, std.r#test.Asserts } {
+    let rt = RichText.open(bloodyrichtext.EditorState.blank(), bloodyrichtext.Registry.new(), Sheet {})
+    rt.update(.Resize { width: 80.0, height: 20.0 })
+    assert marked(mut rt, "a".repeat(n), 1) is .Handled
+    let made = rt.layouts_made()
+    let best = std.u64.MAX
+    for _ in 0..9 {
+        let start = std.perf.now_ns()
+        for _ in 0..100 { rt.edit(|mut s, _| { let _ = s.take_change() }) }
+        best = std.num.min(best, std.perf.now_ns() - start)
+    }
+    assert rt.layouts_made() == made && rt.caret_area() == .Some(box_at(8.0, 0.0, 1.5, 20.0))
+    best
+}
+
+test "widget scale comparing a candidate during queue drains" {
+    provide { Shaper.Fixed } {
+        let small = candidate_time(4096)
+        let large = candidate_time(16384)
+        assert large < 10 * small
+    }
+}

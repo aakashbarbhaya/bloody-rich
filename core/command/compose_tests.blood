@@ -235,3 +235,37 @@ test "composition empty commit at a caret or empty gap ends without a transactio
         assert state.selection().is_none() && encode(state.document()) == with_blocks("$BOX_U,$BOX_V")
     }
 }
+
+test "isolated commits keep ordinary grouping intact on veto and empty edits" {
+    let reg = Registry.new()
+    let veto = Registry.new()
+    let id = ExtensionName.from_str("example.block")?
+    veto.register_hook(CommandHook { name: id.clone(), command: .InsertText, check: { _, _ => .Veto } })?
+    for isolated in [false, true] {
+        let s = EditorState.blank()
+        assert (try s.commit_composition_isolated(reg)).err() == .Some(.NotComposing)
+        let _ = s.run(Command.insert_text("a"), reg)?
+        s.begin_composition()?
+        assert s.commit_composition_isolated(reg)?.is_none()
+        let _ = s.run(Command.insert_text("b"), reg)?
+        assert s.undo_depth() == 1
+        s.begin_composition()?
+        s.update_composition("c")?
+        let before = s.clone()
+        assert (try s.commit_composition_isolated(veto)).err() == .Some(.Refused(.Vetoed(id.clone())))
+        assert same_state(s, before)
+        if isolated { assert s.commit_composition_isolated(reg)?.is_some() }
+        else { assert s.commit_composition(reg)?.is_some() }
+        let _ = s.run(Command.insert_text("d"), reg)?
+        assert s.queued_changes() == 4 && s.document().to_plain_text() == "abcd"
+        if isolated {
+            assert s.undo_depth() == 3
+            let _ = s.undo(reg)?
+            assert s.document().to_plain_text() == "abc"
+            let _ = s.undo(reg)?
+            assert s.document().to_plain_text() == "ab"
+        }
+        let _ = s.undo(reg)?
+        assert s.document().to_plain_text() == ""
+    }
+}

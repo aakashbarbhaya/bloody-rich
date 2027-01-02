@@ -3,6 +3,16 @@ namespace bloodyrichtext
 /// Replace the place with the provisional text as one transaction and end the composition.
 /// None when there was nothing to apply. A refusal leaves the composition in progress.
 pub fn EditorState.commit_composition(mut state: EditorState, registry: Registry) -> Option<Applied> fails { CompositionError } {
+    finish_composition(mut state, registry, false)?
+}
+
+/// Commit as a separate undo entry. Hooks see the original state, and a refusal
+/// or an empty edit leaves any open typing group intact.
+pub fn EditorState.commit_composition_isolated(mut state: EditorState, registry: Registry) -> Option<Applied> fails { CompositionError } {
+    finish_composition(mut state, registry, true)?
+}
+
+priv fn finish_composition(mut state: EditorState, registry: Registry, isolated: bool) -> Option<Applied> fails { CompositionError } {
     let .Some(value) = state.composition() else { fail .NotComposing }
     let place = Selection { anchor: value.start.clone(), head: value.end.clone() }
     let command = if value.text.is_empty() { Command.delete_selection() } else { Command.insert_text(value.text) }
@@ -14,7 +24,7 @@ pub fn EditorState.commit_composition(mut state: EditorState, registry: Registry
         }
         e => fail CompositionError.Refused(e)
     }
-    let group = command_group(command, tx, place.is_collapsed())
+    let group = if isolated { HistoryGroup.Isolated } else { command_group(command, tx, place.is_collapsed()) }
     let applied = apply_to_state(mut state, tx, registry, .Composition, group, move pending) catch { e => fail CompositionError.Refused(.Refused(e)) }
     let _ = state.cancel_composition()
     .Some(move applied)

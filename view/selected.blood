@@ -10,7 +10,6 @@ priv struct SelectedRows {
 
 // Both the ordered range and its host offsets can cost a walk of hidden runs.
 // Keep them until the next sync, in row coordinates and in units of the caret's block.
-@derive(Copy)
 priv struct ViewSelection {
     rows: Option<SelectedRows> = .None
     head: Option<(u64, bloodyrichtext.Position.At)> = .None
@@ -34,8 +33,14 @@ priv fn view_selection(rt: RichText) -> ViewSelection {
         }
     }
     if rt.state.composition() is .Some(c) && doc.block_index(c.start().block) is .Some(i) && !rt.rows[i].layout.is_atomic() {
-        selection.start = host_end(doc, i, c.start())
-        selection.end = host_end(doc, i, c.end())
+        // The overlay already projects the raw mapped bytes to the commit's cluster edges.
+        // A cross-block preview inserts in place, but the host range reaches the row end.
+        if rt.rows[i].layout.overlay is .Some(o) {
+            let block = doc.blocks()[i]
+            selection.start = (block.to_host_offset(o.from, .Utf16) ?? 0u64).to_u32()
+            selection.end = if c.end().block == block.id() { (block.to_host_offset(o.to, .Utf16) ?? 0u64).to_u32() }
+                else { block.host_len(.Utf16).to_u32() }
+        }
     }
     selection
 }

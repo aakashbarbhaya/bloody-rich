@@ -14,7 +14,7 @@ pub fn Block.next_word_end(block: Block, offset: u64) -> Option<u64> fails { Off
         if local > 0 && local < text.len() {
             start = std.text.next_grapheme(text, std.text.prev_grapheme(text, local))
         }
-        if word_in_segment(text, start, text.len(), true) is .Some(end) { return .Some(segment.base + end) }
+        if word_in_segment(text, start, text.len(), .First) is .Some((_, end)) { return .Some(segment.base + end) }
         if segment.limit == items.len() { return if offset == segment.end { .None } else { .Some(segment.end) } }
         at = segment.end + INLINE_OBJECT.len()
         if items[segment.limit].view() is .Node(node) && !node.is_break() { return .Some(at) }
@@ -33,7 +33,7 @@ pub fn Block.prev_word_start(block: Block, offset: u64) -> Option<u64> fails { O
         let text = segment_text(items, segment, mut joined)
         let local = at - segment.base
         if !text.is_char_boundary(local) { fail .NotScalarBoundary }
-        if word_in_segment(text, 0, local, false) is .Some(start) { return .Some(segment.base + start) }
+        if word_in_segment(text, 0, local, .Last) is .Some((start, _)) { return .Some(segment.base + start) }
         if segment.first == 0 { return .Some(0) }
         at = segment.base - INLINE_OBJECT.len()
         let limit = segment.first - 1
@@ -48,13 +48,37 @@ pub fn Block.prev_word_start(block: Block, offset: u64) -> Option<u64> fails { O
     }
 }
 
-// Return the first word's end or the last word's start. Walk forward in
-// both cases: repeated backward steps can rescan a run of regional indicators.
+/// The word containing the scalar to the right, including an internal apostrophe.
+/// A chip is one word. Separators, breaks and the end of the block have none.
+pub fn Block.word_at(block: Block, offset: u64) -> Option<(u64, u64)> fails { OffsetError } {
+    let items = block.content()
+    let segment = segment_at(items, offset)?
+    if offset == segment.end {
+        if segment.limit < items.len() && items[segment.limit].view() is .Node(node) && !node.is_break() {
+            return .Some((offset, offset + INLINE_OBJECT.len()))
+        }
+        return .None
+    }
+    let joined = ""
+    let text = segment_text(items, segment, mut joined)
+    let local = offset - segment.base
+    if !text.is_char_boundary(local) { fail .NotScalarBoundary }
+    if word_in_segment(text, 0, text.len(), .Containing(local)) is .Some((a, b)) && a <= local && local < b {
+        return .Some((segment.base + a, segment.base + b))
+    }
+    .None
+}
+
+@derive(Copy)
+priv enum WordSearch { First, Last, Containing(u64) }
+
+// Walk forward for every search: repeated backward steps can rescan a run of regional indicators.
 // Ignore a partial final cluster. A quote extends a word only when the next
 // cluster is also a word unit. Space and other punctuation both separate.
-priv fn word_in_segment(text: str, start: u64, limit: u64, forward: bool) -> Option<u64> {
+priv fn word_in_segment(text: str, start: u64, limit: u64, search: WordSearch) -> Option<(u64, u64)> {
     let at = start
-    let result: Option<u64> = .None
+    let result: Option<(u64, u64)> = .None
+    let first = start
     let in_word = false
     let quote = false
     while at < limit {
@@ -62,14 +86,15 @@ priv fn word_in_segment(text: str, start: u64, limit: u64, forward: bool) -> Opt
         if end > limit { break }
         let scalar = std.text.decode_char(text, at)
         if scalar.c == '_' || std.text.is_alphanumeric(scalar.c) {
-            if forward { result = .Some(end) }
-            else if !in_word { result = .Some(at) }
+            if !in_word { first = at }
+            result = .Some((first, end))
             in_word = true
             quote = false
         } else if in_word && !quote && end - at == scalar.len && (scalar.c == '\'' || scalar.c == 0x2019) {
             quote = true
         } else {
-            if forward && in_word { break }
+            if search is .First && in_word { break }
+            if search is .Containing(target) && end > target { break }
             in_word = false
         }
         at = end

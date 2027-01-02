@@ -84,6 +84,10 @@ priv struct Row {
     layout: BlockLayout
 }
 
+// An incoming stop belongs to the candidate being installed by the next edit.
+@derive(Copy)
+priv struct ProvisionalCaret { at: u64, incoming: bool = false }
+
 /// An editor's state with the layouts of its blocks.
 pub struct RichText {
     priv state: bloodyrichtext.EditorState
@@ -99,7 +103,7 @@ pub struct RichText {
     priv bindings: Vec<Binding> = []
     priv goal: Option<f32> = .None
     priv grip: Option<Grip> = .None
-    priv provisional: Option<u64> = .None
+    priv provisional: Option<ProvisionalCaret> = .None
     priv affinity: Affinity = .Downstream
     priv caret: Option<CaretPlace> = .None
     priv selection: ViewSelection = ViewSelection {}
@@ -192,17 +196,31 @@ pub fn RichText.layout(rt: RichText, index: u64) -> Option<view BlockLayout> fro
 
 /// Change the lent state through its own calls. Use show to replace the state.
 /// Swapping it here would compare block stamps from different states (ADR-129).
+/// Call cancel_input before externally starting a new composition in the same edit
+/// that would end the old one. Identical candidates can look like a mapped place.
 pub fn RichText.edit<R>(mut rt: RichText, change: |mut bloodyrichtext.EditorState, bloodyrichtext.Registry| -> R) -> R needs { Shaper } {
     // Draining change events between key presses must not end a gesture.
     let id = rt.state.change_id()
     let read_only = rt.state.policy().is_read_only()
     let before = rt.state.selection().map(|move s| s.to_owned())
+    let candidate: Option<bloodyrichtext.Composition> = .None
+    if rt.provisional is .Some(stop) && !stop.incoming {
+        candidate = rt.state.composition().map(|move c| c.to_owned())
+    }
     let r = change(mut rt.state, rt.registry)
     if rt.state.change_id() != id || !same_selection(rt.state, before) || rt.state.composition().is_some() || read_only != rt.state.policy().is_read_only() {
         rt.goal = .None
         rt.grip = .None
     }
     if rt.state.composition().is_none() { rt.provisional = .None }
+    else if rt.provisional is .Some(stop) && stop.incoming {
+        rt.provisional = .Some(ProvisionalCaret { at: stop.at })
+    } else if candidate is .Some(old) {
+        // A document edit can remap the place without changing the delivered text.
+        let kept = rt.state.composition() is .Some(c) && c.text() == old.text() &&
+            (rt.state.change_id() != id || (c.start() == old.start() && c.end() == old.end()))
+        if !kept { rt.provisional = .None }
+    }
     sync(mut rt)
     r
 }
