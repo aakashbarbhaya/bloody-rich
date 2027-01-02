@@ -56,6 +56,17 @@ priv fn turn_with(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut 
                 if (ev.mods & ui.QUIT_APP) != 0u32 { l.quits += 1; application = true } else { l.closes += 1 }
                 continue
             }
+            // Scene focus survives blur. Keep cancellation and frame events
+            // flowing, but stop stale input before even the Escape shortcut.
+            if l.suspended && ev.kind != ui.engine.EV_BLUR && ev.kind != ui.engine.EV_FOCUS
+                && ev.kind != ui.engine.EV_RESIZE && ev.kind != ui.engine.EV_TICK {
+                // Every commit owns a FIFO entry. Preedit is only a snapshot.
+                if ev.kind == ui.engine.EV_COMMIT {
+                    let _ = sh.event_input(ev, 0.0, 0.0)
+                    l.rejected += 1
+                } else if ev.kind == ui.engine.EV_PREEDIT && ev.mods != 0u32 { l.rejected += 1 }
+                continue
+            }
             if ev.kind == ui.engine.EV_KEY && ev.a == 27 && app.prompt.is_some() {
                 requested = false
                 application = false

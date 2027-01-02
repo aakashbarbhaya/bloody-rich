@@ -1,0 +1,225 @@
+namespace bloodyrichtext_view_proof
+
+test "window blur suspends ordinary text until focus returns" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert mount_focused(mut app, mut scene, mut sh, measured)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 98)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.suspended && l.owner == .None
+        assert app.save.recovery is .Some(s) && s.change.revision == 1
+        assert app.rt.state().document().to_plain_text() == "a"
+        assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 99)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.rt.state().document().to_plain_text() == "ac"
+    }
+}
+
+test "a suspended rich editor ignores pasted shortcuts" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert mount_focused(mut app, mut scene, mut sh, measured)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.suspended && l.owner == .None
+        assert sh.post_event(ui.engine.EV_KEY, 1u32, 118, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.log.refused == 0 && app.log.clip_error.is_none()
+    }
+}
+
+test "a suspended toolkit field ignores ordinary text" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert click(sh, 850)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.suspended && l.owner == .None
+        assert app.field.value == "a"
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 98)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.field.value == "a"
+        assert sh.post_event(ui.engine.EV_KEY, 0u32, 127, 0)
+        assert click(sh, 100)
+        assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 99)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .Field && app.field.value == "ac"
+    }
+}
+
+test "a suspended peer ignores ordinary text" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert click(sh, 550)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.suspended && l.owner == .None
+        assert app.peer.state().document().to_plain_text() == "a"
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 98)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.peer.state().document().to_plain_text() == "a"
+        assert app.other.recovery is .Some(s) && s == app.peer.state().snapshot()
+    }
+}
+
+test "a resumed rich editor accepts ordinary text after stale IME input" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert mount_focused(mut app, mut scene, mut sh, measured)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.suspended && l.owner == .None
+        let clock = scene.now_ns
+        assert sh.post_event(ui.engine.EV_MODS, 1u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_KEY_UP, 1u32, 97, 0)
+        assert sh.post_event(ui.engine.EV_HOTKEY, 0u32, 1, 0)
+        assert sh.post_event(ui.engine.EV_MENU, 0u32, 1, 0)
+        assert sh.post_event(ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_FOCUS, 0, 0)
+        // Posted events carry metadata only. Neither kind of commit nor
+        // the empty preedit may reach the retained leaf.
+        assert sh.post_event(ui.engine.EV_PREEDIT, 1u32, 1, 1)
+        assert sh.post_event(ui.engine.EV_PREEDIT, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 2, 0)
+        assert sh.post_event(ui.engine.EV_COMMIT, 0u32, 1, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert scene.now_ns == clock && l.rejected == 3
+        assert app.log.preedits == 0 && app.log.composed == 0
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 99)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.blurs == 2 && l.focuses == 2 && app.save.attempts == 2
+        assert app.save.recovery is .Some(s) && s.change.revision == 1
+        assert !l.suspended && app.rt.state().document().to_plain_text() == "ac"
+    }
+}
+
+test "blur releases capture and stale pointer events cannot move focus or scroll" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(bench_doc(50, 20), false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.post_event(ui.engine.EV_DOWN, 0u32, 60 * 16, 60 * 16)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert scene.eph.input_grip.is_some()
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert scene.eph.input_grip.is_none()
+        let before = app.rt.scroll()
+        let x = scene.eph.pointer_x
+        assert sh.post_event(ui.engine.EV_MOVE, 0u32, 90 * 16, 100 * 16)
+        assert sh.post_event(ui.engine.EV_SCROLL, 0u32, 0, -80 * 16)
+        assert sh.post_event(ui.engine.EV_UP, 0u32, 90 * 16, 100 * 16)
+        assert click(sh, 550)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert scene.eph.pointer_x == x && app.rt.scroll() == before
+        assert scene.focused() == editor_id().child("input") && scene.eph.input_grip.is_none()
+        assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0)
+        assert click(sh, 550)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .Second
+    }
+}
+
+test "suspended Escape cannot cancel a displayed warning or a pending quit" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert mount_focused(mut app, mut scene, mut sh, measured)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt is .Some(w) && !w.application
+        assert sh.post_event(ui.engine.EV_KEY, 0u32, 27, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt.is_some() && app.prompt == l.shown_prompt
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert sh.post_event(ui.engine.EV_KEY, 0u32, 27, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt is .Some(w) && w.application && w.first.revision == 1
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert !turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    }
+}
+
+test "a suspended scene still receives frame ticks and nonmodal resizes" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert mount_focused(mut app, mut scene, mut sh, measured)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        // Disable live relayout so the resize reaches the counted loop.
+        scene.auto_confirm = false
+        assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.events[0].kind == ui.engine.EV_TICK && scene.now_ns == l.events[0].t_ns
+        assert post_size(sh, 640, 480)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.suspended && l.counts[ui.engine.EV_RESIZE.to_u64()] == 1
+        assert scene.slab.v.vw == 640.0 && scene.slab.v.vh == 480.0
+    }
+}
