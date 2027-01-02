@@ -34,7 +34,16 @@ priv fn turn_with(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut 
         let wait = if scene.wants_frame() || sh.has_pending_submit() { 0u64 } else { wait_ms }
         l.wait_ms = wait
         let into = std.buf.slice_mut<ui.engine.HostEvent>(mut l.events, 0, BATCH)
+        let pending = sh.core.ime_dirty || sh.core.cancel_ime
+        let previous = sh.core.ime_cursor
+        let encoded = sh.core.presented
         let n = sh.poll_window(wait, mut into, mut scene, ui.OutlineText {})
+        // Live resizes can flush an active field and return to the original
+        // rectangle, even with every GPU lease held. Only a suspended host
+        // may infer a replay from encodes alone. A rich cursor lives outside
+        // the toolkit cache and must survive an otherwise unchanged poll.
+        let replay = l.suspended && sh.core.presented != encoded
+        flushed(mut l, mut sh, pending || previous != sh.core.ime_cursor || replay)
         let requested = false
         let application = false
         let prior = app.prompt
@@ -49,6 +58,7 @@ priv fn turn_with(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut 
             }
             if ev.kind == ui.engine.EV_KEY && ev.a == 27 && app.prompt.is_some() {
                 requested = false
+                application = false
                 prior = .None
                 app.prompt = .None
                 scene.invalidate()
@@ -69,8 +79,9 @@ priv fn turn_with(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut 
             let next = if i + 1 < n { l.events[i + 1] } else { ev }
             route_one(mut l, mut sh, mut scene, mut app, measured, ev, next, miss_focus)
         }
-        // A shorter buffer could leave a pair queued with one slot free.
-        if n + 1 < BATCH { l.ambiguous = false }
+        // The Mac pump drains at most 255 ring entries and a latched quit
+        // under one lock. Even a full BATCH ends this provenance gap.
+        l.ambiguous = false
         let now = std.perf.now_ns()
         if now - l.last_tick >= 16000000 {
             l.last_tick = now

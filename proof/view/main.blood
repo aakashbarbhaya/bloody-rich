@@ -167,6 +167,9 @@ priv struct Loop {
     cursor: ui.ImeCursor = ui.ImeCursor.inactive()
     wait_ms: u64 = 0
     owner: Owner = .None
+    field_id: ui.Id = ui.Id.none()
+    last_release: Option<CursorWrite> = .None
+    last_install: Option<CursorWrite> = .None
     generation: u64 = 0
     suspended: bool = false
     ambiguous: bool = false

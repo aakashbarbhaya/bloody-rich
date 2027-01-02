@@ -1,0 +1,263 @@
+namespace bloodyrichtext_view_proof
+
+test "blur retires the field mark before typing even when focus returns in the same pump" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert click(sh, 850)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .Field && l.cursor.active == 1u32
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            scene.input_with(mut app, ui.Input.Preedit { text: "x", cursor_start: 1, cursor_end: 1 }, draw) { mut s, move msg, move cmds =>
+                accept(mut s, move msg, false, false)
+                cmds
+            }
+        }
+        assert scene.eph.preedit.is_some()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert scene.slab.shown.field_preedit_node != ui.NO_NODE
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .None && scene.eph.preedit.is_none()
+        assert l.last_release is .Some(off) && off.owner == .Field && off.field == ui.key("root").child("field") && off.cursor == ui.ImeCursor.inactive()
+        assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .Field && l.cursor.active == 1u32
+        assert scene.eph.preedit.is_none() && scene.slab.shown.field_preedit_node == ui.NO_NODE
+        assert app.field.value == ""
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            scene.input_with(mut app, ui.Input.Commit { text: "a", composed: false }, draw) { mut s, move msg, move cmds =>
+                if msg is .Field(change) && change.operation is .Type { let _ = s.field.apply_change(change) }
+                cmds
+            }
+            scene.input_with(mut app, ui.Input.Preedit { text: "y", cursor_start: 1, cursor_end: 1 }, draw) { mut s, move msg, move cmds =>
+                accept(mut s, move msg, false, false)
+                cmds
+            }
+        }
+        assert app.field.value == "a" && scene.eph.preedit.is_some()
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert scene.eph.preedit.is_none() && scene.slab.shown.field_preedit_node == ui.NO_NODE
+        assert app.field.value == "a" && l.owner == .Field && l.cursor.active == 1u32
+    }
+}
+
+test "a blocked field releases before the next editor or a blur and can compose again" {
+    provide { ui.WindowHost } {
+        for blur in [false, true] {
+            let sh = test_window()
+            assert sh.is_open()
+            defer { sh.close() }
+            let measured: Vec<bloodyrichtext_view.Measured> = []
+            let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+            let scene = ui.Scene.new<Msg>(720.0, 900.0)
+            let l = new_loop()
+            assert launch(mut app, mut scene, mut sh, measured, true)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert click(sh, 850)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert l.owner == .Field && l.cursor.active == 0u32
+            let .Some(first) = sh.core.begin_frame() else { assert false; return }
+            let held = [first; 8]
+            for i in 1..8u64 {
+                let .Some(fence) = sh.core.begin_frame() else { assert false; return }
+                held[i] = fence
+            }
+            let frames = l.frames
+            if blur { assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0) }
+            else { assert click(sh, 100) }
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert sh.has_pending_submit() && l.frames == frames
+            if blur { assert l.owner == .None } else { assert l.owner == .First }
+            assert sh.core.ime_cursor.active == 1u32 && !sh.core.ime_dirty
+            for i in 0..8u64 { assert sh.core.gpu.complete(held[i]) }
+            assert l.releases == 2
+            let .Some(off) = l.last_release else { assert false; return }
+            assert off.owner == .Field && off.field == ui.key("root").child("field")
+            assert off.cursor == ui.ImeCursor.inactive() && l.cursor == off.cursor
+            if blur { assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0) }
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            if !blur {
+                assert l.last_install is .Some(on) && on.owner == .First && on.cursor.active == 1u32 && on.order > off.order
+                assert click(sh, 850)
+                assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            }
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert l.last_install is .Some(on) && on.owner == .Field && on.cursor.active == 1u32 && on.order > off.order
+            assert scene.eph.set_preedit(scene.focused(), std.bytes.of_str("z"), 1, 1)
+            scene.invalidate()
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert scene.slab.shown.field_preedit_node != ui.NO_NODE && scene.eph.preedit.is_some()
+        }
+    }
+}
+
+test "a full Mac pump rejects only its own ambiguous mark with or without a latched quit" {
+    provide { ui.WindowHost } {
+        for quit in [false, true] { full_pump(quit) }
+    }
+}
+
+priv fn full_pump(quit: bool) needs { ui.WindowHost, std.r#test.Asserts } {
+    let sh = test_window()
+    assert sh.is_open()
+    defer { sh.close() }
+    let measured: Vec<bloodyrichtext_view.Measured> = []
+    let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+    let scene = ui.Scene.new<Msg>(720.0, 900.0)
+    let l = new_loop()
+    assert launch(mut app, mut scene, mut sh, measured, true)
+    assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    assert click(sh, 550)
+    assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 98)
+    assert sh.post_event(ui.engine.EV_PREEDIT, 1u32, 1, 1)
+    for _ in 0..249u64 { assert sh.post_event(ui.engine.EV_KEY_UP, 0u32, 97, 0) }
+    assert sh.post_event(ui.engine.EV_PREEDIT, 0u32, 0, 0)
+    assert sh.post_event(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 0, 0)
+    if quit { assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0) }
+    assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    assert l.owner == .Second
+    assert !l.ambiguous && l.rejected == 2 && app.log.preedits == 0
+    assert l.counts[ui.engine.EV_KEY_UP.to_u64()] == 249 && l.counts[ui.engine.EV_COMMIT.to_u64()] == 1
+    assert (l.quits == 1) == quit && app.prompt.is_some() == quit
+    // post_event has no FIFO payload. The nonempty metadata must reach
+    // the leaf even though the headless snapshot decodes to a clear.
+    assert sh.post_event(ui.engine.EV_PREEDIT, 1u32, 1, 1)
+    assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    assert app.log.preedits == 1 && l.rejected == 2
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        scene.input_with(mut app, ui.Input.Commit { text: "é", composed: true }, draw) { mut s, move msg, move cmds =>
+            accept(mut s, move msg, true, false)
+            cmds
+        }
+    }
+    assert app.peer.state().document().to_plain_text() == "bé" && app.rt.state().document().to_plain_text() == ""
+}
+
+test "a hidden editor remounts without a stale context" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        app.hide_first = true
+        scene.invalidate()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.owner == .None && !app.rt.is_focused()
+        app.hide_first = false
+        scene.invalidate()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert !app.rt.is_focused() && l.cursor.active == 0u32
+        assert click(sh, 100)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 99)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.rt.state().document().to_plain_text() == "c" && l.cursor.active == 1u32
+    }
+}
+
+priv fn field_pair(app: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.text_field("field", "A", app.field, ui.FieldSpec { w: .Fill, h: .Fixed(48.0) }, |move c| Msg.Field(move c))
+        v.text_field("next", "B", ui.TextField {}, ui.FieldSpec { w: .Fill, h: .Fixed(48.0) }, |move c| Msg.Field(move c))
+    }
+}
+
+test "two toolkit fields transfer the old identity without clearing the new mark" {
+    provide { ui.WindowHost, bloodyrichtext_view.Shaper.Fixed } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        let a = ui.key("root").child("field")
+        let b = ui.key("root").child("next")
+        let _ = scene.step_host_with_deferred(app, mut sh, field_pair)
+        for id in [a, b, a] {
+            scene.input_with(mut app, ui.Input.Focus { id }, field_pair) { mut s, move msg, move cmds =>
+                accept(mut s, move msg, false, false)
+                cmds
+            }
+            assert scene.focused() == id
+            assert scene.eph.set_preedit(id, std.bytes.of_str("x"), 1, 1)
+            let _ = reconcile(mut l, mut sh, mut scene, mut app)
+            assert l.owner == .Field && l.field_id == id
+            assert scene.eph.preedit is .Some(p) && p.field == id
+            if id == b {
+                assert l.last_release is .Some(off) && off.owner == .Field && off.field == a && off.cursor == ui.ImeCursor.inactive()
+                assert app.field.marked_line.is_empty()
+            }
+            if id == a && l.transfers == 0 {
+                app.field.preedit("a", 1, 1)
+                assert !app.field.marked_line.is_empty()
+                install(mut l, mut sh, ui.ImeCursor.at(ui.Rect.new(1.0, 1.0, 1.0, 12.0), 0, 0), false)
+            }
+        }
+        // The second field never installed a native cursor.
+        assert l.transfers == 2 && l.releases == 1
+    }
+}
+
+test "a closed window cannot acknowledge an inactive cursor" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        let l = new_loop()
+        let active = ui.ImeCursor.at(ui.Rect.new(1.0, 1.0, 1.0, 12.0), 0, 0)
+        install(mut l, mut sh, active, false)
+        assert l.cursor == active && l.last_install.is_some()
+        sh.close()
+        install(mut l, mut sh, ui.ImeCursor.inactive(), true)
+        assert l.cursor == active && l.last_release.is_none() && l.releases == 0
+    }
+}
+
+test "a suspended live resize cannot leave the retained field active or release it again on idle" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert click(sh, 850)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.suspended && l.releases == 2
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        let before = l.releases
+        let field = sh.core.ime_cursor
+        assert field.active == 1u32 && l.cursor.active == 0u32
+        assert post_size(sh, 680, 850)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.core.ime_cursor != field && sh.core.ime_cursor.active == 1u32
+        assert l.releases == before + 1 && l.cursor == ui.ImeCursor.inactive()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        let settled = l.releases
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.releases == settled && l.cursor == ui.ImeCursor.inactive()
+    }
+}

@@ -1,0 +1,125 @@
+namespace bloodyrichtext_view_proof
+
+test "a blocked warning cannot confirm and Escape retires the displayed warning immediately" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt.is_some() && l.shown_prompt.is_none()
+        let .Some(first) = sh.core.begin_frame() else { assert false; return }
+        let held = [first; 8]
+        for i in 1..8u64 {
+            let .Some(fence) = sh.core.begin_frame() else { assert false; return }
+            held[i] = fence
+        }
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.has_pending_submit() && l.shown_prompt.is_none()
+        for i in 0..8u64 { assert sh.core.gpu.complete(held[i]) }
+        assert sh.post_event(ui.engine.EV_KEY, 0u32, 27, 0)
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt == l.shown_prompt && app.prompt is .Some(w) && w.application
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert sh.post_event(ui.engine.EV_KEY, 0u32, 27, 0)
+        assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt is .Some(w) && !w.application
+        assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+        assert !turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    }
+}
+
+test "a peer edit after close and either replacement revoke confirmation and background protects both" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert click(sh, 550)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 98)
+        assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt is .Some(w) && w.second.revision == 1 && w.first.revision == 0
+        assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 99)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt is .Some(w) && w.second.revision == 2
+        for peer in [true, false] {
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            if peer { app.peer_generation += 2 } else { app.generation += 1 }
+            assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert app.prompt is .Some(w) && w.peer_generation == 3 && w.generation == app.generation
+        }
+        assert click(sh, 100)
+        assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt.is_none() && app.save.changes == 1 && app.other.changes == 2
+        assert app.save.recovery is .Some(a) && a == app.rt.state().snapshot()
+        assert app.other.recovery is .Some(b) && b == app.peer.state().snapshot()
+        assert app.rt.state().document().to_plain_text() == "a" && app.peer.state().document().to_plain_text() == "bc"
+        assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert app.prompt is .Some(w) && w.application && w.first.revision == 1 && w.second.revision == 2
+        assert sh.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert !turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    }
+}
+
+test "paste reveals only its target and a stationary drag invalidates the next frame for either editor" {
+    provide { ui.WindowHost, ui.desktop.Host.Memory } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        let lines = ""
+        for _ in 0..100u64 { lines.push("text\n") }
+        let offer = bloodyrichtext_pasteboard.Offer { text: .Some(std.bytes.of_str(lines)) }
+        for peer in [false, true] {
+            let y = if peer { 550i32 } else { 100i32 }
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            let other = if peer { app.rt.scroll() } else { app.peer.scroll() }
+            assert click(sh, y)
+            assert sh.post_event(ui.engine.EV_KEY, 1u32, 118, 0)
+            provide { bloodyrichtext_pasteboard.Clipboard.Fixed(offer) } {
+                assert turn_with(mut l, mut sh, mut scene, mut app, measured, 0)
+            }
+            assert app.log.outcome is .Some(.Pasted(.Text, _))
+            if peer { assert app.peer.scroll() > 0.0 && app.rt.scroll() == other }
+            else { assert app.rt.scroll() > 0.0 && app.peer.scroll() == other }
+            assert sh.post_event(ui.engine.EV_DOWN, 0u32, 60 * 16, y * 16)
+            assert sh.post_event(ui.engine.EV_MOVE, 0u32, 60 * 16, 0)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            let before = if peer { app.peer.scroll() } else { app.rt.scroll() }
+            l.last_tick = 0
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert scene.wants_frame()
+            if peer { assert app.peer.scroll() < before && app.rt.scroll() == other }
+            else { assert app.rt.scroll() < before && app.peer.scroll() == other }
+            let frames = l.frames
+            assert sh.post_event(ui.engine.EV_UP, 0u32, 60 * 16, 0)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert l.frames > frames
+        }
+    }
+}

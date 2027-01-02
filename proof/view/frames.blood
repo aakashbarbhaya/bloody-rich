@@ -7,8 +7,41 @@ priv fn owner(app: App, scene: ui.Scene<Msg>, suspended: bool) -> Owner {
     if suspended { return .None }
     if app.rt.is_focused() && !app.rt.state().policy().is_read_only() { return .First }
     if app.peer.is_focused() && !app.peer.state().policy().is_read_only() { return .Second }
-    if scene.focused() == ui.key("root").child("field") { return .Field }
+    if scene.eph.caret is .Some(c) && c.field == scene.focused() { return .Field }
     .None
+}
+
+// Retain only the latest successful host calls, including the departing
+// identity. A toolkit flush is independent of the submitted-frame count.
+@derive(Copy)
+priv struct CursorWrite {
+    owner: Owner
+    generation: u64
+    field: ui.Id
+    cursor: ui.ImeCursor
+    order: u64
+}
+
+priv fn install(mut l: Loop, mut sh: ui.Window, cursor: ui.ImeCursor, release: bool) needs { ui.WindowHost } {
+    if !sh.set_ime_cursor(cursor) { return }
+    l.cursor = cursor
+    let write = CursorWrite { owner: l.owner, generation: l.generation, field: l.field_id, cursor, order: l.cursors + l.releases }
+    if release {
+        l.last_release = .Some(write)
+        l.releases += 1
+    } else {
+        l.last_install = .Some(write)
+        l.cursors += 1
+    }
+}
+
+// Both present (before the GPU lease) and poll can write a field cursor.
+// Only a completed flush counts. A clean cached cursor alone can be stale
+// after we deactivated it during an earlier event in this same turn.
+priv fn flushed(mut l: Loop, mut sh: ui.Window, pending: bool) needs { ui.WindowHost } {
+    if !pending || sh.core.ime_dirty || sh.core.cancel_ime { return }
+    l.cursor = sh.core.ime_cursor
+    if l.suspended && l.cursor.active != 0u32 { install(mut l, mut sh, ui.ImeCursor.inactive(), true) }
 }
 
 // This example mounts one window with stable keys. A replacement under the
@@ -22,18 +55,17 @@ priv fn reconcile(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut 
         .Second => app.peer_generation
         _ => 0u64
     }
-    if l.owner == next && l.generation == generation { return repaired }
+    let field = if next == .Field { scene.focused() } else { ui.Id.none() }
+    if l.owner == next && l.generation == generation && l.field_id == field { return repaired }
     let prior = l.owner
+    let old_field = l.field_id
+    if l.cursor.active != 0u32 { install(mut l, mut sh, ui.ImeCursor.inactive(), true) }
     l.owner = next
     l.generation = generation
+    l.field_id = field
     if prior == .None { return repaired }
     l.transfers += 1
     l.ambiguous = true
-    if l.cursor.active != 0u32 {
-        let _ = sh.set_ime_cursor(ui.ImeCursor.inactive())
-        l.cursor = ui.ImeCursor.inactive()
-        l.releases += 1
-    }
     let changed = false
     match prior {
         .First => {
@@ -44,7 +76,11 @@ priv fn reconcile(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut 
             changed = app.peer.state().composition().is_some()
             app.peer.cancel_input()
         }
-        .Field => { app.field.blur(); changed = true }
+        .Field => {
+            if scene.eph.preedit is .Some(p) && p.field == old_field { let _ = scene.eph.clear_preedit() }
+            if old_field == ui.key("root").child("field") { app.field.blur() }
+            changed = true
+        }
         .None => {}
     }
     if changed { scene.invalidate() }
@@ -66,7 +102,9 @@ priv fn present_due(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mu
         let .Some(kind) = encode_settled(mut app, mut scene, mut sh, mut l, mut rebuilt) else { return }
         if sh.has_pending_submit() {
             if kind is .Idle { l.idle_retries += 1 }
+            let pending = sh.core.ime_dirty || sh.core.cancel_ime
             let _ = sh.present(mut scene, kind, false)
+            flushed(mut l, mut sh, pending)
             if sh.has_pending_submit() { return }
             l.frames += 1
         }
@@ -80,12 +118,11 @@ priv fn present_due(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<Msg>, mu
         }
         let first = scene.rect_of(l.id)
         let second = scene.rect_of(second_id())
-        l.cursor = scene.slab.shown.ime_cursor
-        if l.owner == .First && first is .Some(r) { l.cursor = app.rt.input_cursor(r) }
-        if l.owner == .Second && second is .Some(r) { l.cursor = app.peer.input_cursor(r) }
-        if l.suspended { l.cursor = ui.ImeCursor.inactive() }
-        let _ = sh.set_ime_cursor(l.cursor)
-        l.cursors += 1
+        let cursor = scene.slab.shown.ime_cursor
+        if l.owner == .First && first is .Some(r) { cursor = app.rt.input_cursor(r) }
+        if l.owner == .Second && second is .Some(r) { cursor = app.peer.input_cursor(r) }
+        if l.suspended { cursor = ui.ImeCursor.inactive() }
+        install(mut l, mut sh, cursor, false)
         let a = resize(mut app.rt, first)
         let b = resize(mut app.peer, second)
         if !a && !b { return }

@@ -24,6 +24,7 @@ test "posted focus transfers deactivate once and preserve ordinary typing in one
         assert sh.post_event(ui.engine.EV_TEXT, 0u32, 0, 97)
         assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
         assert l.owner == .First && l.transfers == 2 && l.releases == 1 && l.rejected == 1
+        assert l.last_release is .Some(off) && off.owner == .First && off.generation == 1 && off.cursor == ui.ImeCursor.inactive()
         assert app.rt.state().document().to_plain_text() == "a"
         assert app.peer.state().document().to_plain_text() == "b"
         assert app.rt.is_focused() && !app.peer.is_focused()
@@ -45,6 +46,9 @@ test "posted focus transfers deactivate once and preserve ordinary typing in one
         scene.invalidate()
         assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
         assert l.releases == 4 && l.cursor.active == 1u32
+        let .Some(off) = l.last_release else { assert false; return }
+        assert off.owner == .First && off.generation == 1 && off.cursor == ui.ImeCursor.inactive()
+        assert l.last_install is .Some(on) && on.generation == 2 && on.owner == .First && on.order > off.order && on.cursor.active == 1u32
         app.probe = false
         app.hide_first = true
         scene.invalidate()
@@ -363,5 +367,46 @@ test "a held drag scrolls on an idle turn and stops after capture ends" {
         l.last_tick = 0
         assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
         assert app.rt.scroll() == end
+    }
+}
+
+test "each editor loses its composition on blur and rejects ownerless marks before refocus" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<Msg>(720.0, 900.0)
+        let l = new_loop()
+        assert launch(mut app, mut scene, mut sh, measured, true)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        for who in [Owner.First, Owner.Second] {
+            if who == .Second {
+                assert click(sh, 550)
+                assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            }
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert l.owner == who && l.cursor.active == 1u32
+            provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+                if who == .First { assert app.rt.input(leaf(.Composing { text: "x", caret: 1 })) is .Handled }
+                else { assert app.peer.input(leaf(.Composing { text: "y", caret: 1 })) is .Handled }
+            }
+            assert app.rt.state().composition().is_some() == (who == .First)
+            assert app.peer.state().composition().is_some() == (who == .Second)
+            assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert l.owner == .None && !l.ambiguous
+            assert l.last_release is .Some(off) && off.owner == who && off.cursor == ui.ImeCursor.inactive()
+            assert app.rt.state().composition().is_none() && app.peer.state().composition().is_none()
+            let rejected = l.rejected
+            assert sh.post_event(ui.engine.EV_PREEDIT, 1u32, 1, 1)
+            assert sh.post_event(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 0, 0)
+            assert sh.post_event(ui.engine.EV_FOCUS, 0u32, 0, 0)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert l.rejected == rejected + 2 && l.owner == who
+            assert app.log.preedits == 0 && app.log.composed == 0
+            assert app.save.attempts == 0 && app.other.attempts == 0
+        }
     }
 }

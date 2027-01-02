@@ -1,0 +1,76 @@
+namespace bloodyrichtext_view_proof
+
+test "suspended resize round trips reassert inactivity once even with all leases held" {
+    provide { ui.WindowHost } {
+        for blocked in [false, true] {
+            for count in [2u64, 3u64, 8u64] { resize_round_trip(blocked, count, true) }
+        }
+    }
+}
+
+test "focused resize round trips preserve a rich cursor and its composition" {
+    provide { ui.WindowHost } {
+        for blocked in [false, true] { resize_round_trip(blocked, 3, false) }
+    }
+}
+
+priv fn resize_round_trip(blocked: bool, count: u64, suspend_field: bool) needs { ui.WindowHost, std.r#test.Asserts } {
+    let sh = test_window()
+    assert sh.is_open()
+    defer { sh.close() }
+    let measured: Vec<bloodyrichtext_view.Measured> = []
+    let .Some(app) = app_for("", false, 1.0, mut sh, mut measured) else { assert false; return }
+    let scene = ui.Scene.new<Msg>(720.0, 900.0)
+    let l = new_loop()
+    assert launch(mut app, mut scene, mut sh, measured, true)
+    assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    if suspend_field {
+        assert click(sh, 850)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0)
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert l.suspended && l.releases == 2
+    } else {
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            assert app.rt.input(leaf(.Composing { text: "x", caret: 1 })) is .Handled
+        }
+        scene.invalidate()
+    }
+    assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    let before = l.releases
+    let cursor = l.cursor
+    let cached = sh.core.ime_cursor
+    assert (cached.active == 1u32) == suspend_field && (cursor.active == 0u32) == suspend_field
+    assert !sh.core.ime_dirty && !sh.core.cancel_ime
+    let encoded = sh.core.presented
+    let .Some(first) = sh.core.begin_frame() else { assert false; return }
+    let held = [first; 8]
+    if blocked {
+        for i in 1..8u64 {
+            let .Some(fence) = sh.core.begin_frame() else { assert false; return }
+            held[i] = fence
+        }
+    } else { assert sh.core.gpu.complete(first) }
+    // The Mac inbox coalesces matching modifiers anywhere in the ring.
+    for i in 0..count {
+        let h = if i + 1 == count { 900i32 } else { 850i32 - i.to_i32() }
+        let w = if i + 1 == count { 720i32 } else { 680i32 }
+        assert sh.post_event(ui.engine.EV_RESIZE, i.to_u32(), w * 16, h * 16)
+    }
+    assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+    assert sh.core.presented == encoded + count && sh.has_pending_submit() == blocked
+    assert sh.core.ime_cursor == cached && !sh.core.ime_dirty && !sh.core.cancel_ime
+    assert l.cursor == cursor
+    if suspend_field {
+        assert l.suspended && l.releases == before + 1
+        assert l.last_release is .Some(off) && off.owner == .None && off.cursor == ui.ImeCursor.inactive()
+    } else {
+        assert l.owner == .First && l.releases == 0 && l.last_release.is_none()
+        assert app.rt.state().composition().is_some()
+    }
+    if blocked { for i in 0..8u64 { assert sh.core.gpu.complete(held[i]) } }
+    let releases = l.releases
+    for _ in 0..2u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
+    assert !sh.has_pending_submit() && l.releases == releases && l.cursor == cursor
+    if !suspend_field { assert app.rt.state().composition().is_some() }
+}
