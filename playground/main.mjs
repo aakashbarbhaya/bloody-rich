@@ -423,8 +423,13 @@ function cutAfterWrite() {
   if (!result.clip) return;
   writeClipboard(result.clip).then(() => run(() => {
     if (before !== saved || provisional() || dialog.open) return;
-    // The browser may have moved the selection before delivering selectionchange.
+    // A permission prompt leaves the focus in the page alone, or on the body. Another control has taken over.
+    const focus = document.activeElement ?? document.body;
+    if (!view.contains(focus) && !focus.contains(view)) return;
+    // The browser may have moved the selection before delivering selectionchange. Capture follows it
+    // inside the editor. Outside, or with none, the core keeps the old range and the browser does not.
     capture();
+    if (!selection.matches()) return;
     const next = current();
     if (!next || !same(next.anchor, range.anchor) || !same(next.head, range.head)) return;
     const message = clipReport(result);

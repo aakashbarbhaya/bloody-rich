@@ -2730,8 +2730,82 @@ async function clipboard() {
     await evaluate(() => cut.resolve());
     await invariant(note('abcd'));
   }
-  await select([0, 1], [0, 3]);
-  await input('deleteByCut', null, note('abcd'));
+  // Delete only while the browser's selection is still the copied range and no other control has the
+  // focus. Resolve in the task of the
+  // move, before selectionchange, and again after it.
+  const copiedRange = { anchor: ['p0', 1], head: ['p0', 3] };
+  const defer = async () => {
+    await evaluate(() => document.getElementById('load-title').click());
+    await focusView();
+    await loadSource(note('abcd'));
+    await select([0, 1], [0, 3]);
+    await input('deleteByCut', null, note('abcd'));
+  };
+  const resolveAfter = (move, wait) => evaluate(`async wait => {
+    (${move})();
+    if (wait) await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+    cut.resolve();
+  }`, wait);
+  for (const wait of [false, true]) {
+    for (const [name, move] of [
+      ['another field', () => document.getElementById('source').select()],
+      ['a caret in another field', () => document.getElementById('html').focus()],
+      // Chrome moves the range with the focus of a field while its window is focused. Report the two apart,
+      // as another browser can. A button or a menu parts them in Chrome too.
+      ['focus in another field with the range still in the editor', () =>
+        Object.defineProperty(document, 'activeElement', { configurable: true, value: document.getElementById('html') })],
+      ['focus on a button', () => document.getElementById('load').focus()],
+      ['focus on a menu', () => document.getElementById('format').focus()],
+      ['a number field', () => { document.getElementById('save-title').click(); document.getElementById('delay').focus(); }],
+      ['text before the editor', () => getSelection().selectAllChildren(document.querySelector('h1'))],
+      ['text after the editor', () => getSelection().selectAllChildren(document.getElementById('position'))],
+      ['from the editor outward', () => select([0, 1], ['#position', 1])],
+      ['from outside into the editor', () => select(['h1', 0], [0, 3])],
+      ['no selection', () => getSelection().removeAllRanges()],
+    ]) {
+      await defer();
+      if (wait) await resolveAfter(move, wait);
+      else equal(await heard(() => resolveAfter(move, wait)), [], name);
+      await evaluate(() => { delete document.activeElement; });
+      const { anchor, head, call } = await invariant(note('abcd'), false, true);
+      equal({ anchor, head, call }, { ...copiedRange, call: 'state_copy → OK' }, name);
+    }
+    // A permission prompt takes the window's focus and leaves the selection.
+    for (const [name, move] of [
+      ['untouched', () => {}],
+      ['the window without focus', () => {
+        Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false });
+        window.dispatchEvent(new Event('blur'));
+      }],
+      ['the editor without focus', () => document.getElementById('view').blur()],
+      ['away and back', () => {
+        const { anchorNode, focusNode } = getSelection();
+        getSelection().removeAllRanges();
+        getSelection().setBaseAndExtent(anchorNode, 1, focusNode, 3);
+      }],
+    ]) {
+      await defer();
+      await resolveAfter(move, wait);
+      await evaluate(() => { delete document.hasFocus; });
+      equal((await invariant(note('ad'))).call, 'state_run(delete_selection) → OK', name);
+    }
+  }
+  // The page itself places the ends of a box and of a range past the preview.
+  const beside = [{ id: 'd', kind: 'divider' }, editable('p', 'ab')];
+  await loadSource(documentOf(...beside));
+  await select(['#view', 0], ['#view', 1]);
+  await input('deleteByCut', null, documentOf(...beside));
+  await evaluate(() => cut.resolve());
+  await invariant(documentOf(beside[1]));
+  await loadSource(note('A'.repeat(300000)));
+  await key('a', mod);
+  equal((await text('#position')).endsWith('Outside preview'), true);
+  await input('deleteByCut');
+  await evaluate(() => cut.resolve());
+  await invariant(empty);
+  await defer();
+  await tap('#saved-title');
+  await focusView();
   await evaluate(() => { window.noRange = true; cut.resolve(); });
   await invariant(note('abcd'));
   equal(await evaluate(() => instances), 1, 'a vanished selection cancels without recovery');
@@ -3682,7 +3756,7 @@ async function run() {
 
 let timeout;
 const expired = new Promise((_, reject) => {
-  timeout = setTimeout(() => reject(new Error('no result within 60 s')), 60000);
+  timeout = setTimeout(() => reject(new Error('no result within 180 s')), 180000);
 });
 try {
   const times = await Promise.race([run(), expired]);
