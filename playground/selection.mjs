@@ -112,14 +112,14 @@ export function display(view, caret, label) {
     const a = range && map.point(range.anchor);
     const b = range && map.point(range.head);
     const collapsed = range && same(range.anchor, range.head);
-    label.textContent = range ? describe(range.anchor) + (collapsed ? '' : ' → ' + describe(range.head))
+    if (label) label.textContent = range ? describe(range.anchor) + (collapsed ? '' : ' → ' + describe(range.head))
       : view.children.length ? 'No selection' : 'No blocks';
 
     // A focused editing host silently recreates a removed caret at byte zero.
     // Project a clipped endpoint onto the view boundary and ignore its echo.
     const clipped = range && (!a || !b);
     view.classList.toggle('clipped', Boolean(clipped));
-    if (clipped) label.append(' · Outside preview');
+    if (clipped && label) label.append(' · Outside preview');
     if (range) {
       const boundary = [view, view.children.length];
       const desired = [...(a ?? boundary), ...(b ?? boundary)];

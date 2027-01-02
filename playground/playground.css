@@ -31,7 +31,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { max-width: 1296px; margin: auto; padding: 32px clamp(16px, 4vw, 48px) 64px; }
+body { max-width: 1024px; margin: auto; padding: 32px clamp(16px, 4vw, 48px) 64px; }
 h1, h2, p, pre, dl, dd, ol { margin: 0; }
 .row, .strip, .facts, #toolbar, #toolbar div, [role=tablist] {
   display: flex;
@@ -43,10 +43,9 @@ header { margin-bottom: 16px; }
 header .row { justify-content: space-between; }
 h1 { font-size: 1.5rem; letter-spacing: -.035em; }
 h1 img { width: 1.4em; height: 1.4em; vertical-align: -.35em; }
-h1 span { font-size: 1rem; font-weight: 400; text-transform: lowercase; letter-spacing: normal; }
-h1 span, header p, .facts, .strip, .notice, #startup, #policy p, dt, #size { color: var(--muted); }
-header p { margin-top: 8px; }
-.facts { column-gap: 16px; }
+.facts, .strip, .notice, #startup, #policy p, dt, #size { color: var(--muted); }
+
+.facts { column-gap: 16px; margin-top: 8px; }
 h2, th, [role=tab], .row > label, #calls .row span, summary {
   font-size: 1rem;
   font-weight: 600;
@@ -81,15 +80,15 @@ button:enabled:hover, select:enabled:hover { color: var(--red); border-color: cu
 #toolbar button {
   border: 1px solid transparent;
   background: var(--bar);
-  padding-inline: 6px;
-  text-transform: lowercase;
+  width: 36px;
+  padding: 6px;
   border-radius: 1px;
 }
 #toolbar button:enabled:hover:not([aria-pressed=true]) { background: var(--canvas); }
 #toolbar button[aria-pressed=true] {
   color: white;
   background: var(--accent);
-  text-decoration-line: underline;
+  box-shadow: inset 0 -2px white;
   text-underline-offset: .25em;
   font-weight: bold;
 }
@@ -100,7 +99,7 @@ button:enabled:hover, select:enabled:hover { color: var(--red); border-color: cu
 .sheet { position: relative; overflow-y: auto; max-height: 50vh; }
 #view {
   padding: 24px 32px 24px 64px;
-  min-height: min(18rem, 50vh);
+  min-height: min(26rem, 50vh);
   font: 1.3rem/1.6 system-ui, sans-serif;
   cursor: text;
   caret-color: var(--accent);
@@ -170,14 +169,6 @@ button:enabled:hover, select:enabled:hover { color: var(--red); border-color: cu
   white-space: nowrap;
   user-select: none;
 }
-#view p:not([data-marker], [data-kind="task"]):has(> br:only-child)::after {
-  content: '¶';
-  position: absolute;
-  top: 0;
-  inset-inline-start: 0;
-  color: var(--muted);
-  user-select: none;
-}
 #view [aria-level="1"] { font-size: 1.75em; }
 #view [aria-level="2"] { font-size: 1.55em; }
 #view [aria-level="3"] { font-size: 1.35em; }
@@ -220,6 +211,63 @@ code, pre { font: 1rem/1.6 var(--mono); }
 #call:has(.report) { max-height: none; }
 #call.error, .error, #problem, #link-error, #unsafe { color: var(--red); }
 details { margin-inline-start: auto; }
+.links a { display: inline-flex; gap: 4px; align-items: center; color: var(--ink); text-decoration: none; }
+.links svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.links a:hover { color: var(--red); text-decoration: underline; }
+.link { text-decoration-thickness: 1px; text-underline-offset: .2em; }
+.link:hover { text-decoration-thickness: 2px; }
+#workspace:not(:has(#inspector)) #view > [data-block]::before { content: none; }
+#workspace:not(:has(#inspector)) #view { padding: clamp(16px, 4vw, 40px); min-height: min(21rem, 50vh); }
+#workspace:not(:has(#inspector)) #view:focus-visible {
+  outline: 1px solid var(--control);
+  outline-offset: -1px;
+}
+#workspace:not(:has(#inspector)) #toolbar {
+  padding-inline: clamp(8px, 4vw - 10px, 30px);
+  justify-content: flex-start;
+}
+#toolbar svg, .features svg, .output-bar svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+#bold svg { stroke-width: 3; }
+.output-bar {
+  padding: 6px 16px;
+  border-block: 1px solid var(--line);
+  background: var(--bar);
+}
+.output-bar button { display: inline-flex; align-items: center; gap: 6px; background: transparent; border-color: transparent; }
+.output-bar svg { width: 16px; height: 16px; }
+#toggle-output { padding-inline-start: 0; }
+#toggle-output[aria-expanded=false] svg { transform: rotate(-90deg); }
+#copy-output { margin-inline-start: auto; }
+#download-html { color: var(--red); }
+#toggle-output[aria-expanded=false] ~ #download-html { margin-inline-start: auto; }
+#output {
+  height: clamp(14lh, 42vh, 22lh);
+  overflow: auto;
+  color: var(--ink);
+  background: var(--canvas);
+  font-size: .95rem;
+  padding: 16px 24px;
+}
+@media (max-width: 480px) {
+  .output-bar { padding: 6px 8px; gap: 2px; font-size: .9rem; }
+  .output-bar button, .output-bar select { padding-inline: 4px; gap: 3px; }
+  #output { padding: 12px; }
+}
+.features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin-top: 32px; }
+.features h2 { display: flex; align-items: center; gap: 8px; }
+.features svg { color: var(--red); margin: 0; }
+.features p { margin-top: 8px; font: 1.12rem/1.6 system-ui, sans-serif; color: var(--muted); }
 details[open] { flex-basis: 100%; }
 summary { min-height: 24px; width: fit-content; color: var(--ink); }
 .notice { padding: 8px 16px; border-bottom: 1px solid var(--line); }
@@ -303,10 +351,14 @@ dialog .row { margin-top: 16px; }
 }
 @media (max-width: 760px) {
   body { padding-block-start: 16px; }
+  .features { grid-template-columns: 1fr; gap: 16px; }
   h1 { font-size: 1.25rem; }
   .facts { column-gap: 12px; }
   #toolbar div + div { padding: 0; border: 0; }
-  #toolbar button { padding-inline: 3px; }
+  #toolbar button { width: 32px; }
+  #toolbar { gap: 4px; }
+  #toolbar div:first-child { gap: 4px; }
+  #toolbar div:nth-of-type(2) { flex-basis: 100%; gap: 4px; }
   #view { padding: 16px 16px 16px 52px; }
   #view > [data-block]::before { right: calc(100% + 8px); }
   .strip { gap: 8px 16px; }
@@ -321,6 +373,7 @@ dialog .row { margin-top: 16px; }
   .host-controls label input[type=number] { margin-inline-start: auto; }
 }
 @media (max-width: 480px) {
+  #toolbar div:nth-of-type(3) { gap: 4px; }
   #loader label:not([for=format]) { flex-basis: 100%; }
   #loader .row:has(#open-html) button { flex: 1 0 auto; }
 }

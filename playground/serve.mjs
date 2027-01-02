@@ -12,7 +12,9 @@ const server = createServer(async (request, response) => {
   const type = types[extname(name)];
   if (type && /^[a-z]+\.[a-z]+$/.test(name)) {
     try {
-      const bytes = await readFile(new URL(name, root));
+      // Serve the full test fixture locally. The static build contains only the public page.
+      const file = name === 'tools.html' ? new URL('./index.html', import.meta.url) : new URL(name, root);
+      const bytes = await readFile(file);
       response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }).end(bytes);
       return;
     } catch (error) {

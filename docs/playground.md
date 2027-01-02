@@ -1,6 +1,10 @@
 # Playground
 
-A static page that shows what the core can do today, in a browser, at <https://aakashbarbhaya.github.io/bloody-rich-text/>. It loads the core as WebAssembly through the [proof ABI](bridge.md) and shows the document above its saved JSON. Both come from the bytes the core saves. The header reports the proof ABI version and the number of bytes fetched for the WebAssembly module. It has no dependencies and makes no requests to other sites. One draft can survive a reload in the same tab.
+The [public demo](https://aakashbarbhaya.github.io/bloody-rich-text/) opens with an editable postcard, a left-aligned formatting toolbar and a short feature overview. Select a word and press Bold, or place the caret in the Kamo River link and press Link. Reloading resets the postcard. The demo runs the Blood core locally as WebAssembly through the [proof ABI](bridge.md).
+
+**Output** shows the saved JSON as you edit. Switch to HTML to see the exported markup. Copy takes the full source in the selected format, without preview line breaks or highlighting. Collapse Output to hide the source. **Export HTML** always downloads the latest committed HTML in a UTF-8 file, even with the panel closed or JSON selected.
+
+The local server also serves `/tools.html` for engineering checks. It uses the same editor with samples, position information, a save simulator and a tabbed inspector. The inspector reports the proof ABI version and WebAssembly size. The static build omits the sections marked `<!-- tools -->` from the public page.
 
 ## Run it
 
@@ -15,13 +19,17 @@ node playground/serve.mjs           # serves the build on a loopback port and pr
 
 `browser-check.mjs` needs Chrome and has a 180-second timeout. Set `CHROME_BIN` if Chrome is not in its usual place. Its time ceilings suit a developer machine, so it is a local check.
 
-## Type in the document
+## Local engineering controls
+
+Open `/tools.html` on the loopback server for the controls described below. One draft can survive a reload in the same tab.
+
+### Type in the document
 
 Choose **Samples** in the toolbar or paste document JSON into **Load** in the inspector. Reloading opens the first sample. Look in **Save** for a draft from before the reload.
 
 Click to place the caret. Drag, double-click, triple-click or Shift+click to select. The position line shows the core’s anchor and head in that order, with block IDs and UTF-8 byte offsets. A divider or unknown block has two positions, **Before** and **After**. A selected box is outlined. Typing beside one creates a paragraph. Selecting the whole box and typing replaces it.
 
-The five formatting buttons show what the next character will take at a caret. A dashed button means part of a selection has that mark. Code blocks refuse formatting. The status strip shows the revision, the origin of the last committed change, the last operation and its [bridge result](bridge.md#status-numbers). The page announces a refusal once, a loss report once and the save status when it changes. An ordinary success and the autosave countdown are silent. Expand **Keys** for a reminder.
+The five formatting buttons show what the next character will take at a caret. A dashed button means part of a selection has that mark. Code blocks refuse formatting. The status strip shows the revision, the origin of the last committed change, the last operation and its [bridge result](bridge.md#status-numbers). The page announces a refusal once, a loss report once and the save status when it changes. An ordinary success and the autosave countdown are silent. Expand **Keyboard shortcuts** for a reminder.
 
 Use the block menu for paragraphs, six heading levels, quotes and code. **Mixed** means the selected blocks differ or the menu cannot offer their type, such as a list item, divider or unknown block. **Divider** inserts a rule. **Bullet**, **Numbered** and **Task** apply a list type to every touched block. Press the active list button again for paragraphs. **Indent** and **Outdent** change depth. Click a task box or press Space with the box focused to toggle it. Focus returns to that box, with the caret at the start of its text.
 
@@ -124,7 +132,7 @@ Under **Refused loads**, try malformed JSON, a newer or older version, a duplica
 
 ## Keep it current
 
-Bring the page up to date after every work item, in the same change or the one after. When the bridge gains a call, the page gains the control for it, and the notice at the top that lists what a visitor can and cannot do yet is checked against [bridge/exports.blood](../bridge/exports.blood). Status names and numbers are generated from [bridge/status.blood](../bridge/status.blood) by the build and are never typed by hand. Look at the page in a browser, in both light and dark at 1,280 px and 360 px, before calling a change done.
+Bring the page up to date after every work item, in the same change or the one after. When the bridge gains a call, add its control to the local engineering page. Keep the public page focused on editing and check its feature descriptions against [bridge/exports.blood](../bridge/exports.blood). Status names and numbers are generated from [bridge/status.blood](../bridge/status.blood) by the build and are never typed by hand. Look at the page in a browser, in both light and dark at 1,280 px and 360 px, before calling a change done.
 
 ## Publishing
 

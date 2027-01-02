@@ -14,6 +14,10 @@ blood build bloodyrichtext_bridge --offline --release --target wasm32-unknown-un
 node --input-type=module <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs';
 
+// The local browser suite also exercises the engineering controls.
+const page = readFileSync('playground/index.html', 'utf8');
+writeFileSync('dist/playground/index.html', page.replace(/^ *<!-- tools -->[\s\S]*?<!-- \/tools -->\n/gm, ''));
+
 const constants = {};
 const names = [];
 const source = readFileSync('bridge/status.blood', 'utf8');
@@ -30,5 +34,5 @@ writeFileSync('dist/playground/status.mjs', 'export default ' + JSON.stringify(c
   ';\nexport const names = new Map(' + JSON.stringify(names, null, 2) + ');\n');
 JS
 
-cp playground/{index.html,icon.svg,playground.css,boot.mjs,main.mjs,controls.mjs,inspector.mjs,save.mjs,server.mjs,input.mjs,interchange.mjs,bridge.mjs,offsets.mjs,render.mjs,selection.mjs,samples.mjs} "$out/"
+cp playground/{icon.svg,playground.css,boot.mjs,main.mjs,output.mjs,controls.mjs,inspector.mjs,save.mjs,server.mjs,input.mjs,interchange.mjs,bridge.mjs,offsets.mjs,render.mjs,selection.mjs,samples.mjs} "$out/"
 echo "Built $out/"

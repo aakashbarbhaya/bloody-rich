@@ -4,20 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
-  <title>Bloody Rich Text Playground</title>
+  <title>Bloody Rich Text</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="stylesheet" href="./playground.css">
 </head>
 <body>
   <header>
     <div class="row">
-      <h1><img src="./icon.svg" alt=""> Bloody Rich Text <span>Playground</span></h1>
-      <div class="facts">
-        <span id="abi"></span><span id="wasm"></span>
-        <a href="https://github.com/aakashbarbhaya/bloody-rich-text">GitHub <span aria-hidden="true">↗</span></a>
+      <h1><img src="./icon.svg" alt=""> <span>Bloody Rich Text</span></h1>
+      <div class="links">
+        <a href="https://github.com/aakashbarbhaya/bloody-rich-text">GitHub <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4 12 12 4M4 4h8v8"/></svg></a>
       </div>
     </div>
-    <p>Edit in WebAssembly, inspect JSON, import and export HTML and simulate saves. Drag and drop and the extension registry are still to come.</p>
   </header>
   <main>
     <noscript>Enable JavaScript to run the playground.</noscript>
@@ -29,52 +27,106 @@
       <section class="editor" aria-labelledby="document-title">
         <h2 id="document-title" hidden>Document</h2>
         <div class="paper">
-          <div id="toolbar" role="group" aria-label="Editing and samples">
+          <div id="toolbar" role="group" aria-label="Text formatting">
             <div>
-              <button id="undo" title="Undo (Ctrl/Cmd+Z)" disabled>Undo</button>
-              <button id="redo" title="Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)" disabled>Redo</button>
+              <button id="undo" title="Undo (Ctrl/Cmd+Z)" disabled aria-label="Undo">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 6 6v3"/></svg>
+              </button>
+              <button id="redo" title="Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)" disabled aria-label="Redo">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 5 5-5 5m5-5H10a6 6 0 0 0-6 6v3"/></svg>
+              </button>
             </div>
             <select id="block" aria-label="Block type" title="Block type (Ctrl/Cmd+Alt+1–6 for headings)">
               <option value="mixed" disabled>Mixed</option>
             </select>
             <div>
-              <button class="bold" aria-pressed="false" id="bold" title="Bold (Ctrl/Cmd+B)">Bold</button>
-              <button class="italic" aria-pressed="false" id="italic" title="Italic (Ctrl/Cmd+I)">Italic</button>
-              <button class="underline" aria-pressed="false" id="underline" title="Underline (Ctrl/Cmd+U)">Underline</button>
-              <button class="strikethrough" aria-pressed="false" id="strikethrough" aria-label="Strikethrough" title="Strikethrough (Ctrl/Cmd+Shift+X)">Strike</button>
-              <button id="code" aria-pressed="false" aria-label="Inline code" title="Inline code (Ctrl/Cmd+E)">Code</button>
-              <button id="link" aria-haspopup="dialog" title="Link (Ctrl/Cmd+K)">Link</button>
+              <button class="bold" aria-pressed="false" id="bold" title="Bold (Ctrl/Cmd+B)" aria-label="Bold">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 12h9a4 4 0 0 1 0 8H6V4h8a4 4 0 0 1 0 8"/></svg>
+              </button>
+              <button class="italic" aria-pressed="false" id="italic" title="Italic (Ctrl/Cmd+I)" aria-label="Italic">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4h9M5 20h9M15 4 9 20"/></svg>
+              </button>
+              <button class="underline" aria-pressed="false" id="underline" title="Underline (Ctrl/Cmd+U)" aria-label="Underline">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4v7a6 6 0 0 0 12 0V4M4 21h16"/></svg>
+              </button>
+              <button class="strikethrough" aria-pressed="false" id="strikethrough" aria-label="Strikethrough" title="Strikethrough (Ctrl/Cmd+Shift+X)">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 7c-1-5-12-5-12 0 0 2 2 3 4 4m5 2c7 3 2 8-3 7-3 0-5-1-6-3M3 12h18"/></svg>
+              </button>
+              <button id="code" aria-pressed="false" aria-label="Inline code" title="Inline code (Ctrl/Cmd+E)">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+              </button>
+              <button id="link" aria-haspopup="dialog" title="Link (Ctrl/Cmd+K)" aria-label="Link">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.75 1.75M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.75-1.75"/></svg>
+              </button>
             </div>
             <div>
-              <button id="bullet" aria-pressed="false" aria-label="Bullet list" title="Bullet list">Bullet</button>
-              <button id="numbered" aria-pressed="false" aria-label="Numbered list" title="Numbered list">Numbered</button>
-              <button id="task" aria-pressed="false" aria-label="Task list" title="Task list (Ctrl/Cmd+Enter to check tasks)">Task</button>
-              <button id="indent" title="Indent (Tab)">Indent</button>
-              <button id="outdent" title="Outdent (Shift+Tab)">Outdent</button>
+              <button id="bullet" aria-pressed="false" aria-label="Bullet list" title="Bullet list">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5h12M9 12h12M9 19h12M3 5h1m-1 7h1m-1 7h1"/></svg>
+              </button>
+              <button id="numbered" aria-pressed="false" aria-label="Numbered list" title="Numbered list">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 6h11M10 12h11M10 18h11M3 4l2-1v6m-2 6c0-3 5-3 4 0l-4 5h4"/></svg>
+              </button>
+              <button id="task" aria-pressed="false" aria-label="Task list" title="Task list (Ctrl/Cmd+Enter to check tasks)">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11v9H4V4h10M9 11l3 3L21 4"/></svg>
+              </button>
+              <button id="indent" title="Indent (Tab)" aria-label="Indent">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18M3 20h18m-10-11h10m-10 6h10M3 9l3 3-3 3"/></svg>
+              </button>
+              <button id="outdent" title="Outdent (Shift+Tab)" aria-label="Outdent">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18M3 20h18m-10-11h10m-10 6h10M6 9l-3 3 3 3"/></svg>
+              </button>
             </div>
-            <button id="divider" title="Insert divider">Divider</button>
+            <button id="divider" title="Insert divider" aria-label="Divider">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h18M8 5h8M8 19h8"/></svg>
+            </button>
+            <!-- tools -->
             <select id="samples" aria-label="Samples" title="Open a document or fill the HTML box">
               <option value="" disabled selected>Samples</option>
             </select>
+            <!-- /tools -->
           </div>
           <p id="view-notice" class="notice"></p>
           <div class="sheet">
             <div id="view" role="textbox" aria-multiline="true" contenteditable="true" spellcheck="false" autocorrect="off" autocapitalize="off"
-                 aria-labelledby="document-title" aria-describedby="view-notice hint position" tabindex="0"></div>
+                 aria-labelledby="document-title" aria-describedby="view-notice" tabindex="0"></div>
             <div id="caret" aria-hidden="true" hidden></div>
           </div>
+          <p id="feedback" class="notice"></p>
+          <span id="refusal" role="status" aria-atomic="true"></span>
+          <div id="output-area" hidden>
+            <div class="output-bar row">
+              <button id="toggle-output" aria-expanded="true" aria-controls="output">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>Output
+              </button>
+              <select id="output-format" aria-label="Output format">
+                <option value="json">JSON</option>
+                <option value="html">HTML</option>
+              </select>
+              <button id="copy-output" title="Copy source" aria-label="Copy source">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>
+              </button>
+              <button id="download-html">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Export HTML
+              </button>
+            </div>
+            <p id="output-status" role="status" class="notice"></p>
+            <p id="output-note" class="notice"></p>
+            <pre id="output" tabindex="0" aria-label="Document source" aria-describedby="output-note"></pre>
+          </div>
+          <!-- tools -->
           <div class="strip">
             <span id="position"></span>
             <span id="revision"></span>
             <code id="call"></code>
-            <span id="refusal" role="status" aria-atomic="true"></span>
             <details>
-              <summary id="keys">Keys</summary>
+              <summary id="keys">Keyboard shortcuts</summary>
               <p id="hint">Ctrl/Cmd+C copies, Ctrl/Cmd+X cuts and Ctrl/Cmd+V pastes. Ctrl/Cmd+Shift+V pastes plain text. Ctrl/Cmd+K opens Link. Ctrl/Cmd+Enter checks tasks or adds a paragraph. Ctrl/Cmd+Alt+1–6 sets a heading. Enter splits a block. Shift+Enter adds a line break. Tab and Shift+Tab change list depth. Press Escape, then Tab to leave. Up, Down, Home and End follow the browser’s lines. Line deletion stops at a hard break or code newline.</p>
             </details>
           </div>
+          <!-- /tools -->
         </div>
       </section>
+      <!-- tools -->
       <section id="inspector" aria-label="Inspector">
         <div role="tablist" aria-label="Inspector">
           <button role="tab" id="saved-title" aria-controls="saved" aria-selected="true">JSON</button>
@@ -207,6 +259,22 @@
           </div>
           <div class="row"><h2>Newest 100 events</h2><button id="clear-events" aria-label="Clear events">Clear</button></div>
           <ol id="events" reversed aria-label="Committed changes"></ol>
+        </div>
+        <div class="facts"><span id="abi"></span><span id="wasm"></span></div>
+      </section>
+      <!-- /tools -->
+      <section class="features" aria-label="Features">
+        <div>
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 8V4h16v4M12 4v16M8 20h8"/></svg> Text styles</h2>
+          <p>Mix bold, italics, links and inline code. Bring formatting along when you copy and paste.</p>
+        </div>
+        <div>
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11v9H4V4h10M9 11l3 3L21 4"/></svg> Lists and tasks</h2>
+          <p>Nest numbered lists, bullets and checkboxes together. Check off tasks right in the document.</p>
+        </div>
+        <div>
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg> Built with Blood</h2>
+          <p>The same editor core runs on macOS and in your browser. Your edits stay on this device.</p>
         </div>
       </section>
     </div>

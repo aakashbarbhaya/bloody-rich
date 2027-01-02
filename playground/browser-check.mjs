@@ -335,9 +335,9 @@ async function clean(instances = 1) {
   equal(problems, [], 'page problems');
 }
 
-async function navigate() {
+async function navigate(path = 'tools.html') {
   const loaded = chrome.next('Page.loadEventFired');
-  await chrome.send('Page.navigate', { url: page });
+  await chrome.send('Page.navigate', { url: page + path });
   await loaded;
 }
 
@@ -476,11 +476,11 @@ async function layout() {
           below: bounds('header').bottom <= editor.top && editor.bottom <= inspector.top &&
             toolbar.bottom <= bounds('#view').top && bounds('.sheet').bottom <= bounds('.strip').top,
           wrapped: bounds('#undo').bottom < bounds('#samples').top,
-          facts: bounds('.facts').top >= bounds('h1').bottom,
+          facts: bounds('.facts').top >= bounds('[role=tablist]').bottom,
           mono: [root.fontFamily, style('#block').fontFamily, style('#view').fontFamily,
             style('#view [data-kind=code]').fontFamily].map(font => font.includes('monospace')),
           backgrounds: [root.backgroundColor, style('.paper').backgroundColor, style('#toolbar').backgroundColor],
-          ink: root.color, muted: style('header p').color, red: style('#view .link').color,
+          ink: root.color, muted: style('.features p').color, red: style('#view .link').color,
           accent: style('[aria-selected=true]').borderBottomColor,
           control: style('#samples').borderTopColor, check: style('#view input').accentColor,
           caret: style('#view').caretColor,
@@ -493,7 +493,7 @@ async function layout() {
         };
       });
       equal(info.order, ['HEADER', 'SECTION', 'SECTION']);
-      equal([info.below, info.actions, info.wrapped, info.facts], [true, true, pixels === 360, pixels === 360]);
+      equal([info.below, info.actions, info.wrapped, info.facts], [true, true, pixels === 360, true]);
       equal(info.mono, [true, true, false, true]);
       equal([info.backgrounds[0], info.ink], scheme === 'dark'
         ? ['rgb(10, 10, 10)', 'rgb(242, 242, 242)'] : ['rgb(246, 245, 242)', 'rgb(20, 20, 20)']);
@@ -2257,8 +2257,8 @@ async function pointer() {
     await evaluate(ends => selected(...ends), ends);
     equal((await invariant(undefined, false, true)).anchor, ['p2', 0]);
   }
-  await evaluate(() => selected(['h1 span', 0, 'text'], ['h1 span', 4, 'text']));
-  equal(await evaluate(() => getSelection().toString()), 'play');
+  await evaluate(() => selected(['h1 span', 0, 'text'], ['h1 span', 6, 'text']));
+  equal(await evaluate(() => getSelection().toString()), 'Bloody');
   equal((await invariant(undefined, false, true)).anchor, ['p2', 0]);
   await button('bold');
   equal(await evaluate(() => getSelection().toString()), 'Last');
@@ -2327,9 +2327,9 @@ async function pointer() {
   equal(await evaluate(() => document.activeElement.id), 'view');
   await evaluate(() => document.getElementById('saved-title').click());
   await evaluate(() => document.getElementById('copy').focus());
-  await evaluate(() => selected(['h1 span', 0, 'text'], ['h1 span', 4, 'text']));
+  await evaluate(() => selected(['h1 span', 0, 'text'], ['h1 span', 6, 'text']));
   await loadSource(documentOf());
-  equal(await evaluate(() => getSelection().toString()), 'play', 'no core selection leaves an outside range intact');
+  equal(await evaluate(() => getSelection().toString()), 'Bloody', 'no core selection leaves an outside range intact');
   await loadSource(note('One'));
   equal(await evaluate(() => document.activeElement.id), 'copy');
   await click('#load');
@@ -3099,7 +3099,8 @@ async function interchange() {
   equal(await text('#call'), 'state_import_html → OK · Opened HTML.');
   equal(await active(), 'view');
   equal(await value('#source'), typed, 'Open as document leaves the JSON box alone');
-  await tap('#load');
+  // Observe the delayed refusal before measuring the next import's announcement.
+  equal(await heard(() => tap('#load')), [['refusal', 'state_replace(10 bytes) → DECODE_MALFORMED_JSON']]);
   equal(await problemLines(), ['DECODE_MALFORMED_JSON at byte 2. The current document is unchanged. !', '']);
   const priorBase = await text('#base');
   await field('#html', htmlSamples[0].html);
@@ -3883,6 +3884,79 @@ async function run() {
   await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${instrument})(${JSON.stringify(codes)})` });
   await width(1280);
   await startup();
+  await navigate('');
+  await started();
+  for (const pixels of [360, 1280]) {
+    await width(pixels);
+    equal(await evaluate(() => [
+      document.querySelector('#inspector, #samples, .strip') === null,
+      document.activeElement !== document.getElementById('view'),
+      Math.abs(document.getElementById('undo').getBoundingClientRect().left + 10 -
+        document.querySelector('#view p').getBoundingClientRect().left) < 4,
+      document.querySelector('.features').getBoundingClientRect().top >= document.querySelector('.editor').getBoundingClientRect().bottom,
+      document.documentElement.scrollWidth <= innerWidth,
+    ]), [true, true, true, true, true], 'public editor at ' + pixels);
+  }
+  await evaluate(() => {
+    const view = document.getElementById('view');
+    view.focus();
+    getSelection().selectAllChildren(view.firstElementChild);
+  });
+  await settled();
+  await tap('#bold');
+  equal(await text('#view .bold'), 'Postcard from Kyoto', 'format the live demo');
+  equal(await value('#output-format'), 'json', 'default output format');
+  equal(JSON.parse(await text('#output')).blocks[0].content[0].marks, ['bold'], 'JSON follows edits');
+  equal(await evaluate(() => {
+    const output = document.getElementById('output');
+    return output.clientHeight >= 14 * parseFloat(getComputedStyle(output).lineHeight) - 1;
+  }), true, 'room for a larger output preview');
+  await evaluate(() => {
+    const format = document.getElementById('output-format');
+    format.value = 'html';
+    format.dispatchEvent(new Event('change'));
+  });
+  const heading = '<h1><strong>Postcard from Kyoto</strong></h1>';
+  equal((await text('#output')).startsWith(heading), true, 'HTML follows edits');
+  await evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async text => { window.copiedSource = text; },
+    } });
+    // Inspect the file in memory without writing to the developer's Downloads folder.
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = file => {
+      window.fileText = file.text();
+      return create(file);
+    };
+    HTMLAnchorElement.prototype.click = function () { window.filename = this.download; };
+  });
+  await tap('#copy-output');
+  equal(await evaluate(() => copiedSource.startsWith('<h1><strong>')), true, 'copy HTML');
+  await evaluate(() => {
+    const format = document.getElementById('output-format');
+    format.value = 'json';
+    format.dispatchEvent(new Event('change'));
+  });
+  equal(JSON.parse(await text('#output')).blocks[0].content[0].marks, ['bold'], 'switch back to JSON');
+  await tap('#toggle-output');
+  equal(await evaluate(() => document.getElementById('output').hidden), true, 'collapse output');
+  await tap('#download-html');
+  equal(await evaluate(async () => [filename, (await fileText).endsWith(copiedSource)]),
+    ['document.html', true], 'download uses HTML even with JSON selected and output closed');
+  await evaluate(() => {
+    const view = document.getElementById('view');
+    view.focus();
+    getSelection().selectAllChildren(view);
+  });
+  await settled();
+  await chrome.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+  await chrome.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+  await settled();
+  equal(await evaluate(() => {
+    const line = document.querySelector('#view p');
+    return [line.textContent, getComputedStyle(line, '::after').content];
+  }), ['', 'none'], 'empty line shows no paragraph symbol');
+  await clean();
   await navigate();
   await started();
   const mac = await evaluate(() => navigator.platform.startsWith('Mac'));
