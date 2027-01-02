@@ -42,6 +42,7 @@ priv struct WidgetChange {
     selection: Option<bloodyrichtext.Selection>
     text: str
     replacement: Option<bloodyrichtext.Document>
+    read_only: bool
 }
 
 priv fn draw_change(doc: bloodyrichtext.Document, mut t: std.Tape) -> WidgetChange fails { bloodyrichtext.DecodeError } {
@@ -56,10 +57,12 @@ priv fn draw_change(doc: bloodyrichtext.Document, mut t: std.Tape) -> WidgetChan
         selection = .Some(bloodyrichtext.Selection { anchor: a, head: h })
     }
     let replacement: Option<bloodyrichtext.Document> = if op == 17 { .Some(drawn_blocks(mut t)?) } else { .None }
-    WidgetChange { op, selection, text: drawn_text(mut t), replacement }
+    WidgetChange { op, selection, text: drawn_text(mut t), replacement, read_only: t.pick(8) == 0 }
 }
 
 priv fn widget_change(mut s: bloodyrichtext.EditorState, r: bloodyrichtext.Registry, step: WidgetChange) {
+    // A read-only session refuses the change and stays read-only until the next one.
+    set_read_only(mut s, step.read_only)
     let _ = try s.select(step.selection.clone())
     match step.op {
         0 => { let _ = try s.run(bloodyrichtext.Command.insert_text(step.text), r) }
@@ -138,7 +141,7 @@ priv fn widget_same_state(a: bloodyrichtext.EditorState, b: bloodyrichtext.Edito
     assert a.document() == b.document()
     assert bloodyrichtext.encode(a.document()) == bloodyrichtext.encode(b.document())
     assert a.selection() == b.selection()
-    assert a.revision() == b.revision()
+    assert a.revision() == b.revision() && a.policy() == b.policy()
     assert a.composition().is_some() == b.composition().is_some()
     if a.composition() is .Some(c) && b.composition() is .Some(d) {
         assert c.start() == d.start() && c.end() == d.end() && c.text() == d.text()
@@ -334,7 +337,16 @@ priv fn widget_caret_at(a: RichText) -> Option<(f64, Caret)> needs { std.r#test.
     .Some((a.block_top(i) ?? 0.0, widget_row(a, i).caret(s.head.at, a.affinity())?))
 }
 
+// The window gets a cursor at the true caret while the view has the focus and the session takes input.
+priv fn widget_input_cursor(a: RichText) needs { std.r#test.Asserts } {
+    let c = a.input_cursor(ui.Rect.new(7.0, 13.0, 300.0, 60.0))
+    let takes_input = a.is_focused() && !a.state().policy().is_read_only()
+    assert c.active == (if takes_input && widget_caret_at(a).is_some() { 1u32 } else { 0u32 })
+    if c.active == 1u32 { assert a.caret_area() is .Some(at) && c.x == 7.0 + at.x && c.y == 13.0 + at.y && c.w == at.w && c.h == at.h }
+}
+
 priv fn widget_caret(a: RichText) needs { std.r#test.Asserts } {
+    widget_input_cursor(a)
     let paints = a.paints()
     let carets: u64 = 0
     for p in paints { if p is .Fill { tint: .Caret, .. } { carets += 1 } }
@@ -383,6 +395,7 @@ test "widget kept rows agree with fresh layouts and a plain state" (seed: u64, m
             let before = a.layouts_made()
             let width = a.width()
             let scale = a.sheet().scale
+            let scroll = a.scroll()
             let action = t.pick(18)
             if action < 9 {
                 let change = draw_change(plain_state.document(), mut t)?
@@ -423,6 +436,10 @@ test "widget kept rows agree with fresh layouts and a plain state" (seed: u64, m
             }
             b.refresh()
             widget_same_view(a, b)
+            // Only a scroll moves the view. Everything else, a new document too, clamps.
+            if action != 11 && action != 12 && action != 17 {
+                assert a.scroll() == std.num.clamp(scroll, 0.0, std.num.max(0.0, a.content_height() - a.height().to_f64()))
+            }
             widget_same_state(a.state(), plain_state)
             let now = widget_keys(plain_state)
             widget_geometry(a, b, now, t.pick(4000).to_f64() - 5.0)

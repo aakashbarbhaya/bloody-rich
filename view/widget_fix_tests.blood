@@ -194,7 +194,7 @@ priv struct Ends {
 }
 
 // The areas the public reads give for a selection from a place in row i to one in row j: every area
-// of every selected row, moved by the row's top less the scroll, kept while it overlaps the node.
+// of every selected row, moved by the row's top less the scroll, kept if it has a width and overlaps the node.
 priv fn expected_areas(rt: RichText, i: u64, x: bloodyrichtext.Position.At, j: u64, y: bloodyrichtext.Position.At) -> Vec<Area> needs { std.r#test.Asserts } {
     let out: Vec<Area> = []
     let blocks = rt.state().document().blocks()
@@ -212,7 +212,7 @@ priv fn expected_areas(rt: RichText, i: u64, x: bloodyrichtext.Position.At, j: u
                 for k in 0..l.line_count() { if l.line(k) is .Some(b) && b.y == a.y && b.height == a.h { on = true } }
                 assert on
             }
-            if overlaps(rt, top + a.y.to_f64(), a.h) { out.push(Area { y: (top - rt.scroll() + a.y.to_f64()).to_f32(), ..a }) }
+            if a.w > 0.0 && overlaps(rt, top + a.y.to_f64(), a.h) { out.push(Area { y: (top - rt.scroll() + a.y.to_f64()).to_f32(), ..a }) }
         }
     }
     out
@@ -424,7 +424,7 @@ priv fn drawable(p: Paint) -> bool {
         radius >= 0.0 && radius <= 65504.0 && radius <= half && line >= 0.0 && line <= half
 }
 
-// Every paint is drawable, and so is the caret, at the top of every row.
+// Every paint is one the toolkit draws something for, and the caret is drawable, at the top of every row.
 priv fn check_drawable(mut app: TestApp, mut w: ui.Scene<RichMsg>) -> u64 needs { Shaper, std.r#test.Asserts } {
     let seen: u64 = 0
     for i in 0..app.rt.block_count() {
@@ -433,14 +433,9 @@ priv fn check_drawable(mut app: TestApp, mut w: ui.Scene<RichMsg>) -> u64 needs 
         let texts: u64 = 0
         for p in app.rt.paints() {
             assert drawable(p)
-            match p {
-                .Fill { area, .. } => if area.w > 0.0 && area.h > 0.0 { rects += 1 }
-                .Frame { area, line, .. } => if area.w > 0.0 && area.h > 0.0 && line > 0.0 { rects += 1 }
-                .Word { at, font, .. } => if font.size > 0.0 && at.h > 0.0 { texts += 1 }
-                .Label { at, font, .. } => if font.size > 0.0 && at.h > 0.0 { texts += 1 }
-            }
+            if p is .Word { .. } || p is .Label { .. } { texts += 1 } else { rects += 1 }
         }
-        // The scene keeps what the toolkit took from draw.
+        // The scene keeps what the toolkit took from draw and has something to draw for.
         w.invalidate()
         let sh = ui.FakeShell {}
         let _ = w.step_with(app, mut sh, ui.OutlineText {}, test_draw)
@@ -463,7 +458,7 @@ test "the toolkit draws every paint whatever the numbers of the sheet" {
             let w = ui.Scene.open<RichMsg>(64, 200.0, 100.0)
             assert check_drawable(mut app, mut w) > 20
             for n in 0..=SHEET_NUMBERS {
-                for v in [1000000.0f32, 1e38, std.f32.MAX] {
+                for v in [0.0f32, 1000000.0, 1e38, std.f32.MAX] {
                     app.rt.set_sheet(sheet_with(n, v))
                     let _ = check_drawable(mut app, mut w)
                 }
@@ -478,12 +473,12 @@ test "the toolkit draws every paint whatever the numbers of the sheet" {
 }
 
 // A font system whose line measures are not all numbers.
-priv layer Shaper.Odd(ascent: f32, descent: f32, leading: f32): Shaper {
+priv layer Shaper.Odd(ascent: f32, descent: f32, leading: f32, advance: f32): Shaper {
     fn advances(text: str, font: Font, stops: Vec<u64>, mut out: Vec<f32>) {
         let _ = text
         let _ = font
         out.clear()
-        for _ in 1..stops.len() { out.push(8.0) }
+        for _ in 1..stops.len() { out.push(advance) }
     }
 
     fn metrics(font: Font) -> FontMetrics {
@@ -532,6 +527,85 @@ test "tops past the whole numbers of f32 stay exact" {
     }
 }
 
+test "what has no extent is not in the list" {
+    let body = r#"{"id":"a","kind":"quote","content":[{"text":"ab","marks":["code","underline"]}]},{"id":"b","kind":"numbered","content":[{"text":"cd"}]},{"id":"c","kind":"task","attrs":{"checked":true},"content":[{"text":"ef"}]},{"id":"d","kind":"x.card","label":"Card"},{"id":"e","kind":"divider"}"#
+    // Measures that do not follow the size, so a word of size 0 still has a height.
+    provide { Shaper.Even(8.0) } {
+        let rt = opened(widget_doc(body)?, 200.0, 2000.0)
+        rt.update(.Focused { on: true })
+        select_bytes(mut rt, 0, 1, 0, 1)
+        assert paint_order(rt) == "RPwTwnwfLfwRI"
+        for (sheet, want) in [
+            // No bar. No rule.
+            (Sheet { quote: 0.0 }, "PwTwnwfLfwRI"), (Sheet { rule: 0.0 }, "RPwTwnwfLfwI"),
+            // No text, and no marker that has the size of text. What is left lies behind and under the words.
+            (Sheet { size: 0.0 }, "RPTfRI"),
+            // No bar, no text, no frame, no rule and no caret.
+            (Sheet { scale: 0.0 }, "PT")
+        ] {
+            rt.set_sheet(sheet.clone())
+            assert paint_order(rt) == want
+        }
+    }
+    provide { Shaper.Even(0.0) } {
+        let rt = opened(plain("ab")?, 200.0, 60.0)
+        rt.update(.Focused { on: true })
+        assert rt.edit(|mut s, _| s.select_all())
+        assert paint_order(rt) == ""
+    }
+    // Words without width: the toolkit draws them, and there is nothing to select or to underline.
+    provide { Shaper.Odd(12.0, 4.0, 0.0, 0.0) } {
+        let rt = opened(fixture("paragraph", "", r#"{"text":"ab","marks":["code","underline"]}"#)?, 200.0, 60.0)
+        assert rt.edit(|mut s, _| s.select_all())
+        assert paint_order(rt) == "w"
+    }
+}
+
+test "a paint joins the list only if it draws something" {
+    let area = Area { x: 1.0, y: 2.0, w: 8.0, h: 16.0 }
+    let font = Font { face: .Regular, size: 16.0 }
+    let none = Font { size: 0.0, ..font }
+    let rows: Vec<(Paint, str, bool)> = [
+        (.Fill { area, tint: .Rule, radius: 0.0 }, "", true),
+        (.Fill { area: Area { w: 0.0, ..area }, tint: .Rule, radius: 0.0 }, "", false),
+        (.Fill { area: Area { w: -1.0, ..area }, tint: .Rule, radius: 0.0 }, "", false),
+        (.Fill { area: Area { h: 0.0, ..area }, tint: .Rule, radius: 0.0 }, "", false),
+        (.Frame { area, tint: .Rule, radius: 0.0, line: 1.0 }, "", true),
+        (.Frame { area: Area { w: 0.0, ..area }, tint: .Rule, radius: 0.0, line: 1.0 }, "", false),
+        (.Frame { area: Area { h: 0.0, ..area }, tint: .Rule, radius: 0.0, line: 1.0 }, "", false),
+        (.Frame { area, tint: .Rule, radius: 0.0, line: 0.0 }, "", false),
+        (.Word { row: 0, line: 0, index: 0, at: area, font, tint: .Text }, "a", true),
+        (.Word { row: 0, line: 0, index: 0, at: Area { w: 0.0, ..area }, font, tint: .Text }, "a", true),
+        (.Word { row: 0, line: 0, index: 0, at: Area { h: 0.0, ..area }, font, tint: .Text }, "a", false),
+        (.Word { row: 0, line: 0, index: 0, at: area, font: none, tint: .Text }, "a", false),
+        (.Word { row: 0, line: 0, index: 0, at: area, font, tint: .Text }, "", false),
+        (.Label { row: 0, at: area, font, tint: .Muted }, "1.", true),
+        (.Label { row: 0, at: Area { h: 0.0, ..area }, font, tint: .Muted }, "1.", false),
+        (.Label { row: 0, at: area, font: none, tint: .Muted }, "1.", false),
+        (.Label { row: 0, at: area, font, tint: .Muted }, "", false)
+    ]
+    for (p, text, joins) in rows {
+        let out: Vec<Paint> = []
+        put(mut out, p, text)
+        assert out.len() == (if joins { 1 } else { 0u64 })
+    }
+}
+
+test "show keeps the scroll position within the new document" {
+    provide { Shaper.Fixed } {
+        let rt = opened(repeats("paragraph", 20)?, 80.0, 50.0)
+        rt.update(.Scroll { dy: 290.0 })
+        assert rt.scroll() == 290.0
+        // A longer document, one that ends sooner, and one shorter than the node.
+        for (rows, want) in [(40u64, 290.0f64), (10, 230.0), (1, 0.0)] {
+            let before = rt.scroll()
+            let _ = rt.show(bloodyrichtext.EditorState.new(repeats("paragraph", rows)?))
+            assert rt.scroll() == want && rt.scroll() <= before && rt.paints().len() > 0
+            assert rt.paints()[0] is .Word { row, .. } && rt.block_at(want) == .Some(row)
+        }
+    }
+}
+
 priv fn padded_draw(app: TestApp, mut v: ui.View<RichMsg>) {
     let root = v.style(ui.Style { pad: ui.Insets.all(app.seen.to_f32()) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
@@ -569,6 +643,38 @@ priv fn shared_draw(app: TestApp, mut v: ui.View<RichMsg>) {
     }
 }
 
+priv fn set_read_only(mut s: bloodyrichtext.EditorState, on: bool) {
+    let policy = bloodyrichtext.Policy.new()
+    policy.set_read_only(on)
+    s.set_policy(move policy)
+}
+
+test "a read-only session has no input cursor and keeps its painted caret" {
+    provide { Shaper.Fixed } {
+        for composing in [false, true] {
+            let rt = opened(plain("abc")?, 200.0, 60.0)
+            rt.update(.Focused { on: true })
+            select_bytes(mut rt, 0, 2, 0, 2)
+            let node = ui.Rect.new(3.0, 4.0, 200.0, 60.0)
+            let caret = rt.caret_area()
+            let paints = rt.paints().len()
+            if composing {
+                compose_in(mut rt, 0, 2, "XY")
+                assert rt.input_cursor(node).active == 1u32 && rt.input_cursor(node).x == 35.0
+            }
+            rt.edit(|mut s, _| set_read_only(mut s, true))
+            // The core drops an open composition and refuses a new one.
+            assert rt.state().composition().is_none() && rt.edit(|mut s, _| (try s.begin_composition()).is_err())
+            assert rt.input_cursor(node).active == 0u32
+            assert rt.is_focused() && rt.caret_area() == caret && rt.paints().len() == paints
+            assert rt.paints()[paints - 1] is .Fill { tint: .Caret, .. }
+            rt.edit(|mut s, _| set_read_only(mut s, false))
+            let c = rt.input_cursor(node)
+            assert c.active == 1u32 && c.x == 19.0 && c.sel_start == 2u32 && c.sel_end == 2u32
+        }
+    }
+}
+
 // Gives a node the focus as an input does, draws the next frame and reads what after_frame would pass on.
 priv fn focused_cursor(mut w: ui.Scene<RichMsg>, mut app: TestApp, id: ui.Id) -> ui.ImeCursor {
     provide { Shaper.Fixed } {
@@ -601,6 +707,17 @@ test "without the focus a view passes on the cursor the toolkit holds" {
             let field = focused_cursor(mut w, mut app, root.child("name"))
             assert !app.rt.is_focused() && w.focused() == root.child("name") && field.active == 1u32
             assert w.rect_of(root.child("name")) is .Some(r) && r.y > 0.0 && field.y >= r.y && field.y + field.h <= r.y + r.h
+            // A view that believes it has the focus but is not in the scene passes on the field's cursor.
+            app.rt.update(.Focused { on: true })
+            let (gone, held) = placed_cursor(app.rt, w, ui.key("missing"))
+            assert gone.is_none() && held.active == 1u32 && held.x == field.x && held.y == field.y && held.sel_start == field.sel_start
+            // So does one that is in the scene and read-only: it has no cursor of its own to give.
+            app.rt.edit(|mut s, _| set_read_only(mut s, true))
+            let (here, kept) = placed_cursor(app.rt, w, root.child("editor"))
+            assert here.is_some() && kept.active == 1u32 && kept.x == field.x && kept.y == field.y && kept.sel_start == field.sel_start
+            let quiet = focused_cursor(mut w, mut app, root.child("editor").child("input"))
+            assert app.rt.is_focused() && quiet.active == 0u32
+            app.rt.edit(|mut s, _| set_read_only(mut s, false))
             let _ = focused_cursor(mut w, mut app, root.child("editor").child("input"))
             let button = focused_cursor(mut w, mut app, root.child("send"))
             assert !app.rt.is_focused() && w.focused() == root.child("send") && button.active == 0u32
@@ -631,7 +748,7 @@ test "refresh asks the shaper again and nothing else does" {
 
 test "a word sits on its line's baseline when the font's measures are not numbers" {
     for (ascent, descent, leading) in [(12.0f32, std.f32.NAN, -2.0f32), (std.f32.NAN, 4.0, -2.0), (12.0, -4.0, std.f32.INFINITY), (std.f32.MAX, 4.0, 0.0)] {
-        provide { Shaper.Odd(ascent, descent, leading) } {
+        provide { Shaper.Odd(ascent, descent, leading, 8.0) } {
             let rt = opened(plain("ab cd")?, 200.0, 60.0)
             let line = widget_row(rt, 0).line(0) ?? LineBox { y: 0.0, height: 0.0, baseline: 0.0 }
             let words: u64 = 0

@@ -1,0 +1,92 @@
+namespace bloodyrichtext_view_proof
+
+priv fn test_window() -> ui.Window needs { ui.WindowHost } {
+    ui.Window.open(720.0, 900.0, "Loop", .Dark, ui.SurfaceMode.Headless {})
+}
+
+priv fn post_size(sh: ui.Window, w: i32, h: i32) -> bool needs { ui.WindowHost } {
+    sh.post_event(ui.engine.EV_RESIZE, 0u32, w * 16, h * 16)
+}
+
+test "a frame the toolkit presents inside the poll reaches the view and its input cursor" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let l = new_loop()
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            // The first turn gives the view its size and draws it again before any wait.
+            assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert l.frames == 2 && l.cursors == 2 && app.rt.width() == 672.0 && app.rt.height() == 852.0
+            assert place(mut app.rt, 2, 12, false, false)
+            scene.invalidate()
+            assert turn(mut l, mut sh, mut scene, mut app, measured, 0) && l.frames == 3
+            // Nothing to do is no frame and no cursor.
+            for _ in 0..3u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
+            assert l.frames == 3 && l.cursors == 3 && l.encoded == sh.core.presented
+            for (w, h) in [(400i32, 500i32), (400, 300), (900, 300), (400, 500)] {
+                let (frames, cursors, encoded) = (l.frames, l.cursors, l.encoded)
+                let (old, tall) = (app.rt.width(), app.rt.height())
+                assert post_size(sh, w, h)
+                // The poll at the end of this turn presents the new size and hands no event on.
+                assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+                assert scene.rect_of(l.id) is .Some(r) && r.w == (w - 48).to_f32() && r.h == (h - 48).to_f32()
+                assert app.rt.width() == old && app.rt.height() == tall && l.frames == frames && l.cursors == cursors
+                assert sh.core.presented == encoded + 1 && !scene.wants_frame() && !sh.has_pending_submit()
+                // What follows has no poll in it, so the view is laid out and presented without a wait.
+                present_due(mut l, mut sh, mut scene, mut app)
+                assert app.rt.width() == (w - 48).to_f32() && app.rt.height() == (h - 48).to_f32()
+                assert l.frames == frames + 1 && l.cursors == cursors + 2
+                assert !scene.wants_frame() && !sh.has_pending_submit()
+            }
+            // The same size again, as after a change of the display's scale: a frame and its cursor.
+            let (frames, cursors) = (l.frames, l.cursors)
+            assert post_size(sh, 400, 500)
+            for _ in 0..3u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
+            assert l.frames == frames && l.cursors == cursors + 1 && app.rt.width() == 352.0
+        }
+    }
+}
+
+test "a frame that was encoded and not presented is presented by the next turn" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let l = new_loop()
+        assert sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+        for _ in 0..3u64 { assert turn(mut l, mut sh, mut scene, mut app, measured, 0) }
+        let (frames, cursors, encoded) = (l.frames, l.cursors, l.encoded)
+        // The toolkit takes a step of its own before it routes some inputs, and leaves the frame to the loop.
+        scene.invalidate()
+        assert !(scene.step_host_with(app, mut sh, draw) is .Idle)
+        assert sh.core.presented == encoded + 1 && sh.has_pending_submit() && !scene.wants_frame()
+        assert turn(mut l, mut sh, mut scene, mut app, measured, 0)
+        assert !sh.has_pending_submit() && l.frames == frames + 1 && l.cursors == cursors + 1
+    }
+}
+
+test "a turn presents the frame that is due before it waits" {
+    provide { ui.WindowHost } {
+        let sh = test_window()
+        assert sh.is_open()
+        defer { sh.close() }
+        let measured: Vec<bloodyrichtext_view.Measured> = []
+        let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { assert false; return }
+        let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
+        let l = new_loop()
+        provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+            // The poll ends the turn with the request to close. The frames came before it.
+            assert sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+            assert !turn(mut l, mut sh, mut scene, mut app, measured, 0)
+            assert l.frames == 2 && app.rt.width() == 672.0
+        }
+    }
+}

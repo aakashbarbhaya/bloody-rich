@@ -32,6 +32,6 @@ priv fn paint_selection(mut out: Vec<Paint>, range: SelectedRows, i: u64, block:
     l.selection_areas_in(from, to, if atomic { 0 } else { first }, if atomic { l.line_count() } else { end }, mut areas)
     for a in areas {
         if !visible(top + a.y.to_f64(), a.h, shown) { continue }
-        out.push(.Fill { area: Area { y: (top - shown.from + a.y.to_f64()).to_f32(), ..a }, tint: .Selection, radius: 0.0 })
+        put(mut out, .Fill { area: Area { y: (top - shown.from + a.y.to_f64()).to_f32(), ..a }, tint: .Selection, radius: 0.0 }, "")
     }
 }

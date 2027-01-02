@@ -40,7 +40,7 @@ priv fn host_end(doc: bloodyrichtext.Document, row: u64, p: bloodyrichtext.Posit
 }
 
 pub fn RichText.input_cursor(rt: RichText, origin: ui.Rect) -> ui.ImeCursor {
-    if !rt.focused { return ui.ImeCursor.inactive() }
+    if !rt.focused || rt.state.policy().is_read_only() { return ui.ImeCursor.inactive() }
     let .Some(at) = caret_place(rt) else { return ui.ImeCursor.inactive() }
     let a = caret_in(rt, at)
     let rect = ui.Rect.new(origin.x + a.x, origin.y + a.y, a.w, a.h)

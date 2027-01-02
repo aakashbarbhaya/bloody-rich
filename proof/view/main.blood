@@ -72,6 +72,61 @@ priv fn shots(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Fs }
     0
 }
 
+// What the loop keeps from one turn to the next, and what it has counted.
+priv struct Loop {
+    id: ui.Id
+    events: buf<ui.engine.HostEvent>
+    encoded: u64 = 0
+    steps: u64 = 0
+    frames: u64 = 0
+    cursors: u64 = 0
+}
+
+priv fn new_loop() -> Loop {
+    let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    Loop { id: ui.key("root").child("editor"), events: std.buf.filled<ui.engine.HostEvent>(64, blank) }
+}
+
+// Presents what is due, and follows every frame, whoever presented it, with after_frame and the
+// view's size. A view that changed its size is drawn again at once, so a second pass is enough.
+priv fn present_due(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut app: App) needs { ui.WindowHost, bloodyrichtext_view.Shaper } {
+    for _ in 0..2u64 {
+        // A step with nothing to do is idle and encodes nothing. Routing an input can have
+        // encoded a frame of its own, which then waits to be presented.
+        let kind = scene.step_host_with(app, mut sh, draw)
+        l.steps += 1
+        if !(kind is .Idle) || sh.has_pending_submit() {
+            // Nothing here animates, so the display need not ask for another frame.
+            let _ = sh.present(mut scene, kind, false)
+            l.frames += 1
+        }
+        // The toolkit presents frames of its own inside the poll, such as a window's resize, and the
+        // step after one is idle with nothing pending. Its count of encoded frames has every frame.
+        if sh.core.presented == l.encoded { return }
+        l.encoded = sh.core.presented
+        let rect = app.rt.after_frame(mut sh, scene, l.id)
+        l.cursors += 1
+        let .Some(r) = rect else { return }
+        if r.w == app.rt.width() && r.h == app.rt.height() { return }
+        app.rt.update(.Resize { width: r.w, height: r.h })
+        scene.invalidate()
+    }
+}
+
+// One turn: the frames that are due first, then the wait for input, as the toolkit's own loop does.
+// Answers false when the window closes.
+priv fn turn(mut l: Loop, mut sh: ui.Window, mut scene: ui.Scene<bloodyrichtext_view.RichMsg>, mut app: App, measured: Vec<bloodyrichtext_view.Measured>, wait_ms: u64) -> bool needs { ui.WindowHost } {
+    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
+        present_due(mut l, mut sh, mut scene, mut app)
+        // Route the window's inputs through the widget's update.
+        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut l.events, 0, 64)
+        sh.poll_inputs_with(wait_ms, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
+            s.rt.update(move msg)
+            cmds
+        }
+    }
+}
+
 priv fn window(seconds: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
     let sh = ui.Window.open(720.0, 900.0, "Bloody Rich Text", .Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 3 }
@@ -79,41 +134,12 @@ priv fn window(seconds: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
     let measured: Vec<bloodyrichtext_view.Measured> = []
     let .Some(app) = app_for(SAMPLE, false, 1.0, mut sh, mut measured) else { return 4 }
     let scene = ui.Scene.new<bloodyrichtext_view.RichMsg>(720.0, 900.0)
-    let id = ui.key("root").child("editor")
-    let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
-    let buffer = std.buf.filled<ui.engine.HostEvent>(64, blank)
-    let steps: u64 = 0
-    let frames: u64 = 0
-    let cursors: u64 = 0
+    let l = new_loop()
     let start = std.perf.now_ns()
-    provide { bloodyrichtext_view.Shaper.Live(sh.core.host_handle(), app.slots, measured) } {
-        while (std.perf.now_ns() - start) / 1000000000 < seconds {
-            // Route the window's inputs through the widget's update.
-            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut buffer, 0, 64)
-            let open = sh.poll_inputs_with(16, mut into, mut scene, mut app, ui.OutlineText {}, draw) { mut s, move msg, move cmds =>
-                s.rt.update(move msg)
-                cmds
-            }
-            if !open { break }
-            // A step with nothing to do is idle and encodes nothing. Routing an input can have
-            // encoded a frame of its own, which then waits to be presented.
-            let kind = scene.step_host_with(app, mut sh, draw)
-            steps += 1
-            if kind is .Idle && !sh.has_pending_submit() { continue }
-            // Nothing here animates, so the display need not ask for another frame.
-            let _ = sh.present(mut scene, kind, false)
-            frames += 1
-            // Only presenting can reset the window's input cursor, and only a new frame moves the
-            // node. Set the cursor again after each. A new size takes effect on the next frame.
-            let rect = app.rt.after_frame(mut sh, scene, id)
-            cursors += 1
-            if rect is .Some(r) && (r.w != app.rt.width() || r.h != app.rt.height()) {
-                app.rt.update(.Resize { width: r.w, height: r.h })
-                scene.invalidate()
-            }
-        }
+    while (std.perf.now_ns() - start) / 1000000000 < seconds {
+        if !turn(mut l, mut sh, mut scene, mut app, measured, 16) { break }
     }
-    std.sys.Stdio.eprintln("$frames frames presented, $steps steps taken, $cursors input cursor updates, ${app.rt.width()} by ${app.rt.height()} points")
+    std.sys.Stdio.eprintln("${l.frames} frames presented, ${l.steps} steps taken, ${l.cursors} input cursor updates, ${app.rt.width()} by ${app.rt.height()} points")
     0
 }
 

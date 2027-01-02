@@ -144,7 +144,8 @@ pub fn RichText.paint_text(rt: RichText, paint: Paint) -> view str {
     }
 }
 pub fn RichText.layouts_made(rt: RichText) -> u64 { rt.made }
-/// Show another editing state; every layout is made again. Answers the state shown before.
+/// Show another editing state; every layout is made again. The scroll position stays, as far as the new
+/// document reaches. Answers the state shown before.
 pub fn RichText.show(mut rt: RichText, move state: bloodyrichtext.EditorState) -> bloodyrichtext.EditorState needs { Shaper } {
     let old = std.mem.replace(mut rt.state, move state)
     rt.rows.clear()
@@ -177,4 +178,3 @@ pub fn RichText.edit<R>(mut rt: RichText, change: |mut bloodyrichtext.EditorStat
     sync(mut rt)
     r
 }
-

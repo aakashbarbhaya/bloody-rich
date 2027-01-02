@@ -28,6 +28,20 @@ priv fn fitted(x: f32, a: Area) -> f32 {
     std.num.min(x, std.num.min(std.num.min(a.w, a.h) * 0.5, ui.PAINT_HALF_MAX))
 }
 
+// The one place a paint joins the list, and only one the toolkit draws something for: a fill needs
+// an area, a frame a line as well, and text a size, a height and something to write. A frame whose
+// line is 0 is no frame, and a fill in its place would be a panel nobody asked for. The toolkit reads
+// a font size of 0 as its own default.
+priv fn put(mut out: Vec<Paint>, p: Paint, text: str) {
+    let draws = match p {
+        .Fill { area, .. } => area.w > 0.0 && area.h > 0.0
+        .Frame { area, line, .. } => area.w > 0.0 && area.h > 0.0 && line > 0.0
+        .Word { at, font, .. } => at.h > 0.0 && font.size > 0.0 && !text.is_empty()
+        .Label { at, font, .. } => at.h > 0.0 && font.size > 0.0 && !text.is_empty()
+    }
+    if draws { out.push(p) }
+}
+
 priv fn filled(area: Area, tint: Tint, radius: f32) -> Paint {
     .Fill { area, tint, radius: fitted(radius, area) }
 }
@@ -47,9 +61,9 @@ priv fn adorn(mut out: Vec<Paint>, decor: Adornment, top: f64, shown: Shown, sca
     if !visible(top + a.y.to_f64(), a.h, shown) { return }
     let area = Area { y: (top - shown.from + a.y.to_f64()).to_f32(), ..a }
     match decor {
-        .Code { .. } => out.push(filled(area, .Panel, 4.0 * scale))
-        .Fallback { .. } => out.push(framed(area, 4.0 * scale, scale))
-        _ => out.push(.Fill { area, tint: .Rule, radius: 0.0 })
+        .Code { .. } => put(mut out, filled(area, .Panel, 4.0 * scale), "")
+        .Fallback { .. } => put(mut out, framed(area, 4.0 * scale, scale), "")
+        _ => put(mut out, .Fill { area, tint: .Rule, radius: 0.0 }, "")
     }
 }
 
@@ -67,7 +81,7 @@ priv fn paint_boxes(mut out: Vec<Paint>, l: BlockLayout, line: u64, box: LineBox
         let ink = p.ink()
         if ink.chip || (ink.code && !code) {
             let area = Area { x: p.x(), w: p.width(), y: (y + box.y.to_f64()).to_f32() + box.height / 6.0, h: box.height * 2.0 / 3.0 }
-            out.push(filled(area, if ink.chip { .Chip } else { .Panel }, 3.0 * scale))
+            put(mut out, filled(area, if ink.chip { .Chip } else { .Panel }, 3.0 * scale), "")
         }
     }
 }
@@ -81,7 +95,7 @@ priv fn paint_words(mut out: Vec<Paint>, row: u64, l: BlockLayout, line: u64, ba
         let piece = pieces[w.piece]
         let font = piece.font()
         let at = text_area(w.x, w.width, base, metrics_for(metrics, font))
-        out.push(.Word { row, line, index, at, font, tint: ink_tint(piece.ink(), muted) })
+        put(mut out, .Word { row, line, index, at, font, tint: ink_tint(piece.ink(), muted) }, l.word_text(w))
     }
 }
 
@@ -113,14 +127,13 @@ priv fn paint_strokes(mut out: Vec<Paint>, l: BlockLayout, line: u64, base: f64)
     for p in l.pieces(line) {
         let x = std.num.max(p.x(), from)
         let w = std.num.min(p.x() + p.width(), to) - x
-        if w <= 0.0 { continue }
         let ink = p.ink()
         let size = p.font().size
         let tint = ink_tint(ink, muted)
         let area = Area { x, w, y: base.to_f32() + size * 0.12, h: std.num.max(1.0, size / 14.0) }
-        if ink.underline || ink.link { out.push(.Fill { area, tint, radius: 0.0 }) }
-        if ink.strike { out.push(.Fill { area: Area { y: base.to_f32() - size * 0.28, ..area }, tint, radius: 0.0 }) }
-        if ink.provisional { out.push(.Fill { area, tint: .Provisional, radius: 0.0 }) }
+        if ink.underline || ink.link { put(mut out, .Fill { area, tint, radius: 0.0 }, "") }
+        if ink.strike { put(mut out, .Fill { area: Area { y: base.to_f32() - size * 0.28, ..area }, tint, radius: 0.0 }, "") }
+        if ink.provisional { put(mut out, .Fill { area, tint: .Provisional, radius: 0.0 }, "") }
     }
 }
 
@@ -128,22 +141,22 @@ priv fn square(x: f32, y: f32, d: f32) -> Area {
     Area { x: x - d * 0.5, y: y - d * 0.5, w: d, h: d }
 }
 
-priv fn paint_marker(mut out: Vec<Paint>, row: u64, m: Marker, y: f64, sheet: Sheet, metrics: Vec<Measured>) {
+priv fn paint_marker(mut out: Vec<Paint>, row: u64, text: str, m: Marker, y: f64, sheet: Sheet, metrics: Vec<Measured>) {
     let scale = points(sheet.scale)
     let size = points(points(sheet.size) * scale)
     let x = m.area.x + m.area.w * 0.5
     let mid = (y + m.area.y.to_f64()).to_f32() + m.area.h * 0.5
     match m.kind {
-        .Bullet => out.push(filled(square(x, mid, size * 0.35), .Muted, size * 0.175))
+        .Bullet => put(mut out, filled(square(x, mid, size * 0.35), .Muted, size * 0.175), "")
         .Number => {
             let font = Font { face: .Regular, size }
             let at = text_area(m.area.x, m.area.w, y + m.baseline.to_f64(), metrics_for(metrics, font))
-            out.push(.Label { row, at, font, tint: .Muted })
+            put(mut out, .Label { row, at, font, tint: .Muted }, text)
         }
         .Task { checked } => {
             let d = size * 0.8
-            out.push(framed(square(x, mid, d), 2.0 * scale, scale))
-            if checked { out.push(.Fill { area: square(x, mid, d * 0.6), tint: .Link, radius: 0.0 }) }
+            put(mut out, framed(square(x, mid, d), 2.0 * scale, scale), "")
+            if checked { put(mut out, .Fill { area: square(x, mid, d * 0.6), tint: .Link, radius: 0.0 }, "") }
         }
     }
 }
@@ -188,7 +201,7 @@ priv fn repaint(mut rt: RichText) {
             if l.line(j) is .Some(b) && b.height > 0.0 { paint_strokes(mut rt.paints, l, j, y + b.baseline.to_f64()) }
         }
         if l.marker() is .Some(m) && visible(top + m.area.y.to_f64(), m.area.h, shown) {
-            paint_marker(mut rt.paints, i, m, y, rt.sheet, rt.metrics)
+            paint_marker(mut rt.paints, i, l.marker_text(), m, y, rt.sheet, rt.metrics)
         }
     }
     if !rt.focused { return }
@@ -197,6 +210,6 @@ priv fn repaint(mut rt: RichText) {
         let a = caret_in(rt, at)
         let w = std.num.min(a.w, rt.width)
         let area = Area { x: std.num.clamp(a.x, 0.0, rt.width - w), w, ..a }
-        rt.paints.push(.Fill { area, tint: .Caret, radius: 0.0 })
+        put(mut rt.paints, .Fill { area, tint: .Caret, radius: 0.0 }, "")
     }
 }
